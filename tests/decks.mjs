@@ -157,6 +157,36 @@ const texts = (selector) => {
   });
 };
 
+/** Each text of a deck with its colour and that of what it's on. All slides get this class first. */
+const written = (kind) => {
+  const dot = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+  const mixed = (...colours) => {
+    for (const colour of colours) {
+      dot.fillStyle = colour;
+      dot.fillRect(0, 0, 1, 1);
+    }
+    return [...dot.getImageData(0, 0, 1, 1).data];
+  };
+  return [...document.querySelectorAll(".slides > section")].flatMap((slide) => {
+    slide.classList.remove("impact", "dark", "light", "small", "centered");
+    if (kind) slide.classList.add(kind);
+    const words = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT);
+    const found = [];
+    for (let one; (one = words.nextNode()); ) {
+      if (one.data.trim() === "") continue;
+      const grounds = [];
+      for (let up = one.parentElement; up; up = up.parentElement)
+        grounds.unshift(getComputedStyle(up).backgroundColor);
+      const { color } = getComputedStyle(one.parentElement);
+      found.push({
+        text: one.data.trim(),
+        colours: [mixed("white", ...grounds), mixed("white", ...grounds, color)],
+      });
+    }
+    return found;
+  });
+};
+
 /** The colours at places of the window. */
 async function seen(page, ...places) {
   const { data } = await page.send("Page.captureScreenshot", { format: "png" });
@@ -315,6 +345,20 @@ const tests = {
         while (found <= 7 && performance.now() < end);
         const on = `on the ${surface} with ${Object.values(media).join(" and ")}`;
         check(on, found > 7, `a contrast of ${found}`);
+      }
+    }
+  },
+
+  async "every kind of text can be read on every kind of slide"({ check, open }) {
+    for (const scheme of ["light", "dark"]) {
+      const page = await open("/kinds/", { media: { "prefers-color-scheme": scheme } });
+      for (const kind of ["", "impact", "dark", "light"]) {
+        const found = await page.run(written, kind);
+        const worst = found
+          .map(({ text, colours }) => ({ text, contrast: contrast(...colours) }))
+          .reduce((one, other) => (other.contrast < one.contrast ? other : one));
+        const on = `${kind || "usual"} slides in ${scheme} colours`;
+        check(on, found.length > 40 && worst.contrast >= 4.5, { of: found.length, ...worst });
       }
     }
   },
