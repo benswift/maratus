@@ -1,0 +1,222 @@
+-- Forms with files as browsers send them, forms that are cut off or damaged, pictures, and the
+-- folder that keeps them. The first argument is an empty folder.
+import algebra/semigroup
+import data/bytes as bytes
+import data/string as string
+import effect/process as process
+import effect/test (Case, Check, assert, assert-eq)
+import text/base64 as base64
+import text/http as http
+
+import cinchweb/files as files
+import cinchweb/testing (suite)
+import cinchweb/uploads (Part, fields, file-called, keep, kept, parts, picture)
+import cinchweb/words (without-start)
+
+main: [IO] Int
+main = do
+  given <- process/args
+  let folder = case given of
+        Ok (name : _) -> name
+        _ -> "uploads"
+  keeping <- in-folder folder
+  suite
+    [ Case "a form from a browser" (\_ -> from-browser)
+    , Case "a form that isn't whole" (\_ -> cut-off)
+    , Case "a form with a mistake" (\_ -> mistaken)
+    , Case "a form with many parts" (\_ -> many)
+    , Case "pictures" (\_ -> pictures)
+    , Case "damaged pictures" (\_ -> damaged)
+    , Case "the folder" (\_ -> keeping)
+    ]
+
+kind: String
+kind = "multipart/form-data; boundary=----WebKitFormBoundaryAbC123"
+
+lines: List String -> Bytes
+lines all = string/to-bytes (string/join all "\r\n")
+
+-- | What Chrome sends for a version, two boxes of one name, a file and an input without one.
+form: Bytes
+form = lines
+  [ "------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"form.version\"", "", "12"
+  , "------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"tags[]\"", "", "4"
+  , "------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"tags[]\"", "", ""
+  , "------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"größe\"", "", "two\r\n\r\nlines – ü"
+  , "------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"file\"; filename=\"Zoë %22at home%22.png\"", "Content-Type: image/png", "", "\r\n--\r\n------WebKitFormBoundaryAbC12\r\n"
+  , "------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"other\"; filename=\"\"", "Content-Type: application/octet-stream", "", ""
+  , "------WebKitFormBoundaryAbC123--", ""
+  ]
+
+line: Part -> String
+line part = string/concat-all [part.name, maybe "" (\name -> " (" <> name <> ")") part.file, "=", maybe "?" identity (string/from-bytes part.content)]
+
+shown: Result String (List Part) -> String
+shown found = case found of
+  Ok all -> string/join (map line all) " | "
+  Err why -> why
+
+from-browser: List Check
+from-browser =
+  let
+    found = parts kind form
+    all = either (\_ -> []) identity found
+  in
+    [ assert-eq "names, files and what's in them" "form.version=12 | tags[]=4 | tags[]= | größe=two\r\n\r\nlines – ü | file (Zoë %22at home%22.png)=\r\n--\r\n------WebKitFormBoundaryAbC12\r\n | other ()=" (shown found)
+    , assert-eq "the fields" "form.version=12 | tags[]=4 | tags[]= | größe=two\r\n\r\nlines – ü" (string/join (map (\(name, text) -> name <> "=" <> text) (fields all)) " | ")
+    , assert-eq "the file" "file" (maybe "" (\part -> part.name) (file-called "file" all))
+    , assert "no file was chosen here" (is-none (file-called "other" all))
+    , assert "a field isn't a file" (is-none (file-called "form.version" all))
+    , assert-eq "a form without parts" "" (shown (parts kind (lines ["------WebKitFormBoundaryAbC123--", ""])))
+    , assert-eq "a boundary in quotes, and names in other cases" "a=b" (shown (parts "Multipart/Form-Data; charset=utf-8; Boundary=\"a b\"" (lines ["--a b", "content-type: text/plain", "CONTENT-DISPOSITION: Form-Data; NAME=a", "", "b", "--a b--"])))
+    ]
+
+is-none: forall a. Option a -> Bool
+is-none found = maybe True (\_ -> False) found
+
+part-of: Bytes -> Nat -> Nat -> Bytes
+part-of all start size =
+  if start + size <= bytes/len all
+    then
+      let
+        out = bytes/new size
+        copied = bytes/copy-range out all 0 start size
+      in case copied of { _ -> out }
+    else bytes/new 0
+
+upto: Nat -> List Nat
+upto count = counted count []
+
+counted: Nat -> List Nat -> List Nat
+counted left found = if left == 0 then found else counted (left - 1) (left - 1 : found)
+
+-- | Whatever's missing at the end, the form is an error, until the two hyphens are there.
+cut-off: List Check
+cut-off =
+  let
+    size = bytes/len form
+    taken = filter (\count -> is-ok (parts kind (part-of form 0 count))) (upto size)
+  in [assert-eq "only the last two bytes can be missing" (string/join (map string/from-nat (filter (\count -> count + 2 >= size) (upto size))) ",") (string/join (map string/from-nat taken) ",")]
+
+is-ok: forall e a. Result e a -> Bool
+is-ok found = either (\_ -> False) (\_ -> True) found
+
+mistaken: List Check
+mistaken =
+  let
+    whole = "This form didn't arrive as a whole."
+    with-head = \head -> shown (parts "multipart/form-data; boundary=x" (lines (append ("--x" : head) ["", "text", "--x--"])))
+  in
+    [ assert-eq "another kind of form" "This isn't a form with files." (shown (parts "application/x-www-form-urlencoded" form))
+    , assert-eq "no kind" "This isn't a form with files." (shown (parts "" form))
+    , assert-eq "no boundary" "This isn't a form with files." (shown (parts "multipart/form-data" form))
+    , assert-eq "a boundary without letters" "This isn't a form with files." (shown (parts "multipart/form-data; boundary=\"\"" form))
+    , assert-eq "a long boundary" "This isn't a form with files." (shown (parts ("multipart/form-data; boundary=" <> string/concat-all (replicate 71 "x")) form))
+    , assert-eq "another boundary" whole (shown (parts "multipart/form-data; boundary=other" form))
+    , assert-eq "nothing" whole (shown (parts kind (bytes/new 0)))
+    , assert-eq "a part without a name" whole (with-head ["Content-Disposition: form-data"])
+    , assert-eq "a part without lines above it" whole (with-head [])
+    , assert-eq "two names" whole (with-head ["Content-Disposition: form-data; name=a; name=b"])
+    , assert-eq "something else than a form's part" whole (with-head ["Content-Disposition: attachment; name=a"])
+    , assert-eq "a name that isn't UTF-8" whole (shown (parts "multipart/form-data; boundary=x" (spoilt (lines ["--x", "Content-Disposition: form-data; name=\"?\"", "", "text", "--x--"]))))
+    , assert-eq "a text that isn't UTF-8 isn't a field" "" (string/join (map (\(name, _) -> name) (either (\_ -> []) fields (parts "multipart/form-data; boundary=x" (spoilt (lines ["--x", "Content-Disposition: form-data; name=a", "", "?", "--x--"]))))) ",")
+    ]
+
+-- | With the byte 255, which UTF-8 doesn't have, in place of each question mark.
+spoilt: Bytes -> Bytes
+spoilt content = foldl (\out at -> if at < bytes/len out && bytes/get out at == 63 then with-byte out at 255 else out) content (upto (bytes/len content))
+
+many: List Check
+many =
+  let of-size = \count -> parts "multipart/form-data; boundary=x" (lines (append (concat-map (\_ -> ["--x", "Content-Disposition: form-data; name=a", "", "b"]) (upto count)) ["--x--"]))
+  in
+    [ assert-eq "1,000 parts" "1000" (either identity (\all -> string/from-nat (length all)) (of-size 1000))
+    , assert-eq "one more" "This form has too many parts." (either identity (\_ -> "taken") (of-size 1001))
+    ]
+
+length: forall a. List a -> Nat
+length all = foldl (\count _ -> count + 1) 0 all
+
+-- Pictures of 3 by 2 pixels
+
+png: Bytes
+png = decoded "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGNwaDgAQQxwFgBXFAkBU3oiMwAAAABJRU5ErkJggg=="
+
+jpeg: Bytes
+jpeg = decoded "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wgARCAACAAMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUAQEAAAAAAAAAAAAAAAAAAAAD/9oADAMBAAIQAxAAAAGQw//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Bf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8hf//aAAwDAQACAAMAAAAQB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Qf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Qf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8Qf//Z"
+
+gif: Bytes
+gif = decoded "R0lGODdhAwACAIEAAAAAAAAAAAAAAAAAACwAAAAAAwACAAAIBgABCBwYEAA7"
+
+webp: Bytes
+webp = decoded "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoDAAIAAUAmJaQAA3AA/v02aAA="
+
+decoded: String -> Bytes
+decoded text = either (\_ -> bytes/new 0) identity (base64/decode text)
+
+answer: Result String String -> String
+answer = either identity identity
+
+pictures: List Check
+pictures =
+  [ assert-eq "a PNG" "png" (answer (picture 1000 3 png))
+  , assert-eq "a JPEG" "jpg" (answer (picture 1000 3 jpeg))
+  , assert-eq "one that's wider" "This picture has 3 by 2 pixels. Use one with up to 2 on each side." (answer (picture 1000 2 png))
+  , assert-eq "one with more bytes" "This file has 1.5 MB. Use one with up to 1 MB." (answer (picture 1000000 3 (bytes/new 1400001)))
+  , assert-eq "a GIF" "Use a PNG or a JPEG." (answer (picture 1000 3 gif))
+  , assert-eq "a WebP" "Use a PNG or a JPEG." (answer (picture 1000 3 webp))
+  , assert-eq "a page" "Use a PNG or a JPEG." (answer (picture 1000 3 (string/to-bytes "<svg onload='alert(1)'></svg>")))
+  , assert-eq "nothing" "Use a PNG or a JPEG." (answer (picture 1000 3 (bytes/new 0)))
+  ]
+
+-- | Reading the size of a picture that's cut off, or has another byte somewhere, gives an
+-- answer each time.
+damaged: List Check
+damaged =
+  let
+    known = ["png", "jpg", "Use a PNG or a JPEG.", "This picture is empty."]
+    is-answer = \content -> let said = answer (picture 1000 3 content) in elem said known || not (is-none (without-start "This picture has " said))
+    cut = \content -> all (\count -> is-answer (part-of content 0 count)) (upto (bytes/len content))
+    changed = \content -> all (\at -> all (\value -> is-answer (with-byte content at value)) [0, 1, 127, 128, 216, 255]) (upto (bytes/len content))
+  in
+    [ assert "a PNG that's cut off" (cut png), assert "a JPEG that's cut off" (cut jpeg)
+    , assert "a PNG with another byte" (changed png), assert "a JPEG with another byte" (changed jpeg)
+    ]
+
+with-byte: Bytes -> Nat -> InRange 0 255 Nat -> Bytes
+with-byte content at value =
+  let
+    out = part-of content 0 (bytes/len content)
+    put = if at < bytes/len out then bytes/set out at value else ()
+  in case put of { _ -> out }
+
+in-folder: String -> [IO] List Check
+in-folder folder = do
+  first <- keep folder "png" png
+  again <- keep folder "png" png
+  other <- keep folder "jpg" jpeg
+  names <- files/below folder
+  let
+    name = either identity identity first
+    request = \tag -> foldl (\made (header, value) -> http/req-with-header made header value) (http/new-request "GET" "/" (bytes/new 0)) (if tag == "" then [] else [("If-None-Match", tag)])
+  got <- kept folder name (request "")
+  same <- kept folder name (request ("\"" <> name <> "\""))
+  gone <- kept folder ("0000" <> string/slice name 4 68) (request "")
+  outside <- kept folder "../../../../../etc/passwd" (request "")
+  placed <- files/write (folder <> "/secret.png") png
+  another <- kept folder "secret.png" (request "")
+  failed <- keep "/dev/null/no" "png" png
+  let header = \called found -> maybe "" (\response -> maybe "" identity (http/resp-header response called)) found
+  [ assert-eq "the name is the digest that sha256sum gives" "ce103e02c63e55cf26e384b040ad1c03c98d45308759b0ba202021225dcd885c.png" name
+  , assert-eq "the same picture has the same name" name (either identity identity again)
+  , assert-eq "each is there once" "2" (string/from-nat (length names))
+  , assert "and another has another" (either identity identity other /= name)
+  , assert-eq "what comes back" "200" (maybe "" (\response -> string/from-nat (http/resp-status response)) got)
+  , assert "with the same bytes" (maybe False (\response -> bytes/content-eq (http/resp-body response) png) got)
+  , assert-eq "as a picture" "image/png" (header "Content-Type" got)
+  , assert-eq "and as nothing else" "nosniff" (header "X-Content-Type-Options" got)
+  , assert-eq "a browser that has it gets no bytes" "304 0" (maybe "" (\response -> string/concat-all [string/from-nat (http/resp-status response), " ", string/from-nat (bytes/len (http/resp-body response))]) same)
+  , assert "a file that's gone" (is-none gone), assert "a file outside the folder" (is-none outside)
+  , assert "a file with a name of its own" (either (\_ -> False) (\_ -> is-none another) placed)
+  , assert "a folder that can't be made" (either (\_ -> True) (\_ -> False) failed)
+  ]
