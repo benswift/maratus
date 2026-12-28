@@ -372,13 +372,13 @@ main: [IO, MVar, STM] Int
 main = do
   stories <- on-both migrations (\db -> do
     lunch <- story "everybody can vote and add something" (answer db)
-      [ person "Vera" [visit "/"]
+      [person "Vera" [visit "/"]
       , person "Edda" [visit "/", click "Salad", fill "Something else" "Pizza", fill "A note" "with olives", enter]
       , person "Vera" [reads "output" ["0", "1", "0", "0"], reads "small" ["", "", "", "with olives"]]
       , person "Vera" [fill "Something else" "Pizza", enter, sees "This is there already."]
       ]
     soup <- story "only one of two people fetches the soup" (answer db)
-      [ person "Vera" [visit "/"]
+      [person "Vera" [visit "/"]
       , meanwhile "Edda fetches it" (\_ -> do
           done <- change db fetch (Id 1)
           ignore done

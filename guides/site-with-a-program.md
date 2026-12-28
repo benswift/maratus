@@ -289,7 +289,7 @@ and `only` around a decoder is what finds a misspelt name in them. At the end,
 ```cinch
 everything public files posts = assets/address "site.css" files |> and-then (\style ->
   check-links (origins address posts) (concat-map identity
-    [ public
+    [public
     , outputs files
     , [Page "/" (front-page style posts)]
     , map (\one -> Page (address one) (post-page style one)) posts

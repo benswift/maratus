@@ -59,8 +59,8 @@ one.
 -- The books: what the pages call their columns, and what people can do with them.
 import cinchweb/data/table (Everything, Only, give, is)
 import cinchweb/resource (
-  Action, Markdown, Resource, Subject, adding, changing, input, needed, removing, resource,
-  shaped, subject, up-to
+  Action, Markdown, Resource, Subject, adding, changing, input, needed, removing, resource, shaped,
+  subject, up-to
 )
 
 import schema (Book, book, book-state, book-table)
@@ -77,7 +77,7 @@ books =
   in Resource
     { ..resource known "Books" book.id book.version
     , inputs =
-        [ input "Title" book.title |> needed |> up-to 200
+        [input "Title" book.title |> needed |> up-to 200
         , input "Author" book.author |> needed |> up-to 200
         , input "Year" book.year
         , input "State" book.state
@@ -89,11 +89,11 @@ books =
     , narrowed = [book.state.column]
     , tallied = Some book.state.column
     , explained =
-        [ ("book_title_author_key", "This book is there already.")
+        [("book_title_author_key", "This book is there already.")
         , ("book_year_check", "Choose a year from 1400 to 2200.")
         ]
     , actions =
-        [ Action { ..adding "new" "Add" "Added.", accepts = typed, allows = \_ -> Everything }
+        [Action { ..adding "new" "Add" "Added.", accepts = typed, allows = \_ -> Everything }
         , Action { ..changing "edit" "Edit" "Saved.", accepts = typed, allows = \_ -> Everything }
         , Action
             { ..changing "lend" "Lend" "It's lent now."
@@ -377,7 +377,9 @@ import effect/test (assert)
 import cinchweb/data/testing (on-both)
 import cinchweb/resource (gaps)
 import cinchweb/testing (suite)
-import cinchweb/testing/story (Step, choose, click, fill, person, sees, sees-no, story, visit, within)
+import cinchweb/testing/story (
+  Step, choose, click, fill, person, sees, sees-no, story, visit, within
+)
 
 import books (books)
 import schema (migrations)
@@ -387,14 +389,14 @@ main: [IO, MVar, STM] Int
 main = do
   stories <- on-both migrations (\db -> do
     twice <- story "a book is only there once" (answer db)
-      [ person "Vera" [visit "/"]
+      [person "Vera" [visit "/"]
       , person "Edda" (added "Middlemarch")
       , person "Edda" (added "Middlemarch")
       , person "Edda" [sees "This book is there already."]
       , person "Vera" [click "Show it as it is now", within "table" [sees "Middlemarch"]]
       ]
     lent <- story "only a book that's here can be lent" (answer db)
-      [ person "Vera" [visit "/books/1"]
+      [person "Vera" [visit "/books/1"]
       , person "Edda" [visit "/books/1", click "Lend", sees "It's lent now."]
       , person "Vera" [within ".buttons" [sees "Take back", sees-no "Lend"]]
       ]

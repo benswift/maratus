@@ -27,13 +27,13 @@ main: [IO, MVar, STM] Int
 main = do
   votes <- tvar-new-io choices
   lunch <- story "everybody sees a vote" (answer votes)
-    [ person "Vera" [visit "/"]
+    [person "Vera" [visit "/"]
     , person "Edda" [visit "/", click "Salad"]
     , person "Vera" [reads "output" ["0", "1", "0"]]
     ]
   others <- tvar-new-io choices
   pizza <- story "everybody can add something, but only once" (answer others)
-    [ person "Vera" [visit "/"]
+    [person "Vera" [visit "/"]
     , person "Edda" [visit "/", fill "Something else" "Pizza", enter]
     , person "Vera" [click "Pizza", fill "Something else" "Pizza", enter, sees "This is there already."]
     , person "Vera" [reads "input" ["Pizza"]]
@@ -41,7 +41,7 @@ main = do
     ]
   soup <- tvar-new-io choices
   both <- story "two votes at the same moment both count" (answer soup)
-    [ person "Vera" [visit "/"]
+    [person "Vera" [visit "/"]
     , meanwhile "Edda votes" (\_ -> do
         atomically (tvar-modify soup (vote "Soup"))
         [])
@@ -142,7 +142,7 @@ come from Cinch's `effect/test`:
 
 ```cinch
   suite
-    [ ("the posts have the lines that they need", case read of
+    [("the posts have the lines that they need", case read of
         Fine _ -> []
         Wrong problems -> map (\one -> assert (describe one) False) problems)
 ```
