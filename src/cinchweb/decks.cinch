@@ -1,7 +1,257 @@
--- | Decks of slides. A browser runs `client/decks/deck.js`, which has Reveal and a whiteboard, a
--- clock and timers.
+-- Decks of slides, each written in a Markdown file that ends in `.deck.mdx`. This reads them, and
+-- makes their HTML. `cinchweb/decks/slides` says what makes a slide of the text.
+--
+--     talks <- folder talk "talks"
+--     … map (page (Page { title = deck.front.title, … })) (sections usual deck)
+--
+-- In a browser, a deck runs `client/decks/deck.js`: Reveal with a whiteboard, a clock and timers.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/list (iterate, length-nat)
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+import web/html as Html
+import web/types (SafeHtml)
+import syntax web/html as html
 
-export speaker-script
+import cinchweb/addresses (is-relative, link-to, parts, relative, resolve)
+import cinchweb/content (Entry, source)
+import cinchweb/decode (Decoder, flag, only, or-else, required, text, whole)
+import cinchweb/files as files
+import cinchweb/markdown (Options, read, usual)
+import cinchweb/markdown/code (with-code)
+import cinchweb/markdown/components (place)
+import cinchweb/markdown/headings (with-ids)
+import cinchweb/markdown/html as markdown-html
+import cinchweb/markdown/links (readdress)
+import cinchweb/markdown/tree (
+  Block, Code, Comment, Component, ComponentText, Document, Heading, Node, Target, Use, each-block,
+  each-inline
+)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, and-then, both, in-file, problem)
+import cinchweb/project (under)
+import cinchweb/qr (dark-ones, grid)
+import cinchweb/words (without-end, without-start)
+import cinchweb/yaml (Fields, Value)
+
+import cinchweb/decks/slides (Slide, in-sections, slides)
+
+export folder, is-deck, sections, with-parts, Page (..), page, stage, speaker-script
+
+-- Reading them
+
+-- | Every deck in a folder and below it, sorted by name. One that needs a folder of its own can be
+-- `pasta/slides.deck.mdx`, which has the name `pasta` like `pasta.deck.mdx`.
+folder: Decoder a -> (folder: String) -> [IO] Checked (List (Entry a))
+folder decoder place = do
+  found <- files/below place
+  read <- each-of decoder place (filter is-deck (map (\file -> file.name) found)) []
+  all-of read
+
+is-deck: (file: String) -> Bool
+is-deck file = is-some (without-end ".deck.mdx" file)
+
+each-of: Decoder a -> String -> List String -> List (Checked (Entry a)) -> [IO] List (Checked (Entry a))
+each-of decoder place names found = case names of
+  [] -> reverse found
+  name : rest -> do
+    one <- deck decoder place name
+    each-of decoder place rest (one : found)
+
+deck: Decoder a -> (folder: String) -> (name: String) -> [IO] Checked (Entry a)
+deck decoder place name = do
+  let file = under place name
+  given <- source file
+  case given of
+    Wrong problems -> Wrong problems
+    Fine found -> do
+      nodes <- nodes-of [file] found.text found.line
+      let
+        plain = maybe name identity (without-end ".deck.mdx" name)
+        entry = \front content -> Entry
+          { file, name = maybe plain identity (without-end "/slides" plain), front, text = found.text
+          , body = Document { content, notes = [] } }
+      in-file file (both (map entry (decoder.run found.front)) nodes)
+
+-- | The blocks of a text, with those of the files that it includes. `open` has the file, and before
+-- it those that include it, starting with the nearest.
+nodes-of: (open: List String) -> (text: String) -> (first-line: Nat) -> [IO] Checked (List Node)
+#[diverges]
+nodes-of open text first-line = do
+  body <- read (Options { ..usual, components = True, first-line }) text
+  case body of
+    Wrong problems -> Wrong problems
+    Fine document -> case document.notes of
+      [] -> each-node open document.content []
+      note : _ -> Wrong [problem "" (maybe first-line (\node -> node.line) (head note.content))
+        "a slide has no place for a footnote. The speaker's notes go into a block of code that says ```notes"]
+
+each-node: (open: List String) -> List Node -> List (Checked (List Node)) -> [IO] Checked (List Node)
+#[diverges]
+each-node open nodes found = case nodes of
+  [] -> map (concat-map identity) (all-of (reverse found))
+  node : rest -> do
+    one <- complete open node
+    each-node open rest (one : found)
+
+complete: (open: List String) -> Node -> [IO] Checked (List Node)
+#[diverges]
+complete open node = case node.block of
+  Comment said | is-some (without-start "@include " said) ->
+    included open node.line (resolve (maybe "" identity (head open)) (maybe "" scan/string-strip (without-start "@include " said)))
+  Code "notes" text -> do
+    said <- read (Options { ..usual, first-line = node.line + 1 }) text
+    map (\document -> [Node { line = node.line, block = Component (notes node.line document.content) }]) said
+  _ -> Fine [node]
+
+-- | What the speaker says, as a component.
+notes: (line: Nat) -> List Node -> Use
+notes line content = Use { name = "notes", label = [], given = Value { line, content = Fields [] }, closed = True, content }
+
+included: (open: List String) -> (line: Nat) -> (file: String) -> [IO] Checked (List Node)
+#[diverges]
+included open line file =
+  if elem file open then Wrong [problem "" line ("this would include " <> file <> " again and again")]
+    else do
+      text <- files/read-text file
+      case text of
+        None -> Wrong [problem "" line ("there's no file " <> file)]
+        Some given -> do
+          nodes <- nodes-of (file : open) given 1
+          let here = maybe file identity (head open)
+          in-file file (map (\found -> at-line line (from-here file here found)) nodes)
+
+-- | Relative addresses start from the file that they're in. Now that's another one.
+from-here: (file: String) -> (here: String) -> List Node -> List Node
+from-here file here nodes =
+  let
+    moved = \target -> if not (is-relative target.address) then target.address else
+      let (plain, end) = parts target.address
+      in relative ("/" <> here) ("/" <> link-to (resolve file plain)) <> end
+    document = readdress moved (Document { content = nodes, notes = [] })
+  in document.content
+
+-- | From here on they belong to the line that includes them, because problems name the deck.
+at-line: Nat -> List Node -> List Node
+at-line line nodes = each-block (\node -> [Node { line, block = case node.block of
+  Component use -> Component (Use { ..use, given = Value { ..use.given, line } })
+  block -> block }]) (each-inline (\inline -> case inline of
+    ComponentText use -> [ComponentText (Use { ..use, given = Value { ..use.given, line } })]
+    _ -> [inline]) nodes)
+
+-- Showing them
+
+-- | The slides of a deck, for `page`. The function shows the site's own components, as it does for
+-- `cinchweb/markdown/components`.
+sections: forall a. (Use -> SafeHtml -> Checked SafeHtml) -> Entry a -> Checked SafeHtml
+sections shown deck = and-then
+  (\all -> in-file deck.file (map markdown-html/document
+    (place (with-parts shown) (with-code (Document { content = numbered all, notes = [] })))))
+  (slides deck)
+
+-- | The slides with an id for each heading, which isn't the `_id` of a slide.
+numbered: List Slide -> List Node
+numbered all =
+  let
+    taken = filter-map (\slide -> map (\id -> Node { line = 0, block = Heading 1 (Some id) [] }) (lookup "id" slide.attributes)) all
+    document = with-ids (Document { content = append taken (in-sections all), notes = [] })
+  in drop (length-nat taken) document.content
+
+-- | What a slide can have besides Markdown: the speaker's notes, QR codes, `<Timer minutes={5} />`,
+-- and what the other function shows.
+with-parts: (Use -> SafeHtml -> Checked SafeHtml) -> Use -> SafeHtml -> Checked SafeHtml
+with-parts others use content = case use.name of
+  -- Reveal's window for the speaker reads this. Everybody else doesn't see it.
+  "notes" -> Fine (Html/render-html-safe (html!{<aside class="notes" aria-hidden="true">{content}</aside>
+}))
+  "qr" -> and-then code ((only (required "address" text)).run use.given)
+  "Timer" -> map Html/render-html-safe ((only (timer <$> or-else 10 "minutes" whole <*> or-else False "overlay" flag)).run use.given)
+  _ -> others use content
+
+-- | A code as a link to its address. Its dots are in a few groups, which can move at different
+-- times.
+code: (address: String) -> Checked SafeHtml
+code address = if not (scan/string-contains ":" address)
+  then Wrong [problem "" 0 "a QR code needs a whole address, such as https://example.org/"]
+  else case grid address of
+    None -> Wrong [problem "" 0 "this address is too long for a QR code"]
+    Some found ->
+      let
+        whole = string/concat-all ["-4 -4 ", string/from-nat (found.size + 8), " ", string/from-nat (found.size + 8)]
+        end = nat/saturating-sub found.size 7
+        dots = filter (\(row, column) -> not (row < 7 && (column < 7 || end <= column) || end <= row && column < 7)) (dark-ones found)
+        group = \turn -> html!{<path style={"--turn:" <> string/from-nat turn} d={string/concat-all (map dot (filter (\place -> turn-of place == turn) dots))}></path>}
+      in Fine (Html/render-html-safe (html!{<div class="deck-code"><a href={address}><svg aria-hidden="true" viewBox={whole}>
+<path class="corners" fill="currentColor" fill-rule="evenodd" d={string/concat-all (map corner [(0, 0), (0, end), (end, 0)])}></path>
+<g class="dots" fill="none" stroke="currentColor" stroke-linecap="round">{map group (iterate 12 (_ + 1) 0)}</g>
+</svg><span>{without-scheme address}</span></a></div>
+}))
+
+-- | A round end of a line without a length
+dot: (Nat, Nat) -> String
+dot (row, column) = string/concat-all ["M", string/from-nat column, ".5 ", string/from-nat row, ".5h0"]
+
+-- | Which of the twelve groups a dot is in. It looks as if it had nothing to do with those of the
+-- dots around it.
+turn-of: (Nat, Nat) -> Nat
+turn-of (row, column) = nat/rem (nat/rem (row * 37 + column * 71 + row * column * 13) 101) 12
+
+-- | A ring of 7 by 7 squares with 3 by 3 in the middle, by which cameras find a code.
+corner: (Nat, Nat) -> String
+corner (row, column) = string/concat-all
+  ["M", string/from-nat (column + 2), " ", string/from-nat row
+  , "h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2z"
+  , "m0 1h3a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z"
+  , "m.5 1h2a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1-.5-.5v-2a.5.5 0 0 1 .5-.5z"]
+
+-- | The address without what goes without saying.
+without-scheme: String -> String
+without-scheme address = maybe address identity (find-map (\start -> without-start start address) ["https://www.", "https://", "http://www.", "http://"])
+
+-- | A clock that counts down, in the text or large in the corner of the slide.
+timer: (minutes: Nat) -> (overlay: Bool) -> Html/HtmlNode
+timer minutes overlay = html!{<div class={if overlay then "deck-timer overlay" else "deck-timer"} data-deck-timer={60 * minutes} role="timer">
+<span>{minutes}:00</span>
+<div>
+<button type="button" value="start" aria-label="Start timer">start</button>{" "}
+<button type="button" value="reset" aria-label="Reset timer">reset</button>{" "}
+<button type="button" value="60" aria-label="+1 minute">+1</button>{" "}
+<button type="button" value="-60" aria-label="−1 minute">−1</button>
+</div>
+</div>
+}
+
+-- | What's around the slides.
+data Page = {
+  title: String,
+  language: String,
+  description: String,
+  -- | Styles, scripts, and what else goes into the head.
+  head: List Html/HtmlNode,
+}
+
+page: Page -> (slides: SafeHtml) -> SafeHtml
+page about slides = Html/render-html-document (html!{<html lang={about.language}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{about.title}</title>
+{if about.description == "" then Html/HtmlEmpty else html!{<meta name="description" content={about.description}>}}
+{about.head}
+</head>
+<body>
+{stage slides}
+</body>
+</html>})
+
+-- | The element in which Reveal shows the slides. A page can only have one.
+stage: (slides: SafeHtml) -> Html/HtmlNode
+stage slides = html!{<div class="reveal" role="main">
+<div class="slides">
+{slides}</div>
+</div>}
 
 -- | What `script-src` in the policy of a deck's page has to allow, besides the scripts of the page
 -- itself. Reveal writes a script into the window with the speaker's notes, and a window has the

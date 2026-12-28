@@ -1,0 +1,237 @@
+-- The slides in the text of a deck. A rule ends one and starts the next, and comments that stand
+-- alone say what's special about a slide:
+--
+--     {/* _class: hero */}
+--     {/* _id: start */}
+--
+--     ![bg right:40% brightness:0.5](castle.avif)
+--
+--     # Hello
+--
+-- With `_animate`, what's on the slide moves to where it is on the next one, and with
+-- `_if: long`, only an address that ends in `?long` has the slide. `![qr](https://…)` is a
+-- QR code.
+import algebra/semigroup
+import data/nat as nat
+import data/string as string
+import text/html as html-text
+import text/scan as scan
+import text/strconv as strconv
+import web/types (unsafe-raw-html)
+
+import cinchweb/content (Entry)
+import cinchweb/markdown/tree (
+  Block, Code, Comment, CommentText, Component, Image, Inline, Made, Node, Paragraph, Rule, Use,
+  each-block, plain-text
+)
+import cinchweb/problem (Checked, Fine, Wrong, all-of, and-then, in-file, problem)
+import cinchweb/words (after, before, pieces, without-end)
+import cinchweb/yaml (Field, Fields, Value, Words)
+
+export Slide (..), Background (..), Side (..), slides, in-sections
+
+data Slide = {
+  line: Nat,
+  -- | Those of its element, as in `("class", "hero")`.
+  attributes: List (String, String),
+  background: Option Background,
+  -- | What's on it, with the speaker's notes at the end.
+  content: List Node,
+}
+
+-- | A picture that fills the slide or one side of it.
+data Background = {
+  -- | Its address.
+  picture: String,
+  side: Side,
+  -- | Whether all of it has to be seen, even if that leaves some of the slide empty.
+  contain: Bool,
+  -- | Such as `blur(2px) brightness(0.4)`.
+  filters: String,
+  attributes: List (String, String),
+}
+
+data Side
+  | Everywhere
+  -- | So many percent of the slide.
+  | OnLeft Nat
+  | OnRight Nat
+
+slides: forall a. Entry a -> Checked (List Slide)
+slides deck = in-file deck.file (and-then with-own-ids
+  (all-of (map slide (filter (\nodes -> not (is-empty nodes)) (between-rules deck.body.content)))))
+
+between-rules: List Node -> List (List Node)
+between-rules nodes = foldr (\node parts -> case (node.block, parts) of
+  (Rule, _) -> [] : parts
+  (_, first : rest) -> (node : first) : rest
+  _ -> [[node]]) [[]] nodes
+
+-- | A link to `#/start` can only go to one slide.
+with-own-ids: List Slide -> Checked (List Slide)
+with-own-ids found =
+  let (_, wrong) = foldl (\(ids, wrong) one -> case lookup "id" one.attributes of
+        Some id | elem id ids -> (ids, problem "" one.line ("another slide has the _id " <> id) : wrong)
+        Some id -> (id : ids, wrong)
+        None -> (ids, wrong)) ([], []) found
+  in if is-empty wrong then Fine found else Wrong (reverse wrong)
+
+-- | What a line of the source has for its slide.
+data Part
+  | Attribute String String
+  | Behind Background
+  | Shown Node
+  -- | What the speaker sees
+  | Said Node
+
+slide: List Node -> Checked Slide
+slide nodes = and-then with-one-background (map (\found ->
+  let
+    attributes = filter-map (\part -> case part of
+      Attribute name value -> Some (name, value)
+      _ -> None) found
+    -- In this order, and the last of each kind
+    kept = filter-map (\name -> map (\value -> (name, value)) (lookup name (reverse attributes))) ["class", "data-deck-if", "id", "data-auto-animate", "data-auto-animate-id"]
+    backgrounds = filter-map (\part -> case part of
+      Behind background -> Some background
+      _ -> None) found
+    shown = filter-map (\part -> case part of
+      Shown node -> Some node
+      _ -> None) found
+    said = filter-map (\part -> case part of
+      Said node -> Some node
+      _ -> None) found
+  in (backgrounds, Slide { line = maybe 0 (\node -> node.line) (head nodes), attributes = kept, background = head backgrounds, content = append shown said }))
+  (map (concat-map identity) (all-of (map parts (without-remarks nodes)))))
+
+-- | One picture is all that a slide has room for.
+with-one-background: (List Background, Slide) -> Checked Slide
+with-one-background (backgrounds, slide) = case backgrounds of
+  _ : _ : _ -> Wrong [problem "" slide.line "this slide has two backgrounds"]
+  _ -> Fine slide
+
+-- | A fence that says `comment` is for whoever edits the deck.
+without-remarks: List Node -> List Node
+without-remarks nodes = each-block (\node -> case node.block of
+  Code "comment" _ -> []
+  _ -> [node]) nodes
+
+parts: Node -> Checked (List Part)
+parts node =
+  let wrong = \what -> Wrong [problem "" node.line what]
+  in case node.block of
+    Comment said | scan/string-contains "\n" said -> wrong "a comment of several lines doesn't survive a formatter. Put it in a block of code that says ```comment"
+    Comment said -> maybe (Fine []) (\given -> either wrong Fine given) (direction said)
+    Paragraph (Image target alt : []) | plain-text alt == "qr" -> Fine [Shown (Node { line = node.line, block = Component (code node.line target.address) })]
+    Paragraph (Image target alt : []) | head (pieces (plain-text alt)) == Some "bg" ->
+      either wrong (\background -> Fine [Behind background]) (background target.address (drop 1 (pieces (plain-text alt))))
+    Paragraph content | any is-direction content -> wrong "a comment that says something about the slide has to stand alone, with an empty line before and after it"
+    Component use | use.name == "notes" -> Fine [Said node]
+    _ -> Fine [Shown node]
+
+-- | `cinchweb/decks` shows this one, unless a site does that in its own way.
+code: (line: Nat) -> (address: String) -> Use
+code line address = Use
+  { name = "qr", label = [], closed = True, content = []
+  , given = Value { line, content = Fields [Field { name = "address", value = Value { line, content = Words address } }] } }
+
+-- | What a comment says about its slide. Others are only for the reader.
+direction: String -> Option (Result String (List Part))
+direction comment = if not (scan/string-starts-with "_" comment) then None else
+  let
+    name = scan/string-strip (before ":" comment)
+    value = maybe "" scan/string-strip (after ":" comment)
+    given = \attribute -> if value == "" then Err (name <> " needs a value, as in {/* " <> name <> ": something */}") else Ok [Attribute attribute value]
+  in Some (case name of
+    "_class" -> given "class"
+    "_if" -> given "data-deck-if"
+    -- An address can't have a space.
+    "_id" -> if length (pieces value) > 1 then Err "an _id is one word" else given "id"
+    "_animate" -> Ok (Attribute "data-auto-animate" "" : (if value == "" then [] else [Attribute "data-auto-animate-id" value]))
+    _ -> Err ("there's no " <> name <> " for a slide. There are _animate, _class, _id and _if"))
+
+is-direction: Inline -> Bool
+is-direction inline = case inline of
+  CommentText said -> is-some (direction said)
+  _ -> False
+
+-- | A background from the words after `bg`.
+background: (picture: String) -> List String -> Result String Background
+background picture words = foldl (\so-far word -> case so-far of
+  Err what -> Err what
+  Ok found ->
+    let
+      (name, value) = (before ":" word, after ":" word)
+      share = percent value
+      filter = \amount -> Ok (Background { ..found, filters = scan/string-strip (string/concat-all [found.filters, " ", name, "(", amount, ")"]) })
+    in case (name, share, value) of
+      ("left", Some amount, _) -> Ok (Background { ..found, side = OnLeft amount })
+      ("right", Some amount, _) -> Ok (Background { ..found, side = OnRight amount })
+      ("contain", _, None) -> Ok (Background { ..found, contain = True })
+      ("cover", _, None) -> Ok (Background { ..found, contain = False })
+      ("blur", _, Some amount) -> filter amount
+      ("brightness", _, Some amount) -> filter amount
+      ("saturate", _, Some amount) -> filter amount
+      _ -> Err ("a background can't have \"" <> word <> "\". It can have left:40%, right:40%, contain, cover, blur:2px, brightness:0.4 and saturate:0.5"))
+  (Ok (Background { picture, side = Everywhere, contain = False, filters = "", attributes = [] })) words
+
+-- | `40%`, or half if there's nothing.
+percent: Option String -> Option Nat
+percent value = case value of
+  None -> Some 50
+  Some words -> do
+    number <-? without-end "%" words
+    whole <-? to-option (strconv/parse-int number 10 64)
+    share <-? nat/checked-from-i64 whole
+    if share <= 100 then Some share else None
+
+-- Showing them
+
+-- | One document with a `<section>` around each slide, so that no two headings of a deck get
+-- the same id.
+in-sections: List Slide -> List Node
+in-sections all = concat-map section all
+
+section: Slide -> List Node
+section slide =
+  let
+    made = \text -> Node { line = slide.line, block = Made (unsafe-raw-html text) }
+    inside = case slide.background of
+      None -> slide.content
+      Some image -> map-text made (behind image slide.content)
+  in concat-map identity [[made (tag "section" slide.attributes)], inside, [made "</section>\n"]]
+
+-- | HTML before and after what's on the slide.
+data Around
+  | Tags String
+  | Content (List Node)
+
+map-text: (String -> Node) -> List Around -> List Node
+map-text made around = concat-map (\one -> case one of
+  Tags text -> [made text]
+  Content nodes -> nodes) around
+
+behind: Background -> List Node -> List Around
+behind image content =
+  let
+    beside = \percent -> Tags (picture-tag "split-image" (string/concat-all [source image, "; width: ", string/from-nat percent, "%", filtered image]) image)
+    text = \percent -> [Tags (tag "div" [("class", "split-content"), ("style", string/concat-all ["width: calc(100% - ", string/from-nat percent, "%)"])]), Content content, Tags "</div>"]
+    split = \inside -> concat-map identity [[Tags (tag "div" [("class", "split-layout")])], inside, [Tags "</div>"]]
+  in case image.side of
+    Everywhere -> [Tags (picture-tag "slide-bg" (string/concat-all
+      [source image, "; background-size: ", if image.contain then "contain" else "cover", "; background-position: center", filtered image]) image), Content content]
+    OnLeft percent -> split (beside percent : text percent)
+    OnRight percent -> split (append (text percent) [beside percent])
+
+picture-tag: (class: String) -> (style: String) -> Background -> String
+picture-tag class style image = tag "div" (append [("class", class), ("style", style)] image.attributes) <> "</div>"
+
+tag: (name: String) -> List (String, String) -> String
+tag name attributes = string/concat-all (concat-map identity
+  [["<", name], concat-map (\(attribute, value) -> [" ", attribute, "=\"", html-text/escape value, "\""]) attributes, [">"]])
+
+source: Background -> String
+source image = string/concat-all ["background-image: url('", image.picture, "')"]
+
+filtered: Background -> String
+filtered image = if image.filters == "" then "" else "; filter: " <> image.filters

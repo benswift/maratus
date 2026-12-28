@@ -1,0 +1,197 @@
+-- Reads the decks in `tests/decks`, and makes QR codes.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list (iterate, length-nat)
+import data/string as string
+import effect/test (Check, assert, assert-eq)
+import text/hex as hex
+import text/scan as scan
+import text/sha256 as sha256
+import web/html as Html
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+import syntax web/html as html
+
+import cinchweb/content (Entry)
+import cinchweb/decks (Page, folder, page, sections)
+import cinchweb/decks/slides (Slide, slides)
+import cinchweb/decode (Decoder, only, required, text)
+import cinchweb/markdown/components (usual)
+import cinchweb/problem (Checked, Fine, Wrong, all-of, and-then, describe)
+import cinchweb/qr (Grid, dark-ones, grid)
+import cinchweb/testing (suite)
+import cinchweb/words (after, before, split)
+
+main: [IO] Int
+main = do
+  talks <- folder (only (required "title" text)) "tests/decks/talks"
+  unread <- folder (only (required "title" text)) "tests/decks/unread"
+  unshown <- folder (only (required "title" text)) "tests/decks/unshown"
+  nowhere <- folder (only (required "title" text)) "tests/decks/nowhere"
+  suite
+    [("a deck has the name of its file, or of its folder",
+        [assert-eq "names and titles" "bread: Bread, castles: Castles" (listed (\one -> one.name <> ": " <> one.front) talks)
+        , assert-eq "files" "tests/decks/talks/bread/slides.deck.mdx, tests/decks/talks/castles.deck.mdx" (listed (\one -> one.file) talks)
+        , assert-eq "a folder that isn't there" "" (listed (\one -> one.name) nowhere)])
+    , ("a slide starts on a line of the deck", [assert-eq "lines" "5 18 18 22 31" (listed lines (map (drop 1) talks))])
+    , ("a deck has a section for each slide", [assert-eq "castles" castles (before "<svg" (html-of "castles" talks))])
+    , ("a picture can take one side, and a timer the corner", [assert-eq "bread" bread (html-of "bread" talks)])
+    , ("a QR code is a link with a drawing",
+        let code = maybe "" identity (after "<div class=\"deck-code\">" (html-of "castles" talks))
+        in [assert-eq "the start" "<a href=\"https://example.org/\"><svg aria-hidden=\"true\" viewBox=\"-4 -4 37 37\"><path class=\"corners\"" (before " fill" code)
+           , assert-eq "the dots" (maybe 0 (\one -> length-nat (dark-ones one)) (grid "https://example.org/")) (length-nat (split ".5h0" code) + 98)
+           , assert-eq "the end" "<span>example.org/</span></a></div>\n</section>\n" (maybe "" identity (after "</svg>" code))])
+    , ("a page has the slides in it", [assert-eq "a page" whole (safe-html-raw (page (Page
+        { title = "Bread & butter", language = "en-AU", description = "", head = [html!{<link rel="icon" href="/icon.svg">}] })
+        (unsafe-raw-html "<section></section>\n")))])
+    , ("mistakes in files have their lines", [assert-eq "all at once" messages (wrongs unread)])
+    , ("and so do those on slides", [assert-eq "all at once" others (wrongs (and-then (\all -> all-of (map (sections usual) all)) unshown))])
+    , ("a code is the same as from another library",
+        [assert-eq "cinch" cinch (picture (grid "cinch"))
+        , assert-eq "version 3" "29 6b02c4ada4486a7e" (summary (grid address))
+        , assert-eq "version 10, which says so" "57 c4743c879fa82916" (summary (grid (repeated 5 address)))
+        , assert-eq "version 21" "101 64867f57b67987d0" (summary (grid (repeated 20 address)))])
+    , ("a code is as small as it can be", [holds 0 "21", holds 7 "21", holds 8 "25", holds 1273 "177", holds 1274 "none"])
+    ]
+
+listed: (Entry String -> String) -> Checked (List (Entry String)) -> String
+listed shown found = case found of
+  Fine entries -> scan/join ", " (map shown entries)
+  Wrong problems -> scan/join "\n" (map describe problems)
+
+lines: Entry String -> String
+lines deck = case slides deck of
+  Fine found -> scan/join " " (map (\one -> string/from-nat one.line) found)
+  Wrong problems -> scan/join "\n" (map describe problems)
+
+html-of: (name: String) -> Checked (List (Entry String)) -> String
+html-of name found = case and-then (\entries -> all-of (map (sections usual) (filter (\one -> one.name == name) entries))) found of
+  Fine all -> string/concat-all (map safe-html-raw all)
+  Wrong problems -> scan/join "\n" (map describe problems)
+
+wrongs: Checked a -> String
+wrongs found = case found of
+  Fine _ -> ""
+  Wrong problems -> scan/join "\n" (map describe problems)
+
+castles: String
+castles = """
+  <section class="hero" id="start"><div class="slide-bg" style="background-image: url(&#39;castle.svg&#39;); background-size: cover; background-position: center; filter: brightness(0.4) blur(2px)"></div><h1 id="a-castle">A castle</h1>
+  <aside class="notes" aria-hidden="true"><p>Say <strong>hello</strong>, and mention <a href="plan.svg">the plan</a>.</p>
+  </aside>
+  </section>
+  <section data-auto-animate="" data-auto-animate-id="tower"><h2 id="the-tower">The tower</h2>
+  <p><img src="../shared/tower.svg" alt="From the west"> and <img src="castle.svg" alt="from the east"></p>
+  </section>
+  <section data-auto-animate=""><h2 id="the-tower-1">The tower</h2>
+  <p><a href="plan.svg?large#stairs">Its plan</a></p>
+  </section>
+  <section><div class="split-layout"><div class="split-content" style="width: calc(100% - 40%)"><ul>
+  <li>where the <em>kitchen</em> was</li>
+  <li><a href="#/start">start again</a></li>
+  </ul>
+  <div class="deck-timer" data-deck-timer="120" role="timer"><span>2:00</span><div><button type="button" value="start" aria-label="Start timer">start</button> <button type="button" value="reset" aria-label="Reset timer">reset</button> <button type="button" value="60" aria-label="+1 minute">+1</button> <button type="button" value="-60" aria-label="−1 minute">−1</button>
+  </div>
+  </div>
+  </div><div class="split-image" style="background-image: url(&#39;castle.svg&#39;); width: 40%"></div></div></section>
+  <section data-deck-if="long"><h2 id="start-1">Start</h2>
+  <div class="deck-code"><a href="https://example.org/">
+  """
+
+bread: String
+bread = """
+  <section><div class="split-layout"><div class="split-image" style="background-image: url(&#39;../castle.svg&#39;); width: 50%"></div><div class="split-content" style="width: calc(100% - 50%)"><h1 id="bread">Bread</h1>
+  <div class="deck-timer overlay" data-deck-timer="600" role="timer"><span>10:00</span><div><button type="button" value="start" aria-label="Start timer">start</button> <button type="button" value="reset" aria-label="Reset timer">reset</button> <button type="button" value="60" aria-label="+1 minute">+1</button> <button type="button" value="-60" aria-label="−1 minute">−1</button>
+  </div>
+  </div>
+  </div></div></section>
+
+  """
+
+whole: String
+whole = """
+  <!DOCTYPE html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bread &amp; butter</title>
+
+  <link rel="icon" href="/icon.svg">
+  </head><body>
+  <div class="reveal" role="main"><div class="slides">
+  <section></section>
+  </div>
+  </div>
+  </body>
+  </html>
+  """
+
+messages: String
+messages = """
+  tests/decks/unread/files.deck.mdx:5: there's no file tests/decks/unread/nowhere.mdx
+  tests/decks/unread/again.mdx:1: this would include tests/decks/unread/round.mdx again and again
+  tests/decks/unread/broken.mdx:3: <Timer doesn't go on as a tag. Write it as <Timer name="value" />, or with \\< if it isn't one
+  tests/decks/unread/notes.deck.mdx:2: "title" is missing
+  tests/decks/unread/notes.deck.mdx:2: "titel" isn't a field here. There are title
+  tests/decks/unread/notes.deck.mdx:9: a slide has no place for a footnote. The speaker's notes go into a block of code that says ```notes
+  """
+
+others: String
+others = """
+  tests/decks/unshown/ids.deck.mdx:9: another slide has the _id here
+  tests/decks/unshown/parts.deck.mdx:7: "minutes" should be a whole number from 0, and it's "five"
+  tests/decks/unshown/parts.deck.mdx:11: this site has no component <Timmer>
+  tests/decks/unshown/parts.deck.mdx:15: a QR code needs a whole address, such as https://example.org/
+  tests/decks/unshown/slides.deck.mdx:5: there's no _clas for a slide. There are _animate, _class, _id and _if
+  tests/decks/unshown/slides.deck.mdx:9: _class needs a value, as in {/* _class: something */}
+  tests/decks/unshown/slides.deck.mdx:13: an _id is one word
+  tests/decks/unshown/slides.deck.mdx:17: a background can't have "left:140%". It can have left:40%, right:40%, contain, cover, blur:2px, brightness:0.4 and saturate:0.5
+  tests/decks/unshown/slides.deck.mdx:21: this slide has two backgrounds
+  tests/decks/unshown/slides.deck.mdx:27: a comment that says something about the slide has to stand alone, with an empty line before and after it
+  tests/decks/unshown/slides.deck.mdx:31: a comment of several lines doesn't survive a formatter. Put it in a block of code that says ```comment
+  """
+
+-- QR codes
+
+address: String
+address = "https://benswift.me/"
+
+holds: (letters: Nat) -> (size: String) -> Check
+holds letters size =
+  assert-eq (string/from-nat letters) size (maybe "none" (\one -> string/from-nat one.size) (grid (repeated letters "a")))
+
+repeated: Nat -> String -> String
+repeated many text = string/concat-all (replicate many text)
+
+-- | A line of text for each row.
+picture: Option Grid -> String
+picture code = maybe "none" (\one ->
+  let
+    dark = dark-ones one
+    places = iterate one.size (_ + 1) 0
+  in scan/join "\n" (map (\row -> string/concat-all (map (\column -> if elem (row, column) dark then "#" else ".") places)) places)) code
+
+-- | Its size, and the start of a hash of its squares.
+summary: Option Grid -> String
+summary code = maybe "none" (\one ->
+  scan/join " " [string/from-nat one.size, string/slice (hex/encode (sha256/sum one.dark)) 0 16]) code
+
+cinch: String
+cinch = """
+  #######.###...#######
+  #.....#..#....#.....#
+  #.###.#.####..#.###.#
+  #.###.#...#.#.#.###.#
+  #.###.#.#.#...#.###.#
+  #.....#...##..#.....#
+  #######.#.#.#.#######
+  ........###..........
+  .....##..#.##.#.#.#.#
+  ##.###..#.#....##....
+  ####.###.###.#.#.###.
+  .#.###.#.##....#.####
+  ..######.#.#.#####.##
+  ........###.#....#..#
+  #######..###.#..#..#.
+  #.....#.#.##.#...####
+  #.###.#..#...#..#..#.
+  #.###.#..##...#...#..
+  #.###.#...#######..##
+  #.....#..#..###..##..
+  #######.....#..##..#.
+  """

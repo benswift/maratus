@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are parts, arriving, markdown, highlight, form, uploads, story, connection, assets, live,
-# floods, site, code, browser, data, refuse and schema.
+# They are parts, arriving, markdown, decks, highlight, form, uploads, story, connection, assets,
+# live, floods, site, code, browser, data, refuse and schema.
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser and guides need a
 # Chrome, which CHROME can name.
@@ -18,6 +18,7 @@ run() {
         parts) program parts && "$bin/parts" ;;
         arriving) program arriving && "$bin/arriving" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
+        decks) program decks && "$bin/decks" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
@@ -53,7 +54,7 @@ start() {
     } &
 }
 
-[ $# -gt 0 ] || set -- parts arriving markdown highlight form uploads story connection assets live floods site code browser data refuse schema
+[ $# -gt 0 ] || set -- parts arriving markdown decks highlight form uploads story connection assets live floods site code browser data refuse schema
 rm -f "$bin/command.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
