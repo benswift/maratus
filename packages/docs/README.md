@@ -52,7 +52,8 @@ examples that fail and names without a comment.
 The first step compiles the package, because the types come from the compiler's
 interface files. That runs the package's compile-time rules, and its examples if
 you ask for them. The comments and lines come from the reader that Cinch's own
-website uses. The result is a folder of JSON with the sources and guides.
+website uses, and that one needs Node. The result is a folder of JSON with the
+sources and guides.
 
 The second step makes pages from such a folder, without running anything from
 it. It trusts none of it: HTML in a comment or a guide shows as text, links
