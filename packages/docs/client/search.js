@@ -58,7 +58,7 @@ function search(given, query, most) {
 }
 
 const kinds = { t: "type", k: "constructor", c: "signature", m: "method", v: "value", i: "instance" };
-const ofEntry = ({ m, h, k, s, d }) => ({ address: `modules/${m}.html#${h}`, main: made("code", {}, s), where: `${kinds[k]} in ${m}`, what: d });
+const ofEntry = ({ m, h, k, s, d, also = [] }) => ({ address: `modules/${m}.html#${h}`, main: made("code", {}, s), where: `${kinds[k]} in ${[m, ...also].join(", ")}`, what: d });
 const ofText = ({ address, title, where, text, words }) => ({ address, main: made("span", {}, title), where, what: excerpt(text, words) });
 
 /** The part of a text around the first word that somebody looks for, with all of them marked. */

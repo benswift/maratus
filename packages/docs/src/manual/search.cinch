@@ -9,7 +9,7 @@ import text/json as json
 
 import manual/cinchdoc (Declaration, array, object)
 import manual/manual (Chapter, Guide, Item, Manual, own-chapter)
-import manual/places (module-address)
+import manual/places (Places, also-in, module-address)
 import manual/prose (Said)
 import manual/scheme (pieces, shown)
 import manual/shell (declared)
@@ -19,15 +19,16 @@ export search-index
 search-index: Manual -> String
 search-index manual = "manualIndex = " <> json/print (object
   [ ("schema", JNum 3), ("package", JStr manual.about.name), ("moduleCount", JNum (to-int (length-nat manual.chapters)))
-  , ("entries", array identity (concat-map (\chapter -> concat-map (entries-of chapter.page.name) (own-chapter manual.places chapter)) manual.chapters))
+  , ("entries", array identity (concat-map (\chapter -> concat-map (entries-of manual.places chapter.page.name) (own-chapter manual.places chapter)) manual.chapters))
   , ("texts", array identity (append (concat-map guide-texts manual.guides) (filter-map module-text manual.chapters)))
   ]) <> ";\n"
 
-entries-of: (home: String) -> Item -> List Json
-entries-of home item =
+entries-of: Places -> (home: String) -> Item -> List Json
+entries-of known home item =
   let
     one = item.entry.declaration
-    main = entry home (letter one.kind) one.name (headline one) item.text item.entry.anchor one.line
+    also = if one.kind == "instance" || one.kind == "named instance" then [] else also-in known home one
+    main = entry home also (letter one.kind) one.name (headline one) item.text item.entry.anchor one.line
     inside = filter-map (\(part, text) -> case part.member.kind of
       "field" -> None
       kind ->
@@ -35,14 +36,16 @@ entries-of home item =
           signed = declared part.member.name <> ": " <> shown (pieces part.member.scheme)
           brief = if text.brief /= "" then text
             else Said { ..text, brief = (if kind == "constructor" then "Constructor" else if kind == "method" then "Method" else "Operation") <> " of " <> one.name <> "." }
-        in Some (entry home (if kind == "constructor" then "k" else "m") part.member.name signed brief part.anchor part.member.line)) item.parts
+        in Some (entry home also (if kind == "constructor" then "k" else "m") part.member.name signed brief part.anchor part.member.line)) item.parts
   in main : inside
 
-entry: (home: String) -> (kind: String) -> (name: String) -> (signed: String) -> Said -> (anchor: String) -> Nat -> Json
-entry home kind name signed text mark line = object (append
-  [("m", JStr home), ("n", JStr name), ("k", JStr kind), ("s", JStr signed), ("d", JStr text.brief), ("h", JStr mark), ("l", JNum (to-int line))]
+entry: (home: String) -> (also: List String) -> (kind: String) -> (name: String) -> (signed: String) -> Said -> (anchor: String) -> Nat -> Json
+entry home also kind name signed text mark line = object (concat-map identity
+  [ [("m", JStr home), ("n", JStr name), ("k", JStr kind), ("s", JStr signed), ("d", JStr text.brief), ("h", JStr mark), ("l", JNum (to-int line))]
   -- What the comment says beyond its first sentence
-  (if text.words == "" || text.words == text.brief then [] else [("w", JStr text.words)]))
+  , if text.words == "" || text.words == text.brief then [] else [("w", JStr text.words)]
+  , if is-empty also then [] else [("also", array JStr also)]
+  ])
 
 letter: String -> String
 letter kind = case kind of

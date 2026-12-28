@@ -2,7 +2,7 @@
 -- names that would lead out of the manual are a mistake.
 import algebra/semigroup
 import data/hash-map as table
-import data/list (nub)
+import data/list (length-nat, nub)
 import data/string as string
 import text/html as html
 import text/scan as scan
@@ -14,6 +14,7 @@ import cinchweb/decode (or-else, text)
 import cinchweb/files as files
 import cinchweb/markdown as markdown
 import cinchweb/markdown/headings (Section, sections, with-ids)
+import cinchweb/markdown/links (targets)
 import cinchweb/markdown/tree (Document, Heading, Inline, Node, Target, plain-text)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, problem)
 import cinchweb/project (under)
@@ -92,10 +93,11 @@ load folder links = do
             let
               shown = map (\page -> (page, entries page)) found
               places = address/places one (links one) shown
-            pages <- each-page folder one.guides []
+            found-pages <- each-page folder one.guides []
             files-there <- files/below (under folder "guides")
             let
               pictures = filter (\name -> is-file name && not (elem name one.guides)) (map (\file -> file.name) files-there)
+              pages = in-order found-pages
               leads = target-of one (map (\page -> page.file) pages) pictures
             chapters <- each-chapter places (\name -> leads (file-of one name)) shown []
             Fine (Manual
@@ -249,6 +251,25 @@ each-page folder names found = case names of
     each-page folder rest (case read of
       Fine document -> Page { file, title, document = with-ids document } : found
       Wrong _ -> found)
+
+-- | The README, then what it links to in the same order, then the rest, and the change log.
+-- Only guides in `docs` or `guides` itself move. Folders in those can have an order of their
+-- own, such as numbers.
+in-order: List Page -> List Page
+in-order pages =
+  let
+    called = \name page -> scan/string-downcase-ascii page.file == name
+    first = filter (called "readme.md") pages
+    linked = filter (\file -> length-nat (split "/" file) == 2)
+      (nub (concat-map (\page -> filter-map (\target -> if is-relative target.address then Some ((\(plain, _) -> resolve page.file plain) (parts target.address)) else None)
+        (targets page.document)) first))
+    rest = filter (\page -> not (called "readme.md" page) && not (called "changelog.md" page)) pages
+  in concat-map identity
+    [ first
+    , concat-map (\file -> filter (\page -> page.file == file) rest) linked
+    , filter (\page -> not (elem page.file linked)) rest
+    , filter (called "changelog.md") pages
+    ]
 
 named-in: Value -> String
 named-in front = case (or-else "" "title" text).run front of

@@ -39,7 +39,8 @@ symlinkSync("../../secret.md", join(source, "docs/linked.md"));
 symlinkSync("../../secret.png", join(source, "docs/linked.png"));
 
 async function reading() {
-  const read = await docs("read", source, "--examples", "--out", data);
+  // The folder for the data isn't there yet.
+  const read = await docsIn(folder, "read", "package", "--examples", "--out", "data");
   check("the package can be read", read.status === 0, read.said);
   const about = json(join(data, "package.json"));
   same("the name and version are those of the manifest", [about.name, about.version], ["test/shapes", "1.2.0"]);
@@ -60,6 +61,8 @@ async function reading() {
   same("a type with a comment for each part", one("Box").children.map(({ name, scheme, doc }) => [name, scheme, doc.markdown.slice(0, 11)]), [["width", "F64", "How wide it"], ["height", "F64", "How high it"]]);
   same("a type from elsewhere keeps its home", one("Circle").id, "shapes/round.Circle");
   check("without a comment there's none", !one("undocumented").doc);
+  const round = json(join(data, "modules/shapes/round.cinchdoc")).declarations;
+  same("only constructors that others can use are public", ["Shade", "Disc"].map((name) => round.find((found) => found.name === name)).map(({ children, hides }) => [children.map((part) => part.name), hides]), [[["Light"], true], [[], true]]);
 }
 
 /** Every link and picture of a folder of pages that leads to a file or an id that isn't there. */
@@ -85,9 +88,11 @@ async function making() {
   const made = await docs("pages", data, "--out", out);
   check("the pages are made", made.status === 0, made.said);
   const manual = json(join(out, "manual.json"));
-  same("the manual says what it has", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 14, 12, { passed: 1, failed: 1 }]);
+  same("the manual says what it has", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 17, 15, { passed: 1, failed: 1 }]);
   same("and what it lacks", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
   same("no link leads nowhere", dangling(out), []);
+  const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
+  check("a name says which other modules have it", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
   same("no page has an id twice", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
@@ -167,7 +172,7 @@ async function using(browser, root, where) {
   };
   const press = async (key) => { await page.press(key); };
   same(`${where}: the menu has the guides and modules`, await page.run(() => [...document.querySelectorAll("#Menu a")].map((one) => one.textContent)),
-    ["Shapes", "Using shapes", "A note", "shapes", "shapes/plain", "shapes/round", "All names", "About this manual"]);
+    ["Shapes", "Using shapes", "About areas", "Changes", "A note", "shapes", "shapes/plain", "shapes/round", "All names", "About this manual"]);
   await press("/");
   check(`${where}: / goes to the search`, await page.run(() => document.activeElement.id === "Search"));
   await page.type("area");
@@ -188,6 +193,8 @@ async function using(browser, root, where) {
 
   await typed("Shape -> F64");
   same(`${where}: a type finds functions with it`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Types that fit", "area: Shape -> F64"]);
+  await typed("grow");
+  check(`${where}: a result names every module that has it`, await page.run(() => document.querySelector("#Results .where").textContent === "value in shapes/round, shapes"));
   await typed("two headings");
   same(`${where}: words find a guide`, await page.run(() => { const one = document.querySelector("#Results [role=option]"); return [one.closest("[role=group]").firstChild.textContent, new URL(one.href).hash, one.querySelector("mark")?.textContent]; }), ["In the text", "#setup", "two"]);
   await typed("undocumented");
