@@ -300,6 +300,35 @@ These commands need Chrome or Chromium. If it isn't where they look, `CHROME` ca
 say where it is. Some systems don't allow its sandbox, such as Ubuntu. There it
 runs without one, so only open slides that you trust.
 
+## As text
+
+A deck can be plain Markdown as well, for somebody who'd rather read it, or for
+another program:
+
+```sh
+cinchweb slides text content/short.deck.mdx
+```
+
+```text
+# A short one
+
+---
+
+## Thank you
+
+<edda@example.org>
+```
+
+This needs neither Chrome nor the finished site. Your notes are quotes that start
+with "notes:", and `(image: A jar)` stands for a picture.
+
+| Option | What it leaves out |
+| --- | --- |
+| `--no-notes` | your notes |
+| `--no-comments` | the comments that are only for you |
+| `--no-placeholders` | the words that stand for pictures, films and components |
+| `--no-title` | the title of the deck, which comes before its first slide |
+
 ## A look of your own
 
 `public/deck.css` comes after the usual look, and can change some of it or all:
@@ -354,6 +383,9 @@ The files in `loaded.outputs` belong into the site as well. In the place of
 `usual`, a function of your own can show [components](markdown.md#components).
 If the site has a content security policy, `speaker-script` is what the notes
 need in its `script-src`, and the fonts need `'self'` in `font-src`.
+
+[cinchweb/decks/as-text](../src/cinchweb/decks/as-text.cinch) makes the text of a
+deck, for a file beside its page.
 
 A deck without `loaded.look` has no colours or fonts, for a look that starts
 from nothing.

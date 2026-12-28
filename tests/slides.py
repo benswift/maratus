@@ -3,7 +3,8 @@
 # requires-python = ">=3.12"
 # dependencies = ["pillow", "pypdf", "pypdfium2"]
 # ///
-"""Look for slides that are too full, and print slides, as somebody does with `cinchweb slides`.
+"""Look for slides that are too full, print slides and get their text, as somebody does with
+`cinchweb slides`.
 
     tests/slides.py COMMAND
 
@@ -264,6 +265,63 @@ def make_site(home: Path) -> Site:
     ImageDraw.Draw(jar).ellipse((50, 50, 550, 550), fill=(181, 101, 29, 128))
     jar.save(content / "2026/jar.png")
     return site
+
+
+def writing(site: Site) -> None:
+    """The text of a deck needs neither Chrome nor the finished site."""
+    copytree(Path(__file__).parent / "decks", site.folder / "decks")
+
+    def text(name: str, *options: str) -> tuple[int, str]:
+        file = f"decks/{name}.deck.mdx"
+        return site.run("slides", "text", file, *options, CHROME="/nowhere/chrome")
+
+    def expected(name: str) -> str:
+        return (site.folder / f"decks/text/{name}.md").read_text(encoding="utf-8")
+
+    whole = expected("oven")
+    for name, options, said in (
+        ("everything", [], whole),
+        (
+            "only the words on the slides",
+            ["--no-title", "--no-notes", "--no-comments", "--no-placeholders"],
+            expected("oven-bare"),
+        ),
+        (
+            "without the title",
+            ["--no-title"],
+            whole.removeprefix("# Bread: a talk\n\n---\n\n"),
+        ),
+        (
+            "without notes",
+            ["--no-notes"],
+            re.sub(r"\n> \*\*notes:.*\n(>.*\n)*", "", whole),
+        ),
+        (
+            "without comments",
+            ["--no-comments"],
+            re.sub(r"> \*\*comment:.*\n(>.*\n)*\n", "", whole),
+        ),
+    ):
+        got = text("text/oven", *options)
+        check(f"text: {name}", got == (0, said), got[1])
+    for name, said in (
+        (
+            "unread/files",
+            "decks/unread/files.deck.mdx:5: there's no file decks/unread/nowhere.mdx\n"
+            "decks/unread/again.mdx:1: this would include decks/unread/round.mdx again and again\n"
+            "decks/unread/broken.mdx:3: <Timer doesn't go on as a tag. ",
+        ),
+        (
+            "text/ovn",
+            "decks/text/ovn.deck.mdx: this can't be read. It has to be a file in UTF-8\n",
+        ),
+    ):
+        got = text(name)
+        check(
+            f"text: {name} has mistakes, and it says where",
+            got[0] == 1 and got[1].startswith(said),
+            got,
+        )
 
 
 def looking(site: Site) -> None:
@@ -571,7 +629,13 @@ def mistakes(site: Site, home: Path) -> None:
             site,
             [],
             64,
-            "Say what to do with the slides: cinchweb slides check, or cinchweb slides print\n",
+            "Say what to do with the slides: cinchweb slides check, cinchweb slides print or cinchweb slides text\n",
+        ),
+        (
+            site,
+            ["text"],
+            64,
+            "Say which deck: cinchweb slides text FILE, such as talk.deck.mdx\n",
         ),
         (
             site,
@@ -608,10 +672,11 @@ def mistakes(site: Site, home: Path) -> None:
     )
     code, said = site.run("slides", "--help")
     check(
-        "--help: it explains both",
+        "--help: it explains all three",
         code == 0
-        and "cinchweb slides check" in said
-        and "cinchweb slides print" in said,
+        and all(
+            f"cinchweb slides {word}" in said for word in ("check", "print", "text")
+        ),
         said,
     )
 
@@ -717,6 +782,7 @@ def main() -> None:
     # Chrome only uses a folder for temporary files if its path is short.
     with tempfile.TemporaryDirectory(prefix="slides-", dir="/tmp") as folder:
         home = Path(folder)
+        writing(Site(home / "text"))
         site = make_site(home)
         code, said = site.run("build")
         check("build: it works", code == 0, said)
