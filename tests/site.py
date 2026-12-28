@@ -237,9 +237,12 @@ tags: [first]
     check("a callout", '<aside class="callout warning" role="note"><p class="callout-title">Mind the <em>gap</em></p>' in page and '<a href="/posts/hello/#code">the code</a>' in page and '<div class="wide"' in page, page)
     check("details, with a heading to link to", "<details><summary>Details</summary>" in page and 'id="inside"' in page and "import" not in page, page)
     mistakes = {
-        "front matter": ("---\ntitle: [a\n---\n", r"bad\.md:\d+: "),
         "an unknown field": ("---\ntitel: a\n---\n", r"bad\.md:2: \"titel\" isn't a field"),
         "a wrong date": ("---\ntitle: a\ndate: soon\n---\n", r"bad\.md:3: \"date\" should be a date"),
+        "a text with a colon": ("---\ntitle: Bad: the long way\n---\n", r"bad\.md:2: this : is out of place\. .* needs quotes"),
+        "no colon": ("---\ntitle: a\ndate 2026-12-01\ntags: [a]\n---\n", r"bad\.md:3: this line needs a name, a colon and a value"),
+        "a list without an end": ("---\ntags: [a, b\ntitle: a\n---\n", r"bad\.md:2: this list has no \] at its end"),
+        "a quote without an end": ("---\ntitle: \"a\ndate: 2026-12-01\n---\n", r"bad\.md:2: this quote has no end"),
         "nothing closes the front matter": ("---\ntitle: a\n", r"bad\.md:1: "),
         "a link to a draft": ("[a](draft.md)\n", r"bad\.md:1: this links to a draft"),
         "a missing picture": ("a\n\n![a](no.png)\n", r"bad\.md:3: there's no file content/posts/no\.png"),
@@ -304,7 +307,24 @@ tags: [first]
     write(posts / "hello.md", hello)
     found = server.next("problems", at)
     check("dev: the mistake is gone", found and not found[0], found)
+    for words in ("---\ntitle: [a\n---\n", hello):
+        at = time.monotonic()
+        write(posts / "hello.md", words)
+        found = server.next("problems", at)
+    check("dev: it says so if that changes no page", found and not found[0] and server.said[-1] == "nothing is wrong any more\n", server.said[-2:])
     check(f"dev: changes show within a second and a half ({slowest:.2f} s)", slowest < 1.5)
+    server.stop()
+
+    write(posts / "hello.md", "---\ntitle: a\ndate: never\n---\n")
+    server = Server(site, "dev")
+    server.listen()
+    time.sleep(0.5)
+    page = server.get("/")
+    check("dev: a mistake that's there from the start", page[0] == 404 and "can't be made yet" in page[2] and "/_cinchweb/dev.js" in page[2] and "content/posts/hello.md:3: " in server.get("/_cinchweb/problems")[2], page)
+    at = time.monotonic()
+    write(posts / "hello.md", hello)
+    found = server.next("changed", at)
+    check("dev: the site comes once it's gone", found and "/" in found[0] and server.get("/")[0] == 200 and server.get("/_cinchweb/problems")[2] == "", found)
     server.stop()
 
     check("the last build", run(site, "build")[0] == 0)

@@ -28,34 +28,45 @@ data Preview = {
   watch: Watch,
   -- | What's in the site, by the name of its file.
   outputs: table/HashMap String Output,
+  -- | Whether something was wrong when a file last changed.
+  is-broken: Bool,
+  -- | What browsers haven't heard yet.
+  news: List Message,
 }
 
 type Make = Unit -> [IO] Checked (List Output)
 
--- | The site as it is now. If it can't be made, there's nothing in it yet.
-first: (watches: List String) -> Make -> [IO] (Preview, List Message)
-first watches make = renew make (Preview { watch = watching watches, outputs = table/empty })
+-- | The site as it is now. If it can't be made, there's nothing in it yet but the news why.
+first: (watches: List String) -> Make -> [IO] Preview
+first watches make = do
+  now <- look-again make (Preview { watch = watching watches, outputs = table/empty, is-broken = False, news = [] })
+  if now.is-broken then now else Preview { ..now, news = [] }
 
 -- | Make the site again if a file has changed, and tell the browser what's different.
 renew: Make -> Preview -> [IO] (Preview, List Message)
 renew make preview = do
+  now <- look-again make preview
+  (Preview { ..now, news = [] }, now.news)
+
+look-again: Make -> Preview -> [IO] Preview
+look-again make preview = do
   seen <- look preview.watch
   case seen of
-    None -> (preview, [])
+    None -> preview
     Some (watch, touched) -> do
       made <- make ()
       case checked made of
         Wrong found -> do
           complain-of found
-          (Preview { ..preview, watch }, [problems (scan/join "\n" (map describe found))])
+          Preview { ..preview, watch, is-broken = True, news = [problems (scan/join "\n" (map describe found))] }
         Fine outputs -> do
           let
             now = by-name outputs
             different = changes touched preview.outputs now
-          if table/size preview.outputs > 0 && not (is-empty different)
-            then say ("changed " <> summary different)
+          if table/size preview.outputs > 0 && not (is-empty different) then say ("changed " <> summary different)
+            else if preview.is-broken then say "nothing is wrong any more"
             else ()
-          (Preview { watch, outputs = now }, [problems "", changed different])
+          Preview { watch, outputs = now, is-broken = False, news = [problems "", changed different] }
 
 checked: Checked (List Output) -> Checked (List Output)
 checked made = case made of
@@ -101,7 +112,9 @@ answer preview request = case wanted request of
       Reply (http/response-redirect 302 (link-to (address <> "/")))
     None -> case table/lookup-str "404.html" preview.outputs of
       Some output -> shown 404 output
-      None -> Reply (http/response-bytes 404 "text/html; charset=utf-8" (string/to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>There's no such page.</p>\n"))
+      None ->
+        let (title, words) = if preview.is-broken then ("Not yet", "The site can't be made yet. What's wrong with it comes up below.") else ("Not found", "There's no such page.")
+        in Reply (http/response-bytes 404 "text/html; charset=utf-8" (string/to-bytes (string/concat-all ["<!DOCTYPE html>\n<title>", title, "</title>\n<p>", words, "</p>\n"])))
 
 shown: Nat -> Output -> [IO] Answer
 shown status output = case output of

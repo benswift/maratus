@@ -13,7 +13,7 @@ import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
 import cinchweb/project (under)
 import cinchweb/words (split)
 
-export Output (..), address-of, file-name, is-safe, faults, redirect-page
+export Output (..), address-of, file-name, is-safe, distinct, faults, redirect-page
 export Written (..), write-all
 
 -- | An address starts with `/`. One that ends with `/` is the file `index.html` in a folder.
@@ -39,21 +39,45 @@ file-name address =
   let inner = string/slice-bytes address 1 (string/byte-length address)
   in if scan/string-ends-with "/" address then inner <> "index.html" else inner
 
+-- | The same without a second copy of a file to one address. There can be one for each text that
+-- shows a picture.
+distinct: List Output -> List Output
+distinct outputs =
+  let (_, kept) = foldl (\(copied, kept) output -> case output of
+        Copy address from | table/lookup-str address copied == Some from -> (copied, kept)
+        Copy address from -> (table/insert-str address from copied, output : kept)
+        _ -> (copied, output : kept)) (table/empty, []) outputs
+  in reverse kept
+
 -- | Addresses that can't be written, or that two things have.
 faults: List Output -> List Problem
 faults outputs = reverse (faults-in outputs table/empty [])
 
-faults-in: List Output -> table/HashMap String Unit -> List Problem -> List Problem
+-- The table has what's at an address already, or nothing once that's a problem.
+faults-in: List Output -> table/HashMap String (Option Output) -> List Problem -> List Problem
 faults-in outputs seen found = case outputs of
   [] -> found
   output : rest ->
     let
       address = address-of output
       name = file-name address
-    in case () of
-      _ | not (is-safe address) -> faults-in rest seen (problem "" 0 ("\"" <> address <> "\" can't be an address in the site") : found)
-      _ | is-some (table/lookup-str name seen) -> faults-in rest seen (problem "" 0 ("two things have the address " <> address) : found)
-      _ -> faults-in rest (table/insert-str name () seen) found
+    in if not (is-safe address) then faults-in rest seen (problem "" 0 ("\"" <> address <> "\" can't be an address in the site") : found)
+      else case table/lookup-str name seen of
+        None -> faults-in rest (table/insert-str name (Some output) seen) found
+        Some None -> faults-in rest seen found
+        Some (Some other) -> faults-in rest (table/insert-str name None seen) (problem "" 0 (shared address other output) : found)
+
+shared: (address: String) -> Output -> Output -> String
+shared address one other = case (one, other) of
+  (Page _ _, Page _ _) -> "two pages have the address " <> address
+  _ -> string/concat-all ["two things have the address ", address, ": ", shown one, " and ", shown other]
+
+shown: Output -> String
+shown output = case output of
+  Page _ _ -> "a page"
+  File _ _ -> "a file"
+  Copy _ from -> from
+  Moved _ to -> "what leads to " <> to
 
 -- | Whether an address stays inside the site.
 is-safe: String -> Bool
