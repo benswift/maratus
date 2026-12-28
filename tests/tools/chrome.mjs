@@ -28,6 +28,37 @@ export function whichChrome() {
 
 const wait = (time) => new Promise((done) => setTimeout(done, time));
 
+/** Where a live page isn't what the server has last sent, such as a button that has kept the
+ *  value of an earlier one. What people have typed doesn't count. Runs in the page. */
+function differences() {
+  const found = [];
+  const compare = (is, wanted, path) => {
+    const at = `${path} ${wanted.nodeName.toLowerCase()}`.trim();
+    if (is.nodeName !== wanted.nodeName) return found.push(`${at}: there's a ${is.nodeName.toLowerCase()}`);
+    if (is.nodeType !== Node.ELEMENT_NODE) return is.nodeValue === wanted.nodeValue || found.push(`${path}: “${is.nodeValue.trim()}”, not “${wanted.nodeValue.trim()}”`);
+    const isWaiting = is.hasAttribute("data-phx-disabled");
+    if (wanted.getAttribute("phx-update") === "ignore") return;
+    for (const name of new Set([...is.getAttributeNames(), ...wanted.getAttributeNames()])) {
+      if (["data-cinch-dirty", "data-phx-disabled", "data-phx-orig-text"].includes(name) || (isWaiting && name === "disabled")) continue;
+      const [one, other] = [is.getAttribute(name), wanted.getAttribute(name)];
+      if (one !== other && !(is.name === "form.base" && name === "value")) found.push(`${at}: ${name} is ${one}, not ${other}`);
+    }
+    if (is.nodeName !== "TEXTAREA" && !isWaiting) inside(is, wanted, at);
+  };
+  const inside = (is, wanted, path) => {
+    const [some, others] = [is, wanted].map((one) => [...one.childNodes]);
+    if (some.length !== others.length) found.push(`${path}: ${some.length} nodes, not ${others.length}`);
+    else some.forEach((one, at) => compare(one, others[at], path));
+  };
+  for (const view of globalThis.cinchwebSocket?.views.values() ?? []) {
+    if (!view.tree) continue;
+    const template = document.createElement("template");
+    template.innerHTML = CinchLive.renderTree(view.tree, view.components);
+    inside(view.el, template.content, "");
+  }
+  return found;
+}
+
 /** Starts one, with more of its own options in `flags`. */
 export async function chrome({ flags = [] } = {}) {
   const program = whichChrome();
@@ -138,6 +169,7 @@ export async function chrome({ flags = [] } = {}) {
           await mouse("mouseReleased");
         },
         type: (text) => send("Input.insertText", { text }),
+        differences: () => page.run(differences),
         /** Chooses a file, by its path on this computer. */
         async attach(selector, file) {
           const { result } = await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });

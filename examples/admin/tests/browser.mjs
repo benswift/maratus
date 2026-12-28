@@ -30,8 +30,15 @@ async function person(browser, server, account, options) {
 }
 
 /** Gives a page what these tests do with it. */
-const handy = (browser, server, page) => Object.assign(page, {
+const handy = (browser, server, page, close = page.close) => Object.assign(page, {
+  /** Fails if the page isn't what the server has sent. The other functions here call it before
+   *  they leave the page or press a button. */
+  async agrees() {
+    const wrong = await page.differences();
+    if (wrong.length) throw new Error(`${await page.run(() => location.href)} isn't what the server sent:\n${wrong.slice(0, 5).join("\n")}`);
+  },
   async visit(path) {
+    await page.agrees();
     await page.go(server.address + path);
     await page.until(connected);
     // News only arrives once the server has answered the join.
@@ -54,20 +61,28 @@ const handy = (browser, server, page) => Object.assign(page, {
     if (text) await page.type(text);
     else await page.press("Backspace");
   },
-  /** Picks an option of a list, which has no text to type into. */
-  choose: (selector, value) => page.run((selector, value) => {
-    const field = document.querySelector(selector);
-    field.value = value;
+  /** Chooses an option of a list by its label, as people do. */
+  choose: (selector, label) => page.run((selector, label) => {
+    const field = document.querySelector(selector), at = [...field.options].findIndex((one) => one.label === label);
+    if (at < 0) throw new Error(`${selector} has no option ${label}`);
+    field.selectedIndex = at;
     field.dispatchEvent(new Event("input", { bubbles: true }));
-  }, selector, value),
+  }, selector, label),
   /** Presses the first button that starts with this label. */
-  push: (label) => page.run((label) => {
-    const button = [...document.querySelectorAll("main button")].find((one) => one.checkVisibility() && !one.classList.contains("unseen") && one.textContent.startsWith(label));
-    if (!button) throw new Error(`there's no button ${label}`);
-    button.focus();
-    button.click();
-  }, label),
+  async push(label) {
+    await page.agrees();
+    await page.run((label) => {
+      const button = [...document.querySelectorAll("main button")].find((one) => one.checkVisibility() && !one.classList.contains("unseen") && one.textContent.startsWith(label));
+      if (!button) throw new Error(`there's no button ${label}`);
+      button.focus();
+      button.click();
+    }, label);
+  },
   says: (selector, text) => page.until(shows, { given: [selector, text] }),
+  async close() {
+    await page.agrees();
+    await close();
+  },
   /** Saves a form, and waits for the page that comes next. */
   async save() {
     await page.push("Save");
@@ -255,11 +270,57 @@ const parts = {
     await Promise.all([edda.close(), ada.close(), vera.close()]);
   },
 
+  // An update changes the elements that are there, so each has to get its new value as well.
+  async "several changes on one page"(browser, server, name) {
+    const edda = await person(browser, server, 2);
+    const press = async (label, said) => {
+      await edda.push(label);
+      await edda.says(".notices", said);
+    };
+    await edda.visit("/people/7");
+    await press("Back to draft", "It's a draft again.");
+    await press("Publish", "Published.");
+    check(`${name}: the button that takes the place of another does what it says`, await edda.run(shows, ".facts", "Published"));
+
+    await edda.visit("/people");
+    const tick = async () => {
+      for (const [count, row] of [8, 9].entries()) {
+        await edda.click(`#row-${row} input`);
+        await edda.says(".count[role=status]", `${count + 1} chosen`);
+      }
+    };
+    await tick();
+    await press("Back to draft", "It's a draft again: 2.");
+    await tick();
+    await press("Publish", "Published: 2.");
+    check(`${name}: the same rows can be changed twice in an open list`, true);
+
+    await edda.visit("/publications/new");
+    const kinds = () => [...document.querySelector("#f-kind").options].map((one) => [one.label, one.value]);
+    const before = await edda.run(kinds);
+    await edda.choose("#f-kind", "Chapter");
+    await edda.until(() => ![...document.querySelector("#f-kind").options].some((one) => one.label === "Choose one"));
+    check(`${name}: a list keeps the label of each value when “Choose one” is gone`, JSON.stringify(before.slice(1)) === JSON.stringify(await edda.run(kinds)) && await edda.run(() => document.querySelector("#f-kind").selectedOptions[0].label === "Chapter"), JSON.stringify(await edda.run(kinds)));
+    await edda.fill("#f-title", "One choice after another");
+    await edda.fill("#f-year", "2026");
+    const authors = await edda.run(() => [...document.querySelector("#f-authors-add").options].slice(2, 5).map((one) => one.label));
+    for (const author of authors) {
+      await edda.choose("#f-authors-add", author);
+      await edda.click('button[value="add:authors"]');
+      await edda.says("#f-authors ol", author);
+    }
+    await edda.click("button.main");
+    await edda.says(".notices", "Added.");
+    const saved = await edda.run(() => document.querySelector("main").innerText);
+    check(`${name}: what's saved is what was chosen by its label`, ["Chapter", ...authors].every((label) => saved.includes(label)), saved);
+    await edda.close();
+  },
+
   async "a list narrowed by a link"(browser, server, name) {
     const edda = await person(browser, server, 2);
     await edda.visit("/publications");
     const [author, id] = await edda.run(() => { const link = document.querySelector("tbody .references a"); return [link.textContent, link.pathname.split("/").pop()]; });
-    await edda.choose("#search-authors", id);
+    await edda.choose("#search-authors", author);
     await edda.push("Search");
     await edda.until((id) => new URLSearchParams(location.search).get("authors") === id && document.documentElement.dataset.live === "connected", { given: [id] });
     const lists = await edda.run(() => [...document.querySelectorAll("tbody tr")].map((row) => row.querySelector(".references").innerText));
@@ -269,21 +330,21 @@ const parts = {
 
   async "links in lists"(browser, server, name) {
     const [edda, eno, vera] = await Promise.all([person(browser, server, 2), person(browser, server, 3), person(browser, server, 1)]);
-    const add = async (page, path, link, id) => {
+    const add = async (page, path, link, title, id) => {
       await page.visit(path);
-      await page.choose(`#f-${link}-add`, id);
+      await page.choose(`#f-${link}-add`, title);
       await page.click(`button[value="add:${link}"]`);
       await page.until((selector) => document.querySelector(selector), { given: [`#f-${link}-${id}`] });
       await page.save();
     };
     await vera.visit("/tags");
     check(`${name}: a tag doesn't have the publication yet`, !await vera.run(shows, "#row-8", "Requisite variety"));
-    await add(edda, "/publications/4/edit", "tags", "8");
+    await add(edda, "/publications/4/edit", "tags", "robotics", 8);
     await vera.says("#row-8", "Requisite variety in the garden");
     check(`${name}: an open list of tags shows a new link`, true);
 
     await vera.visit("/talks");
-    await add(eno, "/talks/3/edit", "speakers", "13");
+    await add(eno, "/talks/3/edit", "speakers", "Nadia Petrova", 13);
     await pause(200);
     check(`${name}: a speaker who's still a draft isn't shown`, !await vera.run(shows, "#row-3", "Nadia"));
     await eno.visit("/people/13");
@@ -332,7 +393,7 @@ const parts = {
       await ada.choose("#f-role", role);
       await ada.save();
     };
-    await become("viewer");
+    await become("Viewer");
     await eno.says("main", "You can't do this any more");
     check(`${name}: an open form loses Save when the role changes, and keeps the text`, await eno.run(value, "#f-job") === "Typed before");
     await draft.says("h1", "This isn't here any more");
@@ -344,7 +405,7 @@ const parts = {
       return document.querySelector(".notices").innerText;
     });
     check(`${name}: saving fails after the role has changed`, saved.includes("not by you"), saved);
-    await become("editor");
+    await become("Editor");
     await eno.until(() => [...document.querySelectorAll("main .buttons button")].some((one) => one.textContent === "Save"));
     check(`${name}: it gets Save back with the role`, await eno.run(value, "#f-job") === "Typed before");
     // Sign out in another page of the same browser.
