@@ -92,6 +92,21 @@ int64_t cinchweb_files_scan(const char *folder, int64_t size) {
 
 int64_t cinchweb_files_take(char *to) { return take_stream(&found, to); }
 
+// A number that's different when a file, or any file below a folder, has changed. `name` ends
+// with a zero.
+int64_t cinchweb_files_mark(const char *name) {
+    uint64_t hash = 14695981039346656037u;
+    struct stat about;
+    if (cinchweb_files_scan(name, (int64_t)strlen(name)) < 0) {
+        found.size = 0;
+        if (stat(name, &about)) return 0;
+        put_wide((uint64_t)about.st_size);
+        put_wide((uint64_t)MODIFIED(about).tv_sec * 1000000000u + (uint64_t)MODIFIED(about).tv_nsec);
+    }
+    for (size_t i = 0; i < found.size; i++) hash = (hash ^ (unsigned char)found.data[i]) * 1099511628211u;
+    return (int64_t)hash;
+}
+
 // Copy a file and the time of its last change. Both names end with a zero. The new file
 // appears complete or not at all.
 int64_t cinchweb_files_copy(const char *from, const char *to) {
