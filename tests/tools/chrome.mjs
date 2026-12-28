@@ -27,6 +27,9 @@ export function whichChrome() {
   ].find((file) => file && existsSync(file));
 }
 
+/** The numbers of the keys that aren't a letter or a digit. */
+const numbers = { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, "?": 191 };
+
 /** Starts one, with more of its own options in `flags`. */
 export async function chrome({ flags = [] } = {}) {
   const program = whichChrome();
@@ -80,6 +83,7 @@ export async function chrome({ flags = [] } = {}) {
       const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
       const send = (method, params) => call(method, params, sessionId);
       const problems = [], questions = [];
+      let isDown = false;
       pages.set(sessionId, {
         heard({ method, params }) {
           if (method === "Page.javascriptDialogOpening") {
@@ -108,16 +112,32 @@ export async function chrome({ flags = [] } = {}) {
           if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
           return result.value;
         },
+        /** Runs a function in every page from now on, before the page's own scripts. */
+        before: (what, ...given) => send("Page.addScriptToEvaluateOnNewDocument", { source: `(${what})(...${JSON.stringify(given)})` }),
         navigate: (address) => send("Page.navigate", { url: address }),
-        mouse: (kind, x, y) => send("Input.dispatchMouseEvent", { type: kind === "down" ? "mousePressed" : "mouseReleased", x, y, button: "left", clickCount: 1 }),
+        /** What the mouse does at a place: "down", "up" or "move". */
+        mouse(kind, x, y) {
+          if (kind !== "move") isDown = kind === "down";
+          return send("Input.dispatchMouseEvent", {
+            type: { down: "mousePressed", up: "mouseReleased", move: "mouseMoved" }[kind], x, y,
+            button: isDown || kind === "up" ? "left" : "none", buttons: isDown ? 1 : 0, clickCount: kind === "move" ? 0 : 1,
+          });
+        },
+        /** What the window shows, as a PNG in base64. */
+        picture: async () => (await send("Page.captureScreenshot", { format: "png" })).data,
         type: (text) => send("Input.insertText", { text }),
         /** Chooses a file, by its path on this computer. */
         async attach(selector, file) {
           const { result } = await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
           await send("DOM.setFileInputFiles", { files: [file], objectId: result.objectId });
         },
-        async press(key) {
-          for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}), windowsVirtualKeyCode: { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 }[key] });
+        /** Presses a key as it's called in `event.key`, so "W" goes with `shift`. */
+        async press(key, { shift = false } = {}) {
+          const text = key === "Enter" ? "\r" : key.length === 1 ? key : undefined;
+          const code = /^\d$/.test(key) ? `Digit${key}` : /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key === "?" ? "Slash" : key;
+          const what = { key, code, modifiers: shift ? 8 : 0, windowsVirtualKeyCode: numbers[key] ?? key.toUpperCase().charCodeAt(0) };
+          await send("Input.dispatchKeyEvent", { type: "keyDown", ...what, ...(text ? { text } : {}) });
+          await send("Input.dispatchKeyEvent", { type: "keyUp", ...what });
         },
         close: () => call("Target.closeTarget", { targetId }),
       });

@@ -32,6 +32,7 @@ const keys = {
   Backspace: "\uE003", Tab: "\uE004", Enter: "\uE007", Escape: "\uE00C", ArrowLeft: "\uE012",
   ArrowUp: "\uE013", ArrowRight: "\uE014", ArrowDown: "\uE015", Delete: "\uE017",
 };
+const shiftKey = "\uE008";
 
 const running = new Set();
 process.once("exit", () => running.forEach((child) => child.kill("SIGKILL")));
@@ -136,10 +137,18 @@ export async function firefox() {
           if (exceptionDetails) throw new Error(exceptionDetails.text);
           return result.type === "string" ? JSON.parse(result.value) : undefined;
         },
+        before: (what, ...given) => call("script.addPreloadScript", { contexts: [id], functionDeclaration: `() => { (${what})(...${JSON.stringify(given)}); }` }),
         navigate: (address) => call("browsingContext.navigate", { context: id, url: address, wait: "none" }),
-        mouse: (kind, x, y) => act("pointer", "mouse", [{ type: "pointerMove", x: Math.round(x), y: Math.round(y) }, { type: kind === "down" ? "pointerDown" : "pointerUp", button: 0 }], { parameters: { pointerType: "mouse" } }),
+        mouse: (kind, x, y) => act("pointer", "mouse", [
+          { type: "pointerMove", x: Math.round(x), y: Math.round(y) },
+          ...(kind === "move" ? [] : [{ type: kind === "down" ? "pointerDown" : "pointerUp", button: 0 }]),
+        ], { parameters: { pointerType: "mouse" } }),
+        picture: async () => (await call("browsingContext.captureScreenshot", { context: id })).data,
         type: (text) => strike([...text]),
-        press: (key) => strike([keys[key] ?? key]),
+        async press(key, { shift = false } = {}) {
+          if (!shift) return strike([keys[key] ?? key]);
+          await act("key", "keys", [{ type: "keyDown", value: shiftKey }, { type: "keyDown", value: key }, { type: "keyUp", value: key }, { type: "keyUp", value: shiftKey }]);
+        },
         async attach(selector, file) {
           const { nodes } = await call("browsingContext.locateNodes", { context: id, locator: { type: "css", value: selector } });
           await call("input.setFiles", { context: id, element: { sharedId: nodes[0].sharedId }, files: [file] });

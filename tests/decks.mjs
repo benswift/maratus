@@ -1,4 +1,5 @@
-// Decks in a real Chrome, with a real mouse and real keys.
+// Decks in a real Chrome with a real mouse and real keys, and most of it in a Firefox too, if
+// there's one.
 //
 //     node tests/decks.mjs PROGRAM FOLDER
 //
@@ -8,6 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
+import { firefox, whichFirefox } from "./tools/firefox.mjs";
 
 const [program, folder] = process.argv.slice(2).map((file) => resolve(file));
 if (!whichChrome()) {
@@ -23,10 +25,11 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 
 rmSync(folder, { recursive: true, force: true });
 mkdirSync(folder, { recursive: true });
-console.log(
-  execFileSync(program, ["build", "--out", join(folder, "site")], { encoding: "utf8" }).trim(),
-);
-const server = spawn(program, ["serve", "--port", "0", "--out", join(folder, "site")]);
+// It looks for tests/decks from here.
+const cwd = join(import.meta.dirname, "..");
+const out = ["--out", join(folder, "site")];
+console.log(execFileSync(program, ["build", ...out], { cwd, encoding: "utf8" }).trim());
+const server = spawn(program, ["serve", "--port", "0", ...out], { cwd });
 process.once("exit", () => server.kill());
 const address = await new Promise((done, stop) => {
   let said = "";
@@ -39,67 +42,51 @@ const address = await new Promise((done, stop) => {
   server.once("exit", () => stop(new Error(`the server ended: ${said}`)));
 });
 
-// A page may film itself without asking, and `talks.test` is a name for this machine that isn't a
-// secure place, like a laptop's address in a lecture hall.
-const browser = await chrome({
-  flags: ["--auto-accept-this-tab-capture", "--host-resolver-rules=MAP talks.test 127.0.0.1"],
-});
+const browsers = {
+  // A page may film itself without asking, and `talks.test` is a name for this machine that isn't
+  // a secure place, like a laptop's address in a lecture hall.
+  Chrome: await chrome({
+    flags: ["--auto-accept-this-tab-capture", "--host-resolver-rules=MAP talks.test 127.0.0.1"],
+  }),
+  ...(whichFirefox() ? { Firefox: await firefox() } : {}),
+};
 
-/** Opens a deck in the size that its slides have, for a person who may have seen it before. */
-async function openDeck(path, { at = address, greeted = true, media = {} } = {}) {
+/** Opens a deck in the size that its slides have, for a person who may have seen it before. Only
+ * Chrome can have another address or other media. */
+async function openDeck(browser, path, { at = address, greeted = true, media = {} } = {}) {
   const page = await browser.open(undefined, { width: 1280, height: 720 });
-  await page.send("Emulation.setDeviceMetricsOverride", {
-    width: 1280,
-    height: 720,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-  await page.send("Emulation.setEmulatedMedia", {
-    features: Object.entries(media).map(([name, value]) => ({ name, value })),
-  });
-  await page.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `Object.defineProperty(navigator, "webdriver", { value: false });
-      ${greeted ? `sessionStorage.setItem("cinchweb:greeted:" + location.pathname, "yes");` : ""}
-      globalThis.heard = [];
-      document.addEventListener("cinchweb:slide", ({ detail }) => heard.push(detail));`,
-  });
-  page.saves = mkdtempSync(join(folder, "saved-"));
-  await page.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: page.saves });
-  await page.send("Page.navigate", { url: at + path });
+  await page.before((greeted) => {
+    Object.defineProperty(navigator, "webdriver", { value: false });
+    // Firefox also runs this in the empty page that a window starts with.
+    if (greeted && location.host)
+      sessionStorage.setItem(`cinchweb:greeted:${location.pathname}`, "yes");
+    globalThis.heard = [];
+    document.addEventListener("cinchweb:slide", ({ detail }) => globalThis.heard.push(detail));
+  }, greeted);
+  if (page.send) {
+    page.saves = mkdtempSync(join(folder, "saved-"));
+    await page.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: page.saves });
+    await page.send("Emulation.setEmulatedMedia", {
+      features: Object.entries(media).map(([name, value]) => ({ name, value })),
+    });
+    await page.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 720,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+  }
+  await page.navigate(at + path);
   await page.until(isReady);
   return page;
 }
 
-/** Presses a key as a keyboard does it. */
-async function press(page, key, { shift = false } = {}) {
-  const codes = { ArrowRight: 39, ArrowLeft: 37, Escape: 27 };
-  const windowsVirtualKeyCode = codes[key] ?? key.toUpperCase().charCodeAt(0);
-  const code = codes[key] ? key : /\d/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`;
-  for (const type of ["keyDown", "keyUp"])
-    await page.send("Input.dispatchKeyEvent", {
-      type,
-      key: shift ? key.toUpperCase() : key,
-      code,
-      windowsVirtualKeyCode,
-      modifiers: shift ? 8 : 0,
-    });
-}
-
-const mouse = (page, type, x, y) =>
-  page.send("Input.dispatchMouseEvent", {
-    type,
-    x,
-    y,
-    button: "left",
-    buttons: type === "mouseReleased" ? 0 : 1,
-    clickCount: 1,
-  });
 /** Moves the mouse from one place to another with its button down. */
 async function drag(page, [x, y], [toX, toY]) {
-  await mouse(page, "mousePressed", x, y);
+  await page.mouse("down", x, y);
   for (let i = 1; i <= 12; i++)
-    await mouse(page, "mouseMoved", x + ((toX - x) * i) / 12, y + ((toY - y) * i) / 12);
-  await mouse(page, "mouseReleased", toX, toY);
+    await page.mouse("move", x + ((toX - x) * i) / 12, y + ((toY - y) * i) / 12);
+  await page.mouse("up", toX, toY);
 }
 
 // What runs in the page
@@ -200,8 +187,8 @@ const written = (kind) => {
 
 /** The colours at places of the window. */
 async function seen(page, ...places) {
-  const { data } = await page.send("Page.captureScreenshot", { format: "png" });
-  return Promise.all(places.map((place) => page.run(colourOf, data, ...place)));
+  const picture = await page.picture();
+  return Promise.all(places.map((place) => page.run(colourOf, picture, ...place)));
 }
 
 /** How well one colour can be read on another, from 1 to 21, as the accessibility guidelines have it */
@@ -217,7 +204,7 @@ function contrast(...colours) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-const tests = {
+const everywhere = {
   async "keys go through the slides, and the address goes along"({ check, open }) {
     const page = await open("/castles/");
     check(
@@ -225,11 +212,11 @@ const tests = {
       (await page.run(() => heard[0].total)) === 4,
       await page.run(() => heard),
     );
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(isAt, { given: [2] });
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(isAt, { given: [3] });
-    await press(page, "ArrowLeft");
+    await page.press("ArrowLeft");
     await page.until(isAt, { given: [2] });
     check(
       "others hear about each slide",
@@ -263,7 +250,7 @@ const tests = {
       picture.x === 0 && picture.y === 0 && picture.width === 1280 && picture.height === 720,
       picture,
     );
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(isAt, { given: [3] });
     const sentence = await page.run(() => {
       const one = document.querySelector(".present p");
@@ -278,7 +265,7 @@ const tests = {
       sentence.size > 60 && Math.abs(sentence.middle - 360) < 2,
       sentence,
     );
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(isAt, { given: [4] });
     const loaded = () =>
       performance.getEntriesByType("resource").some(({ name }) => name.endsWith("%27s%20plan.svg"));
@@ -311,8 +298,14 @@ const tests = {
       { text, note, item },
     );
     check("the title of a callout is beside its text", near(label.top, note.top), { label, note });
+    const heights = await page.run(() =>
+      ["p", "li"].map(
+        (one) => document.querySelector(`.present ${one}`).getBoundingClientRect().height,
+      ),
+    );
+    check("a line with a bullet is as high as any other", near(...heights), heights);
 
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(isAt, { given: [2] });
     const [short, long, list, sentence, credit] = await page.run(boxes, [
       ".columns > :first-child h3",
@@ -332,7 +325,7 @@ const tests = {
       credit,
     );
 
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(isAt, { given: [3] });
     const [timer, numbers] = await page.run(boxes, [".deck-timer", ".deck-timer span"]);
     check(
@@ -379,7 +372,7 @@ const tests = {
 
   async "the speaker has notes in a window of their own"({ check, open }) {
     const page = await open("/castles/");
-    await press(page, "s");
+    await page.press("s");
     // The same name gives the same window again.
     const say = (wanted) => {
       const notes = window
@@ -393,51 +386,112 @@ const tests = {
     };
     await page.until(say, { given: ["Say hello, and mention the plan."] });
     check("they're there", true);
-    await press(page, "ArrowRight");
+    await page.press("ArrowRight");
     await page.until(say, { given: [""] });
     check("they go along with the slides", true);
   },
 
-  async "a mouse draws, also outside of the window"({ check, open }) {
+  async "a mouse draws"({ check, open }) {
     const page = await open("/castles/#/2");
-    await press(page, "w");
+    await page.press("w");
     await drag(page, [900, 300], [1270, 300]);
-    check("there's a line", await page.run(inked, 1000, 300));
-    await mouse(page, "mousePressed", 1000, 400);
-    await mouse(page, "mouseMoved", 1500, 400);
-    await mouse(page, "mouseReleased", 1500, 400);
-    await mouse(page, "mouseMoved", 700, 500);
-    await pause(100);
-    check("a line can leave the window", await page.run(inked, 1200, 400));
-    check(
-      "and ends there",
-      !(await page.run(inked, 1000, 480)) && !(await page.run(inked, 720, 500)),
+    await page.until(inked, { given: [1000, 300] });
+    check("there's a line", true);
+    await drag(page, [900, 400], [1270, 400]);
+    await page.until(inked, { given: [1000, 400] });
+    await page.press("z");
+    await page.until(
+      (x, y) =>
+        !document.querySelector(".deck-board canvas").getContext("2d").getImageData(x, y, 1, 1)
+          .data[3],
+      { given: [1000, 400] },
     );
+    check("Z takes the last one back", await page.run(inked, 1000, 300));
     check("the slide stays", (await page.run(present)) === 2);
-    await press(page, "d");
-    const board = await saved(page);
-    check(
-      "D saves the board",
-      board.width === 1280 &&
-        board.height === 720 &&
-        /^whiteboard-\d{8}-\d{6}\.png$/.test(board.name),
-      board.name,
-    );
-    check(
-      "with its colour",
-      (await page.run(colourOf, board.picture, 20, 20))[3] === 255 &&
-        (await page.run(colourOf, board.picture, 1000, 300))[0] < 60,
-    );
-    await press(page, "Escape");
+    await page.press("Escape");
+    await page.press("ArrowRight");
+    await page.until(isAt, { given: [3] });
+    check("after it, keys go through the slides again", true);
   },
 
+  async "G, O and ? find a slide or a key"({ check, open }) {
+    const page = await open("/castles/#/1");
+    await page.press("g");
+    await page.until(() => document.activeElement.matches(".jump-to-slide-input"));
+    await page.type("4");
+    await page.press("Enter");
+    await page.until(isAt, { given: [4] });
+    check("G goes to a slide by its number", true);
+    await page.press("o");
+    await page.until(() => document.querySelector(".reveal.overview"));
+    await page.press("ArrowLeft");
+    await page.press("Enter");
+    await page.until(() => !document.querySelector(".reveal.overview"));
+    check("in the overview, a key goes to the one before", (await page.run(present)) === 3);
+    await page.press("?", { shift: true });
+    await page.until(() => document.querySelector(".r-overlay-help"));
+    const keys = await page.run(() => document.querySelector(".r-overlay-help").textContent);
+    const wanted = ["Whiteboard", "Draw on the slide", "Clock", "Speaker notes view"];
+    check(
+      "? lists the keys, ours too",
+      wanted.every((one) => keys.includes(one)),
+      keys,
+    );
+    await page.press("Escape");
+    await page.until(() => !document.querySelector(".r-overlay-help"));
+    check("and Escape closes the list", true);
+  },
+
+  async "a deck greets somebody who's new"({ check, open }) {
+    const page = await open("/castles/", { greeted: false });
+    await page.until(() =>
+      document
+        .querySelector(".deck-greeting")
+        ?.textContent.includes("press ? for all the shortcuts"),
+    );
+    await page.press("ArrowRight");
+    await page.until(() => !document.querySelector(".deck-greeting"));
+    check("a key sends the note away, and goes on", (await page.run(present)) === 2);
+    await page.run(() => {
+      globalThis.heard = undefined;
+      location.reload();
+    });
+    await page.until(isReady);
+    await pause(200);
+    check("it only comes once", await page.run(() => !document.querySelector(".deck-greeting")));
+  },
+
+  async "a timer runs, and T shows the time"({ check, open }) {
+    const page = await open("/castles/#/4");
+    const time = () => document.querySelector(".present .deck-timer span").textContent;
+    check("it waits", (await page.run(time)) === "2:00");
+    await page.click(".present .deck-timer button[value=start]");
+    await page.until(
+      () => document.querySelector(".present .deck-timer span").textContent === "1:58",
+    );
+    check("it counts down", true);
+    await page.press("t");
+    check(
+      "the clock is there",
+      await page.run(
+        () =>
+          !document.querySelector(".deck-clock").hidden &&
+          /^\d\d:\d\d$/.test(document.querySelector(".deck-clock").textContent),
+      ),
+    );
+    check("the slide stays", (await page.run(present)) === 4);
+  },
+};
+
+/** What needs another colour scheme, another address, or a look at files that the page saves */
+const onlyInChrome = {
   async "an ink stands out from what it's on"({ check, open }) {
     const light = { "prefers-color-scheme": "light" };
     const dark = { "prefers-color-scheme": "dark" };
     for (const media of [light, dark, { ...dark, "forced-colors": "active" }]) {
       const page = await open("/bread/#/3", { media });
       for (const surface of ["board", "slide"]) {
-        await press(page, "w", { shift: surface === "slide" });
+        await (surface === "slide" ? page.press("W", { shift: true }) : page.press("w"));
         await drag(page, [100, 600], [500, 600]);
         // While all these pages open at once, a picture can be older than the line.
         const end = performance.now() + 5000;
@@ -482,20 +536,50 @@ const tests = {
           const on = `${what} from slide ${from} in ${scheme} colours`;
           check(on, worst > 3 && worst <= 21, `a contrast of ${worst}`);
         };
-        await press(page, "g");
+        await page.press("g");
         await readable("the field", ".jump-to-slide-input");
-        await press(page, "Escape");
-        await press(page, "o");
+        await page.press("Escape");
+        await page.press("o");
         await page.until(() => document.querySelector(".reveal.overview"));
         await readable("the others", ".slides > :not(.present) :is(h1, p:not(.picture))");
       }
   },
 
+  async "a line can leave the window, and D saves the board"({ check, open }) {
+    const page = await open("/castles/#/2");
+    await page.press("w");
+    await drag(page, [900, 300], [1270, 300]);
+    await page.mouse("down", 1000, 400);
+    await page.mouse("move", 1500, 400);
+    await page.mouse("up", 1500, 400);
+    await page.mouse("move", 700, 500);
+    await pause(100);
+    check("a line can leave the window", await page.run(inked, 1200, 400));
+    check(
+      "and ends there",
+      !(await page.run(inked, 1000, 480)) && !(await page.run(inked, 720, 500)),
+    );
+    await page.press("d");
+    const board = await saved(page);
+    check(
+      "D saves the board",
+      board.width === 1280 &&
+        board.height === 720 &&
+        /^whiteboard-\d{8}-\d{6}\.png$/.test(board.name),
+      board.name,
+    );
+    check(
+      "with its colour",
+      (await page.run(colourOf, board.picture, 20, 20))[3] === 255 &&
+        (await page.run(colourOf, board.picture, 1000, 300))[0] < 60,
+    );
+  },
+
   async "a drawing on a slide is saved with the slide"({ check, open }) {
     const page = await open("/castles/#/1");
-    await press(page, "w", { shift: true });
+    await page.press("W", { shift: true });
     await drag(page, [100, 600], [500, 600]);
-    await press(page, "d");
+    await page.press("d");
     const slide = await saved(page);
     check("D saves it", /^slide-1-\d{8}-\d{6}\.png$/.test(slide.name), slide.name);
     const scale = slide.width / 1280;
@@ -514,10 +598,10 @@ const tests = {
       at: address.replace(/localhost|127\.0\.0\.1/, "talks.test"),
     });
     check("this one isn't", !(await page.run(() => isSecureContext)));
-    await press(page, "w", { shift: true });
+    await page.press("W", { shift: true });
     await drag(page, [100, 600], [500, 600]);
     check("there's a line", await page.run(inked, 300, 600));
-    await press(page, "d");
+    await page.press("d");
     const { name, width, picture } = await saved(page);
     check(
       "D saves the drawing alone",
@@ -525,66 +609,37 @@ const tests = {
       name,
     );
   },
-
-  async "a deck greets somebody who's new"({ check, open }) {
-    const page = await open("/castles/", { greeted: false });
-    await page.until(() =>
-      document
-        .querySelector(".deck-greeting")
-        ?.textContent.includes("press ? for all the shortcuts"),
-    );
-    await press(page, "ArrowRight");
-    await page.until(() => !document.querySelector(".deck-greeting"));
-    check("a key sends the note away, and goes on", (await page.run(present)) === 2);
-    await page.send("Page.reload");
-    await page.until(isReady);
-    await pause(200);
-    check("it only comes once", await page.run(() => !document.querySelector(".deck-greeting")));
-  },
-
-  async "a timer runs, and T shows the time"({ check, open }) {
-    const page = await open("/castles/#/4");
-    const time = () => document.querySelector(".present .deck-timer span").textContent;
-    check("it waits", (await page.run(time)) === "2:00");
-    await page.click(".present .deck-timer button[value=start]");
-    await page.until(
-      () => document.querySelector(".present .deck-timer span").textContent === "1:58",
-    );
-    check("it counts down", true);
-    await press(page, "t");
-    check(
-      "the clock is there",
-      await page.run(
-        () =>
-          !document.querySelector(".deck-clock").hidden &&
-          /^\d\d:\d\d$/.test(document.querySelector(".deck-clock").textContent),
-      ),
-    );
-    check("the slide stays", (await page.run(present)) === 4);
-  },
 };
 
+async function run(where, name, test) {
+  const pages = [];
+  const check = (what, ...found) => tell(`${where}, ${name}: ${what}`, ...found);
+  const open = async (...given) => {
+    const page = await openDeck(browsers[where], ...given);
+    pages.push(page);
+    return page;
+  };
+  try {
+    await test({ check, open });
+  } catch (error) {
+    check("it ends", false, error.stack);
+  }
+  const problems = pages.flatMap((page) => page.problems);
+  check("no problems in the console", problems.length === 0, problems);
+  await Promise.all(pages.map((page) => page.close()));
+}
+
 try {
-  await Promise.all(
-    Object.entries(tests).map(async ([name, test]) => {
-      const pages = [];
-      const check = (what, ...found) => tell(`${name}: ${what}`, ...found);
-      const open = async (...given) => {
-        const page = await openDeck(...given);
-        pages.push(page);
-        return page;
-      };
-      try {
-        await test({ check, open });
-      } catch (error) {
-        check("it ends", false, error.stack);
-      }
-      const problems = pages.flatMap((page) => page.problems);
-      check("no problems in the console", problems.length === 0, problems);
+  // Each page in Firefox is a process of its own, so there are only a few at a time.
+  const left = Object.entries(everywhere);
+  await Promise.all([
+    ...Object.entries({ ...everywhere, ...onlyInChrome }).map((one) => run("Chrome", ...one)),
+    ...Array.from({ length: browsers.Firefox ? 4 : 0 }, async () => {
+      for (let one; (one = left.shift());) await run("Firefox", ...one);
     }),
-  );
+  ]);
 } finally {
-  await browser.close();
+  await Promise.all(Object.values(browsers).map((one) => one.close()));
   server.kill();
 }
 tell(
