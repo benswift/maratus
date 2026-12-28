@@ -20,17 +20,20 @@ its votes in `build/data.db`.
 | `statements.sql` | the statements of the application, each with a name |
 | `src/schema.cinch` | what `cinchweb schema` makes of them. Keep it in git, and don't edit it. It can also be in a folder of `src` |
 
-## Another column
+## More columns
 
-Say that people should be able to add something to the list, with a note. The
-table needs a new column, so there's a new migration for each database:
+Say that people should be able to add something to the list, with a note, and that
+one person can offer to fetch it. The table needs two new columns, so there's a
+new migration for each database:
 
 ```sql title="migrations/sqlite/0002-notes.sql"
 ALTER TABLE choice ADD COLUMN note TEXT NOT NULL DEFAULT '';
+ALTER TABLE choice ADD COLUMN is_fetched INTEGER NOT NULL DEFAULT 0 CHECK (is_fetched IN (0, 1));
 ```
 
 ```sql title="migrations/postgres/0002-notes.sql"
 ALTER TABLE choice ADD COLUMN note text NOT NULL DEFAULT '';
+ALTER TABLE choice ADD COLUMN is_fetched boolean NOT NULL DEFAULT false;
 ```
 
 The statements are written once, for both. A name after a colon is a parameter:
@@ -40,7 +43,7 @@ The statements are written once, for both. A name after a colon is a parameter:
 
 -- name: all-choices
 -- open: choice
-SELECT id, name, note, votes FROM choice ORDER BY id;
+SELECT id, name, note, votes, is_fetched FROM choice ORDER BY id;
 
 -- name: vote-for
 -- open: choice
@@ -49,6 +52,11 @@ UPDATE choice SET votes = votes + 1 WHERE id = :choice;
 -- name: add-choice
 -- open: choice
 INSERT INTO choice (name, note) VALUES (:name, :note);
+
+-- Changes no row if somebody is fetching it already.
+-- name: fetch
+-- open: choice
+UPDATE choice SET is_fetched = true WHERE id = :choice AND NOT is_fetched RETURNING id;
 ```
 
 ```sh
@@ -56,7 +64,7 @@ cinchweb schema
 ```
 
 ```text
-src/schema.cinch: 1 table and 3 statements, the same on SQLite and PostgreSQL
+src/schema.cinch: 1 table and 4 statements, the same on SQLite and PostgreSQL
 ```
 
 It uses new databases for this and never touches yours. The program runs the
@@ -73,34 +81,36 @@ import data/json
 import data/string as string
 import effect/stm (STM)
 import text/scan as scan
-import text/show (nat-to-string)
 import text/strconv as strconv
 import web/live/template as Live
 import syntax web/live/template as live
 
 import cinchweb/data (Db, Failure, Taken, explain, reading, transaction, within)
-import cinchweb/data/table (Id, carry-out, look-up, no-policy)
+import cinchweb/data/table (Command, Id, carry-out, look-up, no-policy)
 import cinchweb/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
 import cinchweb/terminal (log)
 
-import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, vote-for)
+import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, fetch, vote-for)
 
-export poll
+export change, poll
 
 data Poll = {
   choices: List AllChoicesRow,
-  -- | What's wrong with a new choice.
+  -- | What's in the form.
+  typed: AddChoiceParams,
+  -- | Why the last thing that this person did hasn't worked.
   problem: String,
-  -- | How many choices this page has added.
-  added: Nat,
 }
+
+blank: AddChoiceParams
+blank = AddChoiceParams { name = "", note = "" }
 
 poll: forall (r: Region). Db r -> Page
 poll db = page (View
   { start = \_ -> do
       found <- choices db
       case found of
-        Ok now -> Ok (Poll { choices = now, problem = "", added = 0 })
+        Ok now -> Ok (Poll { choices = now, typed = blank, problem = "" })
         Err why -> do
           log (explain why)
           Err Later
@@ -124,20 +134,36 @@ again db now = do
       log (explain why)
       now
 
+-- | Carry out one statement, and give the rows of its `RETURNING`.
+change: forall (r: Region) p a. Db r -> Command p a -> p -> [IO, STM] Result Failure (List a)
+change db statement given = transaction identity db (\tx -> carry-out (within tx) no-policy statement given)
+
 on-event: forall (r: Region). Db r -> Event -> Poll -> [IO, STM] Step Poll
-on-event db event now = case (event.name, field "choice" event, field "name" event) of
-  ("vote", Some choice, _) -> case strconv/atoi choice of
-    Ok number -> do
-      done <- transaction identity db (\tx -> carry-out (within tx) no-policy vote-for (Id number))
-      after-change db now now done
-    Err _ -> stay now
-  ("add", _, Some name) -> if scan/string-strip name == "" then stay ({ ..now, problem = "Say what it's called." }) else do
+on-event db event now = case (event.name, chosen event, field "name" event) of
+  ("vote", Some choice, _) -> do
+    done <- change db vote-for choice
+    after-change db now ({ ..now, problem = "" }) done
+  ("fetch", Some choice, _) -> do
+    done <- change db fetch choice
+    let problem = case done of
+          Ok [] -> "Somebody else is fetching it."
+          _ -> ""
+    after-change db now ({ ..now, problem }) done
+  ("add", _, Some name) -> do
     let
-      new = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
-      next = Poll { ..now, problem = "", added = now.added + 1 }
-    done <- transaction identity db (\tx -> carry-out (within tx) no-policy add-choice new)
-    after-change db now next done
+      typed = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
+      same = Poll { ..now, typed }
+    if typed.name == "" then stay ({ ..same, problem = "Say what it's called." }) else do
+      done <- change db add-choice typed
+      after-change db same ({ ..now, typed = blank, problem = "" }) done
   _ -> stay now
+
+-- | The choice whose button somebody has pressed.
+chosen: Event -> Option (Id Choice)
+chosen event = do
+  text <-? field "choice" event
+  number <-? to-option (strconv/atoi text)
+  Some (Id number)
 
 -- | The next state if a change has worked, and the same one with a problem if it hasn't.
 after-change: forall (r: Region) a. Db r -> (now: Poll) -> (next: Poll) -> Result Failure a -> [IO, STM] Step Poll
@@ -160,14 +186,15 @@ show-poll now = live!{
           <button phx-click="vote" phx-value-choice={number one.id}>#{one.name}</button>
           <output>#{string/from-i64 one.votes}</output>
           <small>#{one.note}</small>
+          @if {one.is-fetched} {<em>somebody is fetching it</em>} @else {<button phx-click="fetch" phx-value-choice={number one.id}>I'll fetch it</button>}
         </li>
       }
     </ul>
+    <p role="status">#{now.problem}</p>
     <form phx-submit="add">
-      <label>Something else <input name="name" phx-key={nat-to-string now.added}></label>
-      <label>A note <input name="note" phx-key={nat-to-string now.added}></label>
+      <label>Something else <input name="name" value={now.typed.name}></label>
+      <label>A note <input name="note" value={now.typed.note}></label>
       <button>Add</button>
-      <p role="status">#{now.problem}</p>
     </form>
   </main>
 }
@@ -180,7 +207,13 @@ number (Id one) = string/from-i64 one
 `statements.sql`. A column that can be `NULL` is an `Option`, and an `Id Choice`
 can't be taken for the id of another table. If a statement changes and the
 program doesn't, it no longer compiles. A comment in the SQL above a table, a
-column or a statement is also in the module.
+column or a statement is also in the module. Statements that give the same columns
+share the type `ListedRow` if each has the line `-- row: listed` below its name.
+
+`carry-out` gives a list with the `RETURNING` of each row that has changed.
+Without a `RETURNING`, the list is always empty. So `fetch` gives the id to the
+first person and an empty list to everybody after that, even if two of them press
+the button at the same moment.
 
 `transaction` keeps everything that happens in its function, or nothing if one
 step fails or the function gives an `Err`. Its first parameter turns a `Failure`
@@ -265,6 +298,9 @@ count rows:
     vera <- add-row tx account-table [give account.name "Vera Viewer", give account.role account-role.viewer]
 ```
 
+All of these give a `Result`, as `carry-out` does: `add-row` the id of the new
+row, and `change-rows`, `remove-rows` and `count-rows` the number of rows.
+
 `account-role.viewer` is one of the texts that a `CHECK` allows in that column,
 so a text that the database would reject doesn't compile.
 
@@ -313,18 +349,23 @@ be in a second file beside it.
 
 `on-both` runs stories on SQLite and on PostgreSQL, and `explore-data` tries
 every order with a database in memory. [Testing](testing.md) has more about
-both:
+both. In the second story here, Edda offers to fetch the soup while Vera's page
+still has the button for it:
 
 ```cinch title="tests/poll.cinch"
 -- Run this with `cinchweb postgres run cinchweb test`.
 import effect/stm (STM)
 
+import cinchweb/data/table (Id)
 import cinchweb/data/testing (explore-data, on-both)
 import cinchweb/testing (suite)
 import cinchweb/testing/explore (Exploration, usual)
-import cinchweb/testing/story (click, enter, fill, person, reads, sees, story, up-to-date, visit, within)
+import cinchweb/testing/story (
+  beside, click, enter, fill, meanwhile, person, reads, sees, story, up-to-date, visit, within
+)
 
-import schema (migrations)
+import poll (change)
+import schema (fetch, migrations)
 import site (answer)
 
 main: [IO, MVar, STM] Int
@@ -336,7 +377,15 @@ main = do
       , person "Vera" [reads "output" ["0", "1", "0", "0"], reads "small" ["", "", "", "with olives"]]
       , person "Vera" [fill "Something else" "Pizza", enter, sees "This is there already."]
       ]
-    [lunch])
+    soup <- story "only one of two people fetches the soup" (answer db)
+      [ person "Vera" [visit "/"]
+      , meanwhile "Edda fetches it" (\_ -> do
+          done <- change db fetch (Id 1)
+          ignore done
+          [])
+      , person "Vera" [beside "Soup" [click "I'll fetch it"], sees "Somebody else is fetching it."]
+      ]
+    [lunch, soup])
   let plan = Exploration { ..usual, always = [within "ul" [up-to-date]], longest = 3 }
   anything <- explore-data "every list is up to date" plan migrations (\db -> answer db)
   suite (append stories [anything])
@@ -348,7 +397,9 @@ cinchweb postgres run cinchweb test
 
 ```text
 ok      SQLite: everybody can vote and add something
+ok      SQLite: only one of two people fetches the soup
 ok      PostgreSQL: everybody can vote and add something
+ok      PostgreSQL: only one of two people fetches the soup
 ok      every list is up to date (all … states up to 3 steps)
-3 passed
+5 passed
 ```

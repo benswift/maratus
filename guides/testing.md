@@ -11,15 +11,16 @@ A story says what people do on a site, and what they see there:
 
 ```cinch title="tests/poll.cinch"
 -- Run this with `cinchweb test`.
-import effect/stm (STM, tvar-new-io)
+import effect/stm (STM, atomically, tvar-modify, tvar-new-io)
 
 import cinchweb/testing (suite)
 import cinchweb/testing/explore (Exploration, explore, usual)
 import cinchweb/testing/story (
-  answers, click, disconnect, enter, fill, person, reads, reconnect, sees, story, up-to-date, visit, within
+  answers, click, disconnect, enter, fill, meanwhile, person, reads, reconnect, sees, story,
+  up-to-date, visit, within
 )
 
-import poll (choices)
+import poll (choices, vote)
 import site (answer)
 
 main: [IO, MVar, STM] Int
@@ -35,7 +36,16 @@ main = do
     [ person "Vera" [visit "/"]
     , person "Edda" [visit "/", fill "Something else" "Pizza", enter]
     , person "Vera" [click "Pizza", fill "Something else" "Pizza", enter, sees "This is there already."]
-    , person "Edda" [reads "output" ["0", "0", "0", "1"]]
+    , person "Vera" [reads "input" ["Pizza"]]
+    , person "Edda" [reads "input" [""], reads "output" ["0", "0", "0", "1"]]
+    ]
+  soup <- tvar-new-io choices
+  both <- story "two votes at the same moment both count" (answer soup)
+    [ person "Vera" [visit "/"]
+    , meanwhile "Edda votes" (\_ -> do
+        atomically (tvar-modify soup (vote "Soup"))
+        [])
+    , person "Vera" [click "Soup", reads "output" ["2", "0", "0"]]
     ]
   let plan = Exploration { ..usual
         , steps = [fill "Something else" "Pizza", disconnect, reconnect]
@@ -44,7 +54,7 @@ main = do
   anything <- explore "every list is up to date" plan (\run -> do
     new <- tvar-new-io choices
     run (answer new))
-  suite [lunch, pizza, anything]
+  suite [lunch, pizza, both, anything]
 ```
 
 ```sh
@@ -54,8 +64,9 @@ cinchweb test
 ```text
 ok      everybody sees a vote
 ok      everybody can add something, but only once
-ok      every list is up to date (all 362 states up to 3 steps)
-3 passed
+ok      two votes at the same moment both count
+ok      every list is up to date (all 366 states up to 3 steps)
+4 passed
 ```
 
 Each person has one page and cookies of their own. Links, buttons and fields go
@@ -63,16 +74,22 @@ by the names that people see. A live page stays connected, so it changes when
 somebody else does something. All this happens inside the test, without a server
 or a browser, so a story only takes a few milliseconds.
 
+`meanwhile` does something that isn't on anybody's page, and its function gives
+the messages for the pages. Here there are none, so Vera clicks on a page without
+Edda's vote, as if both had clicked at the same moment.
+
 | Step | What it does |
 | --- | --- |
 | `visit "/"` | goes to an address |
 | `click "Add"` | clicks on a link or a button |
+| `click-nth "Edit" 2` | clicks on the second one with this name |
 | `fill "Name" "Ada"`, `choose "Role" "Editor"`, `tick "Draft"`, `untick "Draft"` | changes the field with this label |
 | `enter` | presses Enter in the last field |
 | `reload` | loads the page again |
 | `disconnect`, `reconnect` | ends the connection of a live page, and makes a new one |
+| `meanwhile "Edda votes" (\_ -> …)` | runs a function, and sends the messages that it gives |
 | `sees "words"`, `sees-no "words"` | the page has these words, or doesn't |
-| `reads "li" ["Soup", "Salad"]` | the elements for a CSS selector have exactly these texts |
+| `reads "li" ["Soup", "Salad"]` | the elements for a CSS selector have exactly these texts. For a field, that's what's in it |
 | `at "/people/"`, `titled "People"`, `answers 404` | the page has this address, title or status |
 | `within "nav" [STEPS]`, `beside "Ada" [STEPS]` | does the steps in one part of the page, or in the row with this text |
 
@@ -132,8 +149,11 @@ come from Cinch's `effect/test`:
 
 ## Databases
 
-`on-both` does the same tests on SQLite and on PostgreSQL, each with a new
-database, and `explore-data` explores with one that's in memory:
+`on-both` does the same tests on SQLite and then on PostgreSQL. On each there's
+one new database for all tests in its function, so a story finds the rows that
+the ones before it have added. A second `on-both` starts with new databases.
+`explore-data` explores with SQLite in memory, and makes a new database for each
+order:
 
 ```cinch
   stories <- on-both migrations (\db -> do

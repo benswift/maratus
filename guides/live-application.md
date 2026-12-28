@@ -30,7 +30,7 @@ import syntax web/live/template as live
 
 import cinchweb/live (Event, Page, Step, View, field, message, page, stay, tell)
 
-export Choice, choices, poll
+export Choice, choices, poll, vote
 
 data Choice = { name: String, votes: Nat }
 
@@ -40,17 +40,16 @@ choices = map (\name -> Choice { name, votes = 0 }) ["Soup", "Salad", "Sandwich"
 -- | What one page shows. Everybody shares the choices, and the rest belongs to this page.
 data Poll = {
   choices: List Choice,
-  -- | What's wrong with a new choice.
+  -- | What's in the field for a new choice, and what's wrong with it.
+  typed: String,
   problem: String,
-  -- | How many choices this page has added.
-  added: Nat,
 }
 
 poll: TVar (List Choice) -> Page
 poll votes = page (View
   { start = \_ -> do
       now <- tvar-read-io votes
-      Ok (Poll { choices = now, problem = "", added = 0 })
+      Ok (Poll { choices = now, typed = "", problem = "" })
   , event = on-event votes
   , news = \_ now -> again votes now
   , topics = \_ -> ["votes"]
@@ -72,11 +71,11 @@ on-event votes event now = case (event.name, field "name" event) of
   ("add", Some typed) -> do
     all <- tvar-read-io votes
     case new-choice (scan/string-strip typed) all of
-      Err problem -> stay ({ ..now, problem })
+      Err problem -> stay ({ ..now, typed, problem })
       Ok choice -> do
         atomically (tvar-modify votes (\old -> append old [choice]))
         after <- again votes now
-        tell [message "votes" JNull] ({ ..after, problem = "", added = now.added + 1 })
+        tell [message "votes" JNull] ({ ..after, typed = "", problem = "" })
   _ -> stay now
 
 vote: String -> List Choice -> List Choice
@@ -101,9 +100,10 @@ show-poll now = live!{
       }
     </ul>
     <form phx-submit="add">
-      <label>Something else <input name="name" phx-key={nat-to-string now.added}></label>
+      <label>Something else <input name="name" value={now.typed} aria-describedby="problem"
+        aria-invalid={if now.problem == "" then "false" else "true"}></label>
+      <p id="problem" role="status">#{now.problem}</p>
       <button>Add</button>
-      <p role="status">#{now.problem}</p>
     </form>
   </main>
 }
@@ -162,7 +162,7 @@ that are different. This is all that the server sends if somebody adds a choice
 that's there already:
 
 ```json
-["1","4","lv:live","phx_reply",{"status":"ok","response":{"diff":{"2":"This is there already."}}}]
+["1","4","lv:live","phx_reply",{"status":"ok","response":{"diff":{"1":"Pizza","2":"true","3":"This is there already."}}}]
 ```
 
 - in a list, `phx-key` says which row is which. Without it, a text that somebody
@@ -188,11 +188,24 @@ form with this name, or the attribute `phx-value-name`, and `fields event` has
 all of them. A browser can send any event, whether or not the page has a button
 for it, so `event` checks what somebody may do.
 
+The name of an event is a text, so the compiler doesn't notice a wrong one.
+[cinchweb/live/action](../src/cinchweb/live/action.cinch) makes events from a
+type of your own, and then it does. A build takes about five seconds longer with
+it.
+
+## Forms
+
+The state of the poll has the text in the field and what's wrong with it. After
+a choice that's there already, the text stays and the problem is shown below the
+field. After a new choice, both are empty. In a form with more fields, each has
+a text and a problem of its own.
+
 A field keeps what somebody has put in it until the server has answered an event
-with it. From then on it shows what the server has, which can be the same text
-without the spaces around it. A text only changes once somebody has left the
-field. In a form without a `phx-change`, the fields keep their content until the
-form is sent, or until the server gives them another value than before.
+with it, and then it shows its `value`. That can be the same text without the
+spaces around it. While somebody types, it only changes once they've left the
+field or sent the form. In a form without a `phx-change`, the fields keep their
+content until the form is sent, or until the server gives them another value
+than before. An `<input>` without a `value` always keeps its content.
 
 On a slow connection, people can fill in fields before the page's script has
 arrived. The page sends those changes once it's connected. After a reload, and
@@ -210,14 +223,6 @@ that like any other change. Fields that nobody has changed show the new state.
 
 What isn't in a field starts from the beginning, such as which part of a page is
 open. If it should last, put it in the address or in a database.
-
-A field with another `phx-key` is a new field, and that's how the one above is
-empty again after each choice.
-
-The name of an event is a text, so the compiler doesn't notice a wrong one.
-[cinchweb/live/action](../src/cinchweb/live/action.cinch) makes events from a
-type of your own, and then it does. A build takes about five seconds longer with
-it.
 
 ## Addresses
 
