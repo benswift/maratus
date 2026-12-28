@@ -58,12 +58,16 @@ import c/d (e)
 text = "
 import f"
 import g
+import syntax web/html as html
+import syntax as s
 `);
   assert.deepEqual(
     imports.map(({ name, conditional, place }) => [name, conditional, place.line]),
     [
       ["c/d", true, 5],
       ["g", false, 8],
+      ["web/html", false, 9],
+      ["syntax", false, 10],
     ],
   );
   assert.deepEqual(serverOnly, { line: 3, column: 1 });

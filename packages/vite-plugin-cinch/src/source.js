@@ -105,8 +105,11 @@ const unwrap = (type) => type.replace(/^\(\s*([\w/]+)\s*\)$/, "$1");
 export function readModule(text) {
   const code = withoutComments(text);
 
+  // `import syntax web/html as html` is an import of `web/html`.
   const imports = [
-    ...code.matchAll(/^([ \t]*)import[ \t]+([a-z_][\w'-]*(?:\/[a-z_][\w'-]*)*)/gm),
+    ...code.matchAll(
+      /^([ \t]*)import[ \t]+(?:syntax[ \t]+(?!as\b))?([a-z_][\w'-]*(?:\/[a-z_][\w'-]*)*)/gm,
+    ),
   ].map((found) => ({
     name: found[2],
     conditional: /#\[when\b[^\n]*\]\s*$/.test(code.slice(0, found.index)),

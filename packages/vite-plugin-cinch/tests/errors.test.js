@@ -50,6 +50,25 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
     assert.match(message, /no module `part\/two`/);
   });
 
+  test("a file that hides part of the library", async () => {
+    const { message, place } = await failure({
+      "browser.cinch": `${start}import data (one)\n\ngo: Unit -> I32\ngo _ = one\n${exporting("Unit -> I32")}`,
+      "data.cinch":
+        "-- One.\n\nimport data/machine\nimport data/float\n\nexport one\n\none: I32\none = 1\n",
+    });
+    assert.equal(place, "data.cinch:4");
+    assert.match(message, /`data\.cinch` hides the library's folder `data`/);
+  });
+
+  test("a name that the compiler keeps for itself", async () => {
+    const { message, place } = await failure({
+      "main.js": 'import { load } from "./prelude.cinch?wasm";\nload();\n',
+      "prelude.cinch": `${start}\ngo: I32 -> I32\ngo n = n\n${exporting("I32 -> I32")}`,
+    });
+    assert.match(place, /^prelude\.cinch:/);
+    assert.match(message, /prelude is the reserved/);
+  });
+
   test("a module that's only for servers", async () => {
     const { message, place } = await failure(
       {

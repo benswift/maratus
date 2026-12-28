@@ -195,12 +195,32 @@ export function readMessage(output, sources) {
     /^cinch: (?:([\w./'-]+\.cinch): )?(\d+):(\d+): ([^]*?)(?: \(in ([\w./'-]+\.cinch)\))?$/.exec(
       output,
     );
-  const source = found && sources.get((found[1] ?? found[5] ?? "").replace(/\.cinch$/, ""));
-  if (!found || !source) return new CinchError(output.replace(/^cinch: /, ""));
+  const [entry] = sources.values();
+  const file = found && (found[1] ?? found[5]);
+  const source = file ? sources.get(file.replace(/\.cinch$/, "")) : found && entry;
+  if (!found || !source)
+    return hidden(output, sources) ?? new CinchError(output.replace(/^cinch: /, ""));
   return new CinchError(found[4], source.file, {
     line: Number(found[2]),
     column: Number(found[3]),
   });
+}
+
+/**
+ * A file called `data.cinch` hides the library's folder `data` from the program that it's in,
+ * and the compiler only says that it can't find what's in that folder.
+ * @param {string} output @param {Map<string, Source>} sources
+ */
+function hidden(output, sources) {
+  const [, module, folder, by] =
+    /module (([\w-]+)\/\S+) is imported by (\S+), but/.exec(output) ?? [];
+  const importer = sources.get(by);
+  if (!importer || !sources.has(folder)) return null;
+  return new CinchError(
+    `There's no \`${module}\`, because \`${folder}.cinch\` hides the library's folder \`${folder}\`. Give that file another name.`,
+    importer.file,
+    importer.module.imports.find(({ name }) => name === module)?.place,
+  );
 }
 
 /**
