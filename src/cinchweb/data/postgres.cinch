@@ -56,8 +56,9 @@ data Link (r: Region) = {
   held: TVar (Option (Conn r v17 ReadWrite)),
   -- | Whether a transaction is under way.
   inside: TVar Bool,
-  -- | When to try to connect again after that has failed, on the monotonic clock.
-  again: TVar U64,
+  -- | When to try to connect again after that has failed, on the monotonic clock, and why it
+  -- has failed.
+  again: TVar (U64, Failure),
 }
 
 -- | What each connection starts with. A statement outside a transaction can only read.
@@ -74,14 +75,18 @@ session = string/concat-all
 answer-limit: U64
 answer-limit = 3000
 
+-- | The same for a new connection.
+connect-limit: U64
+connect-limit = 1000
+
 -- | The same while the database gets ready. A migration can take long.
 ready-limit: U64
 ready-limit = 600000
 
--- | How long to leave a server alone that couldn't be reached, in nanoseconds. Each try can
--- make everyone wait.
+-- | How long to wait after a failed try to connect, as a multiple of the time that it took.
+-- Everyone waits during a try, so with a server that hangs it's at most a tenth of the time.
 rest: U64
-rest = 2000000000
+rest = 10
 
 foreign import ccall "signal" set-signal: (number: I32) -> (handler: I64) -> [IO] I64
 
@@ -97,7 +102,7 @@ with-server server prepare use = do
     Ok _ -> do
       held <- tvar-new-io None
       inside <- tvar-new-io False
-      again <- tvar-new-io 0
+      again <- tvar-new-io (0, Away "")
       let link = Link { server, held, inside, again }
       outcome <- use (lend (engine link))
       hang-up link
@@ -121,7 +126,8 @@ migrate wanted conn = do
 
 get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
 get-ready server prepare = do
-  made <- connect server ready-limit
+  limit <- tvar-new-io ready-limit
+  made <- connect server limit
   case made of
     Err why -> Err why
     Ok conn -> do
@@ -248,8 +254,8 @@ connected link = do
 reconnect: forall (r: Region). Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 reconnect link = do
   now <- clock/monotonic-ns
-  again <- tvar-read-io link.again
-  if lt-u64 now again then Err (Away "PostgreSQL couldn't be reached a moment ago") else do
+  (again, reason) <- tvar-read-io link.again
+  if lt-u64 now again then Err reason else do
     made <- start link.server
     case made of
       Ok conn -> do
@@ -257,24 +263,28 @@ reconnect link = do
         Ok conn
       Err why -> do
         later <- clock/monotonic-ns
-        _ <- atomically (tvar-write link.again (wrapping-add-u64 later rest))
+        let took = saturating-sub-u64 later now
+        _ <- atomically (tvar-write link.again (wrapping-add-u64 later (wrapping-mul-u64 took rest), why))
         Err why
 
 start: forall (r: Region). Server -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 start server = do
-  made <- connect server answer-limit
+  limit <- tvar-new-io connect-limit
+  made <- connect server limit
   case made of
     Err why -> Err why
     Ok conn -> do
       set <- simple-exec conn session
       case set of
-        Ok _ -> Ok conn
+        Ok _ -> do
+          _ <- atomically (tvar-write limit answer-limit)
+          Ok conn
         Err problem -> do
           closed <- close-pg conn
           ignore closed
           Err (failure problem)
 
-connect: forall (r: Region). Server -> (limit: U64) -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+connect: forall (r: Region). Server -> (limit: TVar U64) -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 connect server limit = do
   opened <- net/unix-connect server.socket
   case opened of
@@ -300,10 +310,12 @@ hang-up link = do
 -- | A socket for the package, with a time limit for each answer. All of an answer has to
 -- arrive within that time after the last request. The system's own limits are for a single
 -- read, and a server could send a byte in each.
-timed: forall (r: Region). net/Socket -> (ends: TVar U64) -> (limit: U64) -> ByteStream r
+timed: forall (r: Region). net/Socket -> (ends: TVar U64) -> (limit: TVar U64) -> ByteStream r
 timed socket ends limit = ByteStream
   { read-chunk = \_ -> read-in-time socket ends
-  , write-all = \packet -> write-in-time socket ends limit packet
+  , write-all = \packet -> do
+      most <- tvar-read-io limit
+      write-in-time socket ends most packet
   , close-raw = \_ -> do
       closed <- net/close socket
       ignore closed
