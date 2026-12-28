@@ -1,0 +1,113 @@
+-- The usual look: a plain page with the site's name, a menu and one column. A site with its
+-- own look doesn't need any of this.
+import algebra/semigroup
+import data/string as string
+import data/time/date (Date)
+import text/time/iso as iso
+import text/time/strtime (date-strftime)
+import web/html as Html
+import web/types (SafeHtml, unsafe-raw-html, safe-html-raw)
+import syntax web/html as html
+
+import cinchweb/addresses (link-to)
+import cinchweb/client (Theme, script)
+import cinchweb/markdown/html as markdown-html
+import cinchweb/markdown/tree (Document, Heading, MadeText, Node, Made, Table, each-block, in-document)
+
+export Frame (..), frame, style-sheet, style-address, shown-date, with-anchors, with-wide-tables
+
+-- | What's around the content of a page.
+data Frame = {
+  site: String,
+  -- | The address of the site's first page.
+  home: String,
+  language: String,
+  title: String,
+  description: String,
+  -- | The whole address of this page, if it's known.
+  canonical: Option String,
+  -- | Names and addresses.
+  menu: List (String, String),
+  -- | The address of this page, to mark it in the menu.
+  here: String,
+  -- | Names, types and addresses of feeds.
+  feeds: List (String, String, String),
+  -- | What else goes into the head.
+  head: List Html/HtmlNode,
+  foot: SafeHtml,
+}
+
+style-address: String
+style-address = "/theme.css"
+
+style-sheet: [IO] Bytes
+style-sheet = script Theme
+
+frame: Frame -> SafeHtml -> SafeHtml
+frame about content = Html/render-html-document (html!{<html lang={about.language}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{whole-title about}</title>
+{described about.description}
+{canonical about.canonical}
+<link rel="stylesheet" href={style-address}>
+{map feed-link about.feeds}
+{about.head}
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+<header class="page-head">
+<a class="site" href={about.home}>{about.site}</a>
+{menu about}
+</header>
+<main id="content">
+{content}
+</main>
+<footer class="page-foot">{about.foot}</footer>
+</body>
+</html>})
+
+whole-title: Frame -> String
+whole-title about = if about.title == "" || about.title == about.site then about.site else about.title <> " · " <> about.site
+
+described: String -> Html/HtmlNode
+described words = if words == "" then Html/HtmlEmpty else html!{<meta name="description" content={words}>}
+
+canonical: Option String -> Html/HtmlNode
+canonical address = case address of
+  Some whole -> html!{<link rel="canonical" href={whole}>}
+  None -> Html/HtmlEmpty
+
+feed-link: (String, String, String) -> Html/HtmlNode
+feed-link (title, kind, address) = html!{<link rel="alternate" type={kind} title={title} href={address}>}
+
+menu: Frame -> Html/HtmlNode
+menu about = case about.menu of
+  [] -> Html/HtmlEmpty
+  _ -> html!{<nav aria-label="Site"><ul>{map (menu-item about.here) about.menu}</ul></nav>}
+
+menu-item: String -> (String, String) -> Html/HtmlNode
+menu-item here (name, address) =
+  let mark = if here == address then [Html/html-attr "aria-current" "page"] else []
+  in html!{<li>{Html/html-el "a" (Html/html-attr "href" (link-to address) : mark) [Html/html-text name]}</li>}
+
+-- | A date as people write it, such as 12 March 2024, for a reader and for a program.
+shown-date: Date -> Html/HtmlNode
+shown-date date = html!{<time datetime={iso/date-to-string date}>{maybe "" identity (to-option (date-strftime "%-d %B %Y" date))}</time>}
+
+-- | A link to itself at the end of each heading that has an id.
+with-anchors: Document -> Document
+with-anchors document = in-document (each-block (\node -> case node.block of
+  Heading level (Some id) content ->
+    let link = html!{<a class="anchor" href={"#" <> markdown-html/address id} aria-label="Link to this part">#</a>}
+    in Node { line = node.line, block = Heading level (Some id) (append content [MadeText (Html/render-html-safe link)]) }
+  _ -> node)) document
+
+-- | A frame around each table that scrolls if there isn't enough room.
+with-wide-tables: Document -> Document
+with-wide-tables document = in-document (each-block (\node -> case node.block of
+  Table _ _ -> Node { line = node.line, block = Made (unsafe-raw-html (string/concat-all
+    ["<div class=\"wide\" role=\"region\" aria-label=\"Table\" tabindex=\"0\">\n", safe-html-raw (markdown-html/blocks [node]), "</div>\n"])) }
+  _ -> node)) document

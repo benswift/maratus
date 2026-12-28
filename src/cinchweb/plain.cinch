@@ -1,0 +1,405 @@
+-- The site that a folder of Markdown makes without any code. `content/posts/hello.md` is the
+-- page `/posts/hello/`, a folder has a list of its pages, and `site.toml` says what the site is
+-- called.
+--
+-- A site with code of its own can start from this file: it only uses the other modules.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/hash-map as table
+import data/list (nub, sort-by)
+import data/string as string
+import data/time/date-time (DateTime, date-part, min-datetime)
+import text/scan as scan
+import text/time/iso as iso
+import text/toml as toml
+import web/html as Html
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+import syntax web/html as html
+
+import cinchweb/addresses (absolute, change, is-relative, link-to, parts, resolve)
+import cinchweb/content (Entry, address-of, folder)
+import cinchweb/decode (Decoder, date-time, flag, list, only, optional, or-else, text)
+import cinchweb/feed (Feed, Story, atom, rss)
+import cinchweb/files as files
+import cinchweb/markdown/code (with-code)
+import cinchweb/markdown/headings (slug, with-ids)
+import cinchweb/markdown/html as markdown-html
+import cinchweb/markdown/links (readdress, targets)
+import cinchweb/markdown/tree (Heading, Target, plain-text)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, and-then, problem)
+import cinchweb/project (under)
+import cinchweb/site (Copy, File, Output, Page, Setting, Site, site)
+import cinchweb/site/links (Broken, broken, problem-of)
+import cinchweb/sitemap (sitemap)
+import cinchweb/theme (Frame, frame, shown-date, style-address, style-sheet, with-anchors, with-wide-tables)
+import cinchweb/words (after, before, split, without-end, without-start)
+
+export plain
+
+plain: Site
+plain = site make
+
+-- What somebody can say
+
+data About = {
+  title: String,
+  description: String,
+  -- | Where the site will be, as in `https://example.org`, or nothing.
+  address: String,
+  author: String,
+  language: String,
+  -- | The time zone of dates, as in `+11:00`.
+  zone: String,
+}
+
+about-file: String
+about-file = "site.toml"
+
+about: [IO] Checked About
+about = do
+  given <- files/read-text about-file
+  case toml/decode (maybe "" identity given) of
+    Err (toml/Syntax line what) -> Wrong [problem about-file line what]
+    Err (toml/DuplicateKey name) -> Wrong [problem about-file 0 ("there are two of " <> name)]
+    Err _ -> Wrong [problem about-file 0 "this isn't TOML"]
+    Ok (toml/TTable rows) -> case filter-map stranger rows of
+      [] ->
+        let named = \name usual -> case lookup name rows of
+              Some (toml/TString words) -> words
+              _ -> usual
+        in Fine (About
+          { title = named "title" "My site"
+          , description = named "description" ""
+          , address = maybe (named "address" "") identity (without-end "/" (named "address" ""))
+          , author = named "author" ""
+          , language = named "language" "en"
+          , zone = named "zone" "Z"
+          })
+      found -> Wrong found
+    Ok _ -> Wrong [problem about-file 0 "this isn't TOML"]
+
+stranger: (String, toml/Value) -> Option Problem
+stranger (name, value) = case () of
+  _ | not (elem name names) -> Some (problem about-file 0 ("\"" <> name <> "\" isn't a setting. There are " <> scan/join ", " names))
+  _ -> case value of
+    toml/TString _ -> None
+    _ -> Some (problem about-file 0 ("\"" <> name <> "\" should be words in quotes"))
+
+names: List String
+names = ["title", "description", "address", "author", "language", "zone"]
+
+data Front = {
+  title: Option String,
+  description: String,
+  date: Option DateTime,
+  updated: Option DateTime,
+  tags: List String,
+  draft: Bool,
+  menu: Bool,
+}
+
+front: Decoder Front
+front = only (Front
+  <$> optional "title" text
+  <*> or-else "" "description" text
+  <*> optional "date" date-time
+  <*> optional "updated" date-time
+  <*> or-else [] "tags" (list text)
+  <*> or-else False "draft" flag
+  <*> or-else True "menu" flag)
+
+type Post = Entry Front
+
+-- From files to pages
+
+make: Setting -> [IO] Checked (List Output)
+make setting = do
+  known <- about
+  read <- folder front "content"
+  others <- files/below "content"
+  public <- files/below "public"
+  style <- style-sheet
+  let
+    beside = filter-map (\file -> if is-some (without-end ".md" file.name) then None else Some file.name) others
+    copies = map (\file -> Copy ("/" <> file.name) (under "public" file.name)) public
+    styled = if any (\file -> "/" <> file.name == style-address) public then [] else [File style-address style]
+  case (known, read) of
+    (Wrong first, Wrong second) -> Wrong (append first second)
+    (Wrong problems, _) -> Wrong problems
+    (_, Wrong problems) -> Wrong problems
+    (_, Fine []) -> Wrong [problem "content" 0 "there are no Markdown files here. Start with content/index.md"]
+    (Fine site-about, Fine all) ->
+      let
+        shown = filter (\post -> setting.drafts || not post.front.draft) all
+        hidden = filter (\post -> not setting.drafts && post.front.draft) all
+      in and-then (\(posts, used) -> finished setting site-about posts (concat-lists
+          [styled, copies, map (\name -> Copy ("/" <> name) (under "content" name)) used]))
+        (linked shown hidden beside)
+
+concat-lists: List (List a) -> List a
+concat-lists lists = concat-map identity lists
+
+-- | Turn links to files into links to pages. Only files that a page uses become part of the
+-- site, so nothing that belongs to a draft gets out.
+linked: List Post -> (hidden: List Post) -> (beside: List String) -> Checked (List Post, List String)
+linked posts hidden beside =
+  let
+    pages = table/from-pairs (map (\post -> (post.file, address-of post.name)) posts)
+    drafts = table/from-pairs (map (\post -> (post.file, ())) hidden)
+    assets = table/from-pairs (map (\name -> (under "content" name, name)) beside)
+    all = map (\post -> (post, filter (\target -> is-relative target.address) (targets post.body))) posts
+    problems = concat-map (\(post, found) -> filter-map (wrong-link pages drafts assets post) found) all
+    used = nub (concat-map (\(post, found) -> filter-map (\target -> table/lookup-str (file-of post target.address) assets) found) all)
+  in case problems of
+    [] -> Fine (map (relinked pages assets) posts, used)
+    _ -> Wrong problems
+
+-- | The file that a relative address means, without `?…` and `#…`.
+file-of: Post -> String -> String
+file-of post address =
+  let (plain-address, _) = parts address
+  in resolve post.file plain-address
+
+wrong-link: table/HashMap String String -> table/HashMap String Unit -> table/HashMap String String -> Post -> Target -> Option Problem
+wrong-link pages drafts assets post target =
+  let
+    file = file-of post target.address
+    wrong = \what -> Some (problem post.file target.line (what <> ": " <> target.address))
+  in case () of
+    _ | is-some (table/lookup-str file pages) || is-some (table/lookup-str file assets) -> None
+    _ | is-some (table/lookup-str file drafts) -> wrong "this links to a draft"
+    _ -> wrong ("there's no file " <> file <> " for this link")
+
+relinked: table/HashMap String String -> table/HashMap String String -> Post -> Post
+relinked pages assets post =
+  let to = \target -> if is-relative target.address then moved pages assets (file-of post target.address) target.address else target.address
+  in { ..post, body = readdress to post.body }
+
+moved: table/HashMap String String -> table/HashMap String String -> (file: String) -> (address: String) -> String
+moved pages assets file address =
+  let (_, end) = parts address
+  in case (table/lookup-str file pages, table/lookup-str file assets) of
+    (Some page, _) -> link-to page <> end
+    (_, Some name) -> link-to ("/" <> name) <> end
+    _ -> address
+
+-- | Every page, with what's around it.
+finished: Setting -> About -> List Post -> List Output -> Checked (List Output)
+finished setting known posts others =
+  let
+    dated = newest (filter (\post -> is-some post.front.date) posts)
+    layout = framed setting known posts dated
+    pages = concat-lists
+      [ map (post-page layout posts dated) posts
+      , folder-pages layout posts
+      , tag-pages layout posts
+      , [Page "/404.html" (layout "" "Not found" "" (Html/render-html-safe (html!{<h1>Not found</h1><p>There's no page at this address. <a href="/">Go to the start</a>.</p>})))]
+      ]
+    outputs = concat-lists [pages, others, feeds setting known dated pages]
+  in case broken outputs of
+    [] -> Fine outputs
+    problems -> Wrong (map (from-file posts) problems)
+
+-- | The line of the file that a page's broken link comes from.
+from-file: List Post -> Broken -> Problem
+from-file posts found = case find (\post -> address-of post.name == found.page) posts of
+  None -> problem-of found
+  Some post ->
+    let line = maybe 0 (\target -> target.line) (find (\target -> target.address == found.address) (targets post.body))
+    in Problem { ..problem-of found, file = post.file, line }
+
+newest: List Post -> List Post
+newest posts = sort-by (\one other -> case (one.front.date, other.front.date) of
+  (Some a, Some b) -> compare-words (iso/datetime-to-string b) (iso/datetime-to-string a)
+  (Some _, None) -> LT
+  (None, Some _) -> GT
+  (None, None) -> compare-words (title-of one) (title-of other)) posts
+
+compare-words: String -> String -> Ordering
+compare-words one other = if one == other then EQ else if one < other then LT else GT
+
+type Layout = String -> String -> String -> SafeHtml -> SafeHtml
+
+framed: Setting -> About -> List Post -> List Post -> (here: String) -> (title: String) -> (description: String) -> SafeHtml -> SafeHtml
+framed setting known posts dated here title description content = frame (Frame
+  { site = known.title
+  , home = "/"
+  , language = known.language
+  , title
+  , description = if description == "" && here == "/" then known.description else description
+  , canonical = if known.address == "" || here == "" then None else Some (known.address <> link-to here)
+  , menu = menu posts
+  , here
+  , feeds = if has-feeds setting known dated then
+      [(known.title, "application/atom+xml", "/feed.xml"), (known.title <> " (RSS)", "application/rss+xml", "/rss.xml")] else []
+  , head = []
+  , foot = Html/render-html-safe (html!{<p>{if known.author == "" then known.title else known.author}</p>})
+  }) content
+
+-- | The folders at the top, and the pages there that aren't in one.
+menu: List Post -> List (String, String)
+menu posts =
+  let
+    single = filter-map (\post -> if post.front.menu && post.name /= "index" && not (scan/string-contains "/" post.name)
+      then Some (title-of post, address-of post.name) else None) posts
+    folders = filter-map (\name -> case find (\post -> post.name == name <> "/index") posts of
+      Some post -> if post.front.menu then Some (title-of post, "/" <> name <> "/") else None
+      None -> Some (capital name, "/" <> name <> "/")) (nub (filter-map top-folder posts))
+  in sort-by (\(one, _) (other, _) -> compare-words one other) (append folders single)
+
+top-folder: Post -> Option String
+top-folder post = if scan/string-contains "/" post.name then Some (before "/" post.name) else None
+
+capital: String -> String
+capital name = scan/string-capitalize-ascii (scan/join " " (split "-" name))
+
+-- | What it says, its first heading, or the name of its file.
+title-of: Post -> String
+title-of post = case (post.front.title, own-heading post) of
+  (Some title, _) -> title
+  (_, Some title) -> title
+  _ -> capital (last-part (maybe post.name identity (without-end "/index" post.name)))
+
+last-part: String -> String
+last-part name = maybe name identity (last (split "/" name))
+
+own-heading: Post -> Option String
+own-heading post = case post.body.content of
+  first : _ -> case first.block of
+    Heading level _ content | level == 1 -> Some (plain-text content)
+    _ -> None
+  [] -> None
+
+body-html: Post -> SafeHtml
+body-html post = markdown-html/document (with-wide-tables (with-anchors (with-code (with-ids post.body))))
+
+post-page: Layout -> List Post -> List Post -> Post -> Output
+post-page layout posts dated post =
+  let
+    title = title-of post
+    heading = if is-some (own-heading post) then Html/HtmlEmpty else html!{<h1>{title}</h1>}
+    inside = if post.name == "index" then recent dated else case without-end "/index" post.name of
+      Some folder-name -> stories (newest (in-folder folder-name posts))
+      None -> Html/HtmlEmpty
+  in Page (address-of post.name) (layout (address-of post.name) title post.front.description (Html/render-html-safe (html!{<article>
+{heading}
+{when-written post}
+{body-html post}
+{tag-links post.front.tags}
+</article>
+{inside}})))
+
+when-written: Post -> Html/HtmlNode
+when-written post = case post.front.date of
+  None -> Html/HtmlEmpty
+  Some time ->
+    let changed = case post.front.updated of
+          Some later -> html!{<>, changed {shown-date (date-part later)}</>}
+          None -> Html/HtmlEmpty
+    in html!{<p class="about">{shown-date (date-part time)}{changed}{draft-mark post}</p>}
+
+draft-mark: Post -> Html/HtmlNode
+draft-mark post = if post.front.draft then html!{<> <span class="draft">draft</span></>} else Html/HtmlEmpty
+
+recent: List Post -> Html/HtmlNode
+recent dated = case dated of
+  [] -> Html/HtmlEmpty
+  _ -> html!{<section aria-labelledby="latest"><h2 id="latest">Latest</h2>{stories (take 10 dated)}</section>}
+
+-- | The pages of a folder and those below it.
+in-folder: String -> List Post -> List Post
+in-folder name posts = filter (\post -> scan/string-starts-with (name <> "/") post.name && post.name /= name <> "/index") posts
+
+stories: List Post -> Html/HtmlNode
+stories posts = case posts of
+  [] -> Html/HtmlEmpty
+  _ -> html!{<ul class="stories">{map story posts}</ul>}
+
+story: Post -> Html/HtmlNode
+story post =
+  let
+    date = maybe Html/HtmlEmpty (\time -> shown-date (date-part time)) post.front.date
+    words = if post.front.description == "" then Html/HtmlEmpty else html!{<p>{post.front.description}</p>}
+  in html!{<li><span><a href={link-to (address-of post.name)}>{title-of post}</a>{draft-mark post}</span>{date}{words}</li>}
+
+tag-links: List String -> Html/HtmlNode
+tag-links tags = case tags of
+  [] -> Html/HtmlEmpty
+  _ -> html!{<ul class="tags" aria-label="Tags">{map (\tag -> html!{<li><a href={link-to (tag-address tag)} rel="tag">{tag}</a></li>}) tags}</ul>}
+
+tag-address: String -> String
+tag-address tag = "/tags/" <> slug tag <> "/"
+
+-- | Lists for the folders that have no page of their own.
+folder-pages: Layout -> List Post -> List Output
+folder-pages layout posts =
+  let
+    all = nub (concat-map (\post -> folders-of post.name) posts)
+    bare = filter (\name -> not (any (\post -> post.name == name <> "/index" || post.name == name) posts)) all
+  in map (\name -> list-page layout ("/" <> name <> "/") (capital (last-part name)) (newest (in-folder name posts))) bare
+
+-- | `a` and `a/b` for `a/b/c`.
+folders-of: String -> List String
+folders-of name = case init (split "/" name) of
+  None -> []
+  Some folders -> filter (\one -> one /= "") (joined-so-far "" folders)
+
+joined-so-far: String -> List String -> List String
+joined-so-far start folders = case folders of
+  [] -> []
+  one : rest ->
+    let whole = if start == "" then one else start <> "/" <> one
+    in whole : joined-so-far whole rest
+
+list-page: Layout -> (address: String) -> (title: String) -> List Post -> Output
+list-page layout address title posts =
+  Page address (layout address title "" (Html/render-html-safe (html!{<h1>{title}</h1>{stories posts}})))
+
+tag-pages: Layout -> List Post -> List Output
+tag-pages layout posts =
+  let tags = sort-by compare-words (nub (concat-map (\post -> post.front.tags) posts))
+  in if is-empty tags then [] else
+    Page "/tags/" (layout "/tags/" "Tags" "" (Html/render-html-safe (html!{<h1>Tags</h1>{tag-links tags}})))
+      : map (\tag -> list-page layout (tag-address tag) tag (newest (filter (\post -> elem tag post.front.tags) posts))) tags
+
+-- | Feeds and a sitemap need to know where the site will be. While somebody works on it,
+-- it's on their own computer.
+has-feeds: Setting -> About -> List Post -> Bool
+has-feeds setting known dated = not (is-empty dated) && (known.address /= "" || setting.developing)
+
+feeds: Setting -> About -> List Post -> List Output -> List Output
+feeds setting known dated pages =
+  let
+    home = if known.address == "" then "http://localhost" else known.address
+    feed = \address -> Feed
+      { title = known.title, description = known.description, home = home <> "/", address = home <> address
+      , author = known.author, language = known.language, stories = map (feed-story known home) (take 20 dated) }
+    mapped = filter-map (\output -> case output of
+      Page address _ | address /= "/404.html" -> Some (home <> link-to address, None)
+      _ -> None) pages
+  in append
+    (if has-feeds setting known dated then [File "/feed.xml" (atom (feed "/feed.xml")), File "/rss.xml" (rss (feed "/rss.xml"))] else [])
+    (if known.address /= "" || setting.developing then [File "/sitemap.xml" (sitemap mapped)] else [])
+
+feed-story: About -> (home: String) -> Post -> Story
+feed-story known home post =
+  let
+    page = link-to (address-of post.name)
+    content = markdown-html/document post.body
+  in Story
+    { title = title-of post
+    , address = home <> page
+    , id = home <> page
+    , published = maybe first-day identity post.front.date
+    , updated = post.front.updated
+    , zone = known.zone
+    , summary = post.front.description
+    , content = Some (unsafe-raw-html (change (absolute home page) (safe-html-raw content)))
+    , tags = post.front.tags
+    }
+
+first-day: DateTime
+first-day = case iso/datetime-from-string "1970-01-01T00:00:00" of
+  Ok time -> time
+  Err _ -> min-datetime
