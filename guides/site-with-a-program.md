@@ -233,7 +233,8 @@ site can use, so it's a place to copy from.
 
 `cinchweb dev` makes the site again when something changes in `content`,
 `assets`, `public`, `data` or `site.toml`. `site make` is a record, so a program
-can watch other folders, or do something in the finished folder at the end:
+can watch other folders, or do something in the finished folder at the end. The
+import from `cinchweb/site` needs `Site` for this, the type of the record:
 
 ```cinch
 main = program (
