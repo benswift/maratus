@@ -37,7 +37,7 @@ the code for one.
 | sites | [cinchweb/site](src/cinchweb/site.cinch) | [content](src/cinchweb/content.cinch) and [decode](src/cinchweb/decode.cinch) to read files, [assets](src/cinchweb/assets.cinch), [vite](src/cinchweb/vite.cinch), [feed](src/cinchweb/feed.cinch), [sitemap](src/cinchweb/sitemap.cinch), [theme](src/cinchweb/theme.cinch) |
 | Markdown | [cinchweb/markdown](src/cinchweb/markdown.cinch) | [tree](src/cinchweb/markdown/tree.cinch), [html](src/cinchweb/markdown/html.cinch), [headings](src/cinchweb/markdown/headings.cinch), [code](src/cinchweb/markdown/code.cinch), [links](src/cinchweb/markdown/links.cinch), [components](src/cinchweb/markdown/components.cinch), [untrusted](src/cinchweb/markdown/untrusted.cinch) |
 | live pages | [cinchweb/live](src/cinchweb/live.cinch) | [serve](src/cinchweb/serve.cinch) and [program](src/cinchweb/program.cinch) for the server around them, [action](src/cinchweb/live/action.cinch) for events with types, [uploads](src/cinchweb/uploads.cinch) |
-| databases | [cinchweb/data](src/cinchweb/data.cinch) | [open](src/cinchweb/data/open.cinch), [table](src/cinchweb/data/table.cinch), [reflect](src/cinchweb/data/reflect.cinch) |
+| databases | [cinchweb/data](src/cinchweb/data.cinch) | [open](src/cinchweb/data/open.cinch), [table](src/cinchweb/data/table.cinch) |
 | resources | [cinchweb/resource](src/cinchweb/resource.cinch) | [pages](src/cinchweb/resource/pages.cinch), [store](src/cinchweb/resource/store.cinch), [visit](src/cinchweb/resource/visit.cinch), [look](src/cinchweb/resource/look.cinch) |
 | tests | [cinchweb/testing](src/cinchweb/testing.cinch) | [story](src/cinchweb/testing/story.cinch), [explore](src/cinchweb/testing/explore.cinch), [data/testing](src/cinchweb/data/testing.cinch) |
 
