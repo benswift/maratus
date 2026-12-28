@@ -84,6 +84,6 @@ if [ "${RELEASE:-}" = 1 ]; then
         program=${CINCHWEB_CACHE:-build}/$name/$name.ll
         [ ! -f "$program" ] || set -- "$@" "$program"
     done
-    uv run tests/constants.py "$@" || failed=1
+    uv run tools/constants.py "$@" || failed=1
 fi
 exit $failed

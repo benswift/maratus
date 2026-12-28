@@ -4,7 +4,7 @@
 # ///
 """Looks through optimised programs for a write to a constant, which ends the program.
 
-    tests/constants.py PROGRAM.ll...
+    tools/constants.py PROGRAM.ll...
 
 In a release, the seed puts a record made of constants alone into memory that can't be written
 to. A function that is its only owner still changes such a record in place (upstream issue 426),

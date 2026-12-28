@@ -181,8 +181,9 @@ Cinch is young, and some of its mistakes only show in optimised programs.
 `cinchweb test --release` compiles the tests like `cinchweb build --release`
 does, which takes twice as long.
 
-One of them ends a program with `Segmentation fault`. A loop that updates a
-record does this if the record it starts with was made of constants alone
+One of them crashes a program, and all that `cinchweb` can say is that it
+crashed. This happens to a loop that updates a record, if the record it starts
+with was made of constants alone
 ([issue 426](https://github.com/iand675/cinch/issues/426)). Make that record in
 a function that isn't inlined and takes one of the fields. `cinchweb slides
 check` does this for its counts:
@@ -192,6 +193,10 @@ check` does this for its counts:
 none-seen: (decks: Nat) -> Seen
 none-seen decks = Seen { decks, slides = 0, wrong = 0, unseen = 0 }
 ```
+
+The compiler leaves a file `program.ll` in `build/release/work`, and for a test
+in `build/tests/NAME.work`. [constants.py](../tools/constants.py) reads such a
+file and names the functions that pass on a record like this.
 
 ## Models
 
