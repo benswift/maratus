@@ -1,0 +1,312 @@
+-- The data of a package, put together for its pages. All of it can come from somebody else, so
+-- names that would lead out of the manual are a mistake.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (nub)
+import data/string as string
+import text/html as html
+import text/scan as scan
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+
+import cinchweb/addresses (is-relative, parts, resolve)
+import cinchweb/content (source)
+import cinchweb/decode (or-else, text)
+import cinchweb/files as files
+import cinchweb/markdown as markdown
+import cinchweb/markdown/headings (Section, sections, with-ids)
+import cinchweb/markdown/tree (Document, Heading, Inline, Node, Target, plain-text)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, problem)
+import cinchweb/project (under)
+import cinchweb/theme (with-anchors)
+import cinchweb/words (split, without-end, without-start)
+import cinchweb/yaml (Value)
+
+import manual/cinchdoc (Declaration, Doc, Listing, Module, Package, Source, Tag, cinchdoc, from-json, package)
+import manual/names (is-file, is-module, is-package, is-version)
+import manual/places (Entry, Part, Places, entries, module-address, place, places, source-address)
+import manual/places as address
+import manual/prose (Said, Scope, all-words, finished, linked, lost-in, nothing, said)
+import manual/scheme (module-of, pieces, variables)
+
+export Manual (..), Chapter (..), Item (..), Guide (..), Passage (..), Remarkable (..), Lost (..), load, own-chapter
+
+data Manual = {
+  about: Package,
+  places: Places,
+  chapters: List Chapter,
+  -- | The text of each module, with those that aren't public.
+  sources: List (String, String),
+  guides: List Guide,
+  -- | Pictures in guides, and where they are on the disk.
+  pictures: List (String, String),
+  lost: List Lost,
+  remarks: List Remarkable,
+}
+
+-- | A public module.
+data Chapter = { page: Module, intro: Said, items: List Item }
+
+data Item = {
+  entry: Entry,
+  text: Said,
+  -- | Tags such as `@param`: the kind, the name and the text.
+  tags: List (String, String, Said),
+  parts: List (Part, Said),
+}
+
+data Guide = {
+  file: String,
+  address: String,
+  title: String,
+  html: SafeHtml,
+  contents: List Section,
+  passages: List Passage,
+}
+
+-- | What a guide says under one heading.
+data Passage = { id: String, title: String, words: String }
+
+-- | Something that a reader of the manual, or its author, should know.
+data Remarkable = { at: String, line: Nat, what: String }
+
+-- | A link to something that the manual doesn't have, in a guide or in the comments of a module.
+data Lost = { at: String, line: Nat, address: String }
+
+-- | Read a folder of data. Without a `package.json`, it's what `cinch doc extract` wrote for
+-- some modules. The links to other manuals can depend on which package it is.
+load: (folder: String) -> (links: Package -> List address/Link) -> [IO] Checked Manual
+load folder links = do
+  known <- files/exists (under folder "package.json")
+  about <- (if known then from-json package (under folder "package.json") else extracted folder)
+  case about of
+    Wrong problems -> Wrong problems
+    Fine one -> case faults folder one of
+      first : rest -> Wrong (first : rest)
+      [] -> do
+        let expected = filter (\entry -> entry.exposed && is-none entry.problem) one.modules
+        modules <- each-module folder known expected []
+        sources <- each-source folder one.modules []
+        case modules of
+          Wrong problems -> Wrong problems
+          Fine found -> do
+            let
+              shown = map (\page -> (page, entries page)) found
+              places = address/places one (links one) shown
+            pages <- each-page folder one.guides []
+            files-there <- files/below (under folder "guides")
+            let
+              pictures = filter (\name -> is-file name && not (elem name one.guides)) (map (\file -> file.name) files-there)
+              leads = target-of one (map (\page -> page.file) pages) pictures
+            chapters <- each-chapter places (\name -> leads (file-of one name)) shown []
+            Fine (Manual
+              { about = one, places, chapters, sources
+              , guides = map (\page -> guide places (leads page.file) page) pages
+              , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
+              , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
+                  (concat-map lost-of chapters)
+              , remarks = concat-map remarks-of found })
+
+faults: String -> Package -> List Problem
+faults folder one =
+  let wrong = \what -> problem (under folder "package.json") 0 what
+  in concat-map identity
+    [ if is-package one.name then [] else [wrong ("\"" <> one.name <> "\" can't be the name of a package")]
+    , if one.version == "" || is-version one.version then [] else [wrong ("\"" <> one.version <> "\" can't be a version")]
+    , filter-map (\entry -> if is-module entry.name then None else Some (wrong ("\"" <> entry.name <> "\" can't be the name of a module"))) one.modules
+    , filter-map (\name -> if is-file name then None else Some (wrong ("\"" <> name <> "\" can't be the name of a guide"))) one.guides
+    , maybe [] (\source -> if is-web source.address then [] else [wrong ("\"" <> source.address <> "\" can't be the address of the source")]) one.source
+    ]
+
+is-web: String -> Bool
+is-web address = scan/string-starts-with "https://" address || scan/string-starts-with "http://" address
+
+-- | What's known about a package if there are only files that `cinch doc extract` wrote.
+extracted: String -> [IO] Checked Package
+extracted folder = do
+  found <- files/below folder
+  let names = filter-map (\file -> without-end ".cinchdoc" file.name) found
+  if is-empty names then Wrong [problem folder 0 "this has neither a package.json nor any .cinchdoc"]
+    else Fine (Package
+      { name = maybe "package" identity (last (filter (\part -> part /= "") (split "/" folder))), version = "", compiler = "", source = None
+      , modules = map (\name -> Listing { name, file = name <> ".cinchdoc", exposed = True, problem = None }) names
+      , guides = [], others = [], borrowed = [], examples = [] })
+
+each-module: String -> (whole: Bool) -> List Listing -> List (Checked Module) -> [IO] Checked (List Module)
+each-module folder whole left found = case left of
+  [] -> all-of (reverse found)
+  one : rest -> do
+    let place = under folder ((if whole then "modules/" else "") <> one.name <> ".cinchdoc")
+    read <- from-json cinchdoc place
+    each-module folder whole rest ((case read of
+      Fine page | page.name /= one.name && whole -> Wrong [problem place 0 ("this is about " <> page.name)]
+      -- The compiler calls a module by the name of its file alone.
+      Fine page -> Fine (Module { ..page, name = one.name })
+      Wrong problems -> Wrong problems) : found)
+
+each-source: String -> List Listing -> List (String, String) -> [IO] List (String, String)
+each-source folder left found = case left of
+  [] -> reverse found
+  one : rest -> do
+    words <- files/read-text (under folder ("sources/" <> one.name <> ".cinch"))
+    each-source folder rest (maybe found (\source -> (one.name, source) : found) words)
+
+remarks-of: Module -> List Remarkable
+remarks-of page = map (\one -> Remarkable { at = page.name, line = one.line, what = one.what }) page.remarks
+
+lost-at: (at: String) -> Target -> Lost
+lost-at at target = Lost { at, line = target.line, address = target.address }
+
+-- | The links in the comments of a module that lead nowhere. Their lines are those of what the
+-- comment is about.
+lost-of: Chapter -> List Lost
+lost-of one =
+  let
+    at = \line targets -> map (\target -> Lost { at = one.page.name, line, address = target.address }) targets
+    in-item = \item -> append (at item.entry.declaration.line item.text.lost)
+      (concat-map (\(part, words) -> at part.member.line words.lost) item.parts)
+  in append (at 0 one.intro.lost) (concat-map in-item (filter (\item -> module-of item.entry.declaration.id == one.page.name) one.items))
+
+-- Modules
+
+-- | The file of a module, where links in its comments start.
+file-of: Package -> (name: String) -> String
+file-of about name = maybe "" (\one -> one.file) (find (\one -> one.name == name) about.modules)
+
+-- | `leads` gives the address of a link in a comment of some module.
+each-chapter: Places -> (leads: String -> String -> Option String) -> List (Module, List Entry) -> List Chapter -> [IO] List Chapter
+each-chapter known leads left found = case left of
+  [] -> reverse found
+  (page, inside) : rest -> do
+    let
+      near = table/from-pairs (append (concat-map (near-parts known) inside)
+        (filter-map (\entry -> map (\to -> (entry.declaration.name, to)) (place known entry.declaration.id)) (reverse inside)))
+      scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name }
+    intro <- comment scope page.doc
+    items <- each-item leads scope inside []
+    each-chapter known leads rest (Chapter { page, intro, items } : found)
+
+-- | The constructors, methods and operations that a comment can name.
+near-parts: Places -> Entry -> List (String, String)
+near-parts known entry = filter-map (\part ->
+  map (\to -> (part.member.name, to)) (place known (module-of entry.declaration.id <> "." <> part.member.name)))
+  (filter (\part -> part.member.kind /= "field") entry.parts)
+
+comment: Scope -> Option Doc -> [IO] Said
+comment scope found = case found of
+  Some one -> said scope one.markdown
+  None -> nothing
+
+each-item: (leads: String -> String -> Option String) -> Scope -> List Entry -> List Item -> [IO] List Item
+each-item leads scope left found = case left of
+  [] -> reverse found
+  entry : rest -> do
+    let
+      one = entry.declaration
+      home = module-of one.id
+      inside = Scope { ..scope, leads = leads (if home == "" then scope.home else home), taken = one.name : append (variables (pieces one.scheme)) (map (\member -> member.name) one.members) }
+    text <- comment inside one.doc
+    tags <- each-tag inside (maybe [] (\doc -> doc.tags) one.doc) []
+    parts <- each-part inside entry.parts []
+    each-item leads scope rest (Item { entry, text, tags, parts } : found)
+
+each-tag: Scope -> List Tag -> List (String, String, Said) -> [IO] List (String, String, Said)
+each-tag scope left found = case left of
+  [] -> reverse found
+  one : rest -> do
+    text <- said scope one.words
+    each-tag scope rest ((one.kind, one.name, text) : found)
+
+each-part: Scope -> List Part -> List (Part, Said) -> [IO] List (Part, Said)
+each-part scope left found = case left of
+  [] -> reverse found
+  one : rest -> do
+    text <- comment (Scope { ..scope, taken = append (variables (pieces one.member.scheme)) scope.taken }) one.member.doc
+    each-part scope rest ((one, text) : found)
+
+-- | What a module declares or shows for a private one, without what it only passes on.
+own-chapter: Places -> Chapter -> List Item
+own-chapter known one = filter (\item -> place known item.entry.declaration.id == Some (module-address one.page.name <> "#" <> item.entry.anchor)) one.items
+
+-- Guides
+
+-- | A guide as somebody wrote it.
+data Page = { file: String, title: String, document: Document }
+
+each-page: String -> List String -> List Page -> [IO] List Page
+each-page folder names found = case names of
+  [] -> reverse found
+  file : rest -> do
+    let name = under folder ("guides/" <> file)
+    parted <- source name
+    whole <- files/read-text name
+    let (title, first-line, words) = case parted of
+          Fine parts -> (named-in parts.front, parts.line, Some parts.text)
+          -- Lines at the top that aren't YAML are a part of the text.
+          Wrong _ -> ("", 1, whole)
+    read <- (case words of
+      Some given -> markdown/read (markdown/Options { ..markdown/usual, first-line }) given
+      None -> Wrong [])
+    each-page folder rest (case read of
+      Fine document -> Page { file, title, document = with-ids document } : found
+      Wrong _ -> found)
+
+named-in: Value -> String
+named-in front = case (or-else "" "title" text).run front of
+  Fine title -> title
+  Wrong _ -> ""
+
+-- | `docs/first-steps.md` is at `/docs/first-steps.html`, and the README is the first page.
+guide-address: String -> String
+guide-address file = if scan/string-downcase-ascii file == "readme.md" then "/index.html"
+  else "/" <> scan/string-downcase-ascii (maybe file identity (without-end ".md" file)) <> ".html"
+
+guide: Places -> (leads: String -> Option String) -> Page -> Guide
+guide known leads page =
+  let
+    heading = first-title page.document.content
+    usual = maybe (plain-name page.file) identity heading
+    title = if page.title == "" then usual else page.title
+    written = finished (with-anchors (linked (outside known leads) page.document))
+  in Guide
+    { file = page.file, address = guide-address page.file, title
+    , html = if is-some heading then written
+        else unsafe-raw-html ("<h1>" <> html/escape title <> "</h1>\n" <> safe-html-raw written)
+    , contents = filter (\one -> one.level == 2 || one.level == 3) (sections page.document)
+    , passages = passages page.document.content (Passage { id = "", title, words = "" }) [] }
+
+-- | A guide doesn't belong to a module.
+outside: Places -> (leads: String -> Option String) -> Scope
+outside places leads = Scope { places, home = "", near = table/empty, taken = [], leads }
+
+plain-name: String -> String
+plain-name file = maybe file identity (last (split "/" (maybe file identity (without-end ".md" file))))
+
+first-title: List Node -> Option String
+first-title nodes = case nodes of
+  [] -> None
+  Node _ (Heading 1 _ content) : _ -> Some (plain-text content)
+  _ : rest -> first-title rest
+
+-- | Where a link in a guide leads: to another guide, a picture, the source of a module, or
+-- else to the file in the package's repository.
+target-of: Package -> List String -> List String -> String -> String -> Option String
+target-of about guides pictures file to =
+  if not (is-relative to) then Some to
+    else
+      let
+        (plain, end) = parts to
+        there = resolve file plain
+      in case () of
+        _ | elem there guides -> Some (guide-address there <> end)
+        _ | elem there pictures -> Some ("/files/" <> there)
+        _ -> case find (\one -> one.file == there) about.modules of
+          Some one -> Some (source-address one.name <> end)
+          None -> if scan/string-starts-with ".." there then None
+            else map (\source -> source.address <> "/" <> there <> end) about.source
+
+-- | The parts of a guide between its headings.
+passages: List Node -> Passage -> List Passage -> List Passage
+passages nodes here found = case nodes of
+  [] -> reverse (here : found)
+  Node _ (Heading _ id content) : rest -> passages rest (Passage { id = maybe "" identity id, title = plain-text content, words = "" }) (here : found)
+  node : rest -> passages rest (Passage { ..here, words = scan/string-strip (here.words <> " " <> all-words [node]) }) found

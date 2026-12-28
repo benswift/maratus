@@ -1,0 +1,180 @@
+-- What the compiler knows about a module: a `.cinchif` file, as `cinch-bootstrap
+-- inspect-package` writes it. It has the names that the module exports with their checked
+-- types, and neither lines nor comments.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/list (length-nat)
+import text/show (nat-to-string)
+
+import cinchweb/decode (Decoder, anything, checked, flag, list, optional, or-else, required, text, whole)
+import cinchweb/yaml (Fields, Items, Value)
+
+import manual/cinchdoc (Declaration, Doc, Fixity, Member, Parameter)
+import manual/scheme (short)
+
+export Interface (..), Known (..), interface, declarations
+
+data Interface = {
+  types: List Shape,
+  aliases: List Alias,
+  signatures: List Signature,
+  values: List Export,
+  instances: List Instance,
+  fixities: List Fixity,
+  -- | What else it has that a manual doesn't show, with how many there are.
+  others: List (String, Nat),
+}
+
+data Shape = {
+  identity: String,
+  name: String,
+  kind: String,
+  parameters: List Parameter,
+  constructors: List Constructor,
+  fields: List String,
+  -- | Whether other modules only get its name.
+  abstract: Bool,
+  refinement: Option (String, String, String),
+}
+
+data Constructor = { name: String, scheme: String, fields: List String, private: Bool }
+
+data Alias = { identity: String, name: String, parameters: List String, kinds: List String, meaning: String }
+
+data Signature = { identity: String, name: String, exports: List String, parameters: List Parameter, methods: List Method }
+
+data Method = { name: String, scheme: String, exports: List String }
+
+data Export = { name: String, symbol: String, scheme: String }
+
+data Instance = { id: String, target: String, implicit: Bool }
+
+interface: Decoder Interface
+interface = (\exports others -> Interface { ..exports, others })
+  <$> required "exports" exported
+  <*> checked (\value -> Ok (counts value)) anything
+
+exported: Decoder Interface
+exported = (\types aliases signatures values instances fixities -> Interface { types, aliases, signatures, values, instances, fixities, others = [] })
+  <$> or-else [] "types" (list type-of)
+  <*> or-else [] "type_aliases" (list (Alias <$> required "identity" text <*> required "name" text
+        <*> or-else [] "params" (list text) <*> or-else [] "param_kinds" (list text) <*> required "rhs" text))
+  <*> or-else [] "signatures" (list (Signature <$> required "identity" text <*> required "name" text
+        <*> or-else [] "exports" (list text) <*> or-else [] "parameters" (list parameter) <*> or-else [] "methods" (list method)))
+  <*> or-else [] "values" (list (Export <$> required "name" text <*> required "symbol" text <*> required "scheme" text))
+  <*> or-else [] "instances" (list (Instance <$> required "id" text <*> required "target" text <*> or-else True "implicit" flag))
+  <*> or-else [] "fixities" (list (Fixity <$> required "op" text <*> required "assoc" text <*> required "prec" whole))
+
+type-of: Decoder Shape
+type-of = Shape
+  <$> required "identity" text
+  <*> required "name" text
+  <*> required "kind" text
+  <*> or-else [] "parameters" (list parameter)
+  <*> or-else [] "ctors" (list (Constructor <$> required "name" text <*> required "scheme" text
+        <*> or-else [] "fields" (list text) <*> or-else False "private" flag))
+  <*> or-else [] "fields" (list text)
+  <*> map (_ == "abstract") (or-else "full" "exposure" text)
+  <*> optional "refinement" ((\binder carrier predicate -> (binder, carrier, predicate))
+        <$> required "binder" text <*> required "carrier" text <*> required "predicate" text)
+
+parameter: Decoder Parameter
+parameter = Parameter <$> required "name" text <*> or-else "Type" "kind" text
+
+method: Decoder Method
+method = Method <$> required "name" text <*> required "scheme" text <*> or-else [] "exports" (list text)
+
+-- | The parts of an interface that nothing here reads, as far as somebody might miss them.
+counts: Value -> List (String, Nat)
+counts value = case value.content of
+  Fields fields -> filter-map (\(key, name) -> case find (\one -> one.name == key) fields of
+    Some field -> (case field.value.content of
+      Items (first : rest) -> Some (name, length-nat (first : rest))
+      _ -> None)
+    None -> None)
+    [ ("contracts", "contract"), ("open_variants", "open variant"), ("meta_rules", "compile-time rule")
+    , ("meta_schemas", "compile-time table"), ("units", "unit") ]
+  _ -> []
+
+-- As declarations
+
+-- | What the source of the package says about a name.
+data Known = { line: Nat, doc: Option Doc }
+
+-- | Everything that a module exports. `about` gets a whole name, and what kind of name it is:
+-- `type`, `value`, `instance`, or `member` for one inside a type or a signature.
+declarations: (about: String -> String -> Known) -> Interface -> List Declaration
+declarations about found =
+  let
+    named = map (\one -> one.name) found.types
+    public-signatures = filter is-public found.signatures
+    effects = concat-map (\one -> if one.kind == "effect" then one.fields else []) found.types
+  in concat-map identity
+    [ map (of-type about found.values) (filter (\one -> one.kind /= "signature") found.types)
+    , map (of-alias about) (filter (\one -> not (elem one.name named)) found.aliases)
+    , map (of-signature about) public-signatures
+    , map (\one ->
+        let known = about "value" one.symbol
+        in Declaration { ..blank, id = one.symbol, kind = "value", name = one.name, scheme = one.scheme, line = known.line, doc = known.doc })
+        (filter (\one -> not (elem one.name effects)) found.values)
+    , map (\one ->
+        let known = about "instance" one.id
+        in Declaration { ..blank, id = one.id, kind = if one.implicit then "instance" else "named instance", name = short one.id, scheme = one.target, line = known.line, doc = known.doc })
+        found.instances
+    ]
+
+blank: Declaration
+blank = Declaration
+  { id = "", kind = "", name = "", scheme = "", written = "", parameters = [], members = [], hides = False, line = 0, doc = None }
+
+is-public: Signature -> Bool
+is-public one = not (is-empty one.exports) || any (\method -> not (is-empty method.exports)) one.methods
+
+of-type: (String -> String -> Known) -> List Export -> Shape -> Declaration
+of-type about values one =
+  let
+    known = about "type" one.identity
+    public = if one.abstract then [] else filter (\constructor -> not constructor.private) one.constructors
+    member = \kind name scheme ->
+      let inner = about "member" (one.identity <> "." <> name)
+      in Member { kind, name, scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc }
+    constructors = map (\constructor -> member "constructor" constructor.name constructor.scheme) public
+    -- The fields of a record are public if its constructor is.
+    fields = case (one.kind, public) of
+      ("effect", _) -> filter-map (\name -> case find (\value -> value.name == name) values of
+        Some value -> Some (member "operation" name value.scheme)
+        None -> if one.abstract then None else Some (member "operation" name "")) one.fields
+      (_, first : _) -> map (\(name, scheme) -> member "field" name scheme) (zip one.fields first.fields)
+      _ -> []
+  in Declaration
+    { ..blank
+    , id = one.identity, kind = if one.kind == "record" || one.kind == "effect" || one.kind == "refinement" then one.kind else "data"
+    , name = one.name
+    , scheme = maybe "" (\(binder, carrier, predicate) -> "{ " <> binder <> ": " <> carrier <> " | " <> predicate <> " }") one.refinement
+    , parameters = one.parameters
+    -- A record's constructor is only worth a mention if it's called something else.
+    , members = append (if is-empty fields then constructors else filter (\constructor -> constructor.name /= one.name) constructors) fields
+    , hides = length-nat public /= length-nat one.constructors
+    , line = known.line, doc = known.doc
+    }
+
+of-alias: (String -> String -> Known) -> Alias -> Declaration
+of-alias about one =
+  let known = about "type" one.identity
+  in Declaration
+    { ..blank, id = one.identity, kind = "alias", name = one.name, scheme = one.meaning
+    , parameters = map (\(name, kind) -> Parameter { name, kind }) (zip one.parameters one.kinds)
+    , line = known.line, doc = known.doc }
+
+of-signature: (String -> String -> Known) -> Signature -> Declaration
+of-signature about one =
+  let known = about "type" one.identity
+  in Declaration
+    { ..blank, id = one.identity, kind = "signature", name = one.name, parameters = one.parameters
+    , members = map (\method ->
+        let inner = about "member" (one.identity <> "." <> method.name)
+        in Member { kind = "method", name = method.name, scheme = method.scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc })
+        (filter (\method -> not (is-empty method.exports)) one.methods)
+    , hides = any (\method -> is-empty method.exports) one.methods
+    , line = known.line, doc = known.doc }

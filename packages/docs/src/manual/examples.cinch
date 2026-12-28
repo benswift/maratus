@@ -1,0 +1,128 @@
+-- Examples that can run: a block of code that starts with `cinch test`, as Cinch's
+-- specification of documentation comments describes it. `cinch doc test` only checks the types
+-- of a block and doesn't know its parts yet, and it can't use the package that the comment
+-- belongs to.
+import algebra/semigroup
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+import text/strconv as strconv
+
+import cinchweb/build (Order, build)
+import cinchweb/files as files
+import cinchweb/markdown/tree (Block, Code, Document, Items, Node, Quote)
+import cinchweb/problem (Fine, Wrong, describe)
+import cinchweb/project (under)
+import cinchweb/words (without-start)
+
+import manual/cinchdoc (Example)
+
+export Test (..), Expected (..), test, tests, run
+
+data Test = {
+  name: String,
+  -- | The whole program.
+  input: String,
+  arguments: List String,
+  stdin: String,
+  expected: Expected,
+}
+
+data Expected
+  -- | What it writes, if that matters, and the status that it ends with.
+  | Ends (Option String) Nat
+  -- | Words in the message of the compiler, or of the program that fails.
+  | Fails String
+
+-- | The parts of a block, from what follows its fence and what's in it.
+test: (info: String) -> (content: String) -> Option Test
+test info content = case scan/string-words info of
+  "cinch" : "test" : options ->
+    let
+      found = sections (scan/string-lines content) "input" [] []
+      part = \name -> lookup name found
+      exit = maybe 0 identity (and-then-maybe counted (part "exit"))
+    in Some (Test
+      { name = maybe "" identity (first-of (without-start "name=") options)
+      , input = maybe "" identity (part "input")
+      , arguments = scan/string-words (maybe "" identity (part "args"))
+      , stdin = maybe "" identity (part "stdin")
+      , expected = case part "error" of
+          Some words -> Fails (scan/string-strip words)
+          None -> Ends (part "expect") exit
+      })
+  _ -> None
+
+counted: String -> Option Nat
+counted words = and-then-maybe nat/checked-from-i64 (to-option (strconv/atoi (scan/string-strip words)))
+
+and-then-maybe: (a -> Option b) -> Option a -> Option b
+and-then-maybe next found = case found of
+  Some one -> next one
+  None -> None
+
+first-of: (a -> Option b) -> List a -> Option b
+first-of shown items = case items of
+  [] -> None
+  one : rest -> case shown one of
+    Some found -> Some found
+    None -> first-of shown rest
+
+sections: List String -> (name: String) -> List String -> List (String, String) -> List (String, String)
+sections lines name here found =
+  let done = (name, scan/join "\n" (reverse here)) : found
+  in case lines of
+    [] -> done
+    line : rest -> case without-start "--- " line of
+      Some next -> sections rest (scan/string-strip next) [] done
+      None -> sections rest name (line : here) found
+
+-- | The tests in a document. Those without a name get a number.
+tests: Document -> List Test
+tests document = named 1 (in-nodes document.content)
+
+named: Nat -> List Test -> List Test
+named at found = case found of
+  [] -> []
+  one : rest -> (if one.name == "" then Test { ..one, name = nat-to-string at } else one) : named (at + 1) rest
+
+#[diverges]
+in-nodes: List Node -> List Test
+in-nodes nodes = concat-map (\node -> case node.block of
+  Code info content -> maybe [] (\one -> [one]) (test info content)
+  Quote content -> in-nodes content
+  Items _ _ items -> concat-map (\item -> in-nodes item.content) items
+  _ -> []) nodes
+
+-- | Compile an example as a part of the package, and run it.
+run: (package-folder: String) -> (work: String) -> (owner: String) -> Test -> [IO] Example
+run package-folder work owner one = do
+  let
+    program = under work "example.cinch"
+    output = under work "example"
+    result = \passed said -> Example { owner, name = one.name, passed, said }
+  _ <- to-file program one.input
+  _ <- to-file (under work "stdin") one.stdin
+  made <- build (Order { project = package-folder, program, output, work = under work "example.work", release = False, optional = True })
+  case (made, one.expected) of
+    (Wrong problems, Fails words) | any (\problem -> scan/string-contains words problem.what) problems -> result True ""
+    (Wrong problems, _) -> result False (scan/join "\n" (map describe problems))
+    (Fine _, expected) -> do
+      let start = \errors -> append
+            ["sh", "-c", "cd \"$0\" && if command -v timeout >/dev/null; then set -- timeout 60 \"$@\"; fi && exec \"$@\" <stdin " <> errors, work, output] one.arguments
+      case expected of
+        Ends wanted status -> do
+          (ended, said) <- files/output-of (start "2>errors")
+          let same = maybe True (\words -> scan/string-strip words == scan/string-strip said) wanted
+          if ended == status && same then result True ""
+            else result False ("it ended with " <> nat-to-string ended <> " and wrote\n" <> said)
+        Fails words -> do
+          (ended, said) <- files/output-of (start "2>&1")
+          if ended /= 0 && scan/string-contains words said then result True ""
+            else result False ("it should have failed with \"" <> words <> "\", ended with " <> nat-to-string ended <> " and wrote\n" <> said)
+
+to-file: String -> String -> [IO] Bool
+to-file name words = do
+  done <- files/write name (string/to-bytes words)
+  is-some (to-option done)

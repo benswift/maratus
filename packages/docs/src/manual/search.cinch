@@ -1,0 +1,80 @@
+-- What the search in a manual looks through. It's a script that sets one variable, because a
+-- page that somebody opens from a disk can't fetch a file.
+--
+-- The entries have the form that the search on cinch.systems uses, which can look for types.
+import algebra/semigroup
+import data/json (Json, JNum, JStr)
+import data/list (length-nat)
+import text/json as json
+
+import manual/cinchdoc (Declaration, array, object)
+import manual/manual (Chapter, Guide, Item, Manual, own-chapter)
+import manual/places (module-address)
+import manual/prose (Said)
+import manual/scheme (pieces, shown)
+import manual/shell (declared)
+
+export search-index
+
+search-index: Manual -> String
+search-index manual = "manualIndex = " <> json/print (object
+  [ ("schema", JNum 3), ("package", JStr manual.about.name), ("moduleCount", JNum (to-int (length-nat manual.chapters)))
+  , ("entries", array identity (concat-map (\chapter -> concat-map (entries-of chapter.page.name) (own-chapter manual.places chapter)) manual.chapters))
+  , ("texts", array identity (append (concat-map guide-texts manual.guides) (filter-map module-text manual.chapters)))
+  ]) <> ";\n"
+
+entries-of: (home: String) -> Item -> List Json
+entries-of home item =
+  let
+    one = item.entry.declaration
+    main = entry home (letter one.kind) one.name (headline one) item.text item.entry.anchor one.line
+    inside = filter-map (\(part, text) -> case part.member.kind of
+      "field" -> None
+      kind ->
+        let
+          signed = declared part.member.name <> ": " <> shown (pieces part.member.scheme)
+          brief = if text.brief /= "" then text
+            else Said { ..text, brief = (if kind == "constructor" then "Constructor" else if kind == "method" then "Method" else "Operation") <> " of " <> one.name <> "." }
+        in Some (entry home (if kind == "constructor" then "k" else "m") part.member.name signed brief part.anchor part.member.line)) item.parts
+  in main : inside
+
+entry: (home: String) -> (kind: String) -> (name: String) -> (signed: String) -> Said -> (anchor: String) -> Nat -> Json
+entry home kind name signed text mark line = object (append
+  [("m", JStr home), ("n", JStr name), ("k", JStr kind), ("s", JStr signed), ("d", JStr text.brief), ("h", JStr mark), ("l", JNum (to-int line))]
+  -- What the comment says beyond its first sentence
+  (if text.words == "" || text.words == text.brief then [] else [("w", JStr text.words)]))
+
+letter: String -> String
+letter kind = case kind of
+  "signature" -> "c"
+  "value" -> "v"
+  "instance" -> "i"
+  "named instance" -> "i"
+  _ -> "t"
+
+headline: Declaration -> String
+headline one =
+  let
+    parameters = concat-map (\parameter -> [" ", if parameter.kind == "Type" then parameter.name
+      else "(" <> parameter.name <> ": " <> shown (pieces parameter.kind) <> ")"]) one.parameters
+    head = \word -> foldl (_ <> _) (word <> " " <> one.name) parameters
+  in case one.kind of
+    _ | one.scheme == "" && one.written /= "" -> one.written
+    "value" -> declared one.name <> ": " <> shown (pieces one.scheme)
+    "instance" -> shown (pieces one.scheme)
+    "named instance" -> shown (pieces one.scheme)
+    "alias" -> head "type" <> " = " <> shown (pieces one.scheme)
+    "refinement" -> head "type" <> " = " <> shown (pieces one.scheme)
+    "effect" -> head "effect"
+    "signature" -> head "signature"
+    _ -> head "data"
+
+guide-texts: Guide -> List Json
+guide-texts guide = filter-map (\passage -> if passage.words == "" && passage.title == "" then None
+  else Some (object
+    [ ("a", JStr (guide.address <> (if passage.id == "" then "" else "#" <> passage.id))), ("p", JStr guide.title)
+    , ("t", JStr (if passage.title == "" then guide.title else passage.title)), ("w", JStr passage.words) ])) guide.passages
+
+module-text: Chapter -> Option Json
+module-text chapter = if chapter.intro.words == "" then None
+  else Some (object [("a", JStr (module-address chapter.page.name)), ("p", JStr "Module"), ("t", JStr chapter.page.name), ("w", JStr chapter.intro.words)])

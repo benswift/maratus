@@ -1,0 +1,258 @@
+-- What a manual is made from. A folder has `package.json`, about the whole package, and a
+-- `.cinchdoc` for each module, as Cinch's specification of documentation comments describes
+-- it. `cinch doc extract` writes such files too, with less in them, and those can be shown as
+-- well. Nothing in these files is trusted.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/list (nub)
+import data/json (Json, JArr, JArrEnd, JBool, JNull, JNum, JObj, JObjEnd, JStr)
+import text/json as json
+
+import cinchweb/decode (Decoder, anything, checked, flag, list, optional, or-else, required, text, whole)
+import cinchweb/files as files
+import cinchweb/problem (Checked, Wrong, in-file, problem)
+import cinchweb/yaml (Field, Fields, Items, Value, Words)
+import cinchweb/yaml as yaml
+
+export Package (..), Listing (..), Source (..), Other (..), Loan (..), Example (..), package, package-json
+export Module (..), Declaration (..), Member (..), Parameter (..), Fixity (..), Remark (..), cinchdoc, cinchdoc-json
+export Doc (..), Tag (..), doc, remark, object, array, from-json
+
+data Package = {
+  name: String,
+  version: String,
+  -- | The revision of the compiler that read it.
+  compiler: String,
+  source: Option Source,
+  modules: List Listing,
+  -- | The files with its README and guides, as they're called in the package.
+  guides: List String,
+  -- | The packages that it uses.
+  others: List Other,
+  -- | What its types name from those.
+  borrowed: List Loan,
+  examples: List Example,
+}
+
+-- | A module, and what the compiler said if it didn't accept it.
+data Listing = { name: String, file: String, exposed: Bool, problem: Option String }
+
+-- | Where the files of the package are on the web, at one revision.
+data Source = { address: String, revision: String }
+
+-- | Another package with the modules that it has.
+data Other = { name: String, version: String, modules: List String }
+
+-- | A type or a signature of another package, and the module there that shows it.
+data Loan = { id: String, kind: String, home: String }
+
+-- | An example in a comment or a guide, and what happened when it ran. `owner` is the whole
+-- name of the declaration, or the file of the guide.
+data Example = { owner: String, name: String, passed: Bool, said: String }
+
+data Module = {
+  name: String,
+  file: String,
+  -- | Whether the types are the compiler's.
+  checked: Bool,
+  doc: Option Doc,
+  declarations: List Declaration,
+  fixities: List Fixity,
+  remarks: List Remark,
+}
+
+data Declaration = {
+  -- | The whole name, which starts with the module that it comes from: `data/list.map`.
+  id: String,
+  -- | `data`, `record`, `alias`, `refinement`, `effect`, `signature`, `value`, `instance`, or
+  -- `named instance` for one that programs have to ask for.
+  kind: String,
+  name: String,
+  -- | Its type, with whole names. A `data` has none.
+  scheme: String,
+  -- | Its first line as somebody wrote it, if nothing better is known.
+  written: String,
+  parameters: List Parameter,
+  members: List Member,
+  -- | Whether it has constructors that the module keeps to itself.
+  hides: Bool,
+  -- | Its line in the source of the module that it comes from, or 0.
+  line: Nat,
+  doc: Option Doc,
+}
+
+-- | A constructor, a field, an operation of an effect or a method.
+data Member = { kind: String, name: String, scheme: String, line: Nat, doc: Option Doc }
+
+data Parameter = { name: String, kind: String }
+
+data Fixity = { sign: String, side: String, strength: Nat }
+
+-- | Something about the comments, or that a manual can't show.
+data Remark = { line: Nat, what: String }
+
+data Doc = { markdown: String, tags: List Tag, line: Nat, plain: Bool }
+
+-- | A line such as `@param name what it is`.
+data Tag = { kind: String, name: String, words: String }
+
+-- Reading
+
+-- | JSON is YAML too, and this way a mistake in it has a line.
+from-json: Decoder a -> (file: String) -> [IO] Checked a
+from-json decoder file = do
+  source <- files/read-text file
+  case source of
+    None -> Wrong [problem file 0 "there's no such file"]
+    Some words -> do
+      found <- yaml/read 1 words
+      in-file file (case found of
+        Err mistake -> Wrong [problem "" mistake.at mistake.what]
+        Ok value -> decoder.run value)
+
+package: Decoder Package
+package = Package
+  <$> required "name" text
+  <*> required "version" text
+  <*> or-else "" "compiler" text
+  <*> optional "source" (Source <$> required "address" text <*> or-else "" "revision" text)
+  <*> or-else [] "modules" (list listing)
+  <*> or-else [] "guides" (list text)
+  <*> or-else [] "others" (list (Other <$> required "name" text <*> or-else "" "version" text <*> or-else [] "modules" (list text)))
+  <*> or-else [] "borrowed" (list (Loan <$> required "id" text <*> or-else "data" "kind" text <*> required "module" text))
+  <*> or-else [] "examples" (list (Example <$> required "owner" text <*> or-else "" "name" text <*> or-else False "passed" flag <*> or-else "" "said" text))
+
+listing: Decoder Listing
+listing = Listing
+  <$> required "name" text
+  <*> required "file" text
+  <*> or-else True "exposed" flag
+  <*> optional "problem" text
+
+cinchdoc: Decoder Module
+cinchdoc = Module
+  <$> required "module" text
+  <*> or-else "" "source" text
+  <*> or-else False "checked" flag
+  <*> optional "doc" doc
+  <*> or-else [] "declarations" (list declaration)
+  <*> or-else [] "fixities" (list (Fixity <$> required "op" text <*> or-else "left" "assoc" text <*> or-else 9 "prec" whole))
+  <*> or-else [] "diagnostics" (list remark)
+
+declaration: Decoder Declaration
+declaration = Declaration
+  <$> required "id" text
+  <*> or-else "value" "kind" text
+  <*> required "name" text
+  <*> or-else "" "scheme" text
+  <*> or-else "" "signature" text
+  <*> or-else [] "typeParameters" (list (Parameter <$> required "name" text <*> or-else "Type" "kind" text))
+  <*> or-else [] "children" (list member)
+  <*> or-else False "hides" flag
+  <*> or-else 0 "line" whole
+  <*> optional "doc" doc
+
+member: Decoder Member
+member = Member
+  <$> or-else "" "kind" text
+  <*> required "name" text
+  <*> or-else "" "scheme" text
+  <*> or-else 0 "line" whole
+  <*> optional "doc" doc
+
+remark: Decoder Remark
+remark = (\line code what -> Remark { line, what = said-of code what })
+  <$> or-else 0 "line" whole <*> or-else "" "code" text <*> or-else "" "message" text
+
+-- | The compiler's reader of comments has short names for what it finds.
+said-of: (code: String) -> (what: String) -> String
+said-of code what = case code of
+  "" -> what
+  "orphan-doc" -> "a comment that belongs to nothing with a name: " <> what
+  "duplicate-doc" -> "a second comment for one name: " <> what
+  _ -> code <> ": " <> what
+
+doc: Decoder Doc
+doc = Doc
+  <$> or-else "" "markdown" text
+  <*> or-else [] "tags" (checked tags anything)
+  <*> or-else 0 "line" whole
+  <*> or-else False "plain" flag
+
+-- | Tags are fields: words, a list of words, or a list with names.
+tags: Value -> Result String (List Tag)
+tags value = case value.content of
+  Fields fields -> Ok (concat-map (\field -> case field.value.content of
+    Words words -> [Tag { kind = field.name, name = "", words }]
+    Items items -> filter-map (tag field.name) items
+    _ -> []) fields)
+  _ -> Err "the tags of a comment should be fields"
+
+tag: String -> Value -> Option Tag
+tag kind value = case value.content of
+  Words words -> Some (Tag { kind, name = "", words })
+  Fields fields -> Some (Tag { kind, name = said "name" fields, words = said "text" fields })
+  _ -> None
+
+said: String -> List Field -> String
+said name fields = case find (\one -> one.name == name) fields of
+  Some field -> (case field.value.content of
+    Words words -> words
+    _ -> "")
+  None -> ""
+
+-- Writing
+
+object: List (String, Json) -> Json
+object fields = foldr (\(name, value) rest -> JObj name value rest) JObjEnd fields
+
+array: (a -> Json) -> List a -> Json
+array shown items = foldr (\one rest -> JArr (shown one) rest) JArrEnd items
+
+maybe-json: (a -> Json) -> Option a -> Json
+maybe-json shown found = maybe JNull shown found
+
+counted: Nat -> Json
+counted number = JNum (to-int number)
+
+package-json: Package -> String
+package-json one = json/print (object
+  [ ("schema", JNum 1), ("name", JStr one.name), ("version", JStr one.version), ("compiler", JStr one.compiler)
+  , ("source", maybe-json (\from -> object [("address", JStr from.address), ("revision", JStr from.revision)]) one.source)
+  , ("modules", array (\entry -> object
+      [ ("name", JStr entry.name), ("file", JStr entry.file), ("exposed", JBool entry.exposed)
+      , ("problem", maybe-json JStr entry.problem) ]) one.modules)
+  , ("guides", array JStr one.guides)
+  , ("others", array (\other -> object
+      [("name", JStr other.name), ("version", JStr other.version), ("modules", array JStr other.modules)]) one.others)
+  , ("borrowed", array (\one -> object [("id", JStr one.id), ("kind", JStr one.kind), ("module", JStr one.home)]) one.borrowed)
+  , ("examples", array (\example -> object
+      [("owner", JStr example.owner), ("name", JStr example.name), ("passed", JBool example.passed), ("said", JStr example.said)]) one.examples)
+  ])
+
+cinchdoc-json: Module -> String
+cinchdoc-json one = json/print (object
+  [ ("schema", JNum 1), ("module", JStr one.name), ("source", JStr one.file), ("checked", JBool one.checked)
+  , ("doc", maybe-json doc-json one.doc)
+  , ("declarations", array declaration-json one.declarations)
+  , ("fixities", array (\fixity -> object
+      [("op", JStr fixity.sign), ("assoc", JStr fixity.side), ("prec", counted fixity.strength)]) one.fixities)
+  , ("diagnostics", array (\found -> object [("line", counted found.line), ("message", JStr found.what)]) one.remarks)
+  ])
+
+declaration-json: Declaration -> Json
+declaration-json one = object
+  [ ("id", JStr one.id), ("kind", JStr one.kind), ("name", JStr one.name), ("scheme", JStr one.scheme)
+  , ("typeParameters", array (\parameter -> object [("name", JStr parameter.name), ("kind", JStr parameter.kind)]) one.parameters)
+  , ("children", array (\member -> object
+      [ ("kind", JStr member.kind), ("name", JStr member.name), ("scheme", JStr member.scheme)
+      , ("line", counted member.line), ("doc", maybe-json doc-json member.doc) ]) one.members)
+  , ("hides", JBool one.hides), ("line", counted one.line), ("doc", maybe-json doc-json one.doc)
+  ]
+
+doc-json: Doc -> Json
+doc-json one = object
+  [ ("markdown", JStr one.markdown), ("line", counted one.line), ("plain", JBool one.plain)
+  , ("tags", object (map (\kind -> (kind, array (\found -> object [("name", JStr found.name), ("text", JStr found.words)])
+      (filter (\found -> found.kind == kind) one.tags))) (nub (map (\found -> found.kind) one.tags)))) ]

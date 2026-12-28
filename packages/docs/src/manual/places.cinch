@@ -1,0 +1,125 @@
+-- Where names lead: to a page of this manual, or to that of another package.
+import algebra/semigroup
+import data/hash-map as table
+import data/string as string
+import text/scan as scan
+
+import cinchweb/words (replace)
+
+import manual/anchor (anchor, unused)
+import manual/cinchdoc (Loan, Declaration, Member, Module, Other, Package)
+import manual/scheme (module-of, short)
+
+export Places (..), Entry (..), Part (..), Link, places, place, entries, module-address, source-address, is-elsewhere
+
+-- | A declaration with its id on the page, and those of what's in it.
+data Entry = { declaration: Declaration, anchor: String, parts: List Part }
+
+data Part = { member: Member, anchor: String }
+
+data Places = {
+  -- | Addresses by whole name, such as `data/core.List`.
+  names: table/HashMap String String,
+  -- | Those of the modules of this package.
+  modules: table/HashMap String String,
+}
+
+-- | A package, and where its manual is. The name can have a version, as in `cinch/web@0.1.0`.
+-- An address with `{module}` and `{anchor}` in it says how another kind of manual names its
+-- pages.
+type Link = (String, String)
+
+module-address: String -> String
+module-address name = "/modules/" <> name <> ".html"
+
+source-address: String -> String
+source-address name = "/source/" <> name <> ".html"
+
+-- | An address outside this manual, relative to its first page. In a folder with several
+-- manuals, that's how one leads to another.
+is-elsewhere: String -> Bool
+is-elsewhere address = scan/string-starts-with "/../" address
+
+-- | What a page about a module has on it, each with an id that nothing else has.
+entries: Module -> List Entry
+entries home = entries-from home.declarations table/empty []
+
+entries-from: List Declaration -> table/HashMap String Unit -> List Entry -> List Entry
+entries-from left used found = case left of
+  [] -> reverse found
+  one : rest ->
+    let
+      mine = unused (anchor one.kind one.name) used
+      (parts, after-parts) = parts-from one one.members (table/insert-str mine () used) []
+    in entries-from rest after-parts (Entry { declaration = one, anchor = mine, parts } : found)
+
+parts-from: Declaration -> List Member -> table/HashMap String Unit -> List Part -> (List Part, table/HashMap String Unit)
+parts-from owner left used found = case left of
+  [] -> (reverse found, used)
+  member : rest ->
+    let mine = unused (anchor member.kind (if member.kind == "constructor" then member.name else owner.name <> "-" <> member.name)) used
+    in parts-from owner rest (table/insert-str mine () used) (Part { member, anchor = mine } : found)
+
+-- | Every name that has a place. Something that several modules export is at home in the one
+-- that declares it, or else in the first that shows it.
+places: Package -> List Link -> List (Module, List Entry) -> Places
+places about links shown =
+  let
+    mine = filter (\(home, entry) -> module-of entry.declaration.id == home) (all-entries shown)
+    others = filter (\(home, entry) -> module-of entry.declaration.id /= home) (all-entries shown)
+    modules = table/from-pairs (map (\(home, _) -> (home.name, module-address home.name)) shown)
+    borrowed = filter-map (\one -> map (\address -> (one.id, address)) (borrowed-place about.others links one)) about.borrowed
+  in Places
+    { modules
+    , names = foldl add-new table/empty (concat-map identity
+        [concat-map places-of mine, concat-map places-of others, concat-map constructors-of mine, concat-map constructors-of others, borrowed, built-in]) }
+
+all-entries: List (Module, List Entry) -> List (String, Entry)
+all-entries shown = concat-map (\(home, found) -> map (\one -> (home.name, one)) found) shown
+
+add-new: table/HashMap String String -> (String, String) -> table/HashMap String String
+add-new held (name, address) = if is-some (table/lookup-str name held) then held else table/insert-str name address held
+
+places-of: (String, Entry) -> List (String, String)
+places-of (home, entry) = [(entry.declaration.id, module-address home <> "#" <> entry.anchor)]
+
+-- A constructor can have the name of its type, which wins.
+constructors-of: (String, Entry) -> List (String, String)
+constructors-of (home, entry) = map
+  (\part -> (module-of entry.declaration.id <> "." <> part.member.name, module-address home <> "#" <> part.anchor))
+  (filter (\part -> elem part.member.kind ["constructor", "method", "operation"]) entry.parts)
+
+-- | The address for a whole name in a type or a comment, if it has one.
+place: Places -> String -> Option String
+place known name = table/lookup-str name known.names
+
+borrowed-place: List Other -> List Link -> Loan -> Option String
+borrowed-place others links one = do
+  package <-? find (\other -> elem one.home other.modules) others
+  address <-? first-of (lookup (package.name <> "@" <> package.version) links) (lookup package.name links)
+  Some (in-manual address one.home (anchor one.kind (short one.id)))
+
+first-of: Option a -> Option a -> Option a
+first-of one other = if is-some one then one else other
+
+in-manual: (address: String) -> (home: String) -> (anchor: String) -> String
+in-manual address home mark =
+  if scan/string-contains "{module}" address then replace "{anchor}" mark (replace "{module}" home address)
+    else address <> "modules/" <> home <> ".html#" <> mark
+
+-- | What the compiler itself has, which has no module.
+built-in: List (String, String)
+built-in = append
+  (concat-map (\(page, names) -> map (\name -> (name, "https://cinch.systems/" <> page <> "/")) names)
+    [ ("packages/stdlib/data/machine", ["I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "F32", "F64"])
+    , ("packages/stdlib/data/wide", ["I128", "U128"])
+    , ("packages/stdlib/effect/stm", ["STM", "TVar"])
+    , ("packages/stdlib/effect/concurrent/mvar", ["MVar"])
+    , ("packages/stdlib/effect/throw", ["Throw"])
+    , ("reference/04-types-and-kinds", ["Unit"])
+    , ("reference/09-effects-and-capabilities", ["IO", "Diverge"])
+    , ("reference/10-ownership-and-memory", ["Mut", "Ref"])
+    , ("reference/13-concurrency-and-runtime", ["Async", "Cancel"])
+    ])
+  (map (\name -> (name, "https://cinch.systems/packages/stdlib/data/" <> scan/string-downcase-ascii name <> "/"))
+    ["Int", "Nat", "Bool", "Char", "Bytes", "Array", "Symbol", "Tensor"])

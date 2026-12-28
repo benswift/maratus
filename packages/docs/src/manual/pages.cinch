@@ -1,0 +1,230 @@
+-- All pages of a manual, from data alone.
+import algebra/semigroup
+import data/hash-map as table
+import data/json (Json, JBool, JNum, JStr)
+import data/list (length-nat, nub, sort-by)
+import data/string as string
+import text/html as html-text
+import text/json as json
+import text/scan as scan
+import text/show (nat-to-string)
+import web/html as Html
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+import syntax web/html as html
+
+import cinchweb/addresses (change, relative)
+import cinchweb/highlight (highlight)
+import cinchweb/markdown/headings (Section)
+import cinchweb/site/links (Broken, broken)
+import cinchweb/site/output (Copy, File, Output, Page, address-of)
+
+import manual/chapter (chapter-page, instances)
+import manual/cinchdoc (Declaration, Listing, Package, array, object)
+import manual/manual (Chapter, Guide, Item, Lost, Manual, own-chapter)
+import manual/places (is-elsewhere, module-address, place, source-address)
+import manual/prose (first-sentence)
+import manual/search (search-index)
+import manual/shell (Around, Sheet, around, sheet, spaced)
+
+export Result (..), pages
+
+-- | A manual, and what somebody should know about it.
+data Result = {
+  outputs: List Output,
+  -- | A sentence or two about the package.
+  brief: String,
+  summary: Json,
+  -- | How many modules with errors it has, links that lead nowhere, and examples that fail.
+  faults: Nat,
+}
+
+-- | `files` are the styles and scripts, with their addresses.
+pages: (files: List (String, Bytes)) -> Manual -> Result
+pages files manual =
+  let
+    about = around manual
+    known = instances manual
+    texts = concat-map identity
+      [ [first-page about manual]
+      , map (guide-page about) (filter (\one -> one.address /= "/index.html") manual.guides)
+      , map (chapter-page manual about known) manual.chapters
+      , map (source-page manual about) manual.sources
+      , [names-page about manual]
+      ]
+    others = append (map (\(address, content) -> File address content) files)
+      (File "/search-index.js" (string/to-bytes (search-index manual)) : map (\(name, from) -> Copy ("/files/" <> name) from) manual.pictures)
+    -- The page about the manual is there too, whatever will be on it.
+    lost = append manual.lost (filter-map (\one -> if is-elsewhere one.address then None else Some (Lost { at = one.page, line = 0, address = one.address }))
+      (broken (concat-map identity [texts, others, [Page "/report.html" (unsafe-raw-html "<p id=\"Examples\"></p>"), File "/manual.json" (string/to-bytes "")]])))
+    refused = filter (\one -> is-some one.problem) manual.about.modules
+    failed = filter (\one -> not one.passed) manual.about.examples
+    shown = filter (\item -> not (elem item.entry.declaration.kind ["instance", "named instance"])) (concat-map (own-chapter manual.places) manual.chapters)
+    documented = length-nat (filter (\item -> is-some item.entry.declaration.doc) shown)
+    summary = object
+      [ ("schema", JNum 1), ("name", JStr manual.about.name), ("version", JStr manual.about.version)
+      , ("revision", JStr (maybe "" (\source -> source.revision) manual.about.source)), ("compiler", JStr manual.about.compiler)
+      , ("brief", JStr (brief-of manual))
+      , ("modules", array JStr (map (\one -> one.page.name) manual.chapters)), ("names", counted (length-nat shown)), ("documented", counted documented)
+      , ("refused", array (\one -> object [("module", JStr one.name), ("why", JStr (maybe "" identity one.problem))]) refused)
+      , ("broken", array (\one -> object [("at", JStr one.at), ("line", counted one.line), ("address", JStr one.address)]) lost)
+      , ("examples", object [("passed", counted (length-nat (filter (\one -> one.passed) manual.about.examples))), ("failed", counted (length-nat failed))])
+      ]
+    all-texts = append texts [report-page about manual lost shown]
+  in Result
+    { outputs = concat-map identity [map with-relative all-texts, others, [File "/manual.json" (string/to-bytes (json/print summary))]]
+    , brief = brief-of manual, summary, faults = length-nat refused + length-nat lost + length-nat failed }
+
+counted: Nat -> Json
+counted count = JNum (to-int count)
+
+with-relative: Output -> Output
+with-relative output = case output of
+  Page address content -> Page address (unsafe-raw-html (change (relative address) (safe-html-raw content)))
+  _ -> output
+
+brief-of: Manual -> String
+brief-of manual = case (find (\one -> one.address == "/index.html") manual.guides, manual.chapters) of
+  (Some guide, _) -> first-words guide
+  (_, first : _) -> first.intro.brief
+  _ -> ""
+
+first-words: Guide -> String
+first-words guide = maybe "" (\one -> first-sentence one.words) (find (\one -> one.words /= "") guide.passages)
+
+-- The first page
+
+-- | The README, and the modules below it.
+first-page: Around -> Manual -> Output
+first-page about manual =
+  let
+    readme = find (\one -> one.address == "/index.html") manual.guides
+    title = maybe html!{<h1>{about.name}</h1>} (\guide -> html!{<>{guide.html}</>}) readme
+  in sheet about (Sheet
+    { address = "/index.html", title = about.name, brief = brief-of manual, names = []
+    , content = Html/render-html-safe (html!{{title}
+<h2 id="Modules">Modules</h2>
+<ul class="summary modules">{map (\one -> html!{<li><a href={module-address one.page.name}>{spaced one.page.name}</a> <span>{one.intro.brief}</span></li>
+}) manual.chapters}</ul>}) })
+
+guide-page: Around -> Guide -> Output
+guide-page about guide = sheet about (Sheet
+  { address = guide.address, title = guide.title, brief = first-words guide, names = [], content = Html/render-html-safe (html!{{contents-of guide.contents}{guide.html}}) })
+
+contents-of: List Section -> Html/HtmlNode
+contents-of sections = if length-nat sections < 4 then Html/HtmlEmpty
+  else html!{<nav class="contents" aria-label="On this page"><ul>{map (\one -> html!{<li class={"level-" <> nat-to-string one.level}><a href={"#" <> one.id}>{one.title}</a></li>
+}) sections}</ul></nav>}
+
+-- Sources
+
+source-page: Manual -> Around -> (String, String) -> Output
+source-page manual about (name, words) =
+  let
+    file = maybe "" (\one -> one.file) (find (\one -> one.name == name) manual.about.modules)
+    public = any (\one -> one.page.name == name) manual.chapters
+    count = length-nat (scan/string-lines words)
+    there = case manual.about.source of
+      Some source -> html!{ <a href={source.address <> "/" <> file}>In the repository</a>}
+      None -> Html/HtmlEmpty
+    manual-link = if public then html!{ <a href={module-address name}>Manual</a>} else html!{ <span>Not public</span>}
+  in sheet about (Sheet
+    { address = source-address name, title = "Source of " <> name, brief = "", names = []
+    , content = Html/render-html-safe (html!{<h1>{spaced name}</h1>
+<p class="about"><code>{file}</code>{manual-link}{there}</p>
+<div class="source"><pre class="lines">{unsafe-raw-html (line-numbers 1 count)}</pre><pre tabindex="0"><code>{maybe (unsafe-raw-html (html-text/escape words)) identity (highlight "cinch" words)}</code></pre></div>}) })
+
+line-numbers: Nat -> Nat -> String
+line-numbers from count = scan/join "\n" (map (\at -> let digits = nat-to-string at in string/concat-all ["<a id=\"L", digits, "\" href=\"#L", digits, "\">", digits, "</a>"]) (counted-from from count))
+
+counted-from: Nat -> Nat -> List Nat
+counted-from from count = if count == 0 then [] else from : counted-from (from + 1) (count - 1)
+
+-- All names
+
+names-page: Around -> Manual -> Output
+names-page about manual =
+  let
+    found = concat-map (\chapter -> concat-map (\item ->
+      let
+        one = item.entry.declaration
+        here = module-address chapter.page.name <> "#"
+        inside = filter-map (\(part, text) -> if part.member.kind == "field" then None
+          else Some (part.member.name, here <> part.anchor, chapter.page.name, text.brief)) item.parts
+      in if one.kind == "instance" || one.kind == "named instance" then [] else (one.name, here <> item.entry.anchor, chapter.page.name, item.text.brief) : inside)
+      (own-chapter manual.places chapter)) manual.chapters
+    in-order = sort-by (\(a, _, _, _) (b, _, _, _) ->
+      let order = string/compare (scan/string-downcase-ascii a) (scan/string-downcase-ascii b)
+      in if order < 0 then LT else if order == 0 then EQ else GT) found
+  in sheet about (Sheet
+    { address = "/names.html", title = "All names", brief = "", names = []
+    , content = Html/render-html-safe (html!{<h1>All names</h1>
+<div id="Found" hidden></div>
+<noscript><p>The search field needs JavaScript. Your browser can look for a name on this page.</p></noscript>
+<ul class="summary all">{map (\(name, address, home, text) -> html!{<li><a href={address}>{name}</a> <span class="home">{home}</span> <span>{text}</span></li>
+}) in-order}</ul>}) })
+
+-- About the manual
+
+report-page: Around -> Manual -> List Lost -> List Item -> Output
+report-page about manual lost shown =
+  let
+    refused = filter-map (\one -> map (\why -> (one.name, why)) one.problem) manual.about.modules
+    bare = filter (\item -> is-none item.entry.declaration.doc) shown
+    passed = length-nat (filter (\one -> one.passed) manual.about.examples)
+    failed = filter (\one -> not one.passed) manual.about.examples
+  in sheet about (Sheet
+    { address = "/report.html", title = "About this manual", brief = "", names = []
+    , content = Html/render-html-safe (html!{<h1>About this manual</h1>
+{made-from manual.about}
+{section-of "Modules with errors" (map (\(name, why) -> html!{<li><code>{name}</code><pre>{why}</pre></li>}) refused)}
+{section-of "Links that lead nowhere" (map (lost-html manual) lost)}
+<h2 id="Examples">Examples</h2>
+{if is-empty manual.about.examples then html!{<p>None of the examples have run.</p>} else html!{<p>{nat-to-string passed} of {nat-to-string (length-nat manual.about.examples)} examples work.</p>}}
+<ul>{map (\one -> html!{<li><code>{one.owner}</code>, {one.name}<pre>{one.said}</pre></li>}) failed}</ul>
+{section-of "What the manual leaves out" (map (\one -> html!{<li>{place-html manual one.at one.line}: {one.what}</li>}) manual.remarks)}
+<h2>Without a comment</h2>
+<p>{nat-to-string (length-nat bare)} of {nat-to-string (length-nat shown)} names have no comment.</p>
+<ul>{map (bare-html manual bare) manual.chapters}</ul>}) })
+
+made-from: Package -> Html/HtmlNode
+made-from about =
+  let
+    revision = case about.source of
+      Some source -> html!{<p>The source is at <a href={source.address}>revision <code>{string/slice source.revision 0 12}</code></a>.</p>}
+      None -> html!{<p>The source has no address on the web that this manual knows of.</p>}
+    compiler = if about.compiler == "" then Html/HtmlEmpty
+      else html!{<p>Revision <code>{string/slice about.compiler 0 12}</code> of the Cinch compiler checked all types.</p>}
+  in html!{<>{revision}
+{compiler}</>}
+
+section-of: String -> List Html/HtmlNode -> Html/HtmlNode
+section-of title items = if is-empty items then Html/HtmlEmpty
+  else html!{<h2>{title}</h2>
+<ul>{items}</ul>}
+
+lost-html: Manual -> Lost -> Html/HtmlNode
+lost-html manual one =
+  let why = if scan/string-ends-with ".svg" (scan/string-downcase-ascii one.address)
+        then ". A manual leaves out SVG files, because they can have scripts in them" else ""
+  in html!{<li>{place-html manual one.at one.line}: <code>{one.address}</code>{why}</li>
+}
+
+-- | The place in a source, or in another file.
+place-html: Manual -> (at: String) -> (line: Nat) -> Html/HtmlNode
+place-html manual at line = if is-some (lookup at manual.sources) && line > 0
+  then html!{<a href={source-address at <> "#L" <> nat-to-string line}><code>{at}</code>, line {nat-to-string line}</a>}
+  else html!{<><code>{at}</code>{if line > 0 then ", line " <> nat-to-string line else ""}</>}
+
+bare-html: Manual -> List Item -> Chapter -> Html/HtmlNode
+bare-html manual bare chapter =
+  let
+    start = module-address chapter.page.name <> "#"
+    here = filter (\item -> place manual.places item.entry.declaration.id == Some (start <> item.entry.anchor)) bare
+  in if is-empty here then Html/HtmlEmpty
+    else html!{<li><code>{chapter.page.name}</code>: {between-commas (map (\item -> html!{<a href={start <> item.entry.anchor}>{item.entry.declaration.name}</a>}) here)}</li>
+}
+
+between-commas: List Html/HtmlNode -> List Html/HtmlNode
+between-commas items = case items of
+  one : other : rest -> one : Html/html-text ", " : between-commas (other : rest)
+  _ -> items

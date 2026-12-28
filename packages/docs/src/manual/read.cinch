@@ -1,0 +1,498 @@
+-- Reads a package that one trusts. The compiler checks it, together with the rules that it
+-- brings for compile time, and what comes out goes into a folder of data. Making pages from
+-- that runs nothing.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/char as char
+import data/hash-map as table
+import data/json (JStr)
+import data/list (concat, length-nat, nub, partition, sort-by)
+import data/string as string
+import text/json as json
+import text/scan as scan
+import text/show (nat-to-string)
+
+import cinchweb/addresses (is-relative, parts, resolve)
+import cinchweb/build (Order, check, check-alone, checked-types, compiler)
+import cinchweb/decode (Decoder, list, optional, or-else, required, text, whole)
+import cinchweb/files as files
+import cinchweb/markdown as markdown
+import cinchweb/markdown/links (targets)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, describe, problem)
+import cinchweb/project (Listed, absolute, manifest-name, packages, packages-with, under)
+import cinchweb/project as project
+import cinchweb/site/output (File, write-all)
+import cinchweb/words (after, before, split, without-end, without-start)
+
+import manual/cinchdoc (Loan, Declaration, Doc, Example, Listing, Member, Module, Other, Package, Remark, Source, array, cinchdoc-json, doc, from-json, object, package-json, remark)
+import manual/examples (Test, run, tests)
+import manual/interface (Interface, Known, declarations, interface)
+import manual/names (is-file, is-module, is-package, is-version)
+import manual/scheme (Name, module-of, pieces, short)
+
+export Reading (..), read
+
+data Reading = {
+  -- | The folder of the package.
+  folder: String,
+  -- | Where to put what comes out.
+  into: String,
+  -- | A folder that only this package uses while it's being read.
+  work: String,
+  -- | Where this program's own tools are.
+  tools: String,
+  -- | Whether to run the examples in comments and guides.
+  examples: Bool,
+  -- | The address of the package's files on the web, if somebody gave one.
+  source: Option String,
+}
+
+-- | A module with its text.
+data Given = { name: String, file: String, exposed: Bool, place: String, words: String }
+
+-- | How the modules can be checked.
+data Checks = {
+  -- | Those that a program can't import as it is, each with the file that has its types.
+  alone: List (String, String),
+  -- | Those that the compiler doesn't accept, and why.
+  refused: List (String, String),
+}
+
+-- | Read a package, and write what a manual needs. The result says what the package has.
+read: Reading -> [IO] Checked Package
+read order = do
+  folder <- absolute order.folder
+  home <- compiler
+  found <- packages-with True folder
+  case (home, found) of
+    (None, _) -> Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
+    (_, Wrong problems) -> Wrong problems
+    (_, Fine []) -> Wrong []
+    (Some checkout, Fine (one : needs)) -> do
+      listed <- (if is-empty one.modules then below-source folder else one.modules)
+      sources <- each-source folder listed []
+      let wrong = \what -> Wrong [problem (under folder manifest-name) 0 what]
+      case sources of
+        _ | not (is-package one.name) -> wrong "a package needs a name like \"somebody/something\""
+        _ | not (is-version one.version) -> wrong "a package needs a version like \"0.1.0\""
+        _ | is-empty listed -> wrong "there are no modules here"
+        Wrong problems -> Wrong problems
+        Fine given -> do
+          checks <- check-all order folder given (Checks { alone = [], refused = [] })
+          case checks of
+            Wrong problems -> Wrong problems
+            Fine done -> do
+              types <- types-of order checkout folder done given
+              comments <- comments-of order checkout given
+              case (types, comments) of
+                (Wrong problems, _) -> Wrong problems
+                (_, Wrong problems) -> Wrong problems
+                (Fine places, Fine known) -> do
+                  modules <- each-module places known (filter (\entry -> entry.exposed) given) []
+                  case modules of
+                    Wrong problems -> Wrong problems
+                    Fine described -> do
+                      borrowed <- borrowed-by checkout places (map (\entry -> entry.name) given) described
+                      gathered order checkout folder one needs given done.refused borrowed described
+
+-- | The modules of a package that doesn't list any.
+below-source: String -> [IO] List Listed
+below-source folder = do
+  found <- files/below (under folder "src")
+  filter-map (\file -> case without-end ".cinch" file.name of
+    Some name | is-module name && name /= "main" -> Some (Listed { name, file = "src/" <> file.name, exposed = True })
+    _ -> None) found
+
+each-source: String -> List Listed -> List (Checked Given) -> [IO] Checked (List Given)
+each-source folder listed found = case listed of
+  [] -> all-of (reverse found)
+  one : rest -> do
+    place <- absolute (under folder one.file)
+    words <- files/read-text place
+    let wrong = \what -> Wrong [problem (under folder manifest-name) 0 what]
+    each-source folder rest ((case words of
+      _ | not (is-module one.name) -> wrong ("\"" <> one.name <> "\" can't be the name of a module")
+      _ | not (is-inside folder place) -> wrong ("the file of " <> one.name <> " is outside the package")
+      None -> wrong ("there's no file " <> one.file)
+      Some source -> Fine (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })) : found)
+
+is-inside: String -> String -> Bool
+is-inside folder place = scan/string-starts-with (folder <> "/") place
+
+-- What the compiler accepts
+
+-- | Check a program that imports every module. A mistake in one of them also stops those that
+-- use it, and the others can still be checked. A module can also have a rule against programs
+-- such as this one, which don't have what it needs. That one gets checked by itself.
+#[diverges]
+check-all: Reading -> String -> List Given -> Checks -> [IO] Checked Checks
+check-all order folder given so-far = do
+  let left = filter (\one -> is-none (lookup one.name so-far.alone) && is-none (lookup one.name so-far.refused)) given
+  written <- files/write (under order.work "all.cinch")
+    (string/to-bytes (scan/join "\n" (append (imports-all left 0) ["", "main: Int", "main = 0", ""])))
+  result <- (case written of
+    Err what -> Wrong [problem "" 0 what]
+    Ok _ -> check (to-check order folder))
+  case result of
+    Fine _ -> Fine so-far
+    Wrong problems -> case (culprit problems left, mentioned (scan/join "\n" (map describe problems)) left) of
+      (Some (name, what), _) -> check-all order folder given (without given name what so-far)
+      (None, Some name) -> do
+        by-itself <- check-alone (to-check order folder) name
+        check-all order folder given (case by-itself of
+          Fine place -> Checks { ..so-far, alone = (name, place) : so-far.alone }
+          Wrong others -> without given name (scan/join "\n" (map describe others)) so-far)
+      (None, None) -> Wrong problems
+
+without: List Given -> (name: String) -> (what: String) -> Checks -> Checks
+without given name what so-far =
+  let more = map (\one -> (one, if one == name then what else "This uses " <> name <> ", which the compiler doesn't accept."))
+        (filter (\one -> is-none (lookup one so-far.refused)) (users given [name]))
+  in Checks { ..so-far, refused = append so-far.refused more }
+
+imports-all: List Given -> Nat -> List String
+imports-all given at = case given of
+  [] -> []
+  one : rest -> ("import " <> one.name <> " as m" <> nat-to-string at) : imports-all rest (at + 1)
+
+to-check: Reading -> String -> Order
+to-check order folder = Order
+  { project = folder, program = under order.work "all.cinch", output = "", work = under order.work "check", release = False, optional = True }
+
+-- | The module that a mistake is in, if it's one of these.
+culprit: List Problem -> List Given -> Option (String, String)
+culprit problems given = case problems of
+  [] -> None
+  one : rest -> case find (\entry -> entry.place == one.file) given of
+    Some entry -> Some (entry.name, describe (Problem { ..one, file = entry.file }))
+    None -> culprit rest given
+
+-- | A module that a message names.
+mentioned: String -> List Given -> Option String
+mentioned message given =
+  let words = scan/string-words (string/pack (map (\one -> if is-in-name one then one else ' ') (string/unpack message)))
+  in map (\one -> one.name) (find (\one -> elem one.name words) given)
+
+is-in-name: Char -> Bool
+is-in-name one = char/is-ascii-alpha-numeric one || one == '-' || one == '/' || one == '_'
+
+-- | These modules and all that import them, directly or not.
+#[diverges]
+users: List Given -> List String -> List String
+users given names =
+  let more = filter-map (\one ->
+        if not (elem one.name names) && any (\used -> elem used names) (imports-of one.words) then Some one.name else None) given
+  in if is-empty more then names else users given (append names more)
+
+imports-of: String -> List String
+imports-of source = filter-map (\line -> case scan/string-words line of
+  "import" : "syntax" : name : _ -> Some name
+  "import" : name : _ -> Some name
+  _ -> None) (scan/string-lines source)
+
+-- | The file with the types of each module that was checked.
+types-of: Reading -> (checkout: String) -> String -> Checks -> List Given -> [IO] Checked (List (String, String))
+types-of order checkout folder checks given = do
+  let
+    together = filter (\one -> is-none (lookup one.name checks.alone) && is-none (lookup one.name checks.refused)) given
+    out = under order.work "types"
+  files/remove out
+  opened <- open-each checkout out checks.alone []
+  most <- (if is-empty together then Fine () else open-types checkout (checked-types (to-check order folder)) (out <> "/all"))
+  case (opened, most) of
+    (Wrong problems, _) -> Wrong problems
+    (_, Wrong problems) -> Wrong problems
+    (Fine others, Fine _) -> Fine (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
+
+open-each: (checkout: String) -> (out: String) -> List (String, String) -> List (String, String) -> [IO] Checked (List (String, String))
+open-each checkout out alone found = case alone of
+  [] -> Fine (reverse found)
+  (name, place) : rest -> do
+    let into = out <> "/alone/" <> name
+    done <- open-types checkout place into
+    case done of
+      Wrong problems -> Wrong problems
+      Fine _ -> open-each checkout out rest ((name, into <> "/" <> name <> ".cinchif") : found)
+
+open-types: (checkout: String) -> (package: String) -> (into: String) -> [IO] Checked Unit
+open-types checkout package into = do
+  files/make-folder into
+  (status, said) <- files/output-of ["env", "CINCH_ROOT=" <> checkout, checkout <> "/tools/cinch-bootstrap/target/release/cinch-bootstrap"
+    , "inspect-package", package, "editable", into]
+  if status == 0 then Fine ()
+    else Wrong [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\n`mise run setup` builds what this needs")]
+
+-- Comments
+
+data Comments = {
+  about: Option Doc,
+  -- | What's known by keys like `type:List`, `value:map` and `member:List.Cons`.
+  found: table/HashMap String Known,
+  remarks: List Remark,
+}
+
+comments-of: Reading -> (checkout: String) -> List Given -> [IO] Checked (table/HashMap String Comments)
+comments-of order checkout given = do
+  let
+    listed = under order.work "modules.json"
+    result = under order.work "comments.json"
+  written <- files/write listed (string/to-bytes (json/print (array (\one -> object [("name", JStr one.name), ("file", JStr one.place)]) given)))
+  (status, said) <- files/output-of
+    ["node", under order.tools "comments.mjs", checkout <> "/website/scripts/library-docs.mjs", listed, result]
+  if status /= 0 then Wrong [problem "" 0 ("the comments can't be read, which takes Node: " <> scan/string-strip said)]
+    else do
+      read <- from-json (list comments) result
+      case (written, read) of
+        (Err what, _) -> Wrong [problem listed 0 what]
+        (_, Wrong problems) -> Wrong problems
+        (_, Fine found) -> Fine (table/from-pairs found)
+
+comments: Decoder (String, Comments)
+comments = (\name about found remarks -> (name, marked (Comments { about, found = table/from-pairs found, remarks }) found))
+  <$> required "name" text
+  <*> optional "doc" doc
+  <*> or-else [] "declarations" (list ((\key line said -> (key, Known { line, doc = said })) <$> required "key" text <*> required "line" whole <*> optional "doc" doc))
+  <*> or-else [] "diagnostics" (list remark)
+
+-- | A comment that starts with `-- |` is for the reader. Older modules don't have the mark, so
+-- there every comment above a declaration counts.
+marked: Comments -> List (String, Known) -> Comments
+marked comments found =
+  if any (\(_, one) -> maybe False (\said -> not said.plain) one.doc) found
+    then Comments { ..comments, found = table/from-pairs (map (\(key, one) -> (key, case one.doc of
+      Some said | said.plain -> Known { ..one, doc = None }
+      _ -> one)) found) }
+    else comments
+
+known-about: table/HashMap String Comments -> String -> String -> Known
+known-about known kind whole = maybe (Known { line = 0, doc = None }) identity (do
+  comments <-? table/lookup-str (module-of whole) known
+  table/lookup-str (kind <> ":" <> short whole) comments.found)
+
+-- Modules
+
+each-module: (places: List (String, String)) -> table/HashMap String Comments -> List Given -> List (Checked Module) -> [IO] Checked (List Module)
+each-module places known given found = case given of
+  [] -> all-of (reverse found)
+  one : rest -> case lookup one.name places of
+    None -> each-module places known rest found
+    Some place -> do
+      types <- from-json interface place
+      each-module places known rest (map (described known one) types : found)
+
+described: table/HashMap String Comments -> Given -> Interface -> Module
+described known one types =
+  let
+    comments = table/lookup-str one.name known
+    others = map (\(what, count) -> Remark
+      { line = 0, what = "a manual doesn't show its " <> nat-to-string count <> " " <> what <> (if count == 1 then "" else "s") }) types.others
+  in Module
+    { name = one.name, file = one.file, checked = True
+    , doc = maybe None (\found -> found.about) comments
+    , declarations = by-line one.name (declarations (known-about known) types)
+    , fixities = types.fixities
+    , remarks = append (maybe [] (\found -> found.remarks) comments) others
+    }
+
+-- | In the order of the source, where one comment can refer to the one before. What comes from
+-- other modules follows.
+by-line: String -> List Declaration -> List Declaration
+by-line name found =
+  let (own-ones, others) = partition (\one -> one.line /= 0 && module-of one.id == name) found
+  in append (sort-by (\a b -> if a.line < b.line then LT else if b.line < a.line then GT else EQ) own-ones) others
+
+-- What the types name from other packages
+
+-- | Each such name with its kind, and a module there that exports it. `places` has the files
+-- with the types of this package's modules. Those of all that they use are beside them.
+borrowed-by: (checkout: String) -> (places: List (String, String)) -> (mine: List String) -> List Module -> [IO] List Loan
+borrowed-by checkout places mine modules =
+  let
+    schemes = concat-map (\entry -> concat-map (\one -> one.scheme : map (\member -> member.scheme) one.members) entry.declarations) modules
+    names = nub (filter (\name -> module-of name /= "" && not (elem (module-of name) mine)) (concat-map (\scheme -> filter-map (\piece -> case piece of
+      Name name -> Some name
+      _ -> None) (pieces scheme)) (nub schemes)))
+    folders = nub (filter-map (\(name, place) -> without-end (name <> ".cinchif") place) places)
+  in borrowed-from checkout folders (nub (map module-of names)) names []
+
+borrowed-from: (checkout: String) -> (folders: List String) -> (homes: List String) -> List String -> List Loan -> [IO] List Loan
+borrowed-from checkout folders homes names found = case homes of
+  [] -> found
+  home : rest -> do
+    kinds <- kinds-in (map (\folder -> folder <> home <> ".cinchif") folders)
+    more <- each-borrowed checkout home kinds (filter (\name -> module-of name == home) names) []
+    borrowed-from checkout folders rest names (append found more)
+
+-- | The names that a module exports, each with its kind. The first of these files that's there
+-- says it.
+kinds-in: List String -> [IO] List (String, String)
+kinds-in places = case places of
+  [] -> []
+  place : rest -> do
+    read <- from-json interface place
+    case read of
+      Wrong _ -> kinds-in rest
+      Fine types -> append
+        (map (\one -> (one.identity, "signature")) types.signatures)
+        (append (map (\one -> (one.identity, "data")) types.types) (map (\one -> (one.identity, "alias")) types.aliases))
+
+each-borrowed: (checkout: String) -> (home: String) -> List (String, String) -> List String -> List Loan -> [IO] List Loan
+each-borrowed checkout home kinds names found = case names of
+  [] -> reverse found
+  id : rest -> do
+    better <- home-in-library checkout home (short id)
+    each-borrowed checkout home kinds rest (case lookup id kinds of
+      Some kind -> Loan { id, kind, home = better } : found
+      None -> found)
+
+-- | `data/core` declares types for other modules, such as `List` for `data/list`, and the
+-- manual of the library has them there.
+home-in-library: (checkout: String) -> (home: String) -> (name: String) -> [IO] String
+home-in-library checkout home name = if home /= "data/core" then home
+  else do
+    let better = "data/" <> scan/string-downcase-ascii name
+    source <- files/read-text (checkout <> "/packages/stdlib/" <> better <> ".cinch")
+    let exports = filter (scan/string-starts-with "export ") (maybe [] scan/string-lines source)
+    if any (\line -> elem name (scan/string-words (string/pack (map (\one -> if is-in-name one then one else ' ') (string/unpack line))))) exports then better else home
+
+-- The rest of the package
+
+gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> [IO] Checked Package
+gathered order checkout folder one needs given refused borrowed modules = do
+  known-source <- (if is-some order.source then None else source-of folder)
+  (_, revision-here) <- files/output-of ["git", "-C", folder, "rev-parse", "HEAD"]
+  guides <- guides-of folder
+  library <- packages (checkout <> "/packages/stdlib")
+  (_, revision) <- files/output-of ["git", "-C", checkout, "rev-parse", "HEAD"]
+  examples <- (if order.examples then examples-of order folder modules guides else [])
+  let
+    source = maybe known-source (\address -> Some (Source { address, revision = scan/string-strip revision-here })) order.source
+    others = filter (\other -> other.name /= one.name) (append needs (case library of
+      Fine (first : _) -> [first]
+      _ -> []))
+    about = Package
+      { name = one.name, version = one.version, compiler = scan/string-strip revision, source
+      , modules = map (\entry -> Listing
+          { name = entry.name, file = entry.file, exposed = entry.exposed, problem = lookup entry.name refused }) given
+      , guides = filter (scan/string-ends-with ".md") (map (\(name, _) -> name) guides)
+      , others = map (\other -> Other
+          { name = other.name, version = other.version
+          , modules = filter-map (\entry -> if entry.exposed then Some entry.name else None) other.modules }) others
+      , borrowed, examples }
+  written <- write-all order.into (concat
+    [ [File "/package.json" (string/to-bytes (package-json about))]
+    , map (\entry -> File ("/modules/" <> entry.name <> ".cinchdoc") (string/to-bytes (cinchdoc-json entry))) modules
+    , map (\entry -> File ("/sources/" <> entry.name <> ".cinch") (string/to-bytes entry.words)) given
+    , map (\(name, content) -> File ("/guides/" <> name) content) guides
+    ])
+  map (\_ -> about) written
+
+-- | The README, the change log, what's in `guides` and `docs`, and the pictures in those.
+guides-of: String -> [IO] List (String, Bytes)
+guides-of folder = do
+  (_, top) <- files/output-of ["sh", "-c", "cd \"$0\" && ls", folder]
+  guides <- files/below (under folder "guides")
+  docs <- files/below (under folder "docs")
+  let
+    start = filter (\name -> elem (scan/string-downcase-ascii name) ["readme.md", "changelog.md"]) (scan/string-lines top)
+    names = filter (\name -> is-file name && scan/string-ends-with ".md" name)
+      (concat [start, map (\one -> "guides/" <> one.name) guides, map (\one -> "docs/" <> one.name) docs])
+  pages <- each-file folder names []
+  pictures <- pictures-in pages []
+  shown <- each-file folder (filter (\name -> is-file name && is-picture name) (nub pictures)) []
+  append pages shown
+
+-- | An SVG can have scripts in it, which run for somebody who opens it.
+is-picture: String -> Bool
+is-picture name = any (\end -> scan/string-ends-with end (scan/string-downcase-ascii name)) [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"]
+
+-- | The files that are there and in the package. A link can lead out of it.
+each-file: String -> List String -> List (String, Bytes) -> [IO] List (String, Bytes)
+each-file folder names found = case names of
+  [] -> reverse found
+  name : rest -> do
+    place <- absolute (under folder name)
+    content <- (if is-inside folder place then files/read place else None)
+    each-file folder rest (maybe found (\one -> (name, one) : found) content)
+
+pictures-in: List (String, Bytes) -> List String -> [IO] List String
+pictures-in pages found = case pages of
+  [] -> found
+  (name, content) : rest -> do
+    page <- markdown/read markdown/usual (maybe "" identity (string/from-bytes content))
+    let used = case page of
+          Fine document -> filter-map (\target ->
+            let (plain, _) = parts target.address
+            in if is-relative target.address then Some (resolve name plain) else None) (targets document)
+          Wrong _ -> []
+    pictures-in rest (append found used)
+
+-- | The address of the package in its repository, if somebody else can see this revision there.
+source-of: String -> [IO] Option Source
+source-of folder = do
+  (status, said) <- files/output-of ["sh", "-c", """
+    cd "$0" || exit 1
+    revision=$(git rev-parse HEAD) && inside=$(git rev-parse --show-prefix) || exit 1
+    [ -z "$(git status --porcelain -- .)" ] || exit 1
+    # A clone of a clone on this computer is as public as that one.
+    while [ -n "$(git branch -r --contains "$revision")" ] && origin=$(git remote get-url origin); do
+      [ -d "$origin" ] || break
+      cd "$origin" || exit 1
+      origin=
+    done
+    [ -n "$origin" ] && printf '%s\\n/%s\\n%s\\n' "$revision" "$inside" "$origin"
+    """, folder]
+  case (status, scan/string-lines said) of
+    (0, revision : inside : origin : _) -> map (\address -> Source { address, revision })
+      (on-the-web revision (maybe inside identity (without-end "/" inside)) origin)
+    _ -> None
+
+-- | `git@github.com:somebody/thing.git` is at `https://github.com/somebody/thing`. A name or a
+-- password in the address stays out.
+on-the-web: (revision: String) -> (inside: String) -> (origin: String) -> Option String
+on-the-web revision inside origin =
+  let
+    plain = case (after "://" origin, after "@" origin) of
+      (Some rest, _) ->
+        let start = before "/" rest
+        in maybe start identity (after "@" start) <> string/slice-bytes rest (string/byte-length start) (string/byte-length rest)
+      (None, Some rest) -> scan/join "/" (split ":" rest)
+      _ -> origin
+    whole = maybe plain identity (without-end ".git" plain)
+    host = before "/" whole
+  in case () of
+    _ | host == "github.com" -> Some ("https://" <> whole <> "/blob/" <> revision <> inside)
+    _ | host == "codeberg.org" -> Some ("https://" <> whole <> "/src/commit/" <> revision <> inside)
+    _ | scan/string-starts-with "gitlab." host -> Some ("https://" <> whole <> "/-/blob/" <> revision <> inside)
+    _ -> None
+
+-- Examples
+
+-- | Run the examples in the comments of public modules and in the guides.
+examples-of: Reading -> String -> List Module -> List (String, Bytes) -> [IO] List Example
+examples-of order folder modules guides = do
+  let
+    said = \owner doc -> maybe [] (\one -> [(owner, one.markdown)]) doc
+    in-comments = concat-map (\entry -> append (said entry.name entry.doc) (concat-map (\one ->
+      append (said one.id one.doc) (concat-map (\member -> said (one.id <> "." <> member.name) member.doc) one.members)) entry.declarations)) modules
+    in-guides = filter-map (\(name, content) -> if scan/string-ends-with ".md" name
+      then Some (name, maybe "" identity (string/from-bytes content)) else None) guides
+  each-example order folder (filter (\(_, words) -> scan/string-contains "cinch test" words) (append in-comments in-guides)) []
+
+each-example: Reading -> String -> List (String, String) -> List (List Example) -> [IO] List Example
+each-example order folder waiting found = case waiting of
+  [] -> concat-map identity (reverse found)
+  (owner, words) : rest -> do
+    document <- markdown/read markdown/usual words
+    done <- each-test order folder owner (case document of
+      Fine one -> tests one
+      Wrong _ -> []) []
+    each-example order folder rest (done : found)
+
+each-test: Reading -> String -> String -> List Test -> List Example -> [IO] List Example
+each-test order folder owner waiting found = case waiting of
+  [] -> reverse found
+  one : rest -> do
+    done <- run folder (under order.work "examples") owner one
+    each-test order folder owner rest (done : found)

@@ -1,0 +1,181 @@
+-- Comments and guides as HTML. Whoever wrote them isn't trusted: their HTML shows as text, and
+-- their links only lead to places that a link should go to.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (length-nat)
+import data/string as string
+import text/html as html
+import text/scan as scan
+import web/types (SafeHtml, unsafe-raw-html)
+
+import cinchweb/markdown as markdown
+import cinchweb/markdown/code (with-code)
+import cinchweb/markdown/html as markdown-html
+import cinchweb/markdown/tree (Block, Code, CodeText, Component, Document, Emphasis, Heading, Image, Inline, Items, Link, Made, Node, Paragraph, Quote, Strong, Struck, Table, Target, each-block, each-inline, in-document, plain-text)
+import cinchweb/markdown/links (targets)
+import cinchweb/markdown/untrusted (untrusted)
+import cinchweb/problem (Fine, Wrong)
+import cinchweb/theme (with-wide-tables)
+import cinchweb/words (pieces, without-start)
+
+import manual/examples (Ends, Fails, Test, test)
+import manual/places (Places, place)
+
+export Scope (..), Said (..), nothing, said, finished, linked, lost-in, first-sentence, all-words
+
+-- | What names mean where a comment stands.
+data Scope = {
+  places: Places,
+  -- | The module that it's in, or nothing for a guide.
+  home: String,
+  -- | Addresses by the short names of that module.
+  near: table/HashMap String String,
+  -- | Names that mean something else here, such as those of parameters.
+  taken: List String,
+  -- | The address for a link that starts from the file, if it leads anywhere.
+  leads: String -> Option String,
+}
+
+data Said = {
+  html: SafeHtml,
+  -- | The first sentence.
+  brief: String,
+  -- | All of its words, for search.
+  words: String,
+  -- | Links that lead nowhere.
+  lost: List Target,
+}
+
+nothing: Said
+nothing = Said { html = unsafe-raw-html "", brief = "", words = "", lost = [] }
+
+-- | A comment. Its headings go below those of the page, and have no ids.
+said: Scope -> String -> [IO] Said
+said scope words = do
+  read <- markdown/read markdown/usual words
+  case read of
+    -- Something that can't be read shows as it is.
+    Wrong _ -> Said
+      { html = unsafe-raw-html ("<pre>" <> html/escape words <> "</pre>"), brief = first-sentence words, words, lost = [] }
+    Fine document -> Said
+      { html = finished (linked scope (in-document (each-block (\node -> [Node { line = node.line, block = in-comment node.block }])) document))
+      , brief = first-sentence (first-words document.content)
+      , words = all-words document.content
+      , lost = lost-in scope document }
+
+in-comment: Block -> Block
+in-comment block = case block of
+  Heading level _ content -> Heading (if level < 4 then level + 2 else 6) None content
+  -- In a comment, code without a language is Cinch.
+  Code "" content -> Code "cinch" content
+  _ -> block
+
+-- | What every text goes through at the end.
+finished: Document -> SafeHtml
+finished document =
+  markdown-html/document (with-wide-tables (with-code (in-document (each-block parted) (untrusted document))))
+
+-- | An example that can run shows its program, and then the rest of it under a title.
+parted: Node -> List Node
+parted node = case node.block of
+  Code info content -> (case test info content of
+    None -> [node]
+    Some one ->
+      let
+        block = \inner -> Node { line = node.line, block = inner }
+        titled = \name words -> if words == "" then [] else
+          [block (Made (unsafe-raw-html ("<p class=\"part\">" <> name <> "</p>\n"))), block (Code "" words)]
+      in block (Code "cinch" one.input) : concat-map identity
+        [ titled "Arguments" (scan/join " " one.arguments)
+        , titled "Input" one.stdin
+        , case one.expected of
+            Ends (Some words) _ -> titled "Output" words
+            Ends None _ -> []
+            Fails words -> titled "Fails with" words
+        ])
+  _ -> [node]
+
+-- Links
+
+-- | Names in code become links to what they name, and `symbol:` addresses lead there.
+linked: Scope -> Document -> Document
+linked scope document = in-document (each-block (\node -> [Node { line = node.line, block = in-block scope node.block }])) (led scope document)
+
+-- | Links and pictures go to where the manual has them. Of one that it doesn't have, the words
+-- stay.
+led: Scope -> Document -> Document
+led scope document = in-document (each-inline (\inline -> case inline of
+  Link target content -> maybe content (\to -> [Link (Target { ..target, address = to }) content]) (scope.leads target.address)
+  Image target content -> maybe content (\to -> [Image (Target { ..target, address = to }) content]) (scope.leads target.address)
+  _ -> [inline])) document
+
+lost-in: Scope -> Document -> List Target
+lost-in scope document = filter (\target -> is-none (scope.leads target.address)) (targets document)
+
+in-block: Scope -> Block -> Block
+in-block scope block = case block of
+  Paragraph content -> Paragraph (concat-map (in-text scope False) content)
+  Heading level id content -> Heading level id (concat-map (in-text scope False) content)
+  Table alignments rows -> Table alignments (map (map (concat-map (in-text scope False))) rows)
+  _ -> block
+
+-- A link can't have another inside it.
+#[diverges]
+in-text: Scope -> (in-link: Bool) -> Inline -> List Inline
+in-text scope in-link inline = case inline of
+  CodeText name | not in-link -> (case meaning scope name of
+    Some address -> [Link (Target { address, title = "", line = 0 }) [CodeText name]]
+    None -> [inline])
+  Link target content ->
+    let inside = concat-map (in-text scope True) content
+    in case without-start "symbol:" target.address of
+      Some name -> maybe inside (\address -> [Link (Target { ..target, address }) inside]) (first-of (meaning scope name) (place scope.places name))
+      None -> [Link target inside]
+  Emphasis content -> [Emphasis (concat-map (in-text scope in-link) content)]
+  Strong content -> [Strong (concat-map (in-text scope in-link) content)]
+  Struck content -> [Struck (concat-map (in-text scope in-link) content)]
+  _ -> [inline]
+
+first-of: Option a -> Option a -> Option a
+first-of one other = if is-some one then one else other
+
+-- | Where code in a text leads, if it's a name: that of a module, a whole one such as
+-- `web/html.HtmlNode`, or a short one of the same module.
+meaning: Scope -> String -> Option String
+meaning scope name = case () of
+  _ | elem name scope.taken || name == scope.home -> None
+  _ | scan/string-contains "/" name -> first-of (table/lookup-str name scope.places.modules) (place scope.places name)
+  _ -> first-of (table/lookup-str name scope.near) (table/lookup-str name scope.places.modules)
+
+-- Words
+
+first-words: List Node -> String
+first-words nodes = case nodes of
+  [] -> ""
+  Node _ (Paragraph content) : _ -> plain-text content
+  _ : rest -> first-words rest
+
+-- | The first sentence, or the start of a long one.
+first-sentence: String -> String
+first-sentence words =
+  let
+    found = scan/join " " (until-end (pieces words))
+    letters = string/unpack found
+  in if length-nat letters > 220 then scan/string-strip (string/pack (take 219 letters)) <> "…" else found
+
+until-end: List String -> List String
+until-end parts = case parts of
+  [] -> []
+  one : rest -> if any (\sign -> scan/string-ends-with sign one) [".", "!", "?"] then [one] else one : until-end rest
+
+-- | Everything that a text says, without code.
+#[diverges]
+all-words: List Node -> String
+all-words nodes = scan/join " " (filter (\one -> one /= "") (map (\node -> case node.block of
+  Paragraph content -> plain-text content
+  Heading _ _ content -> plain-text content
+  Quote content -> all-words content
+  Items _ _ items -> scan/join " " (map (\item -> all-words item.content) items)
+  Table _ rows -> scan/join " " (concat-map (map plain-text) rows)
+  Component use -> scan/join " " [plain-text use.label, all-words use.content]
+  _ -> "") nodes))

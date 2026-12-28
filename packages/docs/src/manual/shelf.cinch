@@ -1,0 +1,177 @@
+-- The manuals of many packages beside each other, each in a folder for its name and version,
+-- with a page that lists them.
+import algebra/semigroup
+import data/hash-map as table
+import data/json (Json, JNum, JStr)
+import data/list (nub, sort-by)
+import data/string as string
+import text/json as json
+import text/scan as scan
+import text/show (nat-to-string)
+import text/toml as toml
+import web/html as Html
+import syntax web/html as html
+
+import cinchweb/files as files
+import cinchweb/problem (Checked, Fine, Wrong, problem)
+import cinchweb/project (under)
+import cinchweb/site/output (Copy, File, Moved, Output, Page)
+import cinchweb/words (split, without-end)
+
+import manual/cinchdoc (Package, array, object)
+import manual/pages (Result)
+import manual/places (Link)
+
+export Volume (..), Lost (..), folders-in, neighbours, shelf, counted
+
+data Volume = { about: Package, result: Result }
+
+-- | A package without a manual, and why there's none.
+data Lost = { folder: String, why: String }
+
+-- | `1 problem`, or `2 problems`.
+counted: Nat -> String -> String
+counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
+
+-- | The folders of the packages in a tree. If it has a `packages.toml`, that lists them.
+-- Otherwise, it's every folder with a `package.toml`.
+folders-in: (tree: String) -> [IO] Checked (List String)
+folders-in tree = do
+  let
+    is-list = scan/string-ends-with ".toml" tree
+    list = if is-list then tree else under tree "packages.toml"
+    top = if is-list then files/folder-of tree else tree
+  listed <- files/read-text list
+  case listed of
+    Some words -> case toml/decode words of
+      Err _ -> Wrong [problem list 0 "this isn't TOML"]
+      Ok manifest -> case members manifest of
+        [] -> Wrong [problem list 0 "this names no packages"]
+        found -> Fine (map (under top) found)
+    None | is-list -> Wrong [problem list 0 "there's no such file"]
+    None -> do
+      found <- files/below top
+      case filter-map (\file -> if is-manifest file.name then Some (folder-name top file.name) else None) found of
+        [] -> Wrong [problem tree 0 "there are no packages here"]
+        folders -> Fine folders
+
+is-manifest: String -> Bool
+is-manifest name =
+  let parts = split "/" name
+  in last parts == Some "package.toml" && not (any (\part -> elem part ["build", "node_modules", "dist"]) parts)
+
+folder-name: (top: String) -> String -> String
+folder-name top name = maybe top (under top) (without-end "/package.toml" name)
+
+members: toml/Value -> List String
+members manifest = case manifest of
+  toml/TTable fields ->
+    let
+      whole = case lookup "workspace" fields of
+        Some (toml/TTable inside) -> append inside fields
+        _ -> fields
+      without = maybe [] words-in (lookup "exclude" whole)
+      single = case lookup "packages" whole of
+        Some (toml/TArray items) -> concat-map folder-of-one items
+        _ -> []
+    in filter (\one -> not (elem one without)) (nub (append (maybe [] words-in (lookup "members" whole)) single))
+  _ -> []
+
+words-in: toml/Value -> List String
+words-in value = case value of
+  toml/TArray items -> filter-map (\one -> case one of
+    toml/TString words -> Some words
+    _ -> None) items
+  _ -> []
+
+folder-of-one: toml/Value -> List String
+folder-of-one value = case value of
+  toml/TTable fields -> (case (lookup "dir" fields, lookup "root" fields) of
+    (Some (toml/TString words), _) -> [words]
+    (_, Some (toml/TString words)) -> [words]
+    _ -> [])
+  _ -> []
+
+-- | The folder of a manual, as in `/cinch/web/0.1.0`.
+folder: Package -> String
+folder about = "/" <> about.name <> "/" <> (if about.version == "" then "unversioned" else about.version)
+
+-- | Where the pages of one manual find the others.
+neighbours: List Package -> Package -> List Link
+neighbours all about =
+  let up = "/" <> string/concat-all (map (\_ -> "../") (drop 1 (split "/" (folder about))))
+  in concat-map (\other ->
+    let there = up <> string/slice-bytes (folder other) 1 (string/byte-length (folder other)) <> "/"
+    in [(other.name <> "@" <> other.version, there), (other.name, there)]) all
+
+-- | All of the manuals, and their list.
+shelf: (files: List (String, Bytes)) -> List Volume -> List Lost -> List Output
+shelf styles volumes lost =
+  let
+    in-order = sort-by (\a b ->
+      let order = string/compare (folder a.about) (folder b.about)
+      in if order < 0 then LT else if order == 0 then EQ else GT) volumes
+    (whole, twice) = without-twins in-order table/empty [] []
+    missing = append lost twice
+  in append (concat-map (\one -> map (inside (folder one.about)) one.result.outputs) whole)
+    (append (map (\(address, content) -> File address content) styles)
+      [ Page "/index.html" (Html/render-html-document (list-page whole missing))
+      , File "/results.json" (string/to-bytes (json/print (results whole missing))) ])
+
+without-twins: List Volume -> table/HashMap String Unit -> List Volume -> List Lost -> (List Volume, List Lost)
+without-twins left seen whole twice = case left of
+  [] -> (reverse whole, reverse twice)
+  one : rest | is-some (table/lookup-str (folder one.about) seen) ->
+    without-twins rest seen whole (Lost { folder = one.about.name, why = "another package here has this name and version" } : twice)
+  one : rest -> without-twins rest (table/insert-str (folder one.about) () seen) (one : whole) twice
+
+inside: (folder: String) -> Output -> Output
+inside place output = case output of
+  Page address content -> Page (place <> address) content
+  File address content -> File (place <> address) content
+  Copy address from -> Copy (place <> address) from
+  Moved address to -> Moved (place <> address) to
+
+results: List Volume -> List Lost -> Json
+results whole missing = object
+  [ ("schema", JNum 1)
+  , ("packages", array (\one -> object
+      [("name", JStr one.about.name), ("version", JStr one.about.version), ("at", JStr (folder one.about <> "/index.html")), ("manual", one.result.summary)]) whole)
+  , ("failed", array (\one -> object [("folder", JStr one.folder), ("why", JStr one.why)]) missing)
+  ]
+
+list-page: List Volume -> List Lost -> Html/HtmlNode
+list-page whole missing = html!{<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src data:; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Cinch packages</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="manual.css">
+</head>
+<body class="shelf">
+<main id="Content">
+<h1>Cinch packages</h1>
+<ul class="summary">{map volume-html whole}</ul>
+{lost-html missing}
+</main>
+</body>
+</html>}
+
+volume-html: Volume -> Html/HtmlNode
+volume-html one =
+  let
+    start = string/slice-bytes (folder one.about) 1 (string/byte-length (folder one.about))
+    faults = if one.result.faults == 0 then Html/HtmlEmpty
+      else html!{ <a class="remark" href={start <> "/report.html"}>{counted one.result.faults "problem"}</a>}
+  in html!{<li><span><a href={start <> "/index.html"}>{one.about.name}</a> <span class="version">{one.about.version}</span></span> <span>{one.result.brief}{faults}</span></li>
+}
+
+lost-html: List Lost -> Html/HtmlNode
+lost-html missing = if is-empty missing then Html/HtmlEmpty
+  else html!{<h2>Without a manual</h2>
+<ul>{map (\one -> html!{<li><code>{one.folder}</code><pre>{one.why}</pre></li>
+}) missing}</ul>}

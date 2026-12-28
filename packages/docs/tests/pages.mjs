@@ -1,0 +1,303 @@
+// The manual of tests/package, which has mistakes, links that lead out of it and scripts in
+// its texts on purpose. It's read with the compiler, made into pages, and used in a Chrome.
+//
+//     node tests/pages.mjs PROGRAM
+import { execFile, spawn } from "node:child_process";
+import { cpSync, existsSync, globSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
+
+const program = resolve(process.argv[2]);
+const here = import.meta.dirname, home = process.env.CINCH_HOME;
+const folder = mkdtempSync(join(tmpdir(), "manual-"));
+process.once("exit", () => rmSync(folder, { recursive: true, force: true }));
+
+let failed = 0;
+const check = (name, passed, more = "") => {
+  if (!passed) failed++;
+  console.log(passed ? "ok  " : "FAIL", name, passed ? "" : more);
+};
+const same = (name, found, wanted) => check(name, JSON.stringify(found) === JSON.stringify(wanted), `is ${JSON.stringify(found)} and should be ${JSON.stringify(wanted)}`);
+
+/** Runs the program to its end. */
+const docs = (...words) => new Promise((done) => execFile(program, words, { maxBuffer: 2 ** 26 },
+  (error, stdout, stderr) => done({ status: error?.code ?? 0, said: stdout + stderr })));
+
+const json = (file) => JSON.parse(readFileSync(file, "utf8"));
+const files = (root) => globSync("**/*", { cwd: root }).filter((name) => statSync(join(root, name)).isFile()).sort();
+
+// A copy, with a link to a file outside of it that nobody should publish.
+const source = join(folder, "package"), data = join(folder, "data"), out = join(folder, "out");
+cpSync(join(here, "package"), source, { recursive: true });
+writeFileSync(join(folder, "secret.md"), "# A secret of this computer\n");
+writeFileSync(join(folder, "secret.png"), readFileSync(join(source, "docs/square.png")));
+symlinkSync("../../secret.md", join(source, "docs/linked.md"));
+symlinkSync("../../secret.png", join(source, "docs/linked.png"));
+
+async function reading() {
+  const read = await docs("read", source, "--examples", "--out", data);
+  check("the package can be read", read.status === 0, read.said);
+  const about = json(join(data, "package.json"));
+  same("the name and version are those of the manifest", [about.name, about.version], ["test/shapes", "1.2.0"]);
+  const problems = Object.fromEntries(about.modules.map(({ name, problem }) => [name, problem]));
+  check("a mistake in a module is told with its place", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: type mismatch"), problems["shapes/broken"]);
+  check("a module that needs it is left out too", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
+  same("the others are fine", [problems.shapes, problems["shapes/round"], problems["shapes/plain"]], [null, null, null]);
+  same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "square", true], ["shapes.corner", "wrong", false]]);
+  const names = files(data);
+  check("nothing from outside the package is read", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
+  check("no page knows where the package was", !names.some((name) => readFileSync(join(data, name), "utf8").includes(folder)));
+
+  const shapes = json(join(data, "modules/shapes.cinchdoc"));
+  const one = (name) => shapes.declarations.find((found) => found.name === name);
+  same("everything that the module exports is there", shapes.declarations.filter(({ kind }) => kind !== "instance").map(({ name }) => name).sort(),
+    ["Box", "Circle", "Corner", "HasArea", "Riddle", "Shape", "area", "corner", "described", "grow", "riddle", "twice", "undocumented"]);
+  same("a type that's only exported by name keeps what's in it", [one("Corner").children, one("Corner").hides], [[], true]);
+  same("a type with a comment for each part", one("Box").children.map(({ name, scheme, doc }) => [name, scheme, doc.markdown.slice(0, 11)]), [["width", "F64", "How wide it"], ["height", "F64", "How high it"]]);
+  same("a type from elsewhere keeps its home", one("Circle").id, "shapes/round.Circle");
+  check("without a comment there's none", !one("undocumented").doc);
+}
+
+/** Every link and picture of a folder of pages that leads to a file or an id that isn't there. */
+function dangling(root) {
+  const text = (name) => readFileSync(join(root, name), "utf8");
+  const pages = files(root).filter((name) => name.endsWith(".html"));
+  const ids = new Map(pages.map((name) => [name, new Set([...text(name).matchAll(/ id="([^"]*)"/g)].map(([, id]) => id))]));
+  return pages.flatMap((name) => [...text(name).matchAll(/ (?:href|src|action)="([^"]*)"/g)].flatMap(([, written]) => {
+    const address = new URL(written.replaceAll("&amp;", "&").replaceAll("&#39;", "'"), new URL(name, "http://manual/"));
+    if (address.host !== "manual" || address.protocol === "data:") return [];
+    if (written.startsWith("/")) return [`${name}: ${written} starts from the root`];
+    const there = decodeURIComponent(address.pathname.slice(1)), id = decodeURIComponent(address.hash.slice(1));
+    return existsSync(join(root, there)) && (!id || !ids.has(there) || ids.get(there).has(id)) ? [] : [`${name}: ${written}`];
+  }));
+}
+
+const twice = (name, root) => {
+  const ids = [...readFileSync(join(root, name), "utf8").matchAll(/ id="([^"]*)"/g)].map(([, id]) => id);
+  return ids.filter((id, at) => ids.indexOf(id) !== at).map((id) => `${name}: ${id}`);
+};
+
+async function making() {
+  const made = await docs("pages", data, "--out", out);
+  check("the pages are made", made.status === 0, made.said);
+  const manual = json(join(out, "manual.json"));
+  same("the manual says what it has", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 14, 12, { passed: 1, failed: 1 }]);
+  same("and what it lacks", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
+  same("no link leads nowhere", dangling(out), []);
+  same("no page has an id twice", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
+  const report = readFileSync(join(out, "report.html"), "utf8");
+  for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
+  const names = files(out);
+  check("no file from outside is there", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
+  const again = await docs("pages", data, "--out", out);
+  check("making it again takes the same folder", again.status === 0, again.said);
+  const taken = await docs("pages", data, "--out", source);
+  check("a folder with somebody's files stays as it is", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
+}
+
+/** Texts of the data that a page shows, each with HTML in it. */
+const attack = `"><img src=x onerror="window.hurt=1"><script>window.hurt=1</script>`;
+function poisoned(value, key = "") {
+  if (Array.isArray(value)) return value.map((one) => poisoned(one, key));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, poisoned(one, name)]));
+  const shown = ["name", "scheme", "signature", "markdown", "summary", "what", "said", "owner", "problem", "id", "sign", "words", "kind", "compiler", "revision"];
+  return typeof value === "string" && shown.includes(key) ? value + attack : value;
+}
+
+async function hostile(browser) {
+  const bad = join(folder, "bad"), result = join(folder, "bad-out");
+  cpSync(data, bad, { recursive: true });
+  const about = json(join(bad, "package.json"));
+  for (const [what, change] of Object.entries({
+    "a module's name that leads out of the manual": { modules: [{ ...about.modules[0], name: "../../../evil" }] },
+    "a package's name that does": { name: "../evil" },
+    "a package's name with HTML": { name: attack },
+    "a version that leads out of it": { version: "../../1.0" },
+    "a guide's name that does": { guides: ["../../evil.md"] },
+    "a guide's whole path": { guides: ["/etc/passwd.md"] },
+    "a script as the source": { source: { address: "javascript:alert(1)//", revision: "" } },
+  })) {
+    writeFileSync(join(bad, "package.json"), JSON.stringify({ ...about, ...change }));
+    const { status, said } = await docs("pages", bad, "--out", result);
+    check(`${what} is a mistake`, status === 1 && said.includes("can't be") && !existsSync(result), said);
+  }
+  const keep = { name: about.name, version: about.version, guides: about.guides, modules: about.modules.map((one) => ({ ...one, problem: one.problem && one.problem + attack })) };
+  writeFileSync(join(bad, "package.json"), JSON.stringify({ ...poisoned(about), ...keep, source: { address: `https://example.com/${attack}`, revision: attack } }));
+  for (const name of globSync("modules/**/*.cinchdoc", { cwd: bad })) {
+    const page = json(join(bad, name));
+    // Twice the same, too.
+    const declarations = poisoned(page.declarations);
+    writeFileSync(join(bad, name), JSON.stringify({ ...poisoned(page), name: page.name, declarations: [...declarations, ...declarations] }));
+  }
+  for (const name of globSync("sources/**/*.cinch", { cwd: bad })) writeFileSync(join(bad, name), `${attack}\n${readFileSync(join(bad, name))}`);
+  writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n`);
+  const made = await docs("pages", bad, "--out", result);
+  check("pages of hostile data are made", made.status === 0, made.said);
+  same("each name that's there twice has its own id", files(result).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, result)), []);
+  const page = await browser.open();
+  for (const name of files(result).filter((name) => name.endsWith(".html"))) {
+    await page.go(pathToFileURL(join(result, name)).href);
+    const found = await page.run(() => ({
+      hurt: window.hurt ?? null,
+      made: document.querySelectorAll("script:not([src$='manual.js']), iframe, [onerror], img[src=x], object, embed, form:not([role=search])").length,
+      links: [...document.querySelectorAll("a[href], img[src]")].map((one) => one.href ?? one.src).filter((address) => !/^(https?|mailto|file):/.test(address)),
+    }));
+    check(`${name} shows it as text`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
+  }
+  // The search puts results together in the browser.
+  await page.go(pathToFileURL(join(result, "names.html")).href + "?q=script");
+  await page.until(() => !document.querySelector("#Found").hidden);
+  check("and so does the search", await page.run(() => !window.hurt && !document.querySelector("#Found script, #Found img")));
+  await page.close();
+}
+
+const active = () => document.querySelector("#Results [aria-selected=true]")?.textContent ?? null;
+const listed = () => !document.querySelector("#Results").hidden && document.querySelectorAll("#Results [role=option]").length > 0;
+
+async function using(browser, root, where) {
+  const page = await browser.open(root + "index.html", { width: 1300, height: 900 });
+  const typed = async (words) => {
+    await page.run(() => { const field = document.querySelector("#Search"); field.focus(); field.value = ""; });
+    await page.type(words);
+    await page.until(listed);
+  };
+  const press = async (key) => { await page.press(key); };
+  same(`${where}: the menu has the guides and modules`, await page.run(() => [...document.querySelectorAll("#Menu a")].map((one) => one.textContent)),
+    ["Shapes", "Using shapes", "A note", "shapes", "shapes/plain", "shapes/round", "All names", "About this manual"]);
+  await press("/");
+  check(`${where}: / goes to the search`, await page.run(() => document.activeElement.id === "Search"));
+  await page.type("area");
+  await page.until(listed);
+  check(`${where}: names come first`, await page.run(() => document.querySelector("#Results [role=option]").textContent.startsWith("area: Shape -> F64")));
+  await press("ArrowDown");
+  check(`${where}: an arrow chooses the first`, (await page.run(active))?.startsWith("area:"), await page.run(active));
+  check(`${where}: and says so to a screen reader`, await page.run(() => document.querySelector("#Search").getAttribute("aria-activedescendant") === document.querySelector("#Results [aria-selected=true]").id));
+  await press("Escape");
+  check(`${where}: Escape closes the results`, await page.run(() => document.querySelector("#Results").hidden && document.querySelector("#Search").value === "area"));
+  await press("Escape");
+  check(`${where}: and then empties the field`, await page.run(() => document.querySelector("#Search").value === ""));
+  await typed("area");
+  await press("ArrowDown");
+  await press("Enter");
+  await page.until(() => location.hash === "#v-area" && document.readyState === "complete");
+  check(`${where}: Enter opens the page of a name`, await page.run(() => location.pathname.endsWith("/modules/shapes.html") && document.querySelector(":target h2").textContent.startsWith("area")));
+
+  await typed("Shape -> F64");
+  same(`${where}: a type finds functions with it`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Types that fit", "area: Shape -> F64"]);
+  await typed("two headings");
+  same(`${where}: words find a guide`, await page.run(() => { const one = document.querySelector("#Results [role=option]"); return [one.closest("[role=group]").firstChild.textContent, new URL(one.href).hash, one.querySelector("mark")?.textContent]; }), ["In the text", "#setup", "two"]);
+  await typed("undocumented");
+  await press("Enter");
+  await page.until(() => location.search === "?q=undocumented" && document.querySelector("#Found") && !document.querySelector("#Found").hidden);
+  check(`${where}: Enter alone lists the results on a page`, await page.run(() => document.querySelector("#Found a").hash === "#v-undocumented"));
+  await page.type("nothing has this name");
+  await page.run(() => { const field = document.querySelector("#Search"); field.focus(); field.value = "zzzzzz"; field.dispatchEvent(new InputEvent("input", { bubbles: true })); });
+  await page.until(() => !!document.querySelector("#Results .none"));
+  check(`${where}: something that isn't there says so`, true);
+  same(`${where}: nothing complains`, page.problems, []);
+  await page.close();
+}
+
+/** Serves a folder below /some/where/, and remembers what somebody asked for outside of it. */
+async function serving(root) {
+  const strays = [];
+  const kinds = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".json": "application/json" };
+  const server = createServer((request, response) => {
+    const { pathname } = new URL(request.url, "http://localhost");
+    const name = pathname.startsWith("/some/where/") && relative("/some/where", pathname);
+    const file = name && join(root, name);
+    if (!file || !existsSync(file)) {
+      strays.push(pathname);
+      return response.writeHead(404).end();
+    }
+    response.writeHead(200, { "content-type": kinds[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  return { root: `http://127.0.0.1:${server.address().port}/some/where/`, strays, stop: () => server.close() };
+}
+
+async function withoutScripts(browser) {
+  const page = await browser.open();
+  await page.send("Emulation.setScriptExecutionDisabled", { value: true });
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
+  // The page's own scripts are off, and those of this test still run.
+  await page.send("Page.navigate", { url: pathToFileURL(join(out, "modules/shapes.html")).href });
+  await page.until(() => document.readyState === "complete" && !!document.querySelector("#Menu"));
+  check("without scripts: a phone hides the menu", await page.run(() => document.querySelector("#Menu").getClientRects().length === 0));
+  await page.click(".menu-button");
+  await page.until(() => document.querySelector("#Menu").matches(":popover-open"));
+  check("without scripts: and its button shows it", await page.run(() => document.querySelector("#Menu a").getClientRects().length > 0));
+  check("without scripts: the page fits a phone", await page.run(() => document.documentElement.scrollWidth <= innerWidth), String(await page.run(() => document.documentElement.scrollWidth)));
+  await page.click("#Menu .more a");
+  await page.until(() => location.pathname.endsWith("/names.html"));
+  check("without scripts: all names are on a page", await page.run(() => document.querySelectorAll(".summary.all a").length >= 15));
+  check("without scripts: the search leads there", await page.run(() => new URL(document.querySelector("#Search").form.action).pathname === location.pathname));
+  await page.close();
+}
+
+/** What `cinch doc extract` writes is enough for a manual, which then says what it isn't. */
+async function extracted() {
+  const compiler = join(home ?? "", "build/bootstrap/stage3/cinch");
+  if (!home || !existsSync(compiler)) return console.log("skip what cinch doc extract writes: no Stage 3 here");
+  const from = join(folder, "extracted"), result = join(folder, "extracted-out");
+  await docs("pages", data, "--out", from); // makes the folder
+  rmSync(from, { recursive: true });
+  cpSync(join(here, "package/docs"), from, { recursive: true });
+  for (const name of ["shapes", "round"]) {
+    await new Promise((done, stop) => execFile(compiler, ["doc", "extract", join(source, name === "round" ? "src/shapes/round.cinch" : "src/shapes.cinch"), "--out", join(from, `${name}.cinchdoc`)],
+      (error, _, said) => error ? stop(new Error(said)) : done()));
+  }
+  const made = await docs("pages", from, "--out", result);
+  check("the compiler's own extraction makes a manual", made.status === 0, made.said);
+  const page = readFileSync(join(result, "modules/shapes.html"), "utf8");
+  check("which says that its signatures aren't checked", page.includes("The compiler hasn") && page.includes("undocumented"));
+}
+
+/** A manual that shows itself again after a change. */
+async function developing(browser) {
+  const child = spawn(program, ["dev", source, "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
+  process.once("exit", () => child.kill());
+  let said = "";
+  const address = await new Promise((done, stop) => {
+    const hear = (words) => { said += words; const found = /http:\/\/[\w.]+:\d+/.exec(said); if (found) done(found[0]); };
+    child.stdout.on("data", hear);
+    child.stderr.on("data", hear);
+    child.once("exit", () => stop(new Error(said)));
+  });
+  const page = await browser.open(address + "/modules/shapes.html");
+  await page.until(() => document.querySelector("#v-undocumented") !== null, { limit: 60_000 });
+  const file = join(source, "src/shapes.cinch"), before = readFileSync(file, "utf8");
+  writeFileSync(file, before.replace("\nundocumented: Int", "\n-- | Not any more.\nundocumented: Int"));
+  const took = await page.until(() => document.querySelector("#v-undocumented")?.textContent.includes("Not any more."), { limit: 60_000 });
+  check("dev: a new comment shows by itself", true);
+  console.log(`     after ${took} ms`);
+  writeFileSync(file, before);
+  child.kill();
+  await page.close();
+}
+
+await reading();
+await making();
+await extracted();
+if (!whichChrome()) {
+  console.log("There's no Chrome here, so nobody has looked at the pages. Set CHROME to one");
+  process.exit(failed ? 1 : 77);
+}
+const browser = await chrome();
+try {
+  await using(browser, pathToFileURL(out).href + "/", "from a disk");
+  const server = await serving(out);
+  await using(browser, server.root, "in a folder of a site");
+  same("in a folder of a site: nothing outside of it is needed", server.strays, []);
+  server.stop();
+  await withoutScripts(browser);
+  await hostile(browser);
+  await developing(browser);
+} finally {
+  await browser.close();
+}
+console.log(failed ? `${failed} failed` : "all passed");
+process.exit(failed ? 1 : 0);

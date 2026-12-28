@@ -1,0 +1,200 @@
+-- What's around every page: the name of the package, the search and the menu.
+import algebra/semigroup
+import data/char as char
+import data/list (length-nat, nub, sort-by)
+import data/string as string
+import text/scan as scan
+import web/html as Html
+import web/types (SafeHtml)
+import syntax web/html as html
+
+import cinchweb/addresses (relative)
+import cinchweb/site/output (Output, Page)
+import cinchweb/words (split)
+
+import manual/manual (Manual)
+import manual/places (module-address)
+
+export Around (..), Sheet (..), around, sheet, declared, spaced
+
+-- | The parts of the menu that are the same everywhere.
+data Around = {
+  name: String,
+  version: String,
+  -- | Titles and addresses of guides, by the folder that they're in below `docs` or `guides`.
+  guides: List (String, List (String, String)),
+  -- | Modules by the folder that they share, and those that share none.
+  groups: List (Option String, List String),
+}
+
+around: Manual -> Around
+around manual = Around
+  { name = manual.about.name, version = manual.about.version
+  , guides = by-folder (map (\guide -> (folder-in guide.file, (guide.title, guide.address))) manual.guides)
+  , groups = grouped (sort-by before-in-order (map (\chapter -> chapter.page.name) manual.chapters)) }
+
+-- | `decisions` for `docs/decisions/queries.md`, and nothing for `docs/queries.md`.
+folder-in: (file: String) -> String
+folder-in file = scan/join "/" (drop 1 (without-last (split "/" file)))
+
+by-folder: List (String, a) -> List (String, List a)
+by-folder items = map (\folder -> (folder, filter-map (\(one, item) -> if one == folder then Some item else None) items))
+  (let folders = nub (map (\(folder, _) -> folder) items)
+   in append (filter (_ == "") folders) (filter (_ /= "") folders))
+
+before-in-order: String -> String -> Ordering
+before-in-order a b =
+  let order = string/compare a b
+  in if order < 0 then LT else if order == 0 then EQ else GT
+
+-- | `web/live/view` is in the group `web/live` if all modules start with `web/`. So is a
+-- module `web/live`, which comes first there. A group needs more than one module.
+grouped: List String -> List (Option String, List String)
+grouped names =
+  let
+    folders = filter (\parts -> not (is-empty parts)) (map (\name -> without-last (split "/" name)) names)
+    shared = case folders of
+      [] -> []
+      first : rest -> foldl common first rest
+    key = \name -> case drop (length-nat shared) (split "/" name) of
+      first : _ | scan/string-starts-with (scan/join "/" shared) name -> Some (scan/join "/" (append shared [first]))
+      _ -> None
+    keys = nub (filter-map key names)
+    members = \one -> filter (\name -> key name == Some one) names
+    big = filter (\one -> is-group (members one)) keys
+    alone = filter (\name -> case key name of
+      Some one -> not (elem one big)
+      None -> True) names
+  in append (if is-empty alone then [] else [(None, alone)]) (map (\one -> (Some one, members one)) big)
+
+is-group: List String -> Bool
+is-group names = case names of
+  _ : _ : _ -> True
+  _ -> False
+
+without-last: List String -> List String
+without-last parts = maybe [] identity (init parts)
+
+common: List String -> List String -> List String
+common one other = case (one, other) of
+  (a : more, b : rest) | a == b -> a : common more rest
+  _ -> []
+
+-- | A page before it's in its frame.
+data Sheet = {
+  address: String,
+  title: String,
+  -- | A sentence for search engines.
+  brief: String,
+  -- | The names on this page with their addresses, for the menu.
+  names: List (String, String),
+  content: SafeHtml,
+}
+
+-- | A page with links that work in any folder, and from a disk.
+sheet: Around -> Sheet -> Output
+sheet about page = Page page.address (Html/render-html-document (html!{<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https: data:; form-action 'self'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{whole-title about page.title}</title>
+{described page.brief}
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/manual.css">
+<script src="/manual.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#Content">Skip to the content</a>
+<header class="bar">
+<button type="button" class="menu-button" popovertarget="Menu">Menu</button>
+<a class="package" href="/index.html">{about.name} <span class="version">{about.version}</span></a>
+<form role="search" action={relative page.address "/names.html"}>
+<label for="Search" class="unseen">Search</label>
+<input id="Search" name="q" type="search" placeholder="Name, type or words" autocomplete="off" autocapitalize="off" spellcheck="false">
+</form>
+</header>
+<nav id="Menu" popover="auto" aria-label="Manual">
+{guide-links about page.address}
+{map (group about page) about.groups}
+<ul class="more">
+{menu-link page.address ("All names", "/names.html")}
+{menu-link page.address ("About this manual", "/report.html")}
+</ul>
+</nav>
+<main id="Content">
+{page.content}
+</main>
+</body>
+</html>}))
+
+whole-title: Around -> String -> String
+whole-title about title = scan/string-strip (if title == about.name then title <> " " <> about.version else title <> " · " <> about.name <> " " <> about.version)
+
+described: String -> Html/HtmlNode
+described words = if words == "" then Html/HtmlEmpty else html!{<meta name="description" content={words}>}
+
+guide-links: Around -> (here: String) -> Html/HtmlNode
+guide-links about here = if is-empty about.guides then html!{<ul>{menu-link here (about.name, "/index.html")}</ul>}
+  else html!{<h2>Guides</h2>
+{map (guide-group here) about.guides}}
+
+guide-group: (here: String) -> (String, List (String, String)) -> Html/HtmlNode
+guide-group here (folder, guides) =
+  let
+    links = html!{<ul>{map (menu-link here) guides}</ul>}
+    open = if any (\(_, address) -> address == here) guides then [Html/html-bool-attr "open"] else []
+  in if folder == "" then links
+    else Html/html-el "details" open [html!{<summary>{folder}</summary>}, links]
+
+menu-link: (here: String) -> (String, String) -> Html/HtmlNode
+menu-link here (title, address) = html!{<li>{marked here address [Html/html-text title]}</li>
+}
+
+marked: (here: String) -> (address: String) -> List Html/HtmlNode -> Html/HtmlNode
+marked here address content =
+  let mark = if here == address then [Html/html-attr "aria-current" "page"] else []
+  in Html/html-el "a" (Html/html-attr "href" address : mark) content
+
+group: Around -> Sheet -> (Option String, List String) -> Html/HtmlNode
+group about page (folder, names) =
+  let links = html!{<ul>{map (module-link page) names}</ul>}
+  in case folder of
+    None -> html!{<h2>Modules</h2>
+{links}}
+    Some one ->
+      let
+        is-here = any (\name -> module-address name == page.address) names
+        open = if is-here || is-small about.groups then [Html/html-bool-attr "open"] else []
+      in Html/html-el "details" open [html!{<summary>{spaced one}</summary>}, links]
+
+-- | Whether all modules fit on a screen or so.
+is-small: List (Option String, List String) -> Bool
+is-small groups = length-nat (concat-map (\(_, names) -> names) groups) <= 40
+
+module-link: Sheet -> String -> Html/HtmlNode
+module-link page name =
+  let
+    address = module-address name
+    inside = if address == page.address && not (is-empty page.names)
+      then html!{<ul class="names">{map (\(one, to) -> html!{<li><a href={to}>{one}</a></li>}) page.names}</ul>}
+      else Html/HtmlEmpty
+  in html!{<li>{marked page.address address [spaced name]}{inside}</li>
+}
+
+-- | A path that can break after each slash.
+spaced: String -> Html/HtmlNode
+spaced path = Html/html-frag (between (map Html/html-text (split "/" path)))
+
+between: List Html/HtmlNode -> List Html/HtmlNode
+between parts = case parts of
+  one : other : rest -> one : Html/html-text "/" : html!{<wbr>} : between (other : rest)
+  _ -> parts
+
+-- | An operator is in brackets wherever a type follows it.
+declared: String -> String
+declared name = case string/unpack name of
+  first : _ | char/is-ascii-alpha first || first == '_' -> name
+  _ -> "(" <> name <> ")"

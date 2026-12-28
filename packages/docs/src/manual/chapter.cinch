@@ -1,0 +1,221 @@
+-- The page about a module: its introduction, and then each declaration in the order of the
+-- source, so that a comment can refer to the one before.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (length-nat, nub)
+import data/string as string
+import text/show (nat-to-string)
+import web/html as Html
+import web/types (SafeHtml, unsafe-raw-html, safe-html-raw)
+import syntax web/html as html
+
+import cinchweb/highlight (highlight)
+import cinchweb/site/output (Output)
+
+import manual/cinchdoc (Declaration, Example, Fixity, Member, Parameter)
+import manual/manual (Chapter, Item, Manual, own-chapter)
+import manual/places (Entry, Part, Places, module-address, place, source-address)
+import manual/prose (Said)
+import manual/scheme (Name, Piece, Plain, Variable, heads, module-of, pieces, short)
+import manual/shell (Around, Sheet, declared, sheet, spaced)
+
+export chapter-page, Instances, instances
+
+-- | The instances of a type or a signature, by its whole name: the type of each, and the
+-- module that has it.
+type Instances = table/HashMap String (List (String, String))
+
+instances: Manual -> Instances
+instances manual = foldl (\held (name, one) -> table/insert-str name (append (maybe [] identity (table/lookup-str name held)) [one]) held) table/empty
+  (concat-map (\chapter -> concat-map (\item ->
+    let
+      one = item.entry.declaration
+      (first, second) = heads one.scheme
+    in if is-instance one then map (\name -> (name, (one.scheme, chapter.page.name))) (nub (filter-map identity [first, second])) else [])
+    (own-chapter manual.places chapter)) manual.chapters)
+
+is-instance: Declaration -> Bool
+is-instance one = one.kind == "instance" || one.kind == "named instance"
+
+chapter-page: Manual -> Around -> Instances -> Chapter -> Output
+chapter-page manual about known chapter =
+  let
+    page = chapter.page
+    mine = own-chapter manual.places chapter
+    shown = filter (\item -> not (is-instance item.entry.declaration)) mine
+    held = filter (\item -> is-instance item.entry.declaration) mine
+    passed-on = filter (\item -> not (is-instance item.entry.declaration) && not (elem item.entry.anchor (map (\one -> one.entry.anchor) mine))) chapter.items
+    failed = filter (\one -> not one.passed) manual.about.examples
+  in sheet about (Sheet
+    { address = module-address page.name
+    , title = page.name
+    , brief = chapter.intro.brief
+    , names = map (\item -> (item.entry.declaration.name, "#" <> item.entry.anchor)) shown
+    , content = Html/render-html-safe (html!{<h1>{spaced page.name}</h1>
+<p class="about"><code>import {page.name}</code> <a href={source-address page.name}>Source</a></p>
+{unchecked page.checked}
+{chapter.intro.html}
+{failures page.name failed}
+{summary shown}
+{map (item-html manual known page.name page.fixities failed) shown}
+{instance-list manual.places held}
+{map (from-elsewhere manual.places passed-on) (nub (map (\item -> module-of item.entry.declaration.id) passed-on))}})
+    })
+
+unchecked: Bool -> Html/HtmlNode
+unchecked is-checked = if is-checked then Html/HtmlEmpty
+  else html!{<p class="remark">These signatures are from the source, with private ones among them. The compiler hasn't checked them.</p>}
+
+failures: String -> List Example -> Html/HtmlNode
+failures owner failed = case filter (\one -> one.owner == owner) failed of
+  [] -> Html/HtmlEmpty
+  found -> html!{<p class="remark">{if length-nat found == 1 then "An example here fails" else nat-to-string (length-nat found) <> " examples here fail"}. <a href="/report.html#Examples">What happens</a></p>}
+
+-- | The names with their first sentences, if there are enough to look for one.
+summary: List Item -> Html/HtmlNode
+summary items = if length-nat items < 4 then Html/HtmlEmpty
+  else html!{<ul class="summary">{map (\item -> html!{<li><a href={"#" <> item.entry.anchor}>{item.entry.declaration.name}</a> <span>{item.text.brief}</span></li>
+}) items}</ul>}
+
+-- A declaration
+
+item-html: Manual -> Instances -> (home: String) -> List Fixity -> List Example -> Item -> Html/HtmlNode
+item-html manual known home fixities failed item =
+  let
+    one = item.entry.declaration
+    address = "#" <> item.entry.anchor
+  in html!{<section class="entry" id={item.entry.anchor}>
+<h2><a href={address}>{one.name}</a>{to-source home one.id one.line}</h2>
+<pre class="signature"><code>{headline manual.places one}</code></pre>
+{map fixity-html (filter (\fixity -> fixity.sign == one.name) fixities)}
+{failures one.id failed}
+{said-html item.text}
+{map tag-html item.tags}
+{parts-html manual.places item.parts}
+{hidden one}
+{instances-of manual.places (maybe [] identity (table/lookup-str one.id known))}
+</section>
+}
+
+-- | A link to the line that declares it, in the module that does.
+to-source: (home: String) -> (id: String) -> (line: Nat) -> Html/HtmlNode
+to-source home id line = if line == 0 then Html/HtmlEmpty
+  else
+    let there = if module-of id == "" then home else module-of id
+    in html!{ <a class="to-source" href={source-address there <> "#L" <> nat-to-string line} aria-label={"Source of " <> short id}>source</a>}
+
+said-html: Said -> Html/HtmlNode
+said-html text = if safe-html-raw text.html == "" then Html/HtmlEmpty else html!{<div class="said">{text.html}</div>}
+
+fixity-html: Fixity -> Html/HtmlNode
+fixity-html one =
+  let word = case one.side of
+        "left" -> "infixl "
+        "right" -> "infixr "
+        _ -> "infix "
+  in html!{<p class="remark">{word}{nat-to-string one.strength}</p>}
+
+tag-html: (String, String, Said) -> Html/HtmlNode
+tag-html (kind, name, text) = html!{<div class="tag"><strong>{tag-title kind}</strong> {if name == "" then Html/HtmlEmpty else html!{<code>{name}</code>}} {text.html}</div>}
+
+tag-title: String -> String
+tag-title kind = case kind of
+  "params" -> "Parameter"
+  "typeParams" -> "Type parameter"
+  "fields" -> "Field"
+  "returns" -> "Returns"
+  "safety" -> "Safety"
+  "errors" -> "Errors"
+  "laws" -> "Law"
+  "effects" -> "Effect"
+  "since" -> "Since"
+  "deprecated" -> "Deprecated"
+  "experimental" -> "Experimental"
+  _ -> kind
+
+hidden: Declaration -> Html/HtmlNode
+hidden one = case () of
+  _ | not one.hides -> Html/HtmlEmpty
+  _ | one.kind == "signature" -> html!{<p class="remark">It has methods that only its module can name.</p>}
+  _ -> html!{<p class="remark">Only its module can make one, or look inside.</p>}
+
+parts-html: Places -> List (Part, Said) -> Html/HtmlNode
+parts-html known parts = if is-empty parts then Html/HtmlEmpty
+  else html!{<ul class="parts">{map (\(part, text) -> html!{<li id={part.anchor}><code>{typed known part.member.name part.member.scheme}</code>{said-html text}</li>
+}) parts}</ul>}
+
+instances-of: Places -> List (String, String) -> Html/HtmlNode
+instances-of known found = case found of
+  [] -> Html/HtmlEmpty
+  _ -> html!{<details class="instances"><summary>{nat-to-string (length-nat found)} {if length-nat found == 1 then "instance" else "instances"}</summary>
+<ul>{map (\(scheme, home) -> html!{<li><code>{type-html known scheme}</code> <a class="home" href={module-address home}>{home}</a></li>
+}) found}</ul></details>}
+
+instance-list: Places -> List Item -> Html/HtmlNode
+instance-list known held = if is-empty held then Html/HtmlEmpty
+  else html!{<section class="entry"><h2 id="Instances">Instances</h2>
+<ul class="parts">{map (instance-html known) held}</ul></section>}
+
+instance-html: Places -> Item -> Html/HtmlNode
+instance-html known item =
+  let
+    one = item.entry.declaration
+    named = if one.kind == "instance" then Html/HtmlEmpty
+      else html!{ <span class="remark">Name it to use it: <code>{one.name}</code></span>}
+  in html!{<li id={item.entry.anchor}><code>{type-html known one.scheme}</code>{to-source "" one.id one.line}{named}{said-html item.text}</li>
+}
+
+-- | What this module passes on from another one.
+from-elsewhere: Places -> List Item -> (home: String) -> Html/HtmlNode
+from-elsewhere known items home =
+  let
+    here = filter (\item -> module-of item.entry.declaration.id == home) items
+    title = if home == "" then html!{<>the compiler</>} else html!{<code>{home}</code>}
+  in html!{<section class="entry"><h2>From {title}</h2>
+<ul class="summary">{map (passed-html known) here}</ul></section>
+}
+
+passed-html: Places -> Item -> Html/HtmlNode
+passed-html known item =
+  let
+    one = item.entry.declaration
+    name = case place known one.id of
+      Some address -> html!{<a href={address}>{one.name}</a>}
+      None -> html!{<code>{typed known one.name one.scheme}</code>}
+  in html!{<li id={item.entry.anchor}>{name} <span>{item.text.brief}</span></li>
+}
+
+-- Types
+
+headline: Places -> Declaration -> List Html/HtmlNode
+headline known one =
+  let
+    head = \keyword -> append [html!{<span class="hl-keyword">{keyword}</span>}, Html/html-text (" " <> declared one.name)] (concat-map (parameter known) one.parameters)
+    body = \shown -> Html/html-text " = " : shown
+  in case one.kind of
+    _ | one.scheme == "" && one.written /= "" -> [maybe (Html/html-text one.written) Html/html-raw (highlight "cinch" one.written)]
+    "value" -> typed known one.name one.scheme
+    "instance" -> html!{<span class="hl-keyword">instance</span>} : Html/html-text " " : type-html known one.scheme
+    "alias" -> append (head "type") (body (type-html known one.scheme))
+    "refinement" -> append (head "type") (body (type-html known one.scheme))
+    "effect" -> head "effect"
+    "signature" -> head "signature"
+    _ -> head "data"
+
+parameter: Places -> Parameter -> List Html/HtmlNode
+parameter known one = if one.kind == "Type" then [Html/html-text " ", variable one.name]
+  else Html/html-text " (" : variable one.name : Html/html-text ": " : append (type-html known one.kind) [Html/html-text ")"]
+
+typed: Places -> (name: String) -> (scheme: String) -> List Html/HtmlNode
+typed known name scheme = html!{<span class="hl-function">{declared name}</span>} : (if scheme == "" then [] else Html/html-text ": " : type-html known scheme)
+
+type-html: Places -> (scheme: String) -> List Html/HtmlNode
+type-html known scheme = map (\piece -> case piece of
+  Plain words -> Html/html-text words
+  Variable name -> variable name
+  Name whole -> case place known whole of
+    Some address -> html!{<a href={address} title={whole}>{short whole}</a>}
+    None -> html!{<span class="hl-type" title={whole}>{short whole}</span>}) (pieces scheme)
+
+variable: String -> Html/HtmlNode
+variable name = html!{<span class="variable">{name}</span>}
