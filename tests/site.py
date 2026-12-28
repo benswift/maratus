@@ -402,6 +402,11 @@ tags: [first]
         check("slides: mistake: " + name, code == 1 and re.search(pattern, said), said)
         (talks / file).unlink()
 
+    (site / "content/index.md").unlink()
+    code, said = run(site, "build")
+    start = (dist / "index.html").read_text() if code == 0 else said
+    check("slides: without an index.md, the start lists all pages", all(one in start for one in ("<h1>Lectures</h1>", 'href="/talks/bread/"', 'href="/posts/about/"')) and start.count("<title>Lectures</title>") == 1, start)
+
     server = Server(site, "dev")
     server.listen()
     time.sleep(0.3)
