@@ -16,7 +16,7 @@ on the `PATH`, and `CINCH_CLANG` and `CINCH_WASM_LD` can say where else they
 are.
 
 ```js
-// vite.config.js
+// vite.config.mjs
 import cinch from "vite-plugin-cinch";
 
 export default { plugins: [cinch({ folders: ["shared"] })] };
