@@ -113,6 +113,26 @@ static int put_node(cmark_node *node, long before) {
     return 1;
 }
 
+// A quote straight after code, emphasis or a link is an apostrophe, as in `cat`'s. cmark opens
+// a quotation there if the paragraph has another quote further on.
+static void set_apostrophes(cmark_node *root) {
+    cmark_iter *iterator = cmark_iter_new(root);
+    for (cmark_event_type event; (event = cmark_iter_next(iterator)) != CMARK_EVENT_DONE;) {
+        cmark_node *node = cmark_iter_get_node(iterator);
+        if (event != CMARK_EVENT_ENTER || node->type != CMARK_NODE_TEXT || !node->prev) continue;
+        cmark_node_type before = node->prev->type;
+        if (before != CMARK_NODE_CODE && before != CMARK_NODE_EMPH && before != CMARK_NODE_STRONG && before != CMARK_NODE_LINK) continue;
+        static const char open[] = "‘", apostrophe[] = "’";
+        const char *text = cmark_node_get_literal(node);
+        char *changed = strncmp(text, open, strlen(open)) ? NULL : strdup(text);
+        if (!changed) continue;
+        memcpy(changed, apostrophe, strlen(apostrophe));
+        cmark_node_set_literal(node, changed);
+        free(changed);
+    }
+    cmark_iter_free(iterator);
+}
+
 // Parse a text that starts after this many lines of its file, with or without all that isn't
 // in CommonMark. Gives the size of the stream, or a negative number.
 int64_t cinchweb_markdown_parse(const char *text, int64_t size, int64_t lines_before, int64_t smart, int64_t additions) {
@@ -130,6 +150,7 @@ int64_t cinchweb_markdown_parse(const char *text, int64_t size, int64_t lines_be
     }
     cmark_parser_feed(parser, text, (size_t)size);
     cmark_node *root = cmark_parser_finish(parser);
+    if (smart) set_apostrophes(root);
     cmark_consolidate_text_nodes(root);
 
     int depth = 0, too_deep = 0;

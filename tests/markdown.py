@@ -78,6 +78,8 @@ OWN = [
     ("components", "a\n\n<A>\n\nb", "page.md:3: <A> has no end. It needs </A>, or a / before its own >"),
     ("components", "<A>\n\nb\n\n</B>\n\n</A>\n\n</A>", "page.md:5: </B> closes nothing here\npage.md:9: </A> closes nothing here"),
     ("components", "<A\n b={x: [}\n/> <C", "page.md:1: the value of b has to be plain data. did not find expected node content\npage.md:3: <C doesn't go on as a tag. Write it as <C name=\"value\" />, or with \\< if it isn't one"),
+    ("used", "<A>\n\n- *<B/>*\n\n| a |\n|---|\n| [<C/>](d) |\n\n</A>\n\n> # :::e[<F/>]\n>\n> :::g[<H/>]\n> <I/>[^1]\n> :::\n\n[^1]: <J/>", "A:1 B:3 C:7 F:11 g:13 H:13 I:14 J:17"),
+    ("smart", "`a`'s *b*'s **c**'s [d](/d)'s and 'e `f`' it's", '<p><code>a</code>’s <em>b</em>’s <strong>c</strong>’s <a href="/d">d</a>’s and ‘e <code>f</code>’ it’s</p>\n'),
     ("commonmark", "a[^1] ~b~ www.x.org\n\n[^1]: c d\n\n| a |\n|---|\n\n:::tip\ne\n:::", "<p>a[^1] ~b~ www.x.org</p>\n<p>[^1]: c d</p>\n<p>| a |\n|---|</p>\n<p>:::tip\ne\n:::</p>\n"),
     ("untrusted", '<script>alert(1)</script>\n\n<b onclick="x">b</b><!-- c -->\n\n<!-- d -->', '<p>&lt;script&gt;alert(1)&lt;/script&gt;\n</p>\n<p>&lt;b onclick="x"&gt;b&lt;/b&gt;</p>\n'),
     ("untrusted", "[a](javascript:alert(1)) [b](JAVA&#x73;cript:x) [c](java&#9;script:x) ![d](data:text/html,x) <vbscript:x>", '<p>a b c d vbscript:x</p>\n'),
@@ -117,7 +119,7 @@ def main() -> int:
         cases = [(source, expected) for one, source, expected in OWN if one == options]
         results = converted(program, options, [source for source, _ in cases])
         wrong += sum(different(options, source, expected, got) for (source, expected), got in zip(cases, results, strict=True))
-    print(f"directives, components and untrusted text: {len(OWN) - wrong} passed, {wrong} failed")
+    print(f"our own additions: {len(OWN) - wrong} passed, {wrong} failed")
     return 1 if failed + wrong else 0
 
 
