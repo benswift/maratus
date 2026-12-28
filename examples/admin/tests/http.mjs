@@ -26,6 +26,7 @@ const resources = {
   },
   events: { table: "event", title: "title", needs: { starts_on: "2027-01-02" } },
   talks: { table: "talk", title: "title", needs: {} },
+  projects: { table: "project", title: "title", needs: { starts_on: "2027-01-02" } },
 };
 
 // The rules of the admin, written a second time, so that a mistake in a declaration shows.
