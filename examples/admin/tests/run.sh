@@ -1,0 +1,41 @@
+#!/bin/sh
+# Run the admin's tests on SQLite and PostgreSQL: tests/run.sh [--release]
+# First the migrations, the program and the suite, at the same time. Then the pages, over HTTP
+# and in a Chrome, which CHROME can name. With --release the suite is optimised.
+set -eu
+cd "$(dirname "$0")/.."
+logs=$PWD/build/logs
+mkdir -p "$logs"
+rm -f "${logs:?}"/*
+
+# start NAME COMMAND...: run it in the background. One that ends with 77 can't run here.
+start() {
+    name=$1
+    shift
+    {
+        result=passed
+        "$@" >"$logs/$name.log" 2>&1 || { [ $? = 77 ] && result=skipped || result=failed; }
+        echo $result >"$logs/$name.result"
+    } &
+}
+
+# finish NAME...: wait for them, and show the end of the output of each that hasn't passed.
+finish() {
+    wait
+    failed=0
+    for name in "$@"; do
+        result=$(cat "$logs/$name.result")
+        echo "$name: $result"
+        [ "$result" = passed ] || grep -v '^ok' "$logs/$name.log" | tail -60
+        [ "$result" != failed ] || failed=1
+    done
+    return $failed
+}
+
+start schema cinchweb schema --check
+start suite cinchweb postgres run cinchweb test "$@"
+start build cinchweb build
+finish schema suite build
+start http cinchweb postgres run node tests/http.mjs
+start browser cinchweb postgres run node tests/browser.mjs
+finish http browser

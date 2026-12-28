@@ -1,0 +1,862 @@
+// Uses the admin without a browser, on SQLite and on PostgreSQL: who can open and change what,
+// requests and events that no page would send, and what reaches whom.
+//
+//     cinchweb postgres run node tests/http.mjs [WORD]...
+//
+// With words, only the parts whose names have one of them run.
+import { pause } from "./tools/admin.mjs";
+import { check, onBoth } from "./tools/parts.mjs";
+import { visitor } from "./tools/visitor.mjs";
+
+const cast = {
+  Vera: { id: 1, role: "viewer" },
+  Edda: { id: 2, role: "editor" },
+  Eno: { id: 3, role: "editor" },
+  Ada: { id: 4, role: "admin" },
+};
+const tables = { people: "person", publications: "publication", events: "event", talks: "talk" };
+const titles = { people: "name", publications: "title", events: "title", talks: "title" };
+
+// The rules of the admin, written a second time, so that a mistake in a declaration shows.
+const owns = (who, row) => who.role === "admin" || (who.role === "editor" && row.owner === who.id);
+const sees = (who, row) => row.state === "published" || owns(who, row);
+const actions = {
+  edit: owns,
+  publish: (who, row) => owns(who, row) && row.state === "draft",
+  unpublish: (who, row) => owns(who, row) && row.state === "published",
+  "hand-over": (who) => who.role === "admin",
+  delete: (who, row) => owns(who, row) && row.state === "draft",
+};
+
+/** The rows of a resource, as the database has them. */
+const rowsOf = (server, resource) =>
+  server
+    .sql(
+      `SELECT id, owner_id, state, ${titles[resource]}, version FROM ${tables[resource]} ORDER BY id`,
+    )
+    .map(([id, owner, state, title, version]) => ({
+      id: Number(id),
+      owner: Number(owner),
+      state,
+      title,
+      version: Number(version),
+    }));
+
+/** Everything that somebody could have changed. */
+const everything = (server) =>
+  JSON.stringify(
+    ["account", "tag", "person", "publication", "event", "talk"]
+      .map((table) => server.sql(`SELECT * FROM ${table} ORDER BY id`))
+      .concat(
+        ["authorship", "speaker", "publication_tag", "talk_tag"].map((table) =>
+          server.sql(`SELECT * FROM ${table} ORDER BY 1, 2`),
+        ),
+      ),
+  );
+
+const idsIn = (html) => [...html.matchAll(/<tr id="row-(\d+)">/g)].map(([, id]) => Number(id));
+const optionsOf = (html, id) =>
+  [
+    ...(
+      new RegExp(`<select[^>]* id="${id}"[^>]*>([\\s\\S]*?)</select>`).exec(html)?.[1] ?? ""
+    ).matchAll(/<option value="(\d+)"/g),
+  ].map(([, value]) => Number(value));
+/** What a hidden field of a form has. */
+const hidden = (html, name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)[1];
+const sorted = (ids) => [...ids].sort((a, b) => a - b).join();
+const everyone = async (server) =>
+  Object.fromEntries(
+    await Promise.all(
+      Object.entries(cast).map(async ([name, { id }]) => [name, await visitor(server, id)]),
+    ),
+  );
+
+const parts = {
+  async "signing in"(server, name) {
+    const nobody = await visitor(server);
+    for (const [to, wanted] of [
+      ["/people?state=draft", "/people?state=draft"],
+      ["/\t/evil.example", "/"],
+      ["/\n/evil.example", "/"],
+      ["/\\evil.example", "/"],
+      ["//evil.example", "/"],
+      ["https://evil.example/", "/"],
+      ["javascript:alert(1)", "/"],
+      ["", "/"],
+    ]) {
+      const { status, to: where } = await nobody.request("POST", "/sign-in", {
+        form: { account: 2, to },
+      });
+      check(
+        `${name}: after signing in for ${JSON.stringify(to)} comes ${wanted}`,
+        status === 303 && where === wanted,
+        `${status} ${where}`,
+      );
+    }
+    const split = await nobody.request("POST", "/sign-in", {
+      form: { account: 2, to: "/a\r\nX-Injected: yes" },
+    });
+    check(
+      `${name}: an address can't add a header`,
+      split.status === 303 && !split.headers.has("x-injected") && split.to === "/",
+      `${split.status} ${split.to}`,
+    );
+    const page = await nobody.request("GET", "/sign-in?to=/%09/evil.example");
+    check(
+      `${name}: the page for signing in doesn't take such an address either`,
+      page.text.includes('name="to" value="/"'),
+    );
+    const cookie = (
+      await nobody.request("POST", "/sign-in", { form: { account: 2 } })
+    ).headers.getSetCookie()[0];
+    check(
+      `${name}: scripts can't read the cookie, and other sites can't send it with a form`,
+      /^session=[0-9a-f]{64}; /.test(cookie) &&
+        ["Path=/", "HttpOnly", "SameSite=Lax"].every((part) => cookie.split("; ").includes(part)),
+      cookie,
+    );
+    for (const account of ["99", "0", "-1", "abc", ""]) {
+      const { status, headers } = await nobody.request("POST", "/sign-in", { form: { account } });
+      check(
+        `${name}: there's no account ${JSON.stringify(account)}`,
+        status === 400 && !headers.has("set-cookie"),
+        status,
+      );
+    }
+    const token = cookie.split(";")[0];
+    check(
+      `${name}: the database only has the digest of the token`,
+      server.sql("SELECT digest FROM session").every(([digest]) => digest !== token.split("=")[1]),
+    );
+  },
+
+  async nobody(server, name) {
+    const nobody = await visitor(server),
+      before = everything(server),
+      wrong = [];
+    for (const path of [
+      "/",
+      "/people",
+      "/people?q=a",
+      "/people/2",
+      "/people/2/edit",
+      "/people/new",
+      "/events/1/programme",
+      "/accounts",
+      "/tags/1/delete",
+      "/nothing",
+    ]) {
+      const got = await nobody.request("GET", path);
+      if (
+        got.status !== 303 ||
+        got.to !== (path === "/" ? "/sign-in" : `/sign-in?to=${encodeURIComponent(path)}`)
+      )
+        wrong.push(`GET ${path}: ${got.status} ${got.to}`);
+      const posted = await nobody.request("POST", path, {
+        form: { "form.version": 1, name: "Nobody's", "form.do": "save" },
+      });
+      if (posted.status !== 303 || posted.to !== "/sign-in")
+        wrong.push(`POST ${path}: ${posted.status} ${posted.to}`);
+    }
+    const forged = await nobody.request("GET", "/people", {
+      headers: { cookie: "session=" + "0".repeat(64) },
+    });
+    if (forged.status !== 303) wrong.push(`a made-up session: ${forged.status}`);
+    check(
+      `${name}: without an account, every address leads to the page for signing in`,
+      wrong.length === 0,
+      wrong.join("\n"),
+    );
+    check(`${name}: nobody changes nothing`, everything(server) === before);
+  },
+
+  async rights(server, name) {
+    const people = await everyone(server),
+      before = everything(server),
+      wrong = [];
+    let asked = 0;
+    await Promise.all(
+      Object.entries(cast).map(async ([person, who]) => {
+        const expect = async (status, method, path, form) => {
+          asked++;
+          const got = await people[person].request(method, path, { form });
+          if (got.status !== status)
+            wrong.push(`${person}: ${method} ${path}: ${got.status}, not ${status}`);
+        };
+        const values = {
+          "form.version": 1,
+          "form.do": "save",
+          name: "Changed",
+          title: "Changed",
+          role: "admin",
+          active: "yes",
+          owner_id: who.id,
+          state: "published",
+          kind: "book",
+          year: 2020,
+        };
+        for (const resource of Object.keys(tables)) {
+          await expect(who.role === "viewer" ? 403 : 200, "GET", `/${resource}/new`);
+          if (who.role === "viewer") await expect(403, "POST", `/${resource}/new`, values);
+          for (const row of rowsOf(server, resource)) {
+            await expect(sees(who, row) ? 200 : 404, "GET", `/${resource}/${row.id}`);
+            for (const [action, may] of Object.entries(actions)) {
+              const status = !sees(who, row) ? 404 : may(who, row) ? 200 : 403;
+              await expect(status, "GET", `/${resource}/${row.id}/${action}`);
+              if (status !== 200)
+                await expect(status, "POST", `/${resource}/${row.id}/${action}`, values);
+            }
+          }
+          await expect(404, "GET", `/${resource}/9999`);
+          await expect(404, "POST", `/${resource}/9999/edit`, values);
+        }
+        for (const event of rowsOf(server, "events"))
+          await expect(sees(who, event) ? 200 : 404, "GET", `/events/${event.id}/programme`);
+        await expect(who.role === "viewer" ? 403 : 200, "GET", "/tags/new");
+        for (const action of ["edit", "delete"]) {
+          await expect(who.role === "admin" ? 200 : 403, "GET", `/tags/1/${action}`);
+          if (who.role !== "admin") await expect(403, "POST", `/tags/1/${action}`, values);
+        }
+        await expect(who.role === "admin" ? 200 : 403, "GET", "/accounts/new");
+        if (who.role !== "admin") await expect(403, "POST", "/accounts/new", values);
+        for (const { id, role } of Object.values(cast)) {
+          const visible = who.role === "admin" || (who.role === "editor" && role !== "viewer");
+          const status = !visible ? 404 : who.role === "admin" && id !== who.id ? 200 : 403;
+          await expect(visible ? 200 : 404, "GET", `/accounts/${id}`);
+          await expect(status, "GET", `/accounts/${id}/edit`);
+          if (status !== 200) await expect(status, "POST", `/accounts/${id}/edit`, values);
+        }
+      }),
+    );
+    check(
+      `${name}: ${asked} requests to rows and actions get what the rules say`,
+      wrong.length === 0,
+      wrong.slice(0, 20).join("\n"),
+    );
+    check(`${name}: those that aren't allowed change nothing`, everything(server) === before);
+  },
+
+  async "lists, counts and choices"(server, name) {
+    const people = await everyone(server),
+      wrong = [];
+    for (const [person, who] of Object.entries(cast)) {
+      const get = async (path) => (await people[person].request("GET", path)).text;
+      for (const resource of Object.keys(tables)) {
+        const all = rowsOf(server, resource),
+          seen = all.filter((row) => sees(who, row)),
+          found = [];
+        for (let page = 1; page <= 4; page++)
+          found.push(...idsIn(await get(`/${resource}?page=${page}`)));
+        if (sorted(found) !== sorted(seen.map((row) => row.id)))
+          wrong.push(`${person} /${resource}: ${sorted(found)}`);
+        const drafts = seen.filter((row) => row.state === "draft"),
+          narrowed = await get(`/${resource}?state=draft`);
+        if (sorted(idsIn(narrowed)) !== sorted(drafts.map((row) => row.id)))
+          wrong.push(`${person} /${resource}?state=draft: ${sorted(idsIn(narrowed))}`);
+        const counts = [...narrowed.matchAll(/<span class="count">(\d+)<\/span>/g)].map(
+          ([, count]) => Number(count),
+        );
+        if (
+          counts.length &&
+          counts.join() !== [seen.length, drafts.length, seen.length - drafts.length].join()
+        )
+          wrong.push(`${person} /${resource}: counts ${counts}`);
+        if (!counts.length && drafts.length) wrong.push(`${person} /${resource}: no counts`);
+        for (const row of all.filter((row) => !sees(who, row))) {
+          const searched = await get(`/${resource}?q=${encodeURIComponent(row.title)}`);
+          if (idsIn(searched).includes(row.id))
+            wrong.push(`${person} /${resource}: a search finds ${row.title}`);
+        }
+      }
+      if (who.role === "viewer") continue;
+      const form = await get("/talks/new"),
+        paper = await get("/publications/new");
+      const visible = (resource) =>
+        sorted(
+          rowsOf(server, resource)
+            .filter((row) => sees(who, row))
+            .map((row) => row.id),
+        );
+      if (sorted(optionsOf(form, "f-event_id")) !== visible("events"))
+        wrong.push(`${person}: events to choose: ${sorted(optionsOf(form, "f-event_id"))}`);
+      if (sorted(optionsOf(form, "f-speakers-add")) !== visible("people"))
+        wrong.push(`${person}: speakers to choose: ${sorted(optionsOf(form, "f-speakers-add"))}`);
+      if (sorted(optionsOf(paper, "f-authors-add")) !== visible("people"))
+        wrong.push(`${person}: authors to choose: ${sorted(optionsOf(paper, "f-authors-add"))}`);
+    }
+    check(
+      `${name}: lists, counts, searches and choices only have what somebody may see`,
+      wrong.length === 0,
+      wrong.join("\n"),
+    );
+  },
+
+  async "forms with more than they should have"(server, name) {
+    const people = await everyone(server),
+      columns = "owner_id, state, version, portrait, id";
+    const row = () => server.sql(`SELECT ${columns}, name FROM person WHERE id = 11`)[0].join("|");
+    const before = row().split("|"),
+      extra = {
+        owner_id: 3,
+        state: "draft",
+        version: 99,
+        portrait: "../../secret",
+        id: 77,
+        changed_at: 0,
+        "form.other": "x",
+      };
+    const saved = await people.Edda.request("POST", "/people/11/edit", {
+      form: {
+        "form.version": before[2],
+        "form.do": "save",
+        name: "Changed by its owner",
+        ...extra,
+      },
+    });
+    const after = row().split("|");
+    check(
+      `${name}: a form only changes the columns that its action accepts`,
+      saved.status === 303 &&
+        saved.to === "/people/11?did=edit" &&
+        after[5] === "Changed by its owner" &&
+        after[0] === before[0] &&
+        after[1] === before[1] &&
+        Number(after[2]) === Number(before[2]) + 1 &&
+        after[3] === before[3],
+      `${saved.status} ${before} ${after}`,
+    );
+
+    const unsaved = async (what, person, path, form, words) => {
+      const all = everything(server),
+        got = await people[person].request("POST", path, { form });
+      check(
+        `${name}: ${what}`,
+        got.status === 422 && got.text.includes(words) && everything(server) === all,
+        `${got.status} ${/<div class="notices"[\s\S]*?<\/div>/.exec(got.text)?.[0]}`,
+      );
+    };
+    await unsaved(
+      "a talk can't be at an event that its owner can't see",
+      "Eno",
+      "/talks/new",
+      { "form.do": "save", title: "At a hidden event", event_id: 5 },
+      "Choose one from the list.",
+    );
+    await unsaved(
+      "nor have a speaker that its owner can't see",
+      "Eno",
+      "/talks/new",
+      { "form.do": "save", title: "With a hidden speaker", "speakers[]": 1 },
+      "Choose from the list.",
+    );
+    await unsaved(
+      "nor one that isn't there",
+      "Eno",
+      "/talks/new",
+      { "form.do": "save", title: "With nobody", "speakers[]": 9999 },
+      "Choose from the list.",
+    );
+    await unsaved(
+      "a form without the version of its row saves nothing",
+      "Edda",
+      "/people/11/edit",
+      { "form.do": "save", name: "Without a version" },
+      "changed",
+    );
+    await unsaved(
+      "an option that the column doesn't have",
+      "Ada",
+      "/publications/new",
+      { "form.do": "save", title: "A film", kind: "film", year: 2020 },
+      "Choose one of the options.",
+    );
+    await unsaved(
+      "a year that isn't one",
+      "Ada",
+      "/publications/new",
+      { "form.do": "save", title: "Late", kind: "book", year: "99999999999999999999" },
+      "number",
+    );
+    await unsaved(
+      "a year that the database's column can't hold",
+      "Ada",
+      "/publications/new",
+      { "form.do": "save", title: "Late", kind: "book", year: "3000000000" },
+      "",
+    );
+    await unsaved(
+      "a day that isn't one",
+      "Ada",
+      "/talks/new",
+      { "form.do": "save", title: "Never", given_on: "2026-02-30" },
+      "day",
+    );
+    await unsaved(
+      "a character that a database can't keep",
+      "Edda",
+      "/people/11/edit",
+      { "form.do": "save", "form.version": after[2], name: "Zero \0 width" },
+      "",
+    );
+  },
+
+  async "events that no page sends"(server, name) {
+    const people = await everyone(server);
+    const unchanged = async (what, person, path, tries) => {
+      const before = everything(server),
+        page = await people[person].open(path),
+        wrong = [];
+      if (!page.joined.response?.rendered)
+        wrong.push(`no page: ${JSON.stringify(page.joined).slice(0, 200)}`);
+      for (const [event, value, type] of tries) {
+        const answer = await page.event(event, value, type);
+        if (answer.status !== "ok")
+          wrong.push(`${event} ${JSON.stringify(value)}: ${JSON.stringify(answer).slice(0, 200)}`);
+      }
+      if (everything(server) !== before) wrong.push("something changed");
+      page.close();
+      check(`${name}: ${what}`, wrong.length === 0, wrong.join("\n"));
+    };
+    const version = (id) => server.sql(`SELECT version FROM person WHERE id = ${id}`)[0][0];
+    const bulk = [
+      "delete",
+      "sure:delete",
+      "publish",
+      "unpublish",
+      "hand-over",
+      "edit",
+      "new",
+      "nothing",
+    ];
+    await unchanged(
+      "a viewer's list can't change rows",
+      "Vera",
+      "/people",
+      bulk.map((action) => [
+        "act",
+        { "form.do": action, rows: [`2:${version(2)}`, `1:${version(1)}`] },
+      ]),
+    );
+    await unchanged(
+      "a viewer's page of a row can't change it",
+      "Vera",
+      "/people/2",
+      bulk.map((action) => ["act", { "form.action": action, "form.version": version(2) }]),
+    );
+    await unchanged(
+      "an editor's list can't change somebody else's rows",
+      "Eno",
+      "/people",
+      bulk.map((action) => [
+        "act",
+        { "form.do": action, rows: [`2:${version(2)}`, `1:${version(1)}`] },
+      ]),
+    );
+    await unchanged(
+      "an editor's page of somebody else's row can't change it",
+      "Eno",
+      "/people/2",
+      bulk.map((action) => ["act", { "form.action": action, "form.version": version(2) }]),
+    );
+    await unchanged("events with other names and other shapes do nothing", "Ada", "/people", [
+      ["delete", { rows: [`2:${version(2)}`] }],
+      ["", {}],
+      ["act", null],
+      ["act", "form.do=sure:delete"],
+      ["act", 7],
+      ["act", [["form.do", "sure:delete"]]],
+      ["act", { "form.do": { "sure:delete": 1 }, rows: { 0: `2:${version(2)}` } }],
+      [
+        "act",
+        {
+          "form.do": "unpublish",
+          rows: [
+            "2",
+            "2:",
+            ":1",
+            "2:x",
+            "-2:1",
+            "2:1:1",
+            "99999999999999999999:1",
+            null,
+            7,
+            ["2:1"],
+          ],
+        },
+      ],
+      ["tick", { "form.all": [], rows: "x" }],
+      ["act", { "form.do": "unpublish", rows: [] }],
+    ]);
+    await unchanged("nor do they in a form", "Ada", "/people/2/edit", [
+      ["typed", null],
+      ["typed", { name: ["a", "b"], "form.base": 7, "form.round": "x" }],
+      ["typed", { "form.press": "take:nothing", "form.version": "-1" }],
+      ["typed", { "form.round": "99999999999999999999" }],
+      ["save", null],
+      ["save", { "form.version": "0", name: "" }],
+      ["save", { "form.version": "77", name: "From the future" }],
+      ["save", { "form.do": "drop:speakers:1" }],
+      ["other", { name: "x" }],
+    ]);
+    // Vera's page is open while she isn't allowed to see the row any more.
+    const page = await people.Vera.open("/people/10"),
+      form = { "form.version": version(10), "form.do": "save" };
+    const taken = await people.Edda.request("POST", "/people/10/unpublish", { form });
+    await pause(50);
+    const again = await people.Vera.request("GET", "/people/10");
+    check(
+      `${name}: a page that's open doesn't keep a row that's hidden now`,
+      taken.status === 303 &&
+        JSON.stringify(page.pushes).includes("Not here any more") &&
+        again.status === 404,
+      `${taken.status} ${JSON.stringify(page.pushes).slice(0, 300)}`,
+    );
+    page.close();
+    await people.Edda.request("POST", "/people/10/publish", {
+      form: { ...form, "form.version": version(10) },
+    });
+  },
+
+  async "what reaches whom"(server, name) {
+    const people = await everyone(server),
+      secret = `Hidden-${Math.random().toString(36).slice(2)}`;
+    const paths = [
+      "/people",
+      "/people?sort=-changed_at",
+      "/publications",
+      "/publications/4",
+      "/events",
+      "/events/1/programme",
+      "/talks",
+      "/talks/3",
+      "/tags",
+      "/tags/1",
+    ];
+    const open = (person) => Promise.all(paths.map((path) => people[person].open(path)));
+    const pages = { Vera: await open("Vera"), Eno: await open("Eno"), Ada: await open("Ada") };
+    const add = async (path, form) => {
+      const { status, to, text } = await people.Edda.request("POST", path, {
+        form: { "form.do": "save", ...form },
+      });
+      if (status !== 303)
+        throw new Error(
+          `${path}: ${status} ${/<div class="notices"[\s\S]*?<\/div>/.exec(text)?.[0]}`,
+        );
+      return /^\/\w+\/(\d+)/.exec(to)[1];
+    };
+    const change = async (path, form = {}) => {
+      const [, resource, id] = path.split("/");
+      const { status } = await people.Edda.request("POST", path, {
+        form: {
+          "form.do": "save",
+          "form.version": server.sql(
+            `SELECT version FROM ${tables[resource]} WHERE id = ${id}`,
+          )[0][0],
+          ...form,
+        },
+      });
+      if (status !== 303) throw new Error(`${path}: ${status}`);
+    };
+    // Drafts of Edda's that are linked with rows that the others have open.
+    const person = await add("/people/new", {
+      name: `${secret} person`,
+      job: secret,
+      email: `${secret}@example.org`,
+      biography: secret,
+    });
+    const publication = await add("/publications/new", {
+      title: `${secret} publication`,
+      kind: "book",
+      year: 2020,
+      "authors[]": person,
+      "tags[]": 1,
+      abstract: secret,
+    });
+    const event = await add("/events/new", {
+      title: `${secret} event`,
+      place: secret,
+      starts_on: "2027-01-01",
+    });
+    const talk = await add("/talks/new", {
+      title: `${secret} talk`,
+      event_id: 1,
+      "speakers[]": person,
+      "tags[]": 1,
+      abstract: secret,
+    });
+    await change("/publications/4/edit", { "authors[]": person });
+    await change(`/people/${person}/edit`, { name: `${secret} again` });
+    await change(`/events/${event}/edit`, { place: `${secret} elsewhere` });
+    await pause(100);
+    for (const path of paths)
+      for (const one of ["Vera", "Eno"]) await people[one].request("GET", path);
+    for (const [one, path] of [
+      ["Vera", `/people/${person}`],
+      ["Eno", `/publications/${publication}/edit`],
+      ["Eno", `/events/${event}/programme`],
+      ["Vera", `/talks/${talk}`],
+    ])
+      await people[one].request("GET", path);
+    const told = (one) => people[one].received.some((text) => text.includes(secret));
+    check(
+      `${name}: a draft reaches no other person, by page, news, header or error`,
+      !told("Vera") && !told("Eno"),
+      [people.Vera, people.Eno]
+        .map((one) => one.received.find((text) => text.includes(secret))?.slice(0, 500))
+        .join("\n"),
+    );
+    check(
+      `${name}: an admin's open pages show it`,
+      JSON.stringify(pages.Ada.map((page) => page.pushes)).includes(secret),
+    );
+    const news = pages.Vera.concat(pages.Eno).flatMap((page) => page.pushes);
+    check(
+      `${name}: the news for a page is a change of what it shows, and nothing else`,
+      news.every(
+        ({ event, payload }) =>
+          event === "diff" && !/"(ids|action|topic)"/.test(JSON.stringify(payload)),
+      ),
+      JSON.stringify(news.slice(0, 3)),
+    );
+
+    await change(`/people/${person}/publish`);
+    await pause(100);
+    check(
+      `${name}: once it's published, open pages show it to everybody`,
+      told("Vera") && told("Eno"),
+    );
+    for (const page of Object.values(pages).flat()) page.close();
+  },
+
+  async "stale and repeated writes"(server, name) {
+    const people = await everyone(server),
+      version = () => Number(server.sql("SELECT version FROM person WHERE id = 9")[0][0]);
+    const seen = version(),
+      page = (await people.Edda.request("GET", "/people/9/edit")).text,
+      save = (job) =>
+        people.Edda.request("POST", "/people/9/edit", {
+          form: {
+            "form.version": seen,
+            "form.base": hidden(page, "form.base"),
+            "form.do": "save",
+            job,
+          },
+        });
+    const first = await save("First"),
+      second = await save("Second");
+    check(
+      `${name}: the second change to one version is a conflict, with both texts`,
+      first.status === 303 &&
+        second.status === 422 &&
+        second.text.includes("First") &&
+        second.text.includes('value="Second"') &&
+        version() === seen + 1,
+      `${first.status} ${second.status}`,
+    );
+
+    // Six people save the same version at once. One of them gets it.
+    const now = version(),
+      all = await Promise.all(
+        Array.from({ length: 6 }, (_, at) =>
+          people.Edda.request("POST", "/people/9/edit", {
+            form: { "form.version": now, "form.do": "save", name: "Same", job: `At once ${at}` },
+          }),
+        ),
+      );
+    check(
+      `${name}: of several changes at once, one is saved`,
+      all.filter(({ status }) => status === 303).length === 1 && version() === now + 1,
+      all.map(({ status }) => status).join(),
+    );
+
+    const count = () => Number(server.sql("SELECT count(*) FROM tag")[0][0]),
+      before = count(),
+      form = await people.Ada.open("/tags/new");
+    const value = {
+      "form.version": "0",
+      "form.round": "0",
+      "form.added": "0",
+      "form.do": "save",
+      name: `Twice on ${name}`,
+    };
+    const answers = await Promise.all([
+      form.event("save", value),
+      form.event("save", value),
+      form.event("save", value),
+    ]);
+    check(
+      `${name}: an event that arrives three times adds one row`,
+      count() === before + 1 &&
+        answers.every(({ status }) => status === "ok") &&
+        form.pushes.filter(({ event }) => event === "live_redirect").length === 1,
+      `${count() - before} ${JSON.stringify(form.pushes)}`,
+    );
+    form.close();
+
+    // An action that fails in its transaction, after its UPDATE.
+    const [[lonely]] = server.sql(
+      "INSERT INTO publication (owner_id, title, kind, year, changed_at) SELECT owner_id, 'Without an author', kind, year, changed_at FROM publication WHERE id = 1 RETURNING id",
+    );
+    const list = await people.Vera.open("/publications"),
+      own = await people.Ada.open(`/publications/${lonely}`),
+      quiet = [list.pushes.length, own.pushes.length];
+    const failed = await people.Ada.request("POST", "/publications", {
+      form: [
+        ["form.do", "publish"],
+        ["rows[]", `1:${server.sql("SELECT version FROM publication WHERE id = 1")[0][0]}`],
+        ["rows[]", `${lonely}:1`],
+      ],
+    });
+    await pause(100);
+    const states = server.sql(`SELECT state FROM publication WHERE id IN (1, ${lonely})`).flat();
+    check(
+      `${name}: if one of two rows can't be published, neither is, and no page hears of it`,
+      failed.status === 200 &&
+        failed.text.includes("Without an author") &&
+        states.join() === "draft,draft" &&
+        list.pushes.length === quiet[0] &&
+        own.pushes.length === quiet[1],
+      `${failed.status} ${states} ${JSON.stringify(own.pushes)}`,
+    );
+    list.close();
+    own.close();
+  },
+
+  async "sessions that end"(server, name) {
+    const [eno, ada] = [await visitor(server, 3), await visitor(server, 4)];
+    const digests = () =>
+      server.sql("SELECT digest FROM session WHERE account_id = 3 ORDER BY expires_at DESC, digest")
+        .length;
+    const page = await eno.open("/people/13/edit"),
+      before = everything(server);
+    server.sql(
+      name === "SQLite"
+        ? "UPDATE session SET expires_at = 1 WHERE account_id = 3 RETURNING digest"
+        : "UPDATE session SET expires_at = to_timestamp(1) WHERE account_id = 3 RETURNING digest",
+    );
+    const late = await page.event("save", {
+      "form.version": "1",
+      "form.do": "save",
+      name: "After it ended",
+    });
+    check(
+      `${name}: an open page can't save after its session has expired`,
+      everything(server) === before && JSON.stringify(late).includes("signed out"),
+      JSON.stringify(late).slice(0, 300),
+    );
+    const refused = await eno.request("GET", "/people");
+    check(
+      `${name}: nor can it open another page`,
+      refused.status === 303 && refused.to.startsWith("/sign-in"),
+      refused.status,
+    );
+    page.close();
+
+    const again = await visitor(server, 3),
+      open = await again.open("/people/13");
+    const form = {
+      "form.version": server.sql("SELECT version FROM account WHERE id = 3")[0][0],
+      "form.do": "save",
+      name: "Eno Editor",
+      role: "editor",
+    };
+    const off = await ada.request("POST", "/accounts/3/edit", {
+      form: { ...form, "active[]": "" },
+    });
+    await pause(100);
+    check(
+      `${name}: an account that isn't active any more loses its open pages`,
+      off.status === 303 &&
+        JSON.stringify(open.pushes).includes("signed out") &&
+        (await again.request("GET", "/people")).status === 303,
+      `${off.status} ${JSON.stringify(open.pushes).slice(0, 300)}`,
+    );
+    const back = await ada.request("POST", "/accounts/3/edit", {
+      form: { ...form, "form.version": Number(form["form.version"]) + 1, active: "yes" },
+    });
+    check(
+      `${name}: and can sign in again once it's active`,
+      back.status === 303 && (await visitor(server, 3)).cookie !== "" && digests() > 0,
+      back.status,
+    );
+    open.close();
+  },
+
+  async "odd addresses"(server, name) {
+    const ada = await visitor(server, 4),
+      wrong = [];
+    const expect = async (path, ...statuses) => {
+      const { status, text } = await ada.request("GET", path);
+      if (!statuses.includes(status))
+        wrong.push(`${path.slice(0, 100)}: ${status} ${text.slice(0, 100)}`);
+    };
+    for (const path of [
+      "/people/0",
+      "/people/-1",
+      "/people/1e3",
+      "/people/2.0",
+      "/people/99999999999999999999",
+      "/people/9223372036854775807",
+      "/people/x/edit",
+      "/people/2/nothing",
+      "/people/2/edit/more",
+      "/people/2/",
+      "/nothing",
+      "/people/new/edit",
+      "/events/x/programme",
+      "/people/%00",
+    ])
+      await expect(path, 404);
+    for (const query of [
+      "page=99999999999999999999",
+      "page=9223372036854775807",
+      "page=400000000000000000",
+      "page=-1",
+      "page=x",
+      "sort=nothing",
+      "sort=-",
+      "sort=name;DROP TABLE person",
+      "state=nothing",
+      "owner_id=x",
+      "owner_id=99999999999999999999",
+      "q=%00",
+      "q=%ff%fe",
+      "q=%",
+      "q=" + "a+".repeat(1000),
+      "q=" + "a".repeat(9000),
+      "q='%22;--",
+      "did=nothing",
+      "did=edit&did=delete",
+      "nothing=1",
+      "&&&=&==",
+    ])
+      await expect(`/people?${query}`, 200);
+    check(`${name}: odd addresses get a page or a 404`, wrong.length === 0, wrong.join("\n"));
+    const page = await ada.open("/people?q=%00"),
+      { status } = await ada.request("GET", "/people");
+    check(`${name}: and the server still answers`, page.joined.status === "ok" && status === 200);
+    page.close();
+    for (const method of ["PUT", "DELETE", "PATCH", "OPTIONS"]) {
+      const got = await ada.request(method, "/people/2", {
+        form: method === "OPTIONS" ? undefined : { "form.do": "save" },
+      });
+      check(
+        `${name}: ${method} isn't answered with a page`,
+        got.status === 404 || got.status === 405,
+        got.status,
+      );
+    }
+    const other = await ada.request("POST", "/people/2/unpublish", {
+      form: { "form.version": 1 },
+      headers: { origin: "http://evil.example", "sec-fetch-site": "cross-site" },
+    });
+    check(
+      `${name}: another site can't send a form`,
+      other.status === 403 &&
+        server.sql("SELECT state FROM person WHERE id = 2")[0][0] === "published",
+      other.status,
+    );
+  },
+};
+
+process.exit(await onBoth(parts));

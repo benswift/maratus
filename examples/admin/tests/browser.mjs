@@ -5,20 +5,14 @@
 //     cinchweb postgres run node tests/browser.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
-import { admin, pause } from "./tools/admin.mjs";
+import { pause } from "./tools/admin.mjs";
+import { check, onBoth } from "./tools/parts.mjs";
 
 if (!whichChrome()) {
   console.log("There's no Chrome here. Set CHROME to one");
   process.exit(77);
 }
-let failed = 0;
-const check = (name, passed, more = "") => {
-  if (!passed) failed++;
-  console.log(passed ? "ok  " : "FAIL", name, passed && typeof more !== "number" ? "" : more);
-};
 
 const connected = () => document.documentElement.dataset.live === "connected";
 const shows = (selector, wanted) => document.querySelector(selector)?.innerText.includes(wanted) ?? false;
@@ -369,25 +363,6 @@ const parts = {
   },
 };
 
-const wanted = process.argv.slice(2);
-mkdirSync("build", { recursive: true });
-const folder = mkdtempSync(resolve("build/browser-"));
-const databases = { SQLite: `sqlite:${join(folder, "admin.db")}`, PostgreSQL: `postgres:${process.env.POSTGRES_SOCKET}` };
 const browser = await chrome();
-try {
-  await Promise.all(Object.entries(databases).map(async ([name, database]) => {
-    const server = await admin(database, folder);
-    for (const [part, run] of Object.entries(parts)) {
-      if (wanted.length && !wanted.some((word) => part.includes(word))) continue;
-      const late = pause(60_000).then(() => { throw new Error("this takes more than a minute"); });
-      await Promise.race([run(browser, server, name), late]).catch((error) => check(`${name}: ${part}: ${error.message}`, false, error.stack));
-    }
-    await server.stop();
-    if (failed) console.log(server.said());
-  }));
-} finally {
-  await browser.close();
-  rmSync(folder, { recursive: true, force: true });
-}
-console.log(failed ? `${failed} FAILED` : "all passed");
-process.exit(failed ? 1 : 0);
+const status = await onBoth(parts, browser).finally(() => browser.close());
+process.exit(status);
