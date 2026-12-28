@@ -16,9 +16,11 @@ DELETE FROM loan WHERE due_on < :before;
 
 -- Statements for the tables with odd names, and with values that can be NULL
 -- name: options-of
+-- row: option
 SELECT * FROM option WHERE may_see(option.id) AND type = :type ORDER BY id;
 
 -- name: add-option
+-- row: option
 -- open: option
 INSERT INTO option (type, field_id) VALUES (:type, :field) RETURNING *;
 
