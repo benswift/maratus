@@ -1,0 +1,100 @@
+-- What tests/system.py asks of files, other programs and the terminal, one thing at a time.
+import algebra/semigroup
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+
+import cinchweb/files as files
+import cinchweb/process as process
+import cinchweb/terminal (arguments, complain, log, say)
+import cinchweb/words (replace)
+
+main: [IO] Int
+main = do
+  words <- arguments
+  case words of
+    "below" : folder : _ -> do
+      found <- files/below folder
+      say (scan/join "\n" (map (\one -> scan/join " " [nat-to-string one.size, nat-to-string one.changed, one.name]) found))
+      0
+    "marks" : names -> do
+      found <- files/marks names
+      say (scan/join " " (map string/from-i64 found))
+      0
+    "copy" : from : to : _ -> do
+      done <- files/copy from to
+      case done of
+        Ok _ -> 0
+        Err why -> do
+          complain why
+          1
+    "remove-empty" : name : _ -> do
+      gone <- files/remove-empty name
+      if gone then 0 else 1
+    "start" : folder : command -> do
+      child <- process/start folder command
+      case child of
+        Some running -> until-ended running
+        None -> 1
+    -- Start it, and stop it as soon as there's a file with this name.
+    "stop" : ready : command -> do
+      child <- process/start "" command
+      case child of
+        Some running -> do
+          until-there ready
+          process/stop running
+          say "stopped"
+          0
+        None -> 1
+    -- Give up as soon as there's a file with this name.
+    "unless" : ready : output : command -> do
+      outcome <- process/output-unless (\_ -> files/exists ready) output command
+      case outcome of
+        Some (status, said) -> say (nat-to-string status <> " " <> said)
+        None -> say "gave up"
+      0
+    "outputs" : folder : commands -> do
+      found <- process/outputs-of 3 folder (map (\one -> ["sh", "-c", one]) commands)
+      say (scan/join "\n" (map (\(status, said) -> nat-to-string status <> " " <> replace "\n" "/" said) found))
+      0
+    -- Say where it is, then again as soon as there's a file with this name.
+    "itself" : ready : _ -> do
+      first <- process/itself
+      say (maybe "" identity first)
+      until-there ready
+      second <- process/itself
+      say (maybe "" identity second)
+      0
+    "log" : lines -> do
+      each-logged lines
+      0
+    _ -> 64
+
+#[diverges]
+until-ended: process/Child -> [IO] Int
+until-ended child = do
+  status <- process/ended child
+  case status of
+    Some code -> to-int code
+    None -> do
+      process/pause 5
+      until-ended child
+
+#[diverges]
+until-there: String -> [IO] Unit
+until-there name = do
+  there <- files/exists name
+  if there then () else do
+      process/pause 5
+      until-there name
+
+-- | A number is a pause in milliseconds.
+each-logged: List String -> [IO] Unit
+each-logged lines = case lines of
+  [] -> ()
+  "wait" : rest -> do
+    process/pause 10500
+    each-logged rest
+  one : rest -> do
+    log one
+    each-logged rest

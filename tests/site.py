@@ -513,6 +513,11 @@ def code(home: Path) -> None:
     server = Server(site, "dev")
     server.listen()
     time.sleep(0.3)
+    # The command itself is built again meanwhile. What runs has no name any more then, and still
+    # has to find its framework for all that follows.
+    again = Path(COMMAND + ".again")
+    shutil.copy2(COMMAND, again)
+    again.replace(COMMAND)
     first = server.get("/")[2]
     file = site / "src/pages.cinch"
     at = time.monotonic()

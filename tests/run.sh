@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are parts, arriving, markdown, decks, highlight, form, uploads, story, fields, connection,
-# assets, live, floods, site, code, browser, slides, data, refuse and schema.
+# They are parts, system, arriving, markdown, decks, highlight, form, uploads, story, fields,
+# connection, assets, live, floods, site, code, browser, slides, data, refuse and schema.
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
 # guides need a Chrome, which CHROME can name. browser, decks and fields also use a Firefox if
@@ -18,6 +18,7 @@ run() {
         command) sh tools/build.sh command/main.cinch bin/cinchweb ;;
         cinchweb-slides) sh tools/build.sh command/slides.cinch bin/cinchweb-slides ;;
         parts) program parts && "$bin/parts" ;;
+        system) program system && uv run tests/system.py "$bin/system" ;;
         arriving) program arriving && "$bin/arriving" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
         decks) program decks && "$bin/decks" && node tests/decks.mjs "$bin/decks" "$bin/talks" ;;
@@ -58,7 +59,7 @@ start() {
     } &
 }
 
-[ $# -gt 0 ] || set -- parts arriving markdown decks highlight form uploads story fields connection assets live floods site code browser slides data refuse schema
+[ $# -gt 0 ] || set -- parts system arriving markdown decks highlight form uploads story fields connection assets live floods site code browser slides data refuse schema
 rm -f "$bin/command.result" "$bin/cinchweb-slides.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
 case " $* " in *" slides "* | *" guides "*) start cinchweb-slides ;; esac
