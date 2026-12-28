@@ -5,41 +5,30 @@
 -- redirect or the same page with the errors. Events and posts call the same functions, so the
 -- checks are the same.
 import algebra/semigroup
-import data/string as string
 import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
-import text/strconv as strconv
-import text/url/query as query
-import web/types (SafeHtml)
 
 import cinchweb/addresses (encoded)
-import cinchweb/data (Db, explain)
-import cinchweb/data/table (Id)
-import cinchweb/live (Later, refused)
+import cinchweb/data (Db)
 import cinchweb/resource (Action, Adds, Resource, action-called)
-import cinchweb/resource/addresses (search-in)
+import cinchweb/resource/addresses (id-in, search-in)
 import cinchweb/resource/editing (Again, Editing, Saved, editing)
 import cinchweb/resource/editing as editing
 import cinchweb/resource/form (bases-text, sent)
 import cinchweb/resource/listing (listing)
-import cinchweb/resource/listing as listing
 import cinchweb/resource/record (More, record)
-import cinchweb/resource/visit (Inner, Visit, statically, visited)
+import cinchweb/resource/visit (Around, Inner, Visit, posted, statically, texts-in, visited, with-actor)
 import cinchweb/serve (Answer, Live, Reply, Telling, html-response, refusal-response)
-import cinchweb/terminal (complain)
 
-export Around, pages, fields-of
-
--- | What goes around a page.
-type Around = String -> SafeHtml -> SafeHtml
+export pages
 
 -- | The answer for an address of this resource. `path` is what follows its name, such as
 -- `["12", "edit"]`. None if there's no such page.
 pages: forall (r: Region) actor t. Db r -> Visit actor -> Resource actor t -> More actor t -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
 pages db visit about more around request path =
   let
-    asked = query-of request
+    asked = texts-in (http/req-query request)
     said = maybe "" (\doing -> doing.done) (maybe None (\name -> action-called about name) (lookup "did" asked))
     shown = \found -> Some (Live found around)
     list = listing db about (search-in about asked) said
@@ -47,77 +36,41 @@ pages db visit about more around request path =
   in case (http/req-method request, path) of
     ("GET", []) -> shown (visited visit list)
     ("POST", []) -> do
-      answered <- with-actor visit (\actor -> do
-        begun <- list.start actor
-        case begun of
-          Err refusal -> Reply (refusal-response refusal)
-          Ok state -> do
-            (after, news) <- listing/submitted db about actor (fields-of request) state
-            Telling news (html-response 200 (around (list.title after) (statically list actor after))))
+      answered <- posted visit list "act" around request
       Some answered
-    ("GET", [one]) -> case (number-in one, adding-called about one) of
-      (Some id, _) -> shown (visited visit (record db about more (Id id) said))
+    ("GET", [one]) -> case (id-in one, adding-called about one) of
+      (Some id, _) -> shown (visited visit (record db about more id said))
       (_, Some doing) -> shown (visited visit (form doing None))
       _ -> None
     ("POST", [one]) -> case adding-called about one of
       Some doing -> do
-        answered <- posted db visit about doing (form doing None) around request
+        answered <- saved db visit about doing (form doing None) around request
         Some answered
       None -> None
-    (method, [one, name]) -> case (number-in one, action-called about name) of
+    (method, [one, name]) -> case (id-in one, action-called about name) of
       (Some id, Some doing) | doing.does /= Adds -> case method of
-        "GET" -> shown (visited visit (form doing (Some (Id id))))
+        "GET" -> shown (visited visit (form doing (Some id)))
         "POST" -> do
-          answered <- posted db visit about doing (form doing (Some (Id id))) around request
+          answered <- saved db visit about doing (form doing (Some id)) around request
           Some answered
         _ -> None
       _ -> None
     _ -> None
-
-number-in: String -> Option I64
-number-in text = case strconv/atoi text of
-  Ok number -> if number > 0 then Some number else None
-  Err _ -> None
 
 adding-called: forall actor t. Resource actor t -> String -> Option (Action actor t)
 adding-called about name = case action-called about name of
   Some doing -> if doing.does == Adds then Some doing else None
   None -> None
 
--- | The names and texts after the `?` of the address, without those that can't be decoded.
-query-of: WireRequest -> List (String, String)
-query-of request = either (\_ -> []) texts-in (http/req-query request)
-
--- | The fields of a posted form. One that can't be decoded has none. The version of the row is
--- missing then too, so an action on it fails.
-fields-of: WireRequest -> List (String, String)
-fields-of request = either (\_ -> []) texts-in (http/req-post-form request)
-
-texts-in: query/Values -> List (String, String)
-texts-in values = concat-map (\(name, texts) -> (case string/from-bytes name of
-  Some known -> filter-map (\text -> (case string/from-bytes text of
-    Some read -> Some (known, read)
-    None -> None)) texts
-  None -> [])) (query/values-pairs values)
-
--- | Answer for whoever is signed in.
-with-actor: forall actor. Visit actor -> (actor -> [IO, STM] Answer) -> [IO, STM] Answer
-with-actor visit use = do
-  known <- visit.who ()
-  case known of
-    Err why -> do
-      complain (explain why)
-      Reply (refusal-response Later)
-    Ok None -> Reply (http/response-redirect 303 (encoded visit.sign-in))
-    Ok (Some actor) -> use actor
-
-posted: forall (r: Region) actor t. Db r -> Visit actor -> Resource actor t -> Action actor t -> Inner actor (Editing t) -> Around -> WireRequest -> [IO, STM] Answer
-posted db visit about doing form around request = with-actor visit (\actor -> do
+-- | Answer the posted form of an action. After a mistake it's shown again, with all that was
+-- typed.
+saved: forall (r: Region) actor t. Db r -> Visit actor -> Resource actor t -> Action actor t -> Inner actor (Editing t) -> Around -> WireRequest -> [IO, STM] Answer
+saved db visit about doing form around request = with-actor visit (\actor -> do
   begun <- form.start actor
   case begun of
     Err refusal -> Reply (refusal-response refusal)
     Ok state -> do
-      after <- editing/submitted db about doing actor (sent (fields-of request)) state
+      after <- editing/submitted db about doing actor (sent (texts-in (http/req-post-form request))) state
       case after of
         Saved address news -> Telling news (http/response-redirect 303 (encoded address))
         Again next news ->

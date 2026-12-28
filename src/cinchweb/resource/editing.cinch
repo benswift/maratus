@@ -35,7 +35,7 @@ import cinchweb/resource/look (
   notice-part, part, picks-part
 )
 import cinchweb/resource/record (rendered)
-import cinchweb/resource/store (Asked, Chosen, Seen, act, choices, one, titles)
+import cinchweb/resource/store (Asked, Chosen, Seen, act, choices, one, titles, topic-of)
 import cinchweb/resource/visit (Inner, News, Rights, Rows, later, trouble-text)
 import cinchweb/terminal (complain)
 import cinchweb/words (split)
@@ -46,6 +46,8 @@ data Editing t = {
   -- | The row as this page last read it. None for a new one.
   seen: Option (Seen t),
   form: Form,
+  -- | The texts for a new row that the address of the page has, by the names of the fields.
+  starts: List (String, String),
   -- | What there is to choose from, by the name of the column or the link.
   offers: List (String, Offer),
   -- | The texts that the fields had when the page began, and their checksums.
@@ -78,7 +80,7 @@ editing db about doing id starts said = Inner
   }
 
 row-topic: forall actor t. Resource actor t -> Id t -> String
-row-topic about (Id number) = about.known.name <> ":" <> string/from-i64 number
+row-topic about (Id number) = topic-of about.known.name number
 
 number-of: forall t. Id t -> I64
 number-of (Id number) = number
@@ -134,8 +136,9 @@ begun db about doing id starts said actor = do
             (map (\column -> (column.name, maybe (maybe "" (\input -> input.starts) (input-for about column)) identity (lookup column.name starts))) doing.accepts)
             (map (\name -> (name, maybe "" identity (lookup name starts))) doing.links)
         form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked doing.links
+        fields-taken = append (map (\column -> column.name) doing.accepts) doing.links
         state = Editing
-          { seen, form, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
+          { seen, form, starts = filter (\(name, _) -> elem name fields-taken) starts, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
           , tries = 0, added = 0, is-gone = False, is-allowed = True, is-done = False }
       offers <- loaded db actor (offered about doing) state
       case offers of
@@ -326,7 +329,7 @@ asked-for doing form =
 after-that: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> Press -> List (Id t) -> List Message -> Editing t -> [IO, STM] After t
 after-that db about doing actor press ids news state = case (press, doing.does, ids) of
   (Another, Adds, _) -> do
-    next <- begun db about doing None [] doing.done actor
+    next <- begun db about doing None state.starts doing.done actor
     case next of
       Ok fresh -> Again ({ ..fresh, added = wrapping-add-i64 state.added 1 }) news
       Err _ -> Saved (with-word doing.name (everything-address about)) news
@@ -392,7 +395,7 @@ form-node: forall actor t. Resource actor t -> Action actor t -> (back: String) 
 form-node about doing back state =
   let
     form = state.form
-    address = maybe (new-address about.known.name doing.name []) (\seen -> action-address about.known.name (number-of seen.row.id) doing.name) state.seen
+    address = maybe (new-address about.known.name doing.name state.starts) (\seen -> action-address about.known.name (number-of seen.row.id) doing.name) state.seen
     label = if doing.does == Changes && not (is-empty form.entries) then "Save" else doing.label
   in live!{
     <h1>#{heading-of about doing state}</h1>

@@ -1,25 +1,34 @@
 -- Live pages for somebody who is signed in. The account is read again at each event and each
 -- message, because a session can end and a role can change while a page is open. If the
 -- database doesn't answer, the page keeps its state and shows a notice.
+--
+-- An application's own pages can use this too. `visited` makes the live page, and `posted`
+-- answers its forms for browsers without scripts.
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM)
+import text/http as http
+import text/http (WireRequest)
+import text/url/query as query
 import web/live/template as Live
 import web/types (SafeHtml)
 import syntax web/live/template as live
 
+import cinchweb/addresses (encoded)
 import cinchweb/data (Busy, Failure, Unsure, explain)
 import cinchweb/live (
-  Elsewhere, Event, Later, Message, Page, Refusal, Stay, Step, View, page
+  Elsewhere, Event, Go, Later, Message, Page, Refusal, Stay, Step, View, page, submission
 )
 import cinchweb/resource (
   Failed, Invalid, Missing, Problem, Refused, Resource, Stale, Unaccepted, input-called, link-called
 )
 import cinchweb/resource/look (nothing, part)
-import cinchweb/resource/store (Trouble, news-ids)
+import cinchweb/resource/store (Trouble, news-ids, topic-of)
+import cinchweb/serve (Answer, Reply, Telling, html-response, refusal-response)
 import cinchweb/terminal (complain)
 
-export Visit (..), Inner (..), News (..), visited, statically
+export Visit (..), Inner (..), News (..), visited
+export Around, with-actor, posted, statically, texts-in
 export later, trouble-text
 
 data Visit actor = {
@@ -102,7 +111,7 @@ visited visit inner = page (View
 -- | Whether a message is about one of these rows, and not about another that refers to it.
 is-about: (topics: List String) -> Message -> Bool
 is-about topics news =
-  let named = news.topic : map (\id -> news.topic <> ":" <> string/from-i64 id) (news-ids news)
+  let named = news.topic : map (\id -> topic-of news.topic id) (news-ids news)
   in any (\topic -> elem topic named) topics
 
 show-state: forall actor s. Visit actor -> Inner actor s -> State actor s -> Live/LiveNode
@@ -117,6 +126,46 @@ away = live!{<p class="notice bad" role="alert">The database isn't answering, so
 -- change by itself.
 statically: forall actor s. Inner actor s -> actor -> s -> SafeHtml
 statically inner actor state = Live/render-live-html (live!{<div class="page">{inner.show actor state}</div>})
+
+-- | What goes around a page: it takes the title and the page.
+type Around = String -> SafeHtml -> SafeHtml
+
+-- | Answer for whoever is signed in.
+with-actor: forall actor. Visit actor -> (actor -> [IO, STM] Answer) -> [IO, STM] Answer
+with-actor visit use = do
+  known <- visit.who ()
+  case known of
+    Err why -> do
+      complain (explain why)
+      Reply (refusal-response Later)
+    Ok None -> Reply (http/response-redirect 303 (encoded visit.sign-in))
+    Ok (Some actor) -> use actor
+
+-- | Answer a posted form as the open page does when it gets the form as an event with this
+-- name. The answer is the page as it is afterwards, or a redirect if the event leads to
+-- another address.
+posted: forall actor s. Visit actor -> Inner actor s -> (event: String) -> Around -> WireRequest -> [IO, STM] Answer
+posted visit inner event around request = with-actor visit (\actor -> do
+  begun <- inner.start actor
+  case begun of
+    Err refusal -> Reply (refusal-response refusal)
+    Ok state -> do
+      step <- inner.event actor (submission event (texts-in (http/req-post-form request))) state
+      Telling step.messages (case step.next of
+        Go address -> http/response-redirect 303 (encoded address)
+        Stay -> html-response 200 (around (inner.title step.state) (statically inner actor step.state))))
+
+-- | The names and texts of a posted form, or of what follows the `?` of an address. Texts that
+-- aren't UTF-8 are left out. If the whole can't be decoded there are none, so an action gets no
+-- version of its row and changes nothing.
+texts-in: forall e. Result e query/Values -> List (String, String)
+texts-in decoded = case decoded of
+  Err _ -> []
+  Ok values -> concat-map (\(name, texts) -> (case string/from-bytes name of
+    Some known -> filter-map (\text -> (case string/from-bytes text of
+      Some read -> Some (known, read)
+      None -> None)) texts
+    None -> [])) (query/values-pairs values)
 
 -- | Why there's no page now. What the database said goes into the log.
 later: forall a. Failure -> [IO] Result Refusal a
