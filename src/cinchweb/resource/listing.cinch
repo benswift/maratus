@@ -165,11 +165,19 @@ as-chosen seen = chosen-text (Chosen { id = seen.row.id, version = seen.row.vers
 
 ticking: forall t. List (String, String) -> Listing t -> Listing t
 ticking given state =
-  let
-    present = filter (\id -> not (elem id state.gone)) (map id-of state.rows)
-    all = if lookup "form.all" given == Some "yes" then present else []
-  in if lookup "_target" given == Some "form.all" then { ..state, ticked = all }
-    else { ..state, ticked = filter (\id -> elem id present) (ids-of (chosen-in "rows[]" given)) }
+  if lookup "_target" given == Some "form.all"
+    then { ..state, ticked = if lookup "form.all" given == Some "yes" then still-there state else [] }
+    else { ..state, ticked = named-in given state }
+
+-- | The rows on this page that a form names. It can also name some that are gone, if it comes
+-- from an older page.
+named-in: forall t. List (String, String) -> Listing t -> List I64
+named-in given state =
+  let named = ids-of (chosen-in "rows[]" given)
+  in filter (\id -> elem id named) (still-there state)
+
+still-there: forall t. Listing t -> List I64
+still-there state = filter (\id -> not (elem id state.gone)) (map id-of state.rows)
 
 ids-of: forall t. List (Chosen t) -> List I64
 ids-of chosen = map (\one -> number-of one.id) chosen
@@ -233,7 +241,14 @@ refreshed db about actor all-counts ids state = do
             gone = nub (append lost (filter (\id -> not (elem id there)) state.gone))
           case counts of
             Err why -> Err why
-            Ok (total, tally) -> Ok ({ ..state, rows, gone, total, tally, ticked = filter (\id -> not (elem id gone)) state.ticked })
+            Ok (total, tally) -> Ok (unless-all-gone ({ ..state, rows, gone, total, tally, ticked = filter (\id -> not (elem id gone)) state.ticked }))
+
+-- | Once all rows that a question is about are gone, show the list again and say why.
+unless-all-gone: forall t. Listing t -> Listing t
+unless-all-gone state =
+  if is-some state.asks && is-empty state.ticked
+    then { ..state, asks = None, notice = Bad "The rows that you chose aren't on this page any more." }
+    else state
 
 -- Actions for several rows
 
@@ -249,12 +264,12 @@ submitted db about actor given state =
     pressed = maybe "" identity (lookup "form.do" given)
     name = maybe pressed identity (without-start "sure:" pressed)
     chosen = chosen-in "rows[]" given
-    marked = { ..state, ticked = ids-of chosen, asks = None, notice = Quiet }
+    marked = { ..state, ticked = named-in given state, asks = None, notice = Quiet }
   in case find (\one -> one.name == name) (for-many about) of
     None -> (marked, [])
     Some doing ->
       if is-empty chosen then ({ ..marked, notice = Bad "Choose some rows first." }, [])
-        else if doing.asks /= "" && name == pressed then ({ ..marked, asks = Some name }, [])
+        else if doing.asks /= "" && name == pressed then (unless-all-gone ({ ..marked, asks = Some name }), [])
         else done-with db about doing actor chosen marked
 
 done-with: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> Listing t -> [IO, STM] (Listing t, List Message)

@@ -840,6 +840,24 @@ const parts = {
     );
     list.close();
     own.close();
+
+    const [[deleted]] = server.sql(
+      "INSERT INTO publication (owner_id, title, kind, year, changed_at) SELECT owner_id, 'Without an author either', kind, year, changed_at FROM publication WHERE id = 1 RETURNING id",
+    );
+    server.sql(`DELETE FROM publication WHERE id = ${deleted} RETURNING id`);
+    const question = await people.Ada.request("POST", "/publications?q=without+an+author", {
+      form: [
+        ["form.do", "delete"],
+        ["rows[]", `${lonely}:1`],
+        ["rows[]", `${deleted}:1`],
+      ],
+    });
+    const heading = question.text.match(/<h1>.*?<\/h1>/s)?.[0];
+    check(
+      `${name}: before rows are deleted, the page only counts those that are still there`,
+      heading?.includes("1 chosen") && question.text.split(">Without an author").length === 2,
+      `${question.status} ${heading}`,
+    );
   },
 
   async "sessions that end"(server, name) {
