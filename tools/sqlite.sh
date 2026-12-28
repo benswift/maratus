@@ -1,0 +1,25 @@
+#!/bin/sh
+# Fetch SQLite's source and compile it into a library: sqlite.sh CLANG FOLDER
+# The result is FOLDER/libsqlite3.a. The version and the options are those of cinch-sqlite,
+# whose checker has to agree with the library that a program runs on.
+set -eu
+clang=$1 folder=$2
+url=https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
+checksum=c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782
+options="-O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_DQS=0
+    -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=2 -DSQLITE_DEFAULT_MEMSTATUS=0"
+
+stamp=$( (echo "$checksum $options"; "$clang" --version) | cksum)
+[ "$(cat "$folder/stamp" 2>/dev/null || true)" != "$stamp" ] || [ ! -e "$folder/libsqlite3.a" ] || exit 0
+
+mkdir -p "$folder"
+source=$(mktemp -d "$folder/source.XXXXXX")
+trap 'rm -rf "$source"' EXIT
+curl -fsSL --max-time 120 -o "$source/sqlite.zip" "$url"
+echo "$checksum  $source/sqlite.zip" | sha256sum -c --quiet
+unzip -q -j "$source/sqlite.zip" '*/sqlite3.c' -d "$source"
+# shellcheck disable=SC2086 # the options are words
+"$clang" $options -c "$source/sqlite3.c" -o "$source/sqlite3.o"
+rm -f "$folder/libsqlite3.a"
+ar rcs "$folder/libsqlite3.a" "$source/sqlite3.o"
+echo "$stamp" >"$folder/stamp"

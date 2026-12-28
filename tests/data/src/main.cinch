@@ -1,0 +1,490 @@
+-- What `cinchweb/data` promises, checked on a real database: the same checks for both, and
+-- then what can only go wrong with one of them.
+--
+--     data-tests sqlite FOLDER
+--     data-tests postgres SOCKET DATA
+import algebra/semigroup
+import data/string as string
+import data/time/date (Date, date)
+import effect/clock as clock
+import effect/stm (STM)
+import postgres/conn (simple-exec)
+import sqlite as sqlite
+import text/scan as scan
+import text/strconv as strconv
+
+import cinchweb/data (
+  Away, Busy, Cell, Dangling, Day, Days, Db, Empty, Failure, Fault, Flag, Flags, Kind, Moment,
+  Moments, Piece, Put, Say, Sql, Taken, Texts, Tx, Unfit, Unsure, Whole, Wholes, Words, change,
+  explain, reading, rows, transaction, within
+)
+import cinchweb/data/postgres (Server, with-server)
+import cinchweb/data/sqlite (with-file)
+import cinchweb/files as files
+import cinchweb/terminal (arguments, complain, say)
+
+main: [IO, MVar, STM] Int
+main = do
+  words <- arguments
+  case words of
+    ["sqlite", folder] -> finish (on-sqlite folder)
+    ["postgres", socket, data-folder] -> finish (on-postgres socket data-folder)
+    -- `cinchweb build` calls it like this.
+    ["build"] -> 0
+    _ -> 64
+
+finish: [IO, MVar, STM] List String -> [IO, MVar, STM] Int
+finish checks = do
+  wrong <- checks
+  case wrong of
+    [] -> do
+      say "everything holds"
+      0
+    _ -> do
+      complain (string/concat-all (map (\one -> "wrong: " <> one <> "\n") wrong))
+      1
+
+-- | The name of what doesn't hold.
+expect: (name: String) -> Bool -> List String
+expect name holds = if holds then [] else [name]
+
+-- | The same for a result, which it shows if it's another one.
+gives: forall a. (Eq a) => (name: String) -> (wanted: Result Failure a) -> (got: Result Failure a) -> List String
+gives name wanted got = case (wanted, got) of
+  (Ok one, Ok other) -> if one == other then [] else [name <> ": another value"]
+  (Err one, Err other) -> if one == other then [] else [name <> ": " <> explain other]
+  (Ok _, Err why) -> [name <> ": " <> explain why]
+  (Err why, Ok _) -> [name <> ": it worked, and should have failed with " <> explain why]
+
+-- | How long something took, in milliseconds.
+timed: forall a. (Unit -> [IO, STM] a) -> [IO, STM] (a, U64)
+timed act = do
+  start <- clock/monotonic-ns
+  value <- act ()
+  end <- clock/monotonic-ns
+  (value, div-u64 (saturating-sub-u64 end start) 1000000)
+
+-- On both
+
+common: forall (r: Region) (s: Region). Db r -> (other: Db s) -> [IO, STM] List String
+common db other = do
+  a <- values db
+  b <- columns db
+  c <- transactions db
+  d <- failures db
+  e <- slow db
+  f <- locks db other
+  concat-map identity [a, b, c, d, e, f]
+
+values: forall (r: Region). Db r -> [IO, STM] List String
+values db = do
+  let
+    day = \year month at -> maybe [] (\known -> [Day known]) (date year month at)
+    given = concat-map identity
+      [[Whole (-9223372036854775808), Whole 9223372036854775807, Whole 0]
+      , [Words "Zoë Ångström 日本 👩🏽‍🔬 '; DROP TABLE thing; -- \" \\ % _ $1 ?", Words "", Words "a\nb\tc"]
+      , [Flag True, Flag False]
+      , day 2024 2 29, day 1815 12 10, day 1 1 1, day 9999 12 31
+      , [Moment 1767225600123456, Moment (-1), Moment 0]
+      , [Empty Wholes, Empty Texts, Empty Flags, Empty Days, Empty Moments]
+      ]
+    kinds = map kind-of given
+  back <- rows (reading db) kinds (Say "SELECT " : drop 1 (concat-map (\one -> [Say ", ", Put one]) given))
+  append (gives "values come back as they were" (Ok [given]) back) (expect "all days are real" (length given == 20))
+
+length: List a -> Nat
+length list = foldl (\count _ -> count + 1) 0 list
+
+kind-of: Cell -> Kind
+kind-of cell = case cell of
+  Whole _ -> Wholes
+  Words _ -> Texts
+  Flag _ -> Flags
+  Day _ -> Days
+  Moment _ -> Moments
+  Empty kind -> kind
+
+columns: forall (r: Region). Db r -> [IO, STM] List String
+columns db = do
+  fewer <- rows (reading db) [Wholes, Wholes] [Say "SELECT CAST(1 AS bigint)"]
+  more <- rows (reading db) [Wholes] [Say "SELECT CAST(1 AS bigint), CAST(2 AS bigint)"]
+  other <- rows (reading db) [Days] [Say "SELECT 'yesterday'"]
+  none <- rows (reading db) [Wholes] [Say "SELECT id FROM thing WHERE id = ", Put (Whole (-5))]
+  concat-map identity
+    [expect "a missing column is a fault" (is-fault fewer)
+    , expect "a column too many is a fault" (is-fault more)
+    , expect "another kind of value is a fault" (is-fault other)
+    , gives "no rows" (Ok []) none
+    ]
+
+is-fault: forall a. Result Failure a -> Bool
+is-fault outcome = case outcome of
+  Err (Fault _) -> True
+  _ -> False
+
+is-busy: forall a. Result Failure a -> Bool
+is-busy outcome = case outcome of
+  Err (Busy _) -> True
+  _ -> False
+
+is-away: forall a. Result Failure a -> Bool
+is-away outcome = case outcome of
+  Err (Away _) -> True
+  _ -> False
+
+is-unsure: forall a. Result Failure a -> Bool
+is-unsure outcome = case outcome of
+  Err (Unsure _) -> True
+  _ -> False
+
+add: String -> Sql
+add name = [Say "INSERT INTO thing (name, email) VALUES (", Put (Words name), Say ", ", Put (Words (name <> "@example.org")), Say ")"]
+
+count-of: forall (r: Region). Db r -> String -> [IO, STM] Result Failure (List (List Cell))
+count-of db name = rows (reading db) [Wholes] [Say "SELECT count(*) FROM thing WHERE name = ", Put (Words name)]
+
+transactions: forall (r: Region). Db r -> [IO, STM] List String
+transactions db = do
+  kept <- transaction identity db (\tx -> change tx (add "kept"))
+  kept-count <- count-of db "kept"
+  inside <- transaction identity db (\tx -> do
+    first <- change tx (add "seen inside")
+    found <- rows (within tx) [Texts] [Say "SELECT name FROM thing WHERE name = 'seen inside'"]
+    given <- rows (within tx) [Texts] [Say "UPDATE thing SET name = 'seen outside' WHERE name = 'seen inside' RETURNING name"]
+    case (first, found, given) of
+      (Ok 1, Ok [[Words "seen inside"]], Ok [[Words "seen outside"]]) -> Ok ()
+      _ -> Err (Fault "it doesn't see its own changes"))
+  undone <- change-of-mind db
+  undone-count <- count-of db "undone"
+  ignored <- transaction identity db (\tx -> do
+    first <- change tx (add "ignored")
+    second <- change tx (add "kept")
+    third <- change tx (add "after a failure")
+    ignore first
+    ignore second
+    ignore third
+    Ok ())
+  ignored-count <- count-of db "ignored"
+  after-count <- count-of db "after a failure"
+  outside <- rows (reading db) [Wholes] [Say "INSERT INTO thing (name) VALUES ('outside') RETURNING id"]
+  outside-count <- count-of db "outside"
+  nothing <- transaction identity db (\tx -> change tx [Say "UPDATE thing SET name = 'x' WHERE id = -1"])
+  concat-map identity
+    [gives "a transaction changes one row" (Ok 1) kept
+    , gives "and keeps it" (Ok [[Whole 1]]) kept-count
+    , gives "it sees its own changes" (Ok ()) inside
+    , expect "it can give up for a reason of its own" (undone == "no, thank you")
+    , gives "and then nothing has changed" (Ok [[Whole 0]]) undone-count
+    , gives "a failure that the body ignores counts" (Err (Taken "thing_email_key")) ignored
+    , gives "nothing before it is kept" (Ok [[Whole 0]]) ignored-count
+    , gives "and nothing after it" (Ok [[Whole 0]]) after-count
+    , expect "a read can't change anything" (is-fault outside)
+    , gives "and hasn't" (Ok [[Whole 0]]) outside-count
+    , gives "no row to change" (Ok 0) nothing
+    ]
+
+-- | A transaction that ends for a reason of its own, which it gives.
+change-of-mind: forall (r: Region). Db r -> [IO, STM] String
+change-of-mind db = do
+  outcome <- transaction (\why -> explain why) db (\tx -> give-up tx)
+  case outcome of
+    Err why -> why
+    Ok _ -> "it worked"
+
+give-up: forall (r: Region). Tx r -> [IO, STM] Result String Unit
+give-up tx = do
+  done <- change tx (add "undone")
+  case done of
+    Ok 1 -> Err "no, thank you"
+    _ -> Err "it wasn't added"
+
+attempt: forall (r: Region). Db r -> Sql -> [IO, STM] Result Failure I64
+attempt db sql = transaction identity db (\tx -> change tx sql)
+
+failures: forall (r: Region). Db r -> [IO, STM] List String
+failures db = do
+  first <- attempt db [Say "INSERT INTO pair (one, two) VALUES (1, 2)"]
+  taken <- attempt db [Say "INSERT INTO pair (one, two) VALUES (1, 2)"]
+  other-case <- attempt db [Say "INSERT INTO thing (name, email) VALUES ('x', 'KEPT@example.org')"]
+  unnamed <- attempt db [Say "INSERT INTO thing (name, code) VALUES ('x', 'a'), ('y', 'a')"]
+  dangling <- attempt db [Say "INSERT INTO thing (name, parent_id) VALUES ('x', 999999)"]
+  empty <- attempt db [Say "INSERT INTO thing (name) VALUES ('')"]
+  missing <- attempt db [Say "INSERT INTO thing (name) VALUES (", Put (Empty Texts), Say ")"]
+  wrong-day <- attempt db [Say "UPDATE thing SET flag = flag WHERE nowhere = 1"]
+  after <- rows (reading db) [Wholes] [Say "SELECT CAST(1 AS bigint)"]
+  concat-map identity
+    [gives "a pair" (Ok 1) first
+    , gives "a primary key" (Err (Taken "pair_pkey")) taken
+    , gives "a unique index on an expression" (Err (Taken "thing_email_key")) other-case
+    , gives "a unique column" (Err (Taken "thing_code_key")) unnamed
+    , expect "a reference to nothing" (case dangling of { Err (Dangling _) -> True; _ -> False })
+    , gives "a check" (Err (Unfit "thing_name_check")) empty
+    , gives "a missing value" (Err (Unfit "thing.name")) missing
+    , expect "a wrong statement is a fault" (is-fault wrong-day)
+    , gives "the database works after all that" (Ok [[Whole 1]]) after
+    ]
+
+endless: Sql
+endless = [Say "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000000000) SELECT count(*) FROM n"]
+
+slow: forall (r: Region). Db r -> [IO, STM] List String
+slow db = do
+  (outcome, took) <- timed (\_ -> rows (reading db) [Wholes] endless)
+  (in-one, _) <- timed (\_ -> transaction identity db (\tx -> do
+    added <- change tx (add "slow")
+    found <- rows (within tx) [Wholes] endless
+    ignore added
+    ignore found
+    Ok ()))
+  left <- count-of db "slow"
+  concat-map identity
+    [expect "a slow statement ends" (is-busy outcome)
+    , expect ("in two seconds, and not " <> string/from-u64 took <> " ms") (ge-u64 took 1500 && le-u64 took 2600)
+    , expect "also in a transaction" (is-busy in-one)
+    , gives "which is undone" (Ok [[Whole 0]]) left
+    ]
+
+-- | Two connections that want to change the same row.
+locks: forall (r: Region) (s: Region). Db r -> Db s -> [IO, STM] List String
+locks db other = do
+  let rename = \name -> [Say "UPDATE thing SET name = ", Put (Words name), Say " WHERE code = 'locked'"]
+  added <- attempt db [Say "INSERT INTO thing (name, code) VALUES ('locked', 'locked')"]
+  outcome <- transaction identity db (\tx -> do
+    mine <- change tx (rename "mine")
+    (theirs, took) <- timed (\_ -> transaction identity other (\second -> change second (rename "theirs")))
+    seen <- rows (reading other) [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
+    ignore mine
+    Ok (theirs, took, seen))
+  after <- rows (reading other) [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
+  again <- transaction identity other (\second -> change second (rename "theirs"))
+  concat-map identity
+    [gives "a row to lock" (Ok 1) added
+    , case outcome of
+        Ok (theirs, took, seen) -> concat-map identity
+          [expect "a locked row makes others wait" (is-busy theirs)
+          , expect ("for a second, and not " <> string/from-u64 took <> " ms") (ge-u64 took 800 && le-u64 took 1700)
+          , gives "others can read what was there before" (Ok [[Words "locked"]]) seen
+          ]
+        Err why -> ["the first transaction: " <> explain why]
+    , gives "the first one won" (Ok [[Words "mine"]]) after
+    , gives "and the second can follow" (Ok 1) again
+    ]
+
+-- | Memory shouldn't grow with the number of statements.
+soak: forall (r: Region). Db r -> [IO, STM] List String
+soak db = do
+  repeat 500 (\_ -> one-round db)
+  before <- resident
+  (_, took) <- timed (\_ -> repeat 5000 (\_ -> one-round db))
+  after <- resident
+  let grown = wrapping-sub-i64 after before
+  say (string/concat-all ["5000 reads and transactions in ", string/from-u64 took, " ms, with ", string/from-i64 grown, " kB more"])
+  expect ("memory grows by " <> string/from-i64 grown <> " kB in 5000 rounds") (grown < 400)
+
+one-round: forall (r: Region). Db r -> [IO, STM] Unit
+one-round db = do
+  found <- rows (reading db) [Wholes, Texts] [Say "SELECT id, name FROM thing WHERE name = ", Put (Words "kept")]
+  done <- attempt db [Say "UPDATE thing SET flag = NOT flag WHERE name = ", Put (Words "kept")]
+  ignore found
+  ignore done
+
+repeat: Nat -> (Unit -> [IO, STM] Unit) -> [IO, STM] Unit
+repeat count act = if count == 0 then () else do
+  act ()
+  repeat (count - 1) act
+
+-- | The memory that this program has now, in kB.
+resident: [IO] I64
+resident = do
+  status <- files/read-text "/proc/self/status"
+  let words = scan/string-words (maybe "" identity status)
+  maybe 0 (\digits -> either (\_ -> 0) identity (strconv/atoi digits)) (following "VmRSS:" words)
+
+following: String -> List String -> Option String
+following name words = case words of
+  first : second : rest -> if first == name then Some second else following name (second : rest)
+  _ -> None
+
+-- SQLite
+
+sqlite-tables: String
+sqlite-tables = """
+  CREATE TABLE thing (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL CONSTRAINT thing_name_check CHECK (name <> ''),
+    email TEXT,
+    code TEXT UNIQUE,
+    flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (0, 1)),
+    parent_id INTEGER REFERENCES thing (id)
+  ) STRICT;
+  CREATE UNIQUE INDEX thing_email_key ON thing (lower(email));
+  CREATE TABLE pair (one INTEGER, two INTEGER, PRIMARY KEY (one, two)) STRICT;
+  """
+
+on-sqlite: String -> [IO, MVar, STM] List String
+on-sqlite folder = do
+  let path = folder <> "/test.db"
+  outcome <- with-file path (\conn -> sqlite/exec-script conn sqlite-tables) (\db -> do
+    nested <- with-file path (\_ -> Ok ()) (\other -> common db other)
+    soaked <- soak db
+    case nested of
+      Ok wrong -> append wrong soaked
+      Err why -> ["a second connection: " <> explain why])
+  full <- with-file (folder <> "/full.db") (\conn -> do
+    made <- sqlite/exec-script conn sqlite-tables
+    case made of
+      Err why -> Err why
+      Ok _ -> sqlite/pragma conn "max_page_count = 12") (\db -> full-disk db)
+  folder-missing <- with-file (folder <> "/nowhere/test.db") (\_ -> Ok ()) (\_ -> ())
+  wrote <- files/write (folder <> "/text.db") (string/to-bytes "This is a text, and not a database. It's long enough to have a header of a hundred bytes, which it needs.")
+  ignore wrote
+  not-one <- with-file (folder <> "/text.db") (\_ -> Ok ()) (\_ -> ())
+  concat-map identity
+    [either (\why -> ["the file: " <> explain why]) identity outcome
+    , either (\why -> ["the full disk: " <> explain why]) identity full
+    , expect "a folder that isn't there" (is-away folder-missing)
+    , expect "a file that's no database" (is-away not-one)
+    ]
+
+full-disk: forall (r: Region). Db r -> [IO, STM] List String
+full-disk db = do
+  let long = string/concat-all (replicate 4000 "0123456789")
+  first <- attempt db (add "small")
+  outcome <- transaction identity db (\tx -> do
+    one <- change tx (add "before")
+    two <- change tx [Say "INSERT INTO thing (name) VALUES (", Put (Words long), Say ")"]
+    ignore one
+    two)
+  left <- count-of db "before"
+  after <- attempt db (add "smaller")
+  concat-map identity
+    [gives "there's room at first" (Ok 1) first
+    , expect "a full disk" (is-away outcome)
+    , gives "undoes the transaction" (Ok [[Whole 0]]) left
+    , gives "and the next one can work" (Ok 1) after
+    ]
+
+-- PostgreSQL
+
+postgres-tables: String
+postgres-tables = """
+  CREATE TABLE thing (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL CONSTRAINT thing_name_check CHECK (name <> ''),
+    email text,
+    code text UNIQUE,
+    flag boolean NOT NULL DEFAULT false,
+    parent_id bigint REFERENCES thing (id)
+  );
+  CREATE UNIQUE INDEX thing_email_key ON thing (lower(email));
+  CREATE TABLE pair (one bigint, two bigint, PRIMARY KEY (one, two));
+  """
+
+on-postgres: String -> String -> [IO, MVar, STM] List String
+on-postgres socket data-folder = do
+  let server = Server { socket, user = "admin", password = "", database = "postgres" }
+  outcome <- with-server server (\conn -> do
+    made <- simple-exec conn postgres-tables
+    case made of
+      Ok _ -> Ok ()
+      Err why -> Err why) (\db -> do
+    nested <- with-server server (\_ -> Ok ()) (\other -> common db other)
+    soaked <- soak db
+    broken <- breaks data-folder db
+    case nested of
+      Ok wrong -> concat-map identity [wrong, soaked, broken]
+      Err why -> ["a second connection: " <> explain why])
+  nowhere <- with-server (Server { ..server, socket = socket <> "x" }) (\_ -> Ok ()) (\_ -> ())
+  stranger <- with-server (Server { ..server, user = "nobody" }) (\_ -> Ok ()) (\_ -> ())
+  concat-map identity
+    [either (\why -> ["the server: " <> explain why]) identity outcome
+    , expect "a server that isn't there" (is-away nowhere)
+    , expect "a user that it doesn't know" (is-fault stranger)
+    ]
+
+one: Sql
+one = [Say "SELECT CAST(1 AS bigint)"]
+
+shell: String -> [IO] Unit
+shell command = do
+  (status, said) <- files/output-of ["sh", "-c", command]
+  if status == 0 then () else complain (command <> ": " <> said)
+
+process-of: forall (r: Region). Db r -> [IO, STM] String
+process-of db = do
+  found <- rows (reading db) [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
+  case found of
+    Ok [[Whole number]] -> string/from-i64 number
+    _ -> "0"
+
+breaks: forall (r: Region). String -> Db r -> [IO, STM] List String
+breaks data-folder db = do
+  let
+    control = \words -> "\"$POSTGRES_BIN/pg_ctl\" -D '" <> data-folder <> "' -w " <> words <> " >/dev/null"
+    start = "start -l '" <> data-folder <> "/../server.log' -o \"-k '" <> data-folder <> "/..' -c listen_addresses= -c fsync=off\""
+  -- A restart between two statements
+  shell (control "restart -m immediate")
+  after-restart <- rows (reading db) [Wholes] one
+  shell (control "restart -m immediate")
+  write-after-restart <- attempt db (add "after a restart")
+  -- One during a transaction
+  during <- transaction identity db (\tx -> do
+    added <- change tx (add "during a restart")
+    shell (control "restart -m immediate")
+    found <- rows (within tx) [Wholes] one
+    ignore added
+    ignore found
+    Ok ())
+  during-count <- count-of db "during a restart"
+  -- A connection that ends between the last statement and the commit
+  commit-lost <- transaction identity db (\tx -> do
+    added <- change tx (add "lost")
+    number <- rows (within tx) [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
+    ignore added
+    case number of
+      Ok [[Whole known]] -> do
+        shell ("kill -TERM " <> string/from-i64 known <> "; sleep 0.2")
+        Ok ()
+      _ -> Err (Fault "no process"))
+  lost-count <- count-of db "lost"
+  -- A process of the server that hangs
+  hanging <- process-of db
+  shell ("kill -STOP " <> hanging)
+  (hung, took) <- timed (\_ -> rows (reading db) [Wholes] one)
+  shell ("kill -CONT " <> hanging)
+  after-hanging <- rows (reading db) [Wholes] one
+  -- A commit without an answer, which happens all the same
+  silent <- transaction identity db (\tx -> do
+    added <- change tx (add "silent")
+    number <- rows (within tx) [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
+    ignore added
+    case number of
+      Ok [[Whole known]] -> do
+        shell ("kill -STOP " <> string/from-i64 known <> "; (sleep 3.5; kill -CONT " <> string/from-i64 known <> ") >/dev/null 2>&1 &")
+        Ok ()
+      _ -> Err (Fault "no process"))
+  shell "sleep 1"
+  silent-count <- count-of db "silent"
+  -- No server at all, and then one
+  shell (control "stop -m immediate")
+  (gone, _) <- timed (\_ -> rows (reading db) [Wholes] one)
+  (still-gone, quickly) <- timed (\_ -> rows (reading db) [Wholes] one)
+  shell (control start)
+  shell "sleep 2"
+  back <- rows (reading db) [Wholes] one
+  concat-map identity
+    [gives "a read after a restart" (Ok [[Whole 1]]) after-restart
+    , gives "a transaction after a restart" (Ok 1) write-after-restart
+    , expect "a restart during a transaction" (is-away during)
+    , gives "undoes it" (Ok [[Whole 0]]) during-count
+    , expect "a commit that doesn't arrive is unsure" (is-unsure commit-lost)
+    , gives "and this one didn't happen" (Ok [[Whole 0]]) lost-count
+    , expect "a server that hangs" (is-away hung)
+    , expect ("is left after three seconds, and not " <> string/from-u64 took <> " ms") (ge-u64 took 2500 && le-u64 took 3600)
+    , gives "for a new connection" (Ok [[Whole 1]]) after-hanging
+    , expect "a commit without an answer is unsure" (is-unsure silent)
+    , gives "and this one happened" (Ok [[Whole 1]]) silent-count
+    , expect "no server" (is-away gone && is-away still-gone)
+    , expect "nobody waits for it" (le-u64 quickly 5)
+    , gives "until it's back" (Ok [[Whole 1]]) back
+    ]

@@ -1,0 +1,239 @@
+-- SQLite behind `cinchweb/data`, through cinch-sqlite.
+--
+-- A flag is 0 or 1, a day a text such as 2026-03-01, and a moment a count of microseconds
+-- since 1970.
+--
+-- Outside a transaction the connection can only read. A transaction takes the lock for
+-- writing when it begins, so it can't fail for want of it later.
+import algebra/semigroup ((<>))
+import data/string as string
+import effect/stm (STM)
+import sqlite (
+  Conn, Error, Failed, Integer, ManyRows, Mismatch, Mismatched, Positional, ReadWrite, Row,
+  Statement, Text, Value
+)
+import sqlite as sqlite
+import text/scan as scan
+import text/time/iso as iso
+
+import cinchweb/data (
+  Away, Busy, Cell, Dangling, Day, Days, Db, Empty, Engine, Failure, Fault, Flag, Flags, Kind,
+  Moment, Moments, SQLite, Taken, Texts, Unfit, Unsure, Whole, Wholes, Words, lend
+)
+import cinchweb/words (before, split)
+
+export with-file
+
+foreign import ccall "cinchweb_sqlite_watch" watch: (connection: I64) -> [IO] I64
+foreign import ccall "cinchweb_sqlite_allow" allow: (milliseconds: I64) -> [IO] I64
+
+-- | How long a statement may take, in milliseconds. The server has one thread, so everyone
+-- waits for it.
+statement-limit: I64
+statement-limit = 2000
+
+-- | How long to wait for another program's lock, in milliseconds.
+lock-limit: I32
+lock-limit = 1000
+
+-- | Open a database file, and make it if it isn't there. The first function gets it ready,
+-- which is where migrations run. The second uses it. Then it's closed.
+with-file: forall a. String -> (forall (s: Region). Ref s (Conn ReadWrite) -> [IO] Result Error Unit) -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
+with-file path prepare use = do
+  opened <- sqlite/open path
+  case opened of
+    Err problem -> Err (failure problem)
+    Ok conn -> do
+      ready <- make-ready (borrow conn) prepare
+      case ready of
+        Err problem -> do
+          sqlite/close conn
+          Err (failure problem)
+        Ok _ -> do
+          outcome <- use (lend (engine (borrow conn)))
+          sqlite/close conn
+          Ok outcome
+
+make-ready: Ref (Conn ReadWrite) -> (forall (s: Region). Ref s (Conn ReadWrite) -> [IO] Result Error Unit) -> [IO] Result Error Unit
+make-ready conn prepare = do
+  -- Others can read while this program writes, such as a backup.
+  _ <-? sqlite/pragma conn "journal_mode = WAL"
+  _ <-? prepare conn
+  sqlite/busy-timeout conn lock-limit
+  _ <- watch (sqlite/raw conn)
+  sqlite/pragma conn "query_only = ON"
+
+engine: forall (r: Region). Ref r (Conn ReadWrite) -> Engine r
+engine conn = Engine
+  { dialect = SQLite
+  , query = \kinds sql given -> query conn kinds sql given
+  , execute = \sql given -> execute conn sql given
+  , begin = \_ -> begin conn
+  , commit = \_ -> commit conn
+  , rollback = \_ -> rollback conn
+  }
+
+query: Ref (Conn ReadWrite) -> List Kind -> String -> List Cell -> [IO] Result Failure (List (List Cell))
+query conn kinds sql given = do
+  _ <- allow statement-limit
+  found <- sqlite/query conn (statement kinds sql) given
+  lifted found
+
+execute: Ref (Conn ReadWrite) -> String -> List Cell -> [IO] Result Failure I64
+execute conn sql given = do
+  _ <- allow statement-limit
+  counted <- sqlite/exec-count conn (sqlite/command sql) (map value given)
+  lifted counted
+
+begin: Ref (Conn ReadWrite) -> [IO] Result Failure Unit
+begin conn = do
+  _ <- allow 0
+  begun <- sqlite/exec-script conn "PRAGMA query_only = OFF; BEGIN IMMEDIATE"
+  case begun of
+    Ok _ -> Ok ()
+    Err problem -> do
+      only-read conn
+      Err (failure problem)
+
+commit: Ref (Conn ReadWrite) -> [IO] Result Failure Unit
+commit conn = do
+  _ <- allow 0
+  kept <- sqlite/exec-script conn "COMMIT"
+  case kept of
+    Ok _ -> do
+      only-read conn
+      Ok ()
+    Err problem -> do
+      rollback conn
+      Err (case failure problem of
+        -- An error of the disk doesn't say how far it got.
+        Away why -> Unsure why
+        other -> other)
+
+-- | SQLite has ended the transaction by itself after some errors, such as a full disk.
+rollback: Ref (Conn ReadWrite) -> [IO] Unit
+rollback conn = do
+  _ <- allow 0
+  open <- sqlite/in-transaction conn
+  (if open then do
+      undone <- sqlite/exec-script conn "ROLLBACK"
+      ignore undone
+    else ())
+  only-read conn
+
+only-read: Ref (Conn ReadWrite) -> [IO] Unit
+only-read conn = do
+  done <- sqlite/pragma conn "query_only = ON"
+  ignore done
+
+-- Values
+
+-- | With a name for each column, even an empty one, cinch-sqlite checks how many there are.
+statement: List Kind -> String -> Statement ReadWrite ManyRows (List Cell) (List Cell)
+statement kinds sql = Statement
+  { sql
+  , columns = map (\_ -> "") kinds
+  , encode = \given -> Positional (map value given)
+  , decode = \row -> cells row kinds 0
+  }
+
+value: Cell -> Value
+value cell = case cell of
+  Whole number -> Integer number
+  Words words -> Text words
+  Flag on -> Integer (if on then 1 else 0)
+  Day day -> Text (iso/date-to-string day)
+  Moment micros -> Integer micros
+  Empty _ -> sqlite/Null
+
+cells: forall (s: Region). Ref s Row -> List Kind -> I32 -> [IO] Result Error (List Cell)
+cells row kinds at = case kinds of
+  [] -> Ok []
+  kind : rest -> do
+    here <-? (case kind of
+      Wholes -> number-in row at (\number -> Some (Whole number)) kind "INTEGER"
+      Moments -> number-in row at (\number -> Some (Moment number)) kind "INTEGER"
+      Flags -> number-in row at flag kind "0 or 1"
+      Texts -> text-in row at (\words -> Some (Words words)) kind "TEXT"
+      Days -> text-in row at day kind "a day")
+    others <-? cells row rest (wrapping-add-i32 at 1)
+    Ok (here : others)
+
+flag: I64 -> Option Cell
+flag number = case number of
+  0 -> Some (Flag False)
+  1 -> Some (Flag True)
+  _ -> None
+
+day: String -> Option Cell
+day words = case iso/date-from-string words of
+  Ok found -> Some (Day found)
+  Err _ -> None
+
+number-in: forall (s: Region). Ref s Row -> I32 -> (I64 -> Option Cell) -> Kind -> (wanted: String) -> [IO] Result Error Cell
+number-in row at make kind wanted = do
+  found <-? sqlite/nullable (sqlite/integer) row at
+  case found of
+    None -> Ok (Empty kind)
+    Some number -> made at wanted (string/from-i64 number) (make number)
+
+text-in: forall (s: Region). Ref s Row -> I32 -> (String -> Option Cell) -> Kind -> (wanted: String) -> [IO] Result Error Cell
+text-in row at make kind wanted = do
+  found <-? sqlite/nullable (sqlite/text) row at
+  case found of
+    None -> Ok (Empty kind)
+    Some words -> made at wanted words (make words)
+
+made: I32 -> (wanted: String) -> (found: String) -> Option Cell -> Result Error Cell
+made at wanted found cell = case cell of
+  Some known -> Ok known
+  None -> Err (Mismatched (Mismatch { column = string/from-i64 (i32-to-i64 at), wanted, found }))
+
+-- Failures
+
+lifted: forall a. Result Error a -> Result Failure a
+lifted outcome = case outcome of
+  Ok known -> Ok known
+  Err problem -> Err (failure problem)
+
+failure: Error -> Failure
+failure problem = case problem of
+  Failed known -> case known.extended of
+    2067 -> Taken (unique-name (after-colon known.message))
+    1555 -> Taken (primary-name (after-colon known.message))
+    2579 -> Taken (primary-name (after-colon known.message))
+    787 -> Dangling ""
+    275 -> Unfit (after-colon known.message)
+    1299 -> Unfit (after-colon known.message)
+    _ -> case known.code of
+      5 -> Busy known.message
+      6 -> Busy known.message
+      9 -> Busy "a statement took too long"
+      10 -> Away known.message
+      11 -> Away known.message
+      13 -> Away known.message
+      14 -> Away known.message
+      26 -> Away known.message
+      _ -> Fault (sqlite/explain problem)
+  _ -> Fault (sqlite/explain problem)
+
+-- | What a message such as `UNIQUE constraint failed: person.email` is about.
+after-colon: String -> String
+after-colon message = case split ": " message of
+  [_, about] -> about
+  _ -> message
+
+-- | The name that PostgreSQL gives a unique constraint, from its columns. SQLite only names
+-- the index itself if it's one on an expression, as in `index 'person_email_key'`.
+unique-name: String -> String
+unique-name about = case split "'" about of
+  [_, name, _] -> name
+  _ ->
+    let places = map (\place -> split "." place) (split ", " about)
+    in case places of
+      [table, column] : others -> scan/join "_" (table : column : concat-map (\place -> drop 1 place) others <> ["key"])
+      _ -> about
+
+-- | The same for a primary key, which has the name of its table only.
+primary-name: String -> String
+primary-name about = before "." about <> "_pkey"

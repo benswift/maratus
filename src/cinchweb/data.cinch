@@ -1,0 +1,187 @@
+-- Databases. A program that's written against this module runs on SQLite and on PostgreSQL:
+-- `cinchweb/data/sqlite` and `cinchweb/data/postgres` each lend it a `Db`.
+--
+-- A statement is a list of pieces, which are text or values, and a value never becomes part
+-- of the text. Reads can go to the database itself. A change needs a transaction, and both
+-- databases enforce that as well.
+import data/string as string
+import data/time/date (Date)
+import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
+import relation/eq (Eq)
+
+export Cell (..), Kind (..), Piece (..), Sql, numbered
+export Failure (..), explain
+export Engine (..), Dialect (..), lend
+export Db, dialect, Reads, reading, within, rows
+export Tx, transaction, change
+
+-- | A value in a row, or one for a statement.
+data Cell
+  | Whole I64
+  | Words String
+  | Flag Bool
+  | Day Date
+  -- | Microseconds since 1970.
+  | Moment I64
+  -- | NULL. PostgreSQL has to know what it's a missing one of.
+  | Empty Kind
+  deriving (Eq)
+
+-- | What a column holds.
+data Kind
+  | Wholes
+  | Texts
+  | Flags
+  | Days
+  | Moments
+  deriving (Eq)
+
+data Piece
+  | Say String
+  | Put Cell
+
+type Sql = List Piece
+
+-- | The text of a statement, with `$1`, `$2` and so on where its values go, and the values.
+numbered: Sql -> (String, List Cell)
+numbered sql = (string/concat-all (texts 1 sql), filter-map value-in sql)
+
+texts: (next: I64) -> Sql -> List String
+texts next sql = case sql of
+  [] -> []
+  Say words : rest -> words : texts next rest
+  Put _ : rest -> "$" : string/from-i64 next : texts (wrapping-add-i64 next 1) rest
+
+value-in: Piece -> Option Cell
+value-in piece = case piece of
+  Put cell -> Some cell
+  Say _ -> None
+
+-- | Why a database didn't do something. After any of these but `Unsure`, nothing has changed.
+data Failure
+  -- | Another row has this already. The text is the name of the constraint.
+  | Taken String
+  -- | It would leave a reference to a row that isn't there. SQLite gives no name for these.
+  | Dangling String
+  -- | The table doesn't allow a value. The text is the name of the constraint, or of the
+  -- column that can't be empty, such as `person.name`.
+  | Unfit String
+  -- | Others were changing the same, or it took too long. The next try can work.
+  | Busy String
+  -- | The database can't be reached, or can't store anything.
+  | Away String
+  -- | The connection broke while a transaction ended. All of it has happened, or none.
+  | Unsure String
+  -- | A mistake in the program.
+  | Fault String
+  deriving (Eq)
+
+-- | A line for the log. It can hold data, so don't show it on a page.
+explain: Failure -> String
+explain failure = case failure of
+  Taken name -> string/concat "there's such a row already: " name
+  Dangling name -> string/concat "a reference to a row that isn't there: " name
+  Unfit name -> string/concat "a value that the table doesn't allow: " name
+  Busy why -> string/concat "busy: " why
+  Away why -> string/concat "no database: " why
+  Unsure why -> string/concat "a transaction that may have happened or not: " why
+  Fault why -> why
+
+-- | What an adapter provides.
+data Engine (r: Region) = {
+  dialect: Dialect,
+  -- | One cell for each kind, from each row. The statement has to have as many columns.
+  query: List Kind -> String -> List Cell -> [IO, STM] Result Failure (List (List Cell)),
+  -- | How many rows an INSERT, UPDATE or DELETE changed.
+  execute: String -> List Cell -> [IO, STM] Result Failure I64,
+  begin: Unit -> [IO, STM] Result Failure Unit,
+  commit: Unit -> [IO, STM] Result Failure Unit,
+  -- | Afterwards no transaction is open, whatever went wrong before.
+  rollback: Unit -> [IO, STM] Unit,
+}
+
+-- | For the few statements that have to be written twice.
+data Dialect
+  | SQLite
+  | PostgreSQL
+
+-- | A database, for as long as its adapter lends it.
+data Db (r: Region)
+  | Db (Engine r)
+
+-- | Only for adapters.
+lend: forall (r: Region). Engine r -> Db r
+lend engine = Db engine
+
+dialect: forall (r: Region). Db r -> Dialect
+dialect (Db engine) = engine.dialect
+
+-- | Where a read goes: to the database, or to a transaction and what it has changed so far.
+data Reads (r: Region)
+  | Reads (Engine r) (Option (TVar (Option Failure)))
+
+-- | A transaction that's under way, and the first failure in it.
+data Tx (r: Region)
+  | Tx (Engine r) (TVar (Option Failure))
+
+reading: forall (r: Region). Db r -> Reads r
+reading (Db engine) = Reads engine None
+
+within: forall (r: Region). Tx r -> Reads r
+within (Tx engine failed) = Reads engine (Some failed)
+
+-- | The rows of a statement, with a cell for each of these kinds. In a transaction, this is
+-- also for a change that has a RETURNING.
+rows: forall (r: Region). Reads r -> List Kind -> Sql -> [IO, STM] Result Failure (List (List Cell))
+rows (Reads engine watched) kinds sql = do
+  let (text, values) = numbered sql
+  case watched of
+    None -> engine.query kinds text values
+    Some failed -> unless-failed failed (\_ -> engine.query kinds text values)
+
+-- | Run an INSERT, UPDATE or DELETE, and count the rows that it changed.
+change: forall (r: Region). Tx r -> Sql -> [IO, STM] Result Failure I64
+change (Tx engine failed) sql = do
+  let (text, values) = numbered sql
+  unless-failed failed (\_ -> engine.execute text values)
+
+-- | PostgreSQL gives up on a transaction when a statement fails, and SQLite carries on. With
+-- this they agree: after a failure, no statement runs.
+unless-failed: forall a. TVar (Option Failure) -> (Unit -> [IO, STM] Result Failure a) -> [IO, STM] Result Failure a
+unless-failed failed ask = do
+  before <- tvar-read-io failed
+  case before of
+    Some failure -> Err failure
+    None -> do
+      outcome <- ask ()
+      case outcome of
+        Ok value -> Ok value
+        Err failure -> do
+          _ <- atomically (tvar-write failed (Some failure))
+          Err failure
+
+-- | Do several things, or none of them. The result only comes out once the database has kept
+-- them all, so news for others belongs in it. If the body fails, or any statement in it did,
+-- nothing has changed. `lift` makes a failure into the body's own type of error.
+transaction: forall (r: Region) e a. (Failure -> e) -> Db r -> (Tx r -> [IO, STM] Result e a) -> [IO, STM] Result e a
+transaction lift (Db engine) body = do
+  begun <- engine.begin ()
+  case begun of
+    Err failure -> Err (lift failure)
+    Ok _ -> do
+      failed <- tvar-new-io None
+      outcome <- body (Tx engine failed)
+      failure <- tvar-read-io failed
+      case outcome of
+        Err problem -> do
+          engine.rollback ()
+          Err problem
+        Ok value -> case failure of
+          Some first -> do
+            engine.rollback ()
+            Err (lift first)
+          None -> do
+            kept <- engine.commit ()
+            case kept of
+              Ok _ -> Ok value
+              Err why -> Err (lift why)
