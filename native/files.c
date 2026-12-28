@@ -126,6 +126,9 @@ int64_t cinchweb_files_copy(const char *from, const char *to) {
     return 0;
 }
 
+// Removes a folder if it's empty.
+int64_t cinchweb_files_remove_empty(int64_t name) { return rmdir((const char *)name); }
+
 int64_t cinchweb_files_pause(int64_t millis) {
     struct timespec left = {millis / 1000, millis % 1000 * 1000000};
     return nanosleep(&left, NULL); // a signal ends it early, which is what a caller wants

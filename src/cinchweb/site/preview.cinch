@@ -11,13 +11,14 @@ import text/uri as uri
 import web/types (safe-html-raw)
 
 import cinchweb/develop (changed, problems)
+import cinchweb/addresses (encoded, link-to)
 import cinchweb/files as files
 import cinchweb/live (Message)
 import cinchweb/media (content-type)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, describe)
 import cinchweb/project (under)
 import cinchweb/serve (Answer, Reply)
-import cinchweb/site/output (Copy, File, Moved, Output, Page, address-of, faults, file-name)
+import cinchweb/site/output (Copy, File, Moved, Output, Page, address-of, faults, file-name, is-safe)
 import cinchweb/terminal (complain-of, say)
 import cinchweb/words (split)
 
@@ -112,13 +113,13 @@ is-same touched before now = case (before, now) of
 -- | What a browser gets for an address while somebody works on the site.
 answer: Preview -> WireRequest -> [IO] Answer
 answer preview request = case wanted request of
-  None -> Reply (http/response-text 400 "Bad request")
-  Some address -> case table/lookup-str (file-name address) preview.outputs of
+  Err refused -> Reply refused
+  Ok address -> case table/lookup-str (file-name address) preview.outputs of
     Some output -> do
       response <- shown 200 output
       Reply response
     None | is-some (table/lookup-str (file-name (address <> "/")) preview.outputs) ->
-      Reply (http/response-redirect 302 (address <> "/"))
+      Reply (http/response-redirect 302 (link-to (address <> "/")))
     None -> case table/lookup-str "404.html" preview.outputs of
       Some output -> do
         response <- shown 404 output
@@ -129,7 +130,7 @@ shown: Nat -> Output -> [IO] WireResponse
 shown status output = case output of
   Page _ content -> http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content))
   File address content -> http/response-bytes status (content-type (file-name address)) content
-  Moved _ to -> http/response-redirect 302 to
+  Moved _ to -> http/response-redirect 302 (encoded to)
   Copy address from -> do
     content <- files/read from
     case content of
@@ -137,22 +138,30 @@ shown status output = case output of
       None -> http/response-text 404 "Not found"
 
 -- | The address in a request, decoded, if it could be one in a site.
-wanted: WireRequest -> Option String
-wanted request = do
-  address <-? to-option (uri/decode (http/req-path request))
-  if scan/string-starts-with "/" address && not (elem ".." (split "/" address)) then Some address else None
+wanted: WireRequest -> Result WireResponse String
+wanted request =
+  if not (elem (http/req-method request) ["GET", "HEAD"]) then
+      Err (http/resp-with-header (http/response-text 405 "Only GET and HEAD work here") "Allow" "GET, HEAD")
+    else case uri/decode (http/req-raw-path request) of
+      Ok address | is-safe address -> Ok address
+      _ -> Err (http/response-text 400 "Bad request")
 
--- | What a browser gets for a file below a folder.
+-- | What a browser gets for a file below a folder. Hidden files aren't there, apart from
+-- those in `.well-known`.
 from-folder: (folder: String) -> WireRequest -> [IO] Answer
 from-folder folder request = case wanted request of
-  None -> Reply (http/response-text 400 "Bad request")
-  Some address -> do
+  Err refused -> Reply refused
+  Ok whole -> do
+    let address = if any is-hidden (split "/" whole) then "/404.html" else whole
     let name = file-name address
     content <- files/read (under folder name)
     index <- files/about (under folder (file-name (address <> "/")))
     missing <- files/read (under folder "404.html")
     case (content, index, missing) of
-      (Some found, _, _) -> Reply (http/response-bytes 200 (content-type name) found)
-      (_, Some _, _) -> Reply (http/response-redirect 301 (address <> "/"))
+      (Some found, _, _) -> Reply (http/response-bytes (if address == "/404.html" then 404 else 200) (content-type name) found)
+      (_, Some _, _) -> Reply (http/response-redirect 301 (link-to (address <> "/")))
       (_, _, Some page) -> Reply (http/response-bytes 404 "text/html; charset=utf-8" page)
       _ -> Reply (http/response-text 404 "Not found")
+
+is-hidden: String -> Bool
+is-hidden part = scan/string-starts-with "." part && part /= ".well-known"

@@ -1,0 +1,48 @@
+-- Finds links that lead nowhere in a finished site.
+import algebra/semigroup
+import data/hash-map as table
+import text/scan as scan
+import text/uri as uri
+import web/types (safe-html-raw)
+
+import cinchweb/addresses (absolute, ids, in-html, parts)
+import cinchweb/problem (Problem, problem)
+import cinchweb/site/output (Output, Page, address-of, file-name)
+import cinchweb/words (without-start)
+
+export Broken (..), broken, problem-of
+
+-- | An address on a page that leads nowhere, and what's wrong with it.
+data Broken = { page: String, address: String, what: String }
+
+problem-of: Broken -> Problem
+problem-of one = problem one.page 0 (one.what <> ": " <> one.address)
+
+-- | The links and pictures on these pages that lead nowhere in the site.
+broken: List Output -> List Broken
+broken outputs =
+  let
+    pages = filter-map (\one -> case one of
+      Page address content -> Some (address, safe-html-raw content)
+      _ -> None) outputs
+    files = table/from-pairs (map (\one -> (file-name (address-of one), ())) outputs)
+    marks = table/from-pairs (map (\(address, source) -> (file-name address, table/from-pairs (map (\id -> (id, ())) (ids source)))) pages)
+  in concat-map (\(address, source) -> filter-map (missing files marks address) (in-html source)) pages
+
+missing: table/HashMap String Unit -> table/HashMap String (table/HashMap String Unit) -> String -> String -> Option Broken
+missing files marks page address = case without-start "/" (absolute "" page address) of
+  None -> None
+  Some _ | scan/string-starts-with "//" address -> None
+  Some _ ->
+    let
+      (plain, end) = parts (absolute "" page address)
+      file = file-name (decoded plain)
+      wrong = \what -> Some (Broken { page, address, what })
+    in if is-none (table/lookup-str file files) then wrong "a link leads nowhere"
+      else case (without-start "#" end, table/lookup-str file marks) of
+        (Some mark, Some there) | mark /= "" && mark /= "top" && not (scan/string-starts-with ":~:" mark) && is-none (table/lookup-str (decoded mark) there) ->
+          wrong "a link leads to a part that its page doesn't have"
+        _ -> None
+
+decoded: String -> String
+decoded address = maybe address identity (to-option (uri/decode address))

@@ -4,6 +4,7 @@
 -- Every build makes every page, and then only writes those that differ. So a page can use
 -- anything that it needs, and there's nothing to keep track of.
 import algebra/semigroup
+import data/list (length-nat)
 import data/string as string
 import effect/clock as clock
 import effect/stm (STM)
@@ -13,12 +14,12 @@ import text/show (nat-to-string)
 import cinchweb/develop (develop)
 import cinchweb/live (Message)
 import cinchweb/problem (Checked, Fine, Wrong, Problem)
-import cinchweb/serve (App, Answer, run, usual-limits)
-import cinchweb/site/output (Copy, File, Moved, Output, Page, write-all)
+import cinchweb/serve (App, Answer, Program, run, usual-limits)
+import cinchweb/site/output (Copy, File, Moved, Output, Page, faults, write-all)
 import cinchweb/site/preview as preview
 import cinchweb/terminal (Words, arguments, complain, complain-of, has, option, port-option, say, sorted)
 
-export Site (..), Setting (..), Output, Page, File, Copy, Moved, site, program
+export Site (..), Setting (..), Output, Page, File, Copy, Moved, site, program, program-with
 
 data Site = {
   -- | The folder for the finished files.
@@ -48,16 +49,22 @@ site make = Site
   }
 
 -- | The program of a site. Its first argument says what to do.
-program: Site -> [IO, MVar, STM] Int
+program: Site -> Program Int
 program given = do
   words <- arguments
+  program-with given words
+
+-- | The same for a program that has looked at its arguments.
+program-with: Site -> List String -> Program Int
+program-with given words = do
   let asked = sorted ["port", "out", "problems"] words
   case asked.plain of
     "build" : _ -> build given asked
     "dev" : _ -> work-on given asked
     "serve" : _ -> show-finished given asked
+    "check" : _ -> look-over given
     _ -> do
-      complain "This is the program of a site. It takes build, dev or serve."
+      complain "This is the program of a site. It takes build, dev, serve or check."
       2
 
 build: Site -> Words -> [IO] Int
@@ -82,6 +89,18 @@ build given asked = do
         , string/from-u64 (div-u64 (saturating-sub-u64 end start) 1000000), " ms" ])
       0
 
+-- | Make every page, and write none.
+look-over: Site -> [IO] Int
+look-over given = do
+  made <- given.make (Setting { drafts = True, developing = False })
+  case made of
+    Wrong found -> failed found
+    Fine outputs -> case faults outputs of
+      [] -> do
+        say (counted (length-nat outputs) "file" <> " to make, and nothing wrong")
+        0
+      found -> failed found
+
 failed: List Problem -> [IO] Int
 failed found = do
   complain-of found
@@ -90,7 +109,7 @@ failed found = do
 counted: Nat -> String -> String
 counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
 
-work-on: Site -> Words -> [IO, MVar, STM] Int
+work-on: Site -> Words -> Program Int
 work-on given asked = do
   let
     make = \_ -> given.make (Setting { drafts = not (has "no-drafts" asked), developing = True })
@@ -100,7 +119,7 @@ work-on given asked = do
     (\state request -> preview/answer state request)
     (\state -> preview/renew given.watches make state)))
 
-show-finished: Site -> Words -> [IO, MVar, STM] Int
+show-finished: Site -> Words -> Program Int
 show-finished given asked =
   let out = maybe given.out identity (option "out" asked)
   in served (local asked () (\_ request -> preview/from-folder out request) (\state -> (state, [])))
@@ -124,7 +143,7 @@ local asked state answer every = App
 port-in-use: Int
 port-in-use = 98
 
-served: App s -> [IO, MVar, STM] Int
+served: App s -> Program Int
 served given = do
   ok <- run given (\port -> say ("http://localhost:" <> string/from-i64 port <> "/"))
   if ok then 0 else do
