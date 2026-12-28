@@ -6,6 +6,7 @@
 # `cinch check` alone doesn't find the syntax of html! and live! for a module in a folder.
 set -eu
 cd "$(dirname "$0")/.."
+sh tools/made.sh
 if [ $# = 0 ]; then
     # shellcheck disable=SC2046 # one word for each module
     set -- $(cd src && find . -name '*.cinch' | sed 's|^\./||; s|\.cinch$||' | sort)

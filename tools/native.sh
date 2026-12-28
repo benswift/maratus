@@ -1,13 +1,14 @@
 #!/bin/sh
 # Compile the C parts of the framework into one archive: native.sh CLANG FOLDER ARCHIVE
-# The linker only takes what a program uses.
+# The linker only takes what a program uses. It also makes the modules of made.sh, because every
+# build starts here.
 set -eu
 clang=$1 folder=$2 archive=$3
 here=$(cd "$(dirname "$0")/.." && pwd)
-client=$here/../upstream/cinch-web/client
 cmark=$here/vendor/cmark-gfm
 yaml=$here/vendor/libyaml
-stamp=$( (find "$here/native" "$here/client" "$client/cinch-live.js" "$here/tools/native.sh" -type f -exec cksum {} + | sort; "$clang" --version) | cksum)
+sh "$here/tools/made.sh"
+stamp=$( (find "$here/native" "$here/tools/native.sh" -type f -exec cksum {} + | sort; "$clang" --version) | cksum)
 [ "$(cat "$folder/stamp" 2>/dev/null || true)" != "$stamp" ] || [ ! -e "$archive" ] || exit 0
 
 mkdir -p "$folder"
@@ -19,8 +20,8 @@ compile() {
     "$clang" -O2 "$@" -c "$file" -o "$object"
 }
 for file in "$here"/native/*.c; do
-    compile "$file" -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -Wno-c23-extensions \
-        -I"$cmark/src" -I"$cmark/extensions" -I"$yaml/include" --embed-dir="$client" --embed-dir="$here/client"
+    compile "$file" -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
+        -I"$cmark/src" -I"$cmark/extensions" -I"$yaml/include"
 done
 for file in "$cmark"/src/*.c "$cmark"/extensions/*.c; do
     compile "$file" -w -DCMARK_GFM_STATIC_DEFINE -DCMARK_GFM_EXTENSIONS_STATIC_DEFINE -I"$cmark/src" -I"$cmark/extensions" &

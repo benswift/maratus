@@ -38,11 +38,11 @@ import web/types (
 )
 
 import cinchweb/addresses (encoded)
-import cinchweb/client as client
 import cinchweb/live (
   Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay, message, soon
 )
 import cinchweb/live as live
+import cinchweb/made/client as made
 import cinchweb/serve/arriving (Arriving, Partly, Whole, Wrong, nothing-yet, with-part)
 import cinchweb/serve/arriving as arriving
 import cinchweb/serve/loop (Closed, Connection, Opened, Received, Stopped)
@@ -426,9 +426,7 @@ as-get request = case request of
 -- | The program's answer, with a live page made into a reply.
 respond: App s -> WireRequest -> [IO, STM] Answer
 respond app request = case own-file (http/req-path request) of
-  Some (file, kind) -> do
-    reply <- file-response file kind request
-    Reply reply
+  Some (text, kind) -> Reply (file-response text kind request)
   None -> do
     answer <- app.answer app.state request
     case answer of
@@ -482,25 +480,22 @@ container token session = unsafe-raw-html (string/concat-all [
   "</div>"])
 
 -- | The files for browsers that every program has, and their types.
-own-file: (path: String) -> Option (client/Script, String)
+own-file: (path: String) -> Option (String, String)
 own-file path = case path of
-  "/_cinchweb/live.js" -> Some (client/LivePages, "text/javascript; charset=utf-8")
-  "/_cinchweb/resources.js" -> Some (client/Resources, "text/javascript; charset=utf-8")
-  "/_cinchweb/resources.css" -> Some (client/ResourcesLook, "text/css; charset=utf-8")
-  "/_cinchweb/theme.css" -> Some (client/Theme, "text/css; charset=utf-8")
+  "/_cinchweb/live.js" -> Some (string/concat-all [made/cinch-live-js, "\n", made/live-js], "text/javascript; charset=utf-8")
+  "/_cinchweb/resources.js" -> Some (made/resources-js, "text/javascript; charset=utf-8")
+  "/_cinchweb/resources.css" -> Some (made/resources-css, "text/css; charset=utf-8")
+  "/_cinchweb/theme.css" -> Some (made/theme-css, "text/css; charset=utf-8")
   _ -> None
 
 -- | Browsers send the ETag back each time, and get a 304 if the file hasn't changed.
-file-response: client/Script -> (kind: String) -> WireRequest -> [IO] WireResponse
-file-response file kind request = do
-  stamp <- client/stamp file
+file-response: (text: String) -> (kind: String) -> WireRequest -> WireResponse
+file-response text kind request =
   let
-    tag = string/concat-all ["\"", string/from-i64 stamp, "\""]
+    tag = string/concat-all ["\"", made/stamp, "\""]
     marked = \response -> http/resp-with-header (http/resp-with-header response "ETag" tag) "Cache-Control" "no-cache"
-  if http/req-header request "If-None-Match" == Some tag then marked (http/response-bytes 304 kind (bytes/new 0))
-    else do
-      source <- client/script file
-      marked (http/resp-with-header (http/response-bytes 200 kind source) "X-Content-Type-Options" "nosniff")
+  in if http/req-header request "If-None-Match" == Some tag then marked (http/response-bytes 304 kind (bytes/new 0))
+    else marked (http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "X-Content-Type-Options" "nosniff")
 
 -- What lets a page connect
 

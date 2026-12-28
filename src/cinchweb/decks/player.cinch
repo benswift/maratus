@@ -1,21 +1,19 @@
 -- What a deck needs in a browser: Reveal with a whiteboard, a clock and timers, and a look. It's
 -- all part of the program, so a site with decks needs no package from npm.
 --
---     talks <- player "/player/"
+--     let talks = player "/player/"
 --     … head = [talks.styles, talks.look, talks.script] … append talks.outputs …
 --
 -- A site that uses Vite can import `client/decks/deck.js` and `deck.css` there instead.
 import algebra/semigroup
 import data/bytes as bytes
-import data/list (concat)
-import data/nat as nat
 import data/string as string
-import foreign/managed (with-alive)
-import text/strconv as strconv
+import text/base64 as base64
 import web/html as Html
 import syntax web/html as html
 
 import cinchweb/addresses (link-to)
+import cinchweb/made/decks (files, stamp)
 import cinchweb/site/output (File, Output)
 
 export Player (..), player
@@ -31,28 +29,16 @@ data Player = {
   outputs: List Output,
 }
 
-foreign import ccall "cinchweb_decks_size" raw-size: I64 -> [IO] I64
-foreign import ccall "cinchweb_decks_copy" raw-copy: I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_decks_stamp" raw-stamp: I64 -> [IO] I64
-
--- | The scripts, those with others in them first. The files are in the order of `native/decks.c`.
+-- | The scripts, those with others in them first
 scripts: List String
 scripts = ["deck.js", "board.js", "ink.js", "clock.js", "greeting.js", "timer.js", "reveal/reveal.js", "reveal/notes.js", "freehand/freehand.js"]
 
-names: List String
-names = concat [scripts, ["reveal/reveal.css", "deck.css", "look.css", "reveal/LICENSE", "freehand/LICENSE"], map ("fonts/" <> _) fonts]
-
-fonts: List String
-fonts = ["overpass/latin.woff2", "overpass/latin-italic.woff2", "overpass/latin-ext.woff2", "overpass/latin-ext-italic.woff2", "overpass-mono/latin.woff2", "overpass-mono/latin-ext.woff2", "overpass/LICENSE", "overpass-mono/LICENSE"]
-
 -- | The files go into a folder below this address. Its name changes when one of them does, so
 -- browsers can keep them for as long as they like.
-player: (at: String) -> [IO] Player
-player at = do
-  stamp <- raw-stamp 0
-  let folder = string/concat-all [at, either (\_ -> "") identity (strconv/format-int stamp 36), "/"]
-  outputs <- each folder 0 names []
-  Player
+player: (at: String) -> Player
+player at =
+  let folder = string/concat-all [at, stamp, "/"]
+  in Player
     { styles = html!{<>
 <link rel="preload" as="style" href={link-to (folder <> "reveal/reveal.css")}>
 <link rel="stylesheet" href={link-to (folder <> "deck.css")}>
@@ -65,19 +51,5 @@ player at = do
 {map (\name -> html!{<link rel="modulepreload" href={link-to (folder <> name)}>
 }) (drop 1 scripts)}<script type="module" src={link-to (folder <> "deck.js")}></script>
 </>}
-    , outputs }
-
-each: (folder: String) -> (number: I64) -> List String -> List Output -> [IO] List Output
-each folder number names found = case names of
-  [] -> reverse found
-  name : rest -> do
-    text <- file number
-    each folder (wrapping-add-i64 number 1) rest (File (folder <> name) text : found)
-
-#[inline(never)]
-file: (number: I64) -> [IO] Bytes
-file number = do
-  size <- raw-size number
-  let source = bytes/new (maybe 0 identity (nat/checked-from-i64 size))
-  _ <- with-alive source (raw-copy number (bytes-data source))
-  source
+    , outputs = map (\(name, words, in-base64) -> File (folder <> name)
+        (if in-base64 then maybe (bytes/new 0) identity (to-option (base64/decode words)) else string/to-bytes words)) files }

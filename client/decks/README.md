@@ -11,9 +11,10 @@ It does what Ben's package astromotion does for a deck, in the framework's own
 code.
 
 They're modules that browsers can load as they are. `cinchweb/decks/player` puts
-all of these files into a site, and a program that imports it has them inside
-(`native/decks.c`). A site that bundles its scripts with Vite can import them
-from here, as `pilots/benswift.me/client/deck.ts` does.
+all of these files into a site, and a program that imports it has them inside.
+`tools/made.sh` takes every file here, apart from this one and the `.d.ts`. A
+site that bundles its scripts with Vite can import them from here, as
+`pilots/benswift.me/client/deck.ts` does.
 
 ## From others
 

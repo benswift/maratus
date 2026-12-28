@@ -11,17 +11,16 @@ import algebra/semigroup
 import data/bytes as bytes
 import data/bytes/build as build
 import data/json (Json, JArr, JArrEnd, JBool, JNum, JObj, JObjEnd, JStr)
-import data/nat as nat
 import data/path as path
 import data/string as string
 import effect/process as process
-import foreign/managed (with-alive)
 import text/base64 as base64
 import text/json as json
 import text/scan as scan
 import text/uri as uri
 
 import cinchweb/files as files
+import cinchweb/made/client (chrome-sh)
 import cinchweb/media (content-type)
 import cinchweb/project (under)
 import cinchweb/site/output (file-name, is-safe)
@@ -41,9 +40,7 @@ data Chrome = {
 site: String
 site = "http://site.localhost"
 
-foreign import ccall "cinchweb_chrome_script_size" raw-script-size: I64 -> [IO] I64
-foreign import ccall "cinchweb_chrome_script_copy" raw-script-copy: I64 -> [IO] I64
-foreign import ccall "cinchweb_chrome_may_end" raw-may-end: I64 -> [IO] I64
+foreign import ccall "signal" signal: (number: I64) -> (action: I64) -> [IO] I64
 
 -- | Start one with an empty page. Some systems don't allow its sandbox, such as Ubuntu and most
 -- containers. There, it runs without one.
@@ -62,12 +59,13 @@ start folder = do
 -- | Or the status that it ended with.
 begun: (folder: Option String) -> (options: List String) -> [IO] Result (Option U64) Chrome
 begun folder options = do
-  script <- shell-script
-  spawned <- process/spawn None (process/command (path/from-string "/bin/sh") (append ["-c", script, "chrome.sh"] options))
+  spawned <- process/spawn None (process/command (path/from-string "/bin/sh") (append ["-c", chrome-sh, "chrome.sh"] options))
   case spawned of
     Err _ -> Err None
     Ok child -> do
-      _ <- raw-may-end 0
+      -- Chrome can end while we tell it something. That's a mistake to report, so SIGPIPE, which
+      -- would end us too, is ignored.
+      _ <- signal 13 1
       let empty = Chrome { child, folder, session = "" }
       made <- ask empty "Target.createTarget" [("url", JStr "about:blank")]
       joined <- (case made of
@@ -87,14 +85,6 @@ begun folder options = do
               case asked of
                 Ok _ -> Ok chrome
                 Err _ -> Err None
-
-#[inline(never)]
-shell-script: [IO] String
-shell-script = do
-  size <- raw-script-size 0
-  let room = bytes/new (maybe 0 identity (nat/checked-from-i64 size))
-  _ <- with-alive room (raw-script-copy (bytes-data room))
-  maybe "" identity (string/from-bytes room)
 
 -- | End it, and wait until it's gone.
 end: Chrome -> [IO] Unit
