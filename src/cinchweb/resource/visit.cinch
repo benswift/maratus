@@ -2,10 +2,8 @@
 -- message, because a session can end and a role can change while a page is open. If the
 -- database doesn't answer, the page keeps its state and shows a notice.
 import algebra/semigroup
-import data/json
 import data/string as string
 import effect/stm (STM)
-import text/strconv as strconv
 import web/live/template as Live
 import web/types (SafeHtml)
 import syntax web/live/template as live
@@ -18,26 +16,34 @@ import cinchweb/resource (
   Failed, Invalid, Missing, Problem, Refused, Resource, Stale, Unaccepted, input-called, link-called
 )
 import cinchweb/resource/look (nothing, part)
-import cinchweb/resource/store (Trouble)
+import cinchweb/resource/store (Trouble, news-ids)
 import cinchweb/terminal (complain)
 
-export Visit (..), Inner (..), visited, statically
-export later, trouble-text, news-ids
+export Visit (..), Inner (..), News (..), visited, statically
+export later, trouble-text
 
 data Visit actor = {
   -- | Who it is now. None for somebody who isn't signed in, or not any more.
   who: Unit -> [IO, STM] Result Failure (Option actor),
   -- | The address for signing in.
   sign-in: String,
-  -- | Topics with news about this person, such as a new role or the end of a session.
+  -- | Topics with news about this person, such as `accounts:2` for a new role or the end of a
+  -- session.
   follows: actor -> List String,
 }
+
+-- | Why an open page has to read the database again.
+data News
+  -- | An action has changed rows.
+  | Rows Message
+  -- | The account of this person has changed, so they may see and do other things.
+  | Rights
 
 -- | A view whose functions also take the signed-in person.
 data Inner actor s = {
   start: actor -> [IO, STM] Result Refusal s,
   event: actor -> Event -> s -> [IO, STM] Step s,
-  news: actor -> Message -> s -> [IO, STM] s,
+  news: actor -> News -> s -> [IO, STM] s,
   topics: s -> List String,
   title: s -> String,
   show: actor -> s -> Live/LiveNode,
@@ -82,7 +88,7 @@ visited visit inner = page (View
             Here actor inside True
           Ok None -> SignedOut
           Ok (Some now) -> do
-            after <- inner.news now news inside
+            after <- inner.news now (if is-about (visit.follows now) news then Rights else Rows news) inside
             Here now after False
   , topics = \state -> (case state of
       SignedOut -> []
@@ -92,6 +98,12 @@ visited visit inner = page (View
       Here _ inside _ -> inner.title inside)
   , show = \state -> show-state visit inner state
   })
+
+-- | Whether a message is about one of these rows, and not about another that refers to it.
+is-about: (topics: List String) -> Message -> Bool
+is-about topics news =
+  let named = news.topic : map (\id -> news.topic <> ":" <> string/from-i64 id) (news-ids news)
+  in any (\topic -> elem topic named) topics
 
 show-state: forall actor s. Visit actor -> Inner actor s -> State actor s -> Live/LiveNode
 show-state visit inner state = case state of
@@ -136,13 +148,3 @@ failed-text failure = case failure of
   Unsure _ -> "The connection to the database broke, so this may or may not be saved. Check before you try again."
   _ -> "The database isn't answering, so nothing has changed. Try again in a moment."
 
--- | The rows that a message of `cinchweb/resource/store` is about.
-news-ids: Message -> List I64
-news-ids news = case news.body of
-  JObj "ids" ids _ -> numbers ids
-  _ -> []
-
-numbers: Json -> List I64
-numbers ids = case ids of
-  JArr (JStr id) rest -> append (either (\_ -> []) (\number -> [number]) (strconv/atoi id)) (numbers rest)
-  _ -> []

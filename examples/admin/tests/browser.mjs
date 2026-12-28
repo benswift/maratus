@@ -1,5 +1,6 @@
 // Runs the admin in Chrome, on SQLite and on PostgreSQL: people with different rights on the
-// same pages, conflicts, bulk actions, the Markdown editor, and restarts of the server.
+// same pages, conflicts, lists and bulk actions, the Markdown editor, and restarts of the
+// server.
 //
 //     cinchweb postgres run node tests/browser.mjs [WORD]...
 //
@@ -192,6 +193,33 @@ const parts = {
     await edda.says("h1", "People");
     check(`${name}: deleting asks for confirmation, and Cancel keeps the row and its tick`, await edda.run(() => document.querySelector("#row-4 input").checked));
     await Promise.all([edda.close(), ada.close(), vera.close()]);
+  },
+
+  async "links in lists"(browser, server, name) {
+    const [edda, eno, vera] = await Promise.all([person(browser, server, 2), person(browser, server, 3), person(browser, server, 1)]);
+    const add = async (page, path, link, id) => {
+      await page.visit(path);
+      await page.choose(`#f-${link}-add`, id);
+      await page.click(`button[value="add:${link}"]`);
+      await page.until((selector) => document.querySelector(selector), { given: [`#f-${link}-${id}`] });
+      await page.push("Save");
+      await page.says(".notices", "Saved.");
+    };
+    await vera.visit("/tags");
+    check(`${name}: a tag doesn't have the publication yet`, !await vera.run(shows, "#row-8", "Requisite variety"));
+    await add(edda, "/publications/4/edit", "tags", "8");
+    await vera.says("#row-8", "Requisite variety in the garden");
+    check(`${name}: an open list of tags shows a new link`, true);
+
+    await vera.visit("/talks");
+    await add(eno, "/talks/3/edit", "speakers", "13");
+    await pause(200);
+    check(`${name}: a speaker who's still a draft isn't shown`, !await vera.run(shows, "#row-3", "Nadia"));
+    await eno.visit("/people/13");
+    await eno.push("Publish");
+    await vera.says("#row-3", "Nadia Petrova");
+    check(`${name}: the list shows the speaker once they're published`, true);
+    await Promise.all([edda.close(), eno.close(), vera.close()]);
   },
 
   async "rights that change"(browser, server, name) {

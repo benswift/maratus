@@ -5,12 +5,14 @@
 -- transaction, together with its own policy and the version of the row. So a direct call, a
 -- form and an event of an open page all pass the same checks.
 import algebra/semigroup
+import data/hash-map as table
 import data/json
 import data/list (nub)
 import data/string as string
 import data/time/timestamp (Timestamp, epoch, from-unix-micros)
 import effect/clock as clock
 import effect/stm (STM)
+import text/strconv as strconv
 
 import cinchweb/data (
   Busy, Cell, Dangling, Db, Empty, Failure, Fault, Flag, Flags, Kind, Piece, Put, Reads, Say, Sql,
@@ -20,7 +22,7 @@ import cinchweb/data/table (
   Column, Condition, Given, Id, Nothing, add-row, all-of, any-of, both, change-rows, count-rows,
   equals, has-words, is, listed, place, remove-rows, scoped, written
 )
-import cinchweb/live (Message, message)
+import cinchweb/live (Message)
 import cinchweb/resource (
   Action, Adds, Changes, Failed, Input, Invalid, Link, Missing, Outcome, Problem, Refers, Refused,
   Removes, Resource, Row, Stale, Target, Unaccepted, input-called, link-called, parsed, prepared,
@@ -30,7 +32,7 @@ import cinchweb/words (without-start)
 
 export Seen (..), one, Search (..), everything, Found (..), find-rows, numbers, page-size, again
 export choices, titles, now
-export Chosen (..), Asked (..), asked, Trouble (..), Done (..), act
+export Chosen (..), Asked (..), asked, Trouble (..), Done (..), act, news-ids
 
 -- Rows
 
@@ -360,8 +362,8 @@ data Trouble r = { with-row: Option (Id r, String), why: Problem r }
 
 data Done r = {
   ids: List (Id r),
-  -- | For open pages, after the transaction. It says which rows changed, and not how, because
-  -- not everybody may see the same.
+  -- | For open pages, after the transaction: one message, or none if there were no rows. It
+  -- says which rows changed, and not how, because not everybody may see the same.
   news: List Message,
 }
 
@@ -424,7 +426,7 @@ add tx job = do
               checked <- check-outcome tx job.about id
               case checked of
                 Err why -> Err why
-                Ok row -> Ok (Done { ids = [id], news = news-of job [id] (append touched (referred job.about row)) })
+                Ok others -> Ok (Done { ids = [id], news = news-of job [id] (append touched others) })
 
 -- | The news is about all of them at once.
 with-each: forall (r: Region) actor t. Tx r -> Job actor t -> List (Chosen t) -> (ids: List (Id t)) -> (touched: List (String, I64)) -> [IO, STM] Result (Trouble t) (Done t)
@@ -488,7 +490,7 @@ alter tx job before = do
               checked <- check-outcome tx about before.id
               case checked of
                 Err why -> Err why
-                Ok row -> Ok (append touched (referred about row))
+                Ok others -> Ok (append touched others)
         -- Another transaction has changed it since this one looked.
         Ok _ -> Err (general (Failed (Busy "the row changed meanwhile")))
 
@@ -501,11 +503,10 @@ remove tx job before = do
   case linked of
     Err failure -> Err (general (Failed failure))
     Ok links -> do
-      let touched = concat-map (\link -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup link.name links))) about.links
       removed <- remove-rows tx about.known.table (target-row job before)
       case removed of
         Err failure -> Err (general (from-failure about job.doing failure))
-        Ok 1 -> Ok touched
+        Ok 1 -> Ok (linked-with about links)
         Ok _ -> Err (general (Failed (Busy "the row changed meanwhile")))
 
 -- | The row as it is, whoever asks.
@@ -529,17 +530,19 @@ plain-row tx about id = do
       in Ok (Some (Row { id, version, cells = named }))
     Ok _ -> Ok None
 
--- | The row as the action has left it, if all the checks hold.
-check-outcome: forall (r: Region) actor t. Tx r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (Row t)
+-- | Check the row as the action has left it, and give the rows that it refers to or is linked
+-- with. Pages that show those can be about to show this one for the first time, such as after
+-- it's published.
+check-outcome: forall (r: Region) actor t. Tx r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
 check-outcome tx about id = do
   after <- plain-row tx about id
-  linked <- all-links tx (if is-empty about.checks then [] else about.links) id []
+  linked <- all-links tx about.links id []
   case (after, linked) of
     (Err failure, _) -> Err (general (Failed failure))
     (_, Err failure) -> Err (general (Failed failure))
     (Ok None, _) -> Err (general Missing)
     (Ok (Some row), Ok links) -> case filter-map (\check -> check (Outcome { row, links })) about.checks of
-      [] -> Ok row
+      [] -> Ok (append (referred about row) (linked-with about links))
       wrong -> Err (general (Invalid wrong))
 
 -- | The ids of the rows of each link, whoever asks.
@@ -551,6 +554,10 @@ all-links tx links id found = case links of
     case ids of
       Err failure -> Err failure
       Ok some -> all-links tx rest id (append found [(link.name, some)])
+
+-- | The rows of these links, each with the name of its resource.
+linked-with: forall actor r. Resource actor r -> List (String, List I64) -> List (String, I64)
+linked-with about links = concat-map (\link -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup link.name links))) about.links
 
 -- | The columns that would refer to a row that this person may not see, with what to say about
 -- it. A row can keep what it had.
@@ -579,7 +586,7 @@ each-unseen tx actor chosen wrong = case chosen of
       Ok [_] -> each-unseen tx actor rest wrong
       Ok _ -> each-unseen tx actor rest ((name, "Choose one from the list.") : wrong)
 
--- | The other rows that a row refers to, as topics.
+-- | The other rows that a row refers to.
 referred: forall actor r. Resource actor r -> Row r -> List (String, I64)
 referred about row = filter-map (\(column, to) -> (case lookup column.name row.cells of
   Some (Whole id) -> Some (to.name, id)
@@ -678,14 +685,29 @@ column-of about rule = case (lookup rule about.known.table.rules, without-start 
 
 -- News
 
--- | One message for lists, and one for each row and each row that it's linked with, for pages
--- that show just that.
+-- | A message for lists, by the name of the resource, and for the pages of these rows and of
+-- the others that they touch.
 news-of: forall actor r. Job actor r -> List (Id r) -> (touched: List (String, I64)) -> List Message
 news-of job ids touched =
   let
     name = job.about.known.name
     numbers = map (\id -> string/from-i64 (number-of id)) ids
     body = JObj "ids" (foldr (\id rest -> JArr (JStr id) rest) JArrEnd numbers) (JObj "action" (JStr job.doing.name) JObjEnd)
-    others = map (\(topic, id) -> string/concat-all [topic, ":", string/from-i64 id]) touched
-    topics = name : nub (append (map (\id -> string/concat-all [name, ":", id]) numbers) others)
-  in if is-empty ids then [] else map (\topic -> message topic body) topics
+    rows = append (map (\id -> (name, number-of id)) ids) touched
+    topics = map (\(topic, id) -> string/concat-all [topic, ":", string/from-i64 id]) rows
+  in if is-empty ids then [] else [Message { topic = name, also = without-repeats topics, body }]
+
+-- | `nub` compares each with all others, and a tag can have thousands of rows.
+without-repeats: List String -> List String
+without-repeats all = table/keys (foldl (\known one -> table/insert-str one () known) table/empty all)
+
+-- | The rows that such a message is about. Its topic is the name of their resource.
+news-ids: Message -> List I64
+news-ids news = case news.body of
+  JObj "ids" ids _ -> numbers-in ids
+  _ -> []
+
+numbers-in: Json -> List I64
+numbers-in ids = case ids of
+  JArr (JStr id) rest -> append (either (\_ -> []) (\number -> [number]) (strconv/atoi id)) (numbers-in rest)
+  _ -> []
