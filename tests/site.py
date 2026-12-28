@@ -338,6 +338,10 @@ def code(home: Path) -> None:
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
     source = (site / "src/pages.cinch").read_text()
+    main = site / "src/main.cinch"
+    write(main, main.read_text()
+        .replace("import cinchweb/site (Output,", "import cinchweb/sitemap (sitemap-index)\nimport cinchweb/site (File, Output,")
+        .replace("(front-page found) :", '(front-page found) : File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]) :'))
     mistakes = {
         "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
         "a missing module": (source.replace("import cinchweb/theme", "import cinchweb/themes"), "no module called cinchweb/themes", source.split("import cinchweb/theme")[0].count("\n") + 1),
@@ -359,6 +363,8 @@ def code(home: Path) -> None:
             wrong[name] = pool.submit(run, copy, "build")
         status, said = run(site, "build")
         check("a build", status == 0 and {"index.html", "posts/hello/index.html"} <= names(site / "dist"), said)
+        places = [one.text for one in xml.parse(site / "dist/sitemap-index.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
+        check("a file of its own, with a list of sitemaps", places == ["https://example.org/a&b.xml"], places)
         check("the program's own layout", "<main><h1>Hello</h1>" in (site / "dist/posts/hello/index.html").read_text())
         start = time.monotonic()
         status, said = run(site, "build")
