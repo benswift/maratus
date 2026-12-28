@@ -30,7 +30,7 @@ import cinchweb/resource (
 )
 import cinchweb/words (split, without-start)
 
-export Seen (..), one, Search (..), everything, Found (..), find-rows, numbers, page-size, again
+export Seen (..), Linked (..), one, Search (..), everything, Found (..), find-rows, numbers, page-size, again
 export choices, titles, now
 export Chosen (..), chosen-text, chosen-in, Asked (..), asked, Trouble (..), Done (..), act
 export topic-of, news-ids
@@ -47,8 +47,20 @@ data Seen r = {
   -- | The actions that this person may do with it.
   may: List String,
   -- | The rows of each link, of those that this person may see.
-  links: List (String, List (I64, String)),
+  links: List (String, Linked),
 }
+
+-- | The first rows of a link, by id and title, and how many more there are.
+data Linked = { rows: List (I64, String), more: I64 }
+
+-- | How many rows of a link each row of a list has.
+few-links: I64
+few-links = 5
+
+-- | How many a single row has. An action can't replace the rows of a link that has more than
+-- that, because its form doesn't show them all.
+most-links: I64
+most-links = 200
 
 -- | A piece of a SELECT.
 data Part = { kind: Kind, sql: Sql }
@@ -114,14 +126,14 @@ count-of list = foldl (\count _ -> count + 1) 0 list
 on-rows: forall actor r. Resource actor r -> List (Action actor r)
 on-rows about = filter (\act -> act.does /= Adds) about.actions
 
--- | One row with all its columns and links, if this person may see it.
+-- | One row with all its columns, and up to 200 rows of each link, if this person may see it.
 one: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Option (Seen t))
 one reads about actor id = do
   found <- meeting reads about actor about.known.table.columns (on-rows about) (both (is about.id id) (scoped (about.known.seen actor))) []
   case found of
     Err why -> Err why
     Ok [seen] -> do
-      full <- with-links reads about.links actor [seen]
+      full <- with-links reads about.links actor most-links [seen]
       case full of
         Ok [whole] -> Ok (Some whole)
         Ok _ -> Ok None
@@ -141,42 +153,52 @@ meeting reads about actor columns acts condition ending = do
 
 -- Links
 
--- | Give rows the other rows that belong to them.
-with-links: forall (r: Region) actor t. Reads r -> List (Link actor t) -> actor -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
-with-links reads links actor seen = case (links, seen) of
+-- | Give rows the other rows that belong to them, up to this many of each link.
+with-links: forall (r: Region) actor t. Reads r -> List (Link actor t) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
+with-links reads links actor limit seen = case (links, seen) of
   ([], _) -> Ok seen
   (_, []) -> Ok []
   (link : rest, _) -> do
-    found <- link-rows reads link actor (map (\each -> number-of each.row.id) seen)
+    found <- link-rows reads link actor limit (map (\each -> number-of each.row.id) seen)
     case found of
       Err why -> Err why
-      Ok all -> with-links reads rest actor (map (\each ->
-        let mine = filter-map (\(owner, id, title) -> if owner == number-of each.row.id then Some (id, title) else None) all
-        in Seen { ..each, links = append each.links [(link.name, mine)] }) seen)
+      Ok all -> with-links reads rest actor limit (map (\each ->
+        let
+          mine = filter (\one -> one.owner == number-of each.row.id) all
+          total = maybe 0 (\one -> one.total) (nth 0 mine)
+          linked = Linked { rows = map (\one -> (one.id, one.title)) mine, more = if total > limit then wrapping-sub-i64 total limit else 0 }
+        in Seen { ..each, links = append each.links [(link.name, linked)] }) seen)
 
 number-of: forall r. Id r -> I64
 number-of (Id number) = number
 
--- | For these rows, the rows that belong to them and that somebody may see, in their order.
-link-rows: forall (r: Region) actor t. Reads r -> Link actor t -> actor -> List I64 -> [IO, STM] Result Failure (List (I64, I64, String))
-link-rows reads link actor owners = do
+-- | A row that belongs to another, and how many of them that one has.
+data Belonging = { owner: I64, id: I64, title: String, total: I64 }
+
+-- | For each of these rows, the first of those that belong to it and that somebody may see.
+link-rows: forall (r: Region) actor t. Reads r -> Link actor t -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
+link-rows reads link actor limit owners = do
   let
+    owner = string/concat "\"link\"." (quoted link.mine)
+    title = string/concat "\"other\"." (quoted link.to.title)
     order = maybe "" (\name -> string/concat-all ["\"link\".", quoted name, ", "]) link.place
     sql = concat-map identity
       [[Say (string/concat-all
-          ["SELECT \"link\".", quoted link.mine, ", \"other\".\"id\", \"other\".", quoted link.to.title
+          ["SELECT \"owner\", \"id\", \"title\", \"total\" FROM (SELECT ", owner, " AS \"owner\", \"other\".\"id\" AS \"id\", ", title, " AS \"title\""
+          , ", count(*) OVER (PARTITION BY ", owner, ") AS \"total\""
+          , ", row_number() OVER (PARTITION BY ", owner, " ORDER BY ", order, "lower(", title, "), \"other\".\"id\") AS \"place\""
           , " FROM ", quoted link.through, " AS \"link\" JOIN ", quoted link.to.table, " AS \"other\" ON \"other\".\"id\" = \"link\".", quoted link.theirs
-          , " WHERE \"link\".", quoted link.mine, " IN ("])]
+          , " WHERE ", owner, " IN ("])]
       , listed (map (\id -> [Put (Whole id)]) owners)
       , [Say ") AND "]
       , link.to.seen actor "other"
-      , [Say (string/concat-all [" ORDER BY \"link\".", quoted link.mine, ", ", order, "lower(\"other\".", quoted link.to.title, "), \"other\".\"id\" LIMIT 1000"])]
+      , [Say ") AS \"ranked\" WHERE \"place\" <= ", Put (Whole limit), Say " ORDER BY \"owner\", \"place\""]
       ]
-  found <- rows reads [Wholes, Wholes, Texts] sql
+  found <- rows reads [Wholes, Wholes, Texts, Wholes] sql
   case found of
     Err why -> Err why
     Ok all -> Ok (filter-map (\cells -> (case cells of
-      [Whole owner, Whole id, title] -> Some (owner, id, shown-text title)
+      [Whole owner-id, Whole id, name, Whole total] -> Some (Belonging { owner = owner-id, id, title = shown-text name, total })
       _ -> None)) all)
 
 -- Lists
@@ -221,7 +243,7 @@ find-rows reads about actor search = do
       found <- meeting reads about actor about.listed (on-rows about) (searched about actor search) ending
       full <- (case found of
         Err why -> Err why
-        Ok some -> with-links reads (shown-links about) actor some)
+        Ok some -> with-links reads (shown-links about) actor few-links some)
       case full of
         Ok some -> Ok (Found { rows = some, total, tally })
         Err why -> Err why
@@ -315,7 +337,7 @@ again reads about actor ids = case ids of
     found <- meeting reads about actor about.listed (on-rows about) (both (any-of (map (\id -> is about.id id) ids)) (scoped (about.known.seen actor))) []
     case found of
       Err why -> Err why
-      Ok some -> with-links reads (shown-links about) actor some
+      Ok some -> with-links reads (shown-links about) actor few-links some
 
 -- | The rows that somebody can choose from for a column or a link, by title. A search
 -- narrows them down.
@@ -619,9 +641,6 @@ link-all tx job id wanted touched = case wanted of
         Err why -> Err why
         Ok ids -> link-all tx job id rest (append touched (map (\one -> (link.to.name, one)) ids))
 
-most-links: Nat
-most-links = 200
-
 relink: forall (r: Region) actor t. Tx r -> Job actor t -> Link actor t -> Id t -> List I64 -> [IO, STM] Result (Trouble t) (List I64)
 relink tx job link id chosen = do
   before <- linked-ids tx link id
@@ -634,7 +653,10 @@ relink tx job link id chosen = do
         visible = map (\(one, _) -> one) seen
         strange = filter (\one -> not (elem one visible) && not (elem one old)) chosen
         after = with-hidden 0 old (\one -> elem one visible || elem one chosen) chosen
-      in if count-of after > most-links then Err (general (Invalid [(link.name, "These are too many.")]))
+        is-long = \ids -> not (is-empty (drop 200 ids))
+        too-many = string/concat-all ["This can only have ", string/from-i64 most-links, "."]
+      in if is-long after then Err (general (Invalid [(link.name, too-many)]))
+        else if is-long (filter (\one -> elem one visible) old) then Err (general (Invalid [(link.name, "These are too many to change here.")]))
         else if not (is-empty strange) then Err (general (Invalid [(link.name, "Choose from the list.")]))
         else if after == old then Ok []
         else do

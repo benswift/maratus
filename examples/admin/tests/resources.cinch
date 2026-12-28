@@ -7,7 +7,7 @@ import effect/stm (STM)
 import effect/test (Case, Check, assert, assert-eq)
 import text/scan as scan
 
-import cinchweb/data (Db, Failure, explain, reading, transaction)
+import cinchweb/data (Db, Failure, Put, Say, Sql, Tx, Whole, change, explain, reading, transaction)
 import cinchweb/data/table (Id, add-row, give, look-up)
 import cinchweb/data/testing (on-both)
 import cinchweb/resource (
@@ -15,15 +15,14 @@ import cinchweb/resource (
   shown-text, target
 )
 import cinchweb/resource/store (
-  Asked, Chosen, Done, Found, Search, Seen, Trouble, act, asked, choices, everything, find-rows
+  Asked, Chosen, Done, Found, Search, Seen, Trouble, act, asked, choices, everything, find-rows, one
 )
-import cinchweb/resource/store as store
 import cinchweb/testing (suite)
 
 import admin/resources (events, people, publications, tags, talks)
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
-  Event, Person, account, account-role, account-table, migrations, person, programme
+  Event, Person, Tag, account, account-role, account-table, migrations, person, programme
 )
 import admin/subjects (sees)
 import admin/subjects as subjects
@@ -67,7 +66,8 @@ all-cases db = do
       f <- many-at-once db cast
       g <- removing-people db cast
       h <- own-statement db cast
-      concat-map identity [a, b, c, d, e, f, g, h]
+      i <- many-links db cast
+      concat-map identity [a, b, c, d, e, f, g, h, i]
 
 -- Declarations that can't work, which the compiler doesn't see
 
@@ -160,7 +160,7 @@ listed db about actor search = do
 
 seen-by: forall (r: Region) t. Db r -> Resource Actor t -> Actor -> Id t -> [IO, STM] Option (Seen t)
 seen-by db about actor id = do
-  found <- store/one (reading db) about actor id
+  found <- one (reading db) about actor id
   case found of
     Ok one -> one
     Err _ -> None
@@ -230,7 +230,7 @@ version-in: forall t. Option (Seen t) -> String
 version-in seen = maybe "nothing" (\one -> string/from-i64 one.row.version) seen
 
 links-in: forall t. String -> Option (Seen t) -> String
-links-in name seen = maybe "nothing" (\one -> string/join (map (\(_, title) -> title) (maybe [] identity (lookup name one.links))) ", ") seen
+links-in name seen = maybe "nothing" (\one -> string/join (map (\(_, title) -> title) (maybe [] (\linked -> linked.rows) (lookup name one.links))) ", ") seen
 
 names-in: forall t. Option (Seen t) -> String
 names-in seen = maybe "nothing" (\one -> string/join (map (\(column, title) -> column <> " " <> title) one.names) ", ") seen
@@ -362,6 +362,8 @@ searching db cast = do
   own-words <- listed db people cast.edda ({ ..everything, words = "lind  PROF" })
   percent <- listed db people cast.eno ({ ..everything, words = "100%" })
   only-percent <- listed db people cast.eno ({ ..sorted, words = "sort %" })
+  thousand <- listed db people cast.eno ({ ..everything, words = string/concat-all (replicate 1000 "sort ") })
+  long <- listed db people cast.eno ({ ..everything, words = string/concat-all (replicate 20000 "sort-sort-") })
   by-name <- listed db people cast.eno sorted
   falling <- listed db people cast.eno ({ ..sorted, falling = True })
   by-day <- listed db people cast.eno ({ ..sorted, by = "joined_on" })
@@ -383,6 +385,8 @@ searching db cast = do
       , assert-eq "whatever the case" "1, Greta Lindqvist" own-words
       , assert-eq "a percent sign isn't a wildcard" "1, Sort A" percent
       , assert-eq "a percent sign alone" "1, Sort A" only-percent
+      , assert-eq "a thousand words" "3" (scan/string-take 1 thousand)
+      , assert-eq "a word of 200,000 characters" "0" long
       ])
   , ("a list can be sorted",
       [assert-eq "by title" "3, Sort A, Sort b, Sort c" by-name
@@ -579,3 +583,48 @@ programme-for db actor event = do
   case found of
     Err why -> explain why
     Ok rows -> string/join (map (\row -> row.title <> ": " <> maybe "nobody" identity row.speaker) rows) ", "
+
+-- | One tag with 230 publications, and a publication with 231 tags.
+many-links: forall (r: Region). Db r -> Cast -> [IO, STM] List (String, List Check)
+many-links db cast = do
+  few <- doing db tags "new" cast.ada [] (plain [("name", "Few")])
+  many <- doing db tags "new" cast.ada [] (plain [("name", "Many")])
+  author <- person-called db cast.edda "Prolific"
+  made <- doing db publications "new" cast.edda [] (Asked { values = [("title", "Copy"), ("kind", "book"), ("year", "2020")], links = [("authors", [number author]), ("tags", [number (first-id few), number (first-id many)])] })
+  let original = Put (Whole (number (first-id made)))
+  copied <- transaction identity db (\tx -> each-written tx
+    [[Say "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 229) INSERT INTO publication (owner_id, state, title, kind, year, changed_at) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = ", original]
+    , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT id, ", Put (Whole (number (first-id many))), Say " FROM publication WHERE title LIKE 'Copy %'"]
+    , [Say "INSERT INTO tag (name) SELECT 'Tag ' || id FROM publication WHERE title LIKE 'Copy %'"]
+    , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT ", original, Say ", id FROM tag WHERE name LIKE 'Tag %'"]
+    ])
+  in-list <- find-rows (reading db) tags cast.edda ({ ..everything, words = "many" })
+  for-edda <- one (reading db) tags cast.edda (first-id many)
+  for-vera <- one (reading db) tags cast.vera (first-id many)
+  replaced <- doing db publications "edit" cast.edda [at (first-id made) 1] (Asked { values = [], links = [("tags", [number (first-id few)])] })
+  renamed <- doing db publications "edit" cast.edda [at (first-id made) 1] (plain [("title", "Copy 0")])
+  [("links with many rows",
+      [assert-eq "there are many" "" (either explain (\_ -> "") copied)
+      , assert-eq "a list has 5 of them, and the number of the others" "5 and 225" (either explain (\found -> maybe "not found" linked-publications (nth 0 found.rows)) in-list)
+      , assert-eq "a page has 200" "200 and 30" (either explain (\found -> maybe "not found" linked-publications found) for-edda)
+      , assert-eq "the number leaves out what somebody can't see" "200 and 29" (either explain (\found -> maybe "not found" linked-publications found) for-vera)
+      , assert-eq "more than 200 can't be replaced" "Copy: invalid tags: These are too many to change here." (told replaced)
+      , assert-eq "the row can still be changed" "done" (told renamed)
+      ])
+  ]
+
+-- | Run these statements, up to one that fails.
+each-written: forall (r: Region). Tx r -> List Sql -> [IO, STM] Result Failure Unit
+each-written tx statements = case statements of
+  [] -> Ok ()
+  first : rest -> do
+    changed <- change tx first
+    case changed of
+      Err why -> Err why
+      Ok _ -> each-written tx rest
+
+linked-publications: Seen Tag -> String
+linked-publications seen = maybe "no link" (\linked -> string/concat-all [string/from-i64 (count-of linked.rows), " and ", string/from-i64 linked.more]) (lookup "publications" seen.links)
+
+count-of: forall a. List a -> I64
+count-of all = foldl (\count _ -> wrapping-add-i64 count 1) 0 all
