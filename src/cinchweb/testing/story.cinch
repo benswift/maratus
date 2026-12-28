@@ -169,7 +169,7 @@ shown-world who now = case map (\one -> one.open) (known who now) of
 person: (name: String) -> List Step -> Step
 person name steps = Several (\place -> Place { ..place, who = name }) steps
 
--- | Look only at the one element that this CSS selector finds.
+-- | Look only at what's in the elements that this CSS selector finds.
 within: (selector: String) -> List Step -> Step
 within selector steps = Several (\place -> Place { ..place, parts = Within selector : place.parts }) steps
 
@@ -203,45 +203,50 @@ with-page place now act = case known place.who now of
     None -> Impossible (place.who <> " has no page open")
   None -> Impossible (place.who <> " has no page open")
 
--- | The same with what's in the part of the page that the step is about.
+-- | The same with the elements in the part of the page that the step is about.
 with-part: Place -> World -> (Person -> Open -> List Element -> List Element -> [IO, STM] Outcome) -> [IO, STM] Outcome
 with-part place now act = with-page place now (\one open -> do
   let all = elements open.tree
-  case narrowed (reverse place.parts) open.tree all all of
+  case narrowed (reverse place.parts) open.tree all of
     Err why -> Impossible why
     Ok part -> act one open all part)
 
-narrowed: List Part -> Node -> (all: List Element) -> List Element -> Result String (List Element)
-narrowed parts tree all now = case parts of
+-- The elements that are in all of these, one in the other
+narrowed: List Part -> Node -> List Element -> Result String (List Element)
+narrowed parts tree now = case parts of
   [] -> Ok now
   part : rest -> do
-    one <-? part-in part tree now
-    narrowed rest tree all (filter (\each -> each.at == one.at || any (\other -> other.at == one.at) each.around) now)
+    found <-? part-in part tree now
+    narrowed rest tree (filter (\each -> is-in found each || any (is-in found) each.around) now)
 
-part-in: Part -> Node -> List Element -> Result String Element
+is-in: List Element -> Element -> Bool
+is-in some one = any (\each -> each.at == one.at) some
+
+part-in: Part -> Node -> List Element -> Result String (List Element)
 part-in part tree now = case part of
   Within selector -> do
     found <-? matching selector tree
-    the-one ("elements for " <> quoted selector) (filter (\one -> any (\other -> other.at == one.at) now) found)
+    case filter (is-in now) found of
+      [] -> Err ("there's nothing for " <> quoted selector)
+      some -> Ok some
   Beside text ->
     let
       wanted = joined-words text
       groups = filter (\one -> is-group one && contains wanted (text-of one.inside)) now
-      -- The innermost ones
-      inner = filter (\one -> not (any (\other -> any (\each -> each.at == one.at) other.around) groups)) groups
-    in the-one ("rows, items and the like with " <> quoted text) inner
+    in case filter (\one -> not (any (\other -> is-in other.around one) groups)) groups of
+      [innermost] -> Ok [innermost]
+      [] -> Err ("there are no rows, items and the like with " <> quoted text)
+      several -> Err ("there are " <> nat-to-string (length-nat several) <> " rows, items and the like with " <> quoted text)
+
+-- Those that aren't in another one of them
+outermost: List Element -> List Element
+outermost some = filter (\one -> not (any (is-in some) one.around)) some
 
 is-group: Element -> Bool
 is-group one = elem one.name groups || has "phx-key" one
 
 groups: List String
 groups = ["li", "tr", "article", "section", "fieldset", "form", "dialog", "details", "figure", "aside", "nav", "header", "footer"]
-
-the-one: (what: String) -> List Element -> Result String Element
-the-one what found = case found of
-  [one] -> Ok one
-  [] -> Err ("there are no " <> what)
-  _ -> Err ("there are " <> nat-to-string (length-nat found) <> " " <> what)
 
 contains: (part: String) -> String -> Bool
 contains part words = part == "" || length-nat (split part words) > 1
@@ -697,9 +702,7 @@ judged words judge = deed words (\place now -> with-part place now (\_ open all 
 -- The text of the part of the page that the step is about
 part-text: Open -> List Element -> List Element -> String
 part-text open all part = if length-nat all == length-nat part then text-of open.tree
-  else case part of
-    first : _ -> text-of first.inside
-    [] -> ""
+  else string/join (map (\one -> text-of one.inside) (outermost part)) " "
 
 -- | This text is on the page.
 sees: (text: String) -> Step
@@ -761,12 +764,10 @@ up-to-date = deed "up-to-date" (\place now -> with-part place now (\one open _ _
 
 in-part: Place -> Open -> List String
 in-part place open =
-  let
-    tree = seen/emptied open.tree
-    all = elements tree
-  in case (place.parts, narrowed (reverse place.parts) tree all all) of
+  let tree = seen/emptied open.tree
+  in case (place.parts, narrowed (reverse place.parts) tree (elements tree)) of
     ([], _) -> described tree
-    (_, Ok (first : _)) -> described first.inside
+    (_, Ok part) -> concat-map (\one -> described one.inside) (outermost part)
     _ -> []
 
 -- The first line that isn't the same
