@@ -1,10 +1,11 @@
 # Manuals of Cinch packages
 
 `cinchweb docs` makes the manual of a Cinch package as a static site. It has the
-README and guides, a page for each public module with the types that the compiler
-checked and one with its source, and a search by name, by type and in the text. The pages work from a disk and in any folder of a site. Without JavaScript
-they only lack the search, and the search field then leads to a list of all
-names.
+README and guides, a page for each public module with the types that the
+compiler checked and one with its source, and a search by name, by type and in
+the text. The pages work from a disk and in any folder of a site. Without
+JavaScript they only lack the search, and the search field then leads to a list
+of all names.
 
 ```sh
 . ./env.sh                                    # in the folder of this workspace
@@ -33,10 +34,10 @@ one, and the command ends with 1 if a package has no manual.
   In a module without such comments, any comment above a declaration counts
 
 Comments are Markdown too. Lines that are set off by two spaces after an empty
-line are code, as in Cinch's own library, and have colours if all of them can be
-read as Cinch. In the README and in guides, code only does after ` ```cinch `. A
-table needs `name | sides` without a `|` at the start of its lines, because
-`-- |` begins a new comment.
+line are code, as in Cinch's own library. Each part of it that can be read as
+Cinch has colours. In the README and in guides, code only does after
+` ```cinch `. A table needs `name | sides` without a `|` at the start of its
+lines, because `-- |` begins a new comment.
 
 A block of code that starts with ` ```cinch test ` is an example that runs with
 `--examples`. After `--- expect` comes what it should write, and after
@@ -53,12 +54,12 @@ interface files. That runs the package's compile-time rules, and its examples if
 you ask for them. The comments and lines come from the reader that Cinch's own
 website uses. The result is a folder of JSON with the sources and guides.
 
-The second step makes pages from such a folder, without running anything from it.
-It trusts none of it: HTML in a comment or a guide shows as text, links can't
-run scripts, and a name that would lead out of the manual is an error. Pictures
-can be PNG, JPEG, GIF, WebP or AVIF. SVG files are left out, because they can
-have scripts in them. Pages also have a content security policy that only allows
-the manual's own script.
+The second step makes pages from such a folder, without running anything from
+it. It trusts none of it: HTML in a comment or a guide shows as text, links
+can't run scripts, and a name that would lead out of the manual is an error.
+Pictures can be PNG, JPEG, GIF, WebP or AVIF. SVG files are left out, because
+they can have scripts in them. Pages also have a content security policy that
+only allows the manual's own script.
 
 The second step takes the output of the compiler's `cinch doc extract` too. Such
 a manual says that its signatures haven't been checked.
