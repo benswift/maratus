@@ -33,7 +33,9 @@ import web/types (
 
 import cinchweb/addresses (encoded)
 import cinchweb/client as client
-import cinchweb/live (Elsewhere, Event, Forbidden, Go, Message, NotFound, Page, Refusal, Stay)
+import cinchweb/live (
+  Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay
+)
 import cinchweb/live as live
 import cinchweb/serve/loop (Closed, Connection, Opened, Received, Stopped, Tick)
 import cinchweb/serve/range (in-range)
@@ -41,7 +43,7 @@ import cinchweb/serve/loop as loop
 import cinchweb/serve/web-socket as web-socket
 import cinchweb/words (replace)
 
-export App (..), Answer (..), Limits (..), Program, usual-limits, app, run, html-response
+export App (..), Answer (..), Limits (..), Program, usual-limits, app, run, html-response, refusal-response
 
 -- | What a program that serves can do: `main: Program Int`.
 effects Program = [IO, MVar, STM]
@@ -296,6 +298,7 @@ refusal-response refusal = case refusal of
   NotFound -> http/response-text 404 "Not found"
   Forbidden -> http/response-text 403 "Forbidden"
   Elsewhere address -> http/response-redirect 303 (encoded address)
+  Later -> http/resp-with-header (http/response-text 503 "This doesn't work at the moment. Try again soon.") "Retry-After" "5"
 
 -- | A page of HTML that depends on who asks. Other sites can't show it in a frame.
 html-response: (status: Nat) -> SafeHtml -> WireResponse
@@ -510,18 +513,19 @@ join: App s -> Connection -> Follower -> PhoenixFrame -> [IO, STM] Follower
 join app connection follower message = do
   now <- wall-seconds
   opened <- (case admitted app follower.opened-by now message.pf-payload of
-    None -> None
+    None -> Err "reload"
     Some address -> open-page app follower.opened-by address)
   case opened of
-    None -> do
-      say connection (rejected message "reload")
+    Err reason -> do
+      say connection (rejected message reason)
       follower
-    Some session -> do
+    Ok session -> do
       say connection (accepted message (JObj "rendered" (live/rendered session) JObjEnd))
       let open = Open { topic = message.pf-topic, join = message.pf-join-ref, session }
       { ..follower, pages = open : without open.topic follower.pages }
 
-open-page: App s -> WireRequest -> (address: String) -> [IO, STM] Option live/Session
+-- | The page at this address, or what the browser's script has to do instead.
+open-page: App s -> WireRequest -> (address: String) -> [IO, STM] Result String live/Session
 open-page app opened-by address = do
   let request = http/req-with-host
         (http/req-with-headers (http/new-request "GET" address (bytes/new 0)) (http/req-headers opened-by))
@@ -530,8 +534,11 @@ open-page app opened-by address = do
   case answer of
     Live page _ -> do
       opened <- live/begin page
-      to-option opened
-    _ -> None
+      case opened of
+        Ok session -> Ok session
+        Err Later -> Err "later"
+        Err _ -> Err "reload"
+    _ -> Err "reload"
 
 -- News
 

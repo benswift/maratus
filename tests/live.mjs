@@ -60,6 +60,11 @@ check("no origin", (await connect({})).status === 403);
 check("origin that only starts like ours", (await connect({ Origin: origin + ".evil.example" })).status === 403);
 { const c = await connect(); const r = await join(c, note.slice(0, -3) + "AA="); check("changed signature", r.text.includes("reload")); const again = await join(c, note); check("a good note after a bad one", again.text.includes("rendered")); c.end(); }
 { const c = await connect({ Origin: origin, Cookie: "session=somebody-else" }); check("another reader's note", (await join(c, note)).text.includes("reload")); c.end(); }
+{ const seen = new Set(), pause = (ms) => new Promise((done) => setTimeout(done, ms)); let mine, away;
+  for (let i = 0; i < 40 && !(mine && away); i++, await pause(50)) { const r = await fetch(origin + "/flicker"); if (r.status === 200) mine = (await r.text()).match(/data-phx-session="([^"]+)"/)[1]; else away = r; }
+  check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5");
+  const c = await connect(); for (let i = 0; i < 40; i++, await pause(30)) { const said = (await join(c, mine)).text; seen.add(said.includes('"later"') ? "later" : said.includes('"rendered"') ? "rendered" : said); }
+  check("an open page is asked to wait, and gets in later", seen.size === 2 && seen.has("later") && seen.has("rendered"), [...seen].join(" ")); c.end(); }
 { const c = await connect(); c.send(event(1, "more")); check("event before joining", (await c.next()).text.includes("not_joined")); c.end(); }
 { const c = await connect(); c.send("hello", { mask: false }); const f = await c.next(); check("unmasked frame", f?.op === 8, `close ${c.code()}`); }
 { const c = await connect(); c.send("not json"); const f = await c.next(); check("not JSON", f?.op === 8, `close ${c.code()}`); }
