@@ -2,6 +2,7 @@
 -- checks and unmasks each frame. This puts fragments together and says what to answer.
 import data/bytes as bytes
 import data/bytes/build as build
+import data/nat as nat
 import data/string as string
 import foreign/managed (with-alive)
 import net/http/web-socket/frame as frame
@@ -10,26 +11,39 @@ import text/http (WireRequest, req-header, req-method, req-proto)
 import text/scan (string-downcase-ascii, string-split-on, string-strip)
 
 import cinchweb/serve/loop as loop
+import cinchweb/serve/parts (Parts, and-part, no-parts, together)
+import cinchweb/serve/parts as parts
 
-export Reader, reader, Input (..), read, text, pong, ping, close, accept
+export Reader, reader, waiting, Input (..), read, text, pong, ping, close, accept
 
--- | What has arrived so far: the parser's state, bytes that aren't a whole frame yet, and
--- the parts of a fragmented message with the newest first.
 data Reader = {
   state: frame/ParserState,
-  held: Bytes,
-  parts: List Bytes,
-  most: U64,
+  -- | What has arrived of the next frame, and how many bytes that needs before it's worth
+  -- looking at again.
+  frame: Parts,
+  needed: Nat,
+  -- | The frames that have arrived of a message in several.
+  message: Parts,
+  most: Nat,
 }
 
 -- | A reader that takes messages of at most this many bytes.
-reader: (most: U64) -> Reader
+reader: (most: Nat) -> Reader
 reader most = Reader
-  { state = frame/parser-init-server most
-  , held = bytes/new 0
-  , parts = []
+  { state = frame/parser-init-server (maybe 0 wrapping-i64-to-u64 (nat/checked-to-i64 most))
+  , frame = no-parts
+  , needed = 0
+  , message = no-parts
   , most
   }
+
+-- | How many bytes it keeps, because a message isn't whole yet.
+waiting: Reader -> Nat
+waiting now = parts/size now.frame + parts/size now.message
+
+-- | In how many frames a message can come. Browsers cut long ones into parts of 64 kB or more.
+most-frames: Nat
+most-frames = 1000
 
 data Input
   | Text Bytes
@@ -43,16 +57,18 @@ data Input
 -- comes after `Leave` or `Broken`.
 read: Reader -> Bytes -> [MVar] (Reader, List Input)
 read before arrived =
-  let input = build/concat [before.held, arrived]
-  in frames { ..before, held = bytes/new 0 } input 0 []
+  let now = and-part before.frame arrived
+  in if parts/size now < before.needed then ({ ..before, frame = now }, [])
+    else frames { ..before, frame = no-parts, needed = 0 } (together now) 0 []
 
 #[diverges]
 frames: Reader -> Bytes -> U32 -> List Input -> [MVar] (Reader, List Input)
 frames now input offset found = do
   let end = wrapping-i64-to-u32 (bytes/len-i64 input)
   one <- parse now.state input offset end
-  if eq-u8 one.status frame/parse-need-more then
-      ({ ..now, held = part input offset end }, reverse found)
+  if eq-u8 one.status frame/parse-need-more then do
+      let rest = part input offset end
+      ({ ..now, frame = and-part no-parts rest, needed = frame-size rest }, reverse found)
     else if ne-u8 one.status frame/parse-ok then
       (now, reverse (Broken one.close-code : found))
     else do
@@ -65,11 +81,12 @@ frames now input offset found = do
         Control Pong -> frames next input after (Pong : found)
         Control _ -> frames next input after (Ping payload : found)
         Fragment -> do
-          let parts = payload : now.parts
-          if gt-u64 (size parts) now.most then (next, reverse (Broken frame/close-message-too-big : found))
+          let message = and-part now.message payload
+          if parts/size message > now.most || parts/count message > most-frames then
+              (next, reverse (Broken frame/close-message-too-big : found))
             else if eq-u8 one.fin 1 then
-              frames { ..next, parts = [] } input after (Text (build/concat (reverse parts)) : found)
-            else frames { ..next, parts } input after found
+              frames { ..next, message = no-parts } input after (Text (together message) : found)
+            else frames { ..next, message } input after found
 
 data Kind
   | Control Input
@@ -82,8 +99,26 @@ kind one =
   else if eq-u8 one.opcode frame/op-ping then Control (Ping (bytes/new 0))
   else Fragment
 
-size: List Bytes -> U64
-size parts = foldl (\sum one -> wrapping-add-u64 sum (wrapping-i64-to-u64 (bytes/len-i64 one))) 0 parts
+-- | How many bytes a frame has, as far as its beginning says. Those from a browser have a mask
+-- of four bytes before the payload.
+frame-size: (start: Bytes) -> Nat
+frame-size start = case number-at start 1 1 of
+  None -> 2
+  Some second ->
+    let short = if second >= 128 then second - 128 else second
+    in if short < 126 then 6 + short
+      else if short == 126 then maybe 4 (\length -> 8 + length) (number-at start 2 2)
+      else maybe 10 (\length -> 14 + length) (number-at start 2 8)
+
+-- | The number in some bytes with the highest first, if they're all there.
+number-at: Bytes -> (at: Nat) -> (count: Nat) -> Option Nat
+number-at input at count = digits-from input at count 0
+
+digits-from: Bytes -> (at: Nat) -> (left: Nat) -> (so-far: Nat) -> Option Nat
+digits-from input at left so-far =
+  if left == 0 then Some so-far
+  else if at < bytes/len input then digits-from input (at + 1) (left - 1) (so-far * 256 + bytes/get input at)
+  else None
 
 #[inline(never)]
 parse: frame/ParserState -> Bytes -> U32 -> U32 -> [MVar] frame/WsFrameResult

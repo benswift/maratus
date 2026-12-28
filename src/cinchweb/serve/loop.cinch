@@ -5,14 +5,15 @@ import data/nat as nat
 import data/option as option
 import foreign/managed (with-alive)
 
-export Connection, number, Event (..), start, next, send, close, finish, part
+export Connection, number, Event (..), start, next, send, keep, close, finish, part
 
-foreign import ccall "cinchweb_loop_listen" raw-listen: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_listen" raw-listen: I64 -> I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "cinchweb_loop_next" raw-next: I64 -> [IO] I64
 foreign import ccall "cinchweb_loop_event_id" raw-event-id: [IO] I64
 foreign import ccall "cinchweb_loop_event_size" raw-event-size: [IO] I64
 foreign import ccall "cinchweb_loop_event_take" raw-event-take: I64 -> [IO] I64
 foreign import ccall "cinchweb_loop_send" raw-send: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_keep" raw-keep: I64 -> I64 -> [IO] I64
 foreign import ccall "cinchweb_loop_close" raw-close: I64 -> [IO] I64
 foreign import ccall "cinchweb_loop_finish" raw-finish: [IO] I64
 
@@ -39,11 +40,11 @@ data Event
   | Stopped
 
 -- | Listen on a port, or on any free one if it's zero, and give its number. Only this
--- computer can connect unless `everywhere` is set. A connection that has more than
--- `most-waiting` bytes to send is closed.
-start: (port: I64) -> (everywhere: Bool) -> (most-waiting: I64) -> [IO] Option I64
-start port everywhere most-waiting = do
-  found <- raw-listen port (if everywhere then 1 else 0) most-waiting
+-- computer can connect unless `everywhere` is set. The limits are bytes that wait for one
+-- connection, and for all of them. One that goes over a limit is closed.
+start: (port: I64) -> (everywhere: Bool) -> (for-one: I64) -> (for-all: I64) -> [IO] Option I64
+start port everywhere for-one for-all = do
+  found <- raw-listen port (if everywhere then 1 else 0) for-one for-all
   if found > 0 then Some found else None
 
 next: (millis: I64) -> [IO] Event
@@ -73,6 +74,13 @@ send: Connection -> Bytes -> [IO] Bool
 send (Connection id) output = do
   waiting <- with-alive output (raw-send id (bytes-data output) (bytes/len-i64 output))
   0 <= waiting
+
+-- | Say how many bytes of its input the program keeps for a connection, instead of those that
+-- it said before. False means that this is too much for all connections together.
+keep: Connection -> Nat -> [IO] Bool
+keep (Connection id) size = do
+  outcome <- raw-keep id (option/from 0 (nat/checked-to-i64 size))
+  0 <= outcome
 
 -- | Close a connection after what it still has to send.
 close: Connection -> [IO] Unit
