@@ -500,9 +500,10 @@ import cinchweb/site (Copy, program)
 import cinchweb/theme (Frame, frame, shown-number)
 
 main: Program Int
-main = program (plain-with (\\_ -> Fine (Changes
+main = program (plain-with (\\setting -> Fine (Changes
   { kinds = [walks, talks]
-  , around = \\about content -> frame (Frame { ..about, menu = ("First", "/extra/") : about.menu }) content
+  , around = if setting.drafts then (\\_ content -> content)
+      else (\\about content -> frame (Frame { ..about, menu = ("First", "/extra/") : about.menu }) content)
   , shows = \\use content -> if use.name == "Loud" then Fine (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
   , others = \\page -> [page "/extra/" "Extra" "One more" (html!{<p>No file makes this.</p>}), Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"]
   })))
@@ -559,7 +560,9 @@ def kinds(home: Path) -> None:
     places = (site / "dist/sitemap.xml").read_text()
     check("kinds: another page, in the menu and the sitemap", "<h1>Extra</h1><p>No file" in page("extra") and '<li><a href="/extra/" aria-current="page">First</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
     status, said = run(site, "build", "--drafts", "--out", "with-drafts")
-    check("kinds: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> 1<' in (site / "with-drafts/walks/index.html").read_text(), said)
+    drafts = site / "with-drafts"
+    check("kinds: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> 1<' in (drafts / "walks/index.html").read_text(), said)
+    check("kinds: the usual styles are only there if a page has them", (site / "dist/theme.css").exists() and not (drafts / "theme.css").exists())
     mistakes = {
         "a wrong value": ("content/walks/steep.md", "---\nlength: far\n---\n", 'content/walks/steep.md:2: "length" should be a number'),
         "two pages for an address": ("content/extra.md", "Hello\n", "two pages have the address /extra/"),

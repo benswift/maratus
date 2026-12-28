@@ -361,8 +361,9 @@ const checks = {
     );
     expect(
       "the site's own look, with everything in the menu",
-      squeezed(page("")).includes('<nav aria-label="Site"><a href="/">kitchen</a> <a href="/posts/">Posts</a> <a href="/recipes/">Recipes</a> </nav>') &&
-        !existsSync(join(folder, "../kitchen/dist/theme.css")),
+      page("").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li></ul></nav>') &&
+        page("").includes('<footer class="page-foot"><p>Cooked and written by Edda</p></footer>') &&
+        existsSync(join(folder, "../kitchen/dist/theme.css")),
       page(""),
     );
     expect("a page that no file makes", page("measures/").includes("<li>3 cups are 750 ml</li>"));

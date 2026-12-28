@@ -169,7 +169,8 @@ rm content/recipes/roast.md
 ## Another look
 
 A file `public/site.css` changes the usual look, also without a program. A
-function can also replace the whole page around the content:
+function can also replace the whole page around the content. This one has the
+usual styles, and a footer of its own:
 
 ```cinch title="src/look.cinch"
 -- What's around the content of each page.
@@ -189,21 +190,26 @@ look about content = Html/render-html-document (html!{
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>{about.title}</title>
+      <link rel="stylesheet" href="/theme.css">
       {about.head}
     </head>
     <body>
-      <nav aria-label="Site">
-        <a href={about.home}>{about.site}</a>
-        {map (\(name, address) -> html!{<> <a href={link-to address}>{name}</a></>}) about.menu}
-      </nav>
+      <header class="page-head">
+        <a class="site" href={about.home}>{about.site}</a>
+        <nav aria-label="Site"><ul>{map menu-item about.menu}</ul></nav>
+      </header>
       <main>{content}</main>
+      <footer class="page-foot"><p>Cooked and written by Edda</p></footer>
     </body>
   </html>
 })
+
+menu-item: (String, String) -> Html/HtmlNode
+menu-item (name, address) = html!{<li><a href={link-to address}>{name}</a></li>}
 ```
 
-`about.head` has the site's icon and its `site.css`. The usual styles stay if the
-page also has `<link rel="stylesheet" href="/theme.css">`.
+`about.head` has the site's icon and its `site.css`. Without the link to
+`theme.css`, a page only has the styles from `site.css`.
 
 ## Other pages
 
