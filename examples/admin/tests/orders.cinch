@@ -1,0 +1,78 @@
+-- What one person does to the page that another has open. They do it in every order, and lose
+-- their connections at times. The page always has to show what a new one would.
+import algebra/semigroup
+import data/string as string
+import effect/stm (STM)
+import text/http (response-text)
+
+import cinchweb/data (Db, explain, transaction)
+import cinchweb/data/table (Id, add-row, give)
+import cinchweb/data/testing (explore-data)
+import cinchweb/resource (Resource, action-called)
+import cinchweb/resource/store (Asked, Chosen, act)
+import cinchweb/serve (Reply)
+import cinchweb/testing (Test, suite)
+import cinchweb/testing/explore (Exploration, usual)
+import cinchweb/testing/story (
+  Site, Step, answers, choose, click, disconnect, enter, fill, reconnect, untick, up-to-date, visit, within
+)
+
+import admin/resources (people, publications)
+import admin/rights (Actor, Editor)
+import admin/schema hiding (person, publication)
+import admin/site (answer)
+
+main: [IO, MVar, STM] Int
+main = do
+  let
+    on-publication = [click "Edit", fill "Title" "On loops, again", enter, click "Back to draft", click "Publish", click "Delete"]
+    on-person = [click "Edit", fill "Name" "Greta L.", enter, click "Back to draft", click "Publish"]
+    on-account = [choose "Role" "Viewer", choose "Role" "Editor", untick "Active", enter]
+  person <- tried "a person, while their publication changes" 4 on-publication ("Vera", "/people/1") ("Edda", "/publications/1")
+  list <- tried "a list of publications, while their author changes" 4 on-person ("Vera", "/publications") ("Edda", "/people/1")
+  paper <- tried "a publication, while its author changes" 4 on-person ("Vera", "/publications/1") ("Edda", "/people/1")
+  account <- tried "a person, while the rights of whoever is looking change" 3 on-account ("Edda", "/people/1") ("Ada", "/accounts/2/edit")
+  tags <- tried "the tags, while the rights of whoever is looking change" 3 on-account ("Edda", "/tags") ("Ada", "/accounts/2/edit")
+  suite [person, list, paper, account, tags]
+
+-- The first one only looks, and the second does these things.
+tried: (name: String) -> (longest: Nat) -> List Step -> (String, String) -> (String, String) -> [IO, MVar, STM] Test
+tried name longest steps looks acts = explore-data name (Exploration
+  { ..usual, people = map (\(who, address) -> (who, [visit ("/sign-in?to=" <> address), click who])) [looks, acts]
+  , steps = append steps [disconnect, reconnect], clicks = False, longest
+  , always = [within ".buttons, .facts, .linked, .texts, table" [up-to-date]] }) migrations (\db -> site db)
+
+-- The admin with three accounts. Edda has a person and their publication, which everybody can
+-- see, and a draft of another person.
+site: forall (r: Region). Db r -> [IO, STM] Site
+site db = do
+  ready <- transaction explain db (\tx -> do
+    vera <- add-row tx account-table [give account.name "Vera", give account.role account-role.viewer]
+    edda <- add-row tx account-table [give account.name "Edda", give account.role account-role.editor]
+    ada <- add-row tx account-table [give account.name "Ada", give account.role account-role.admin]
+    case (vera, edda, ada) of
+      (Ok _, Ok id, Ok _) -> Ok id
+      _ -> Err "the accounts can't be added")
+  case ready of
+    Err why -> \_ -> Reply (response-text 500 why)
+    Ok id -> do
+      let edda = Actor { id, name = "Edda", role = Editor }
+      a <- done db people edda "new" [] (Asked { values = [("name", "Greta"), ("job", "Lecturer")], links = [] })
+      b <- done db people edda "publish" [Chosen { id = Id 1, version = 1 }] nothing
+      c <- done db publications edda "new" [] (Asked { values = [("title", "On loops"), ("kind", "article"), ("year", "2024")], links = [("authors", [1])] })
+      d <- done db publications edda "publish" [Chosen { id = Id 1, version = 1 }] nothing
+      e <- done db people edda "new" [] (Asked { values = [("name", "Omar")], links = [] })
+      if a && b && c && d && e then \request -> answer db "build/uploads" request
+        else \_ -> Reply (response-text 500 "the rows can't be added")
+
+nothing: Asked
+nothing = Asked { values = [], links = [] }
+
+done: forall (r: Region) t. Db r -> Resource Actor t -> Actor -> (action: String) -> List (Chosen t) -> Asked -> [IO, STM] Bool
+done db about actor name chosen given = case action-called about name of
+  None -> False
+  Some action -> do
+    outcome <- act db about action actor chosen given
+    case outcome of
+      Ok _ -> True
+      Err _ -> False
