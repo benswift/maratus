@@ -16,10 +16,10 @@ import text/strconv as strconv
 import cinchweb/files (File)
 import cinchweb/files as files
 import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
-import cinchweb/project (Package, Plugin, inputs, packages, under)
+import cinchweb/project (Package, Plugin, absolute, inputs, packages-with, under)
 import cinchweb/words (after, before, split, without-start)
 
-export Order (..), Built (..), build, check, compiler
+export Order (..), Built (..), build, check, check-alone, checked-types, compiler
 
 data Order = {
   -- | The folder of the project, with its manifest.
@@ -32,6 +32,8 @@ data Order = {
   work: String,
   -- | Whether to take longer for a faster program.
   release: Bool,
+  -- | Whether to bring the packages that only some modules of the project need.
+  optional: Bool,
 }
 
 data Built = {
@@ -44,19 +46,54 @@ data Built = {
 build: Order -> [IO] Checked Built
 build order = make "build" order
 
--- | Only look for mistakes.
+-- | Only look for mistakes. This doesn't run the scripts that compile C parts.
 check: Order -> [IO] Checked Built
 check order = make "check" order
+
+-- | Where a check leaves the types of all modules that the program uses, for `cinch-bootstrap
+-- inspect-package`.
+checked-types: Order -> String
+checked-types order = under order.work "root/build/main.cpk"
+
+-- | Look for mistakes in one module after a `check`, whether that found some or not, and say
+-- where its types are. Nothing imports the module then, so its rules about modules that do
+-- stay quiet.
+check-alone: Order -> (name: String) -> [IO] Checked String
+check-alone order name = do
+  home <- compiler
+  case home of
+    None -> Wrong []
+    Some checkout -> do
+      let
+        root = under order.work "root"
+        file = name <> ".cinch"
+      (status, said) <- files/output-of ["sh", "-c", "cd \"$0\" && exec \"$@\"", root
+        , checkout <> "/seed/target/release/cinch", "check", file, "--no-specialise-arguments"]
+      if status == 0 then Fine (files/folder-of (under root file) <> "/build/" <> last-part name <> ".cpk")
+        else do
+          links <- files/read-text (root <> ".links")
+          found <- explained root (filter-map link-in (maybe [] scan/string-lines links)) said
+          Wrong found
+
+last-part: String -> String
+last-part name = maybe name identity (last (split "/" name))
+
+link-in: String -> Option (String, String)
+link-in line = map (\real -> (before " " line, real)) (after " " line)
 
 make: (verb: String) -> Order -> [IO] Checked Built
 make verb order = do
   home <- compiler
-  found <- packages order.project
+  found <- packages-with order.optional order.project
   case (home, found) of
     (None, _) -> Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
     (_, Wrong problems) -> Wrong problems
-    (Some checkout, Fine needed) -> do
-      native <- archives (checkout <> "/../llvm/bin/clang") order.work needed []
+    (Some checkout, Fine all-needed) -> do
+      -- The compiler brings its own library, so that's not a package to link here.
+      own-library <- absolute (checkout <> "/packages/stdlib")
+      let needed = filter (\one -> one.folder /= own-library) all-needed
+      native <- (if verb == "check" then Fine (Native { archives = [], libraries = [], stamps = [] })
+        else archives (checkout <> "/../llvm/bin/clang") order.work needed [])
       sources <- inputs needed
       case native of
         Wrong problems -> Wrong problems
