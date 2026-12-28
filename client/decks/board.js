@@ -3,8 +3,9 @@
 // slide that's there. `ink.js` knows what each key does and what's drawn, and this shows it.
 //
 // A style can set `--deck-board` to the colour of the board, `--deck-board-image` to a picture on
-// it, and `--deck-inks` to a list of up to six colours. `.deck-board { color-scheme: dark }` has
-// light inks on a dark board.
+// it, and `--deck-inks` to a list of up to six colours. An ink `light-dark(A, B)` is A on a light
+// board and on slides with dark text, and B on the others. The board is light or dark by the
+// `color-scheme` of `.deck-board`.
 
 import { getStroke } from "./freehand/freehand.js";
 import * as ink from "./ink.js";
@@ -13,6 +14,7 @@ import * as ink from "./ink.js";
  * @import { Drawing, Point, Stroke } from "./ink.js"
  * @typedef {{
  *   getScale(): number, getSlidesElement(): HTMLElement, getIndices(): { h: number, v: number },
+ *   getCurrentSlide(): HTMLElement,
  *   isOverview(): boolean, toggleOverview(on: boolean): void,
  *   registerKeyboardShortcut(key: string, what: string): void,
  *   on(event: string, act: () => void): void,
@@ -52,9 +54,8 @@ export function board(deck) {
   const inks = inList(look.getPropertyValue("--inks"))
     .slice(0, ink.mostInks)
     .map((colour, i) => button(`Colour ${i + 1}`, ["background-color", colour], { ink: i }));
-  // A colour in a style can depend on others. Here it's what the browser makes of it.
-  const colours = inks.map((one) => getComputedStyle(one).backgroundColor);
-  inks.forEach((one, i) => one.style.setProperty("background-color", colours[i]));
+  /** What the browser makes of them on the present surface. @type {string[]} */
+  let colours = [];
   const brushes = ink.brushes.map(({ name, width, fades }, i) => {
     const one = button(name, ["--width", `${width}px`], { brush: i });
     one.className = fades ? "brush laser" : "brush";
@@ -73,7 +74,17 @@ export function board(deck) {
     layer.hidden = !drawing.open;
     layer.dataset.surface = drawing.surface;
     layer.ariaLabel = onSlide ? "Drawing on the slide" : "Whiteboard";
-    inks.forEach((one, i) => (one.ariaPressed = String(i === drawing.ink)));
+    // Somebody can read the text of a slide, so the inks go with that.
+    const scheme = !onSlide
+      ? ""
+      : isLight(getComputedStyle(deck.getCurrentSlide()).color)
+        ? "dark"
+        : "light";
+    inks.forEach((one, i) => {
+      one.style.colorScheme = scheme;
+      one.ariaPressed = String(i === drawing.ink);
+    });
+    colours = inks.map((one) => getComputedStyle(one).backgroundColor);
     brushes.forEach((one, i) => (one.ariaPressed = String(i === drawing.brush)));
     const first = inks.length + 1;
     keys.textContent = [
@@ -278,6 +289,17 @@ function outline(stroke) {
   path.closePath();
   outlines.set(stroke, path);
   return path;
+}
+
+/** Whether a colour is nearer to white than to black. @param {string} colour As CSS writes it */
+function isLight(colour) {
+  const dot = /** @type {OffscreenCanvasRenderingContext2D} */ (
+    new OffscreenCanvas(1, 1).getContext("2d")
+  );
+  dot.fillStyle = colour;
+  dot.fillRect(0, 0, 1, 1);
+  const [red, green, blue] = dot.getImageData(0, 0, 1, 1).data;
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 127;
 }
 
 /** The parts of a list in CSS. A colour can have commas of its own, inside brackets.
