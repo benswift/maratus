@@ -1,0 +1,170 @@
+-- Do what people can do on a site in every order, up to a number of steps, and look after each
+-- step whether something is wrong. This finds what nobody has thought of writing a story
+-- about, such as news that doesn't reach a page:
+--
+--     explore "every open page is up to date" usual (\run -> do
+--       votes <- tvar-new-io choices
+--       run (only (poll votes)))
+--
+-- It starts from a new site for each order, and with the shortest ones, so what it finds is
+-- the shortest way there. Two orders lead to the same state if everybody has the same HTML
+-- after them, and would have if they loaded their pages again. If a page or the server keeps
+-- something else, put it in the HTML too, such as in a hidden field.
+--
+-- `machine` in Cinch does this for functions without effects, when a program is compiled.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (length-nat)
+import data/string as string
+import effect/stm (STM)
+import effect/test (Fail, Pass)
+import text/show (nat-to-string)
+
+import cinchweb/testing (Test)
+import cinchweb/testing/story (
+  Deed, Done, Impossible, Site, Step, World, Wrong, all-done, answers, deeds, disconnect, done,
+  look, offers, person, reconnect, said, trouble, up-to-date, visit, world
+)
+
+export Exploration (..), usual, explore, Ran, broken
+
+data Exploration = {
+  people: List String,
+  -- | What each of them does at the start, in this order.
+  first: List Step,
+  -- | What any of them can do next. A step that isn't possible at the time, such as a click on
+  -- a button that isn't there, is left out.
+  steps: List Step,
+  -- | Whether they can also click any link and button that's there.
+  clicks: Bool,
+  -- | What has to be so for everybody after each step, on the pages where it's possible.
+  always: List Step,
+  -- | The most steps in a row.
+  longest: Nat,
+  -- | The most states to look at.
+  most: Nat,
+}
+
+-- | For a site with live pages. Two people open the one at `/`, click anything that's there,
+-- lose their connection and get it back. No link leads to an error, and connected pages are up
+-- to date all the time.
+usual: Exploration
+usual = Exploration
+  { people = ["Vera", "Edda"], first = [visit "/"], steps = [disconnect, reconnect], clicks = True
+  , always = [answers 200, up-to-date], longest = 4, most = 1000 }
+
+-- | What one attempt has led to.
+data Ran
+  | Broken String
+  -- | What it looks like there, the last step, the number of the choice after it, and which
+  -- checks were possible
+  | Reached String (Option Deed) Nat (List String)
+  | Nothing-left
+
+-- | For a site that couldn't be got ready, with the reason.
+broken: String -> Ran
+broken why = Broken why
+
+type Start = (Site -> [IO, MVar, STM] Ran) -> [IO, MVar, STM] Ran
+
+-- | What's known so far: the states, their number, whether there are more than the plan
+-- allows, and the steps and checks that haven't been possible anywhere.
+data Known = { states: table/HashMap String Unit, count: Nat, is-cut: Bool, unused: List String }
+
+-- | Look for the shortest way to something that's wrong. The function gets a new site ready,
+-- with the same content each time, and hands it over.
+explore: (name: String) -> Exploration -> ((Site -> [IO, MVar, STM] Ran) -> [IO, MVar, STM] Ran) -> [IO, MVar, STM] Test
+explore name plan with-site = do
+  start <- with-site (\site -> attempt plan [] None site)
+  case start of
+    Reached state _ _ checks -> do
+      let all = map said (deeds (append plan.steps plan.always))
+      found <- search plan with-site [[]] (Known { states = table/insert-str state () table/empty, count = 1, is-cut = False, unused = without checks all })
+      case found of
+        Err message -> (name, [Fail "" message])
+        Ok known -> case known.unused of
+          first : rest | not known.is-cut -> (name, [Fail "" (string/join (("This was never possible in " <> nat-to-string plan.longest <> " steps:") : map (\one -> "  " <> one) (first : rest)) "\n")])
+          _ ->
+            let words = if known.is-cut then "the first " else "all "
+            in (name <> " (" <> words <> nat-to-string known.count <> " states up to " <> nat-to-string plan.longest <> " steps)", [Pass name])
+    Broken message -> (name, [Fail "" message])
+    Nothing-left -> (name, [Pass name])
+
+without: List String -> List String -> List String
+without some all = filter (\one -> not (elem one some)) all
+
+-- Go on from each of these ways, the shortest first.
+#[diverges]
+search: Exploration -> Start -> List (List Deed) -> Known -> [IO, MVar, STM] Result String Known
+search plan with-site ways known = case ways of
+  [] -> Ok known
+  way : rest ->
+    if known.is-cut || length-nat way >= plan.longest then search plan with-site rest known
+    else do
+      found <- branch plan with-site way 0 [] known
+      case found of
+        Err message -> Err message
+        Ok (more, after) -> search plan with-site (append rest (reverse more)) after
+
+-- Every step after this way, and those that lead to something new
+#[diverges]
+branch: Exploration -> Start -> List Deed -> Nat -> List (List Deed) -> Known -> [IO, MVar, STM] Result String (List (List Deed), Known)
+branch plan with-site way from more known = do
+  ran <- with-site (\site -> attempt plan way (Some from) site)
+  case ran of
+    Broken message -> Err message
+    Reached state (Some deed) next checks ->
+      let now = Known { ..known, unused = without (said deed : checks) known.unused }
+      in if is-some (table/lookup-str state known.states) then branch plan with-site way next more now
+        else if known.count >= plan.most then Ok (more, Known { ..now, is-cut = True })
+        else branch plan with-site way next (append way [deed] : more)
+          (Known { ..now, states = table/insert-str state () known.states, count = known.count + 1 })
+    _ -> Ok (more, known)
+
+-- Go this way on a new site, and then on with the first choice from this number that's
+-- possible. Without a number, only look.
+attempt: Exploration -> List Deed -> Option Nat -> Site -> [IO, STM] Ran
+attempt plan way from site = do
+  let opening = deeds (map (\who -> person who plan.first) plan.people)
+  begun <- all-done (world site) opening []
+  case begun of
+    Err message -> Broken message
+    Ok start -> do
+      there <- all-done start way (reverse opening)
+      case (there, from) of
+        (Err message, _) -> Broken ("This worked before, and now it doesn't:\n" <> message)
+        (Ok now, None) -> settled plan opening now None 0
+        (Ok now, Some number) -> do
+          let choices = concat-map (\who -> deeds (append (if plan.clicks then offers who now else []) [person who plan.steps])) plan.people
+          choose plan (append opening way) now (drop number choices) number
+
+choose: Exploration -> List Deed -> World -> List Deed -> Nat -> [IO, STM] Ran
+choose plan before now choices number = case choices of
+  [] -> Nothing-left
+  deed : rest -> do
+    outcome <- done now deed
+    case outcome of
+      Impossible _ -> choose plan before now rest (number + 1)
+      Wrong why -> Broken (trouble now before deed why)
+      Done after -> settled plan before after (Some deed) (number + 1)
+
+-- See whether everything is as it has to be, and what it looks like.
+settled: Exploration -> List Deed -> World -> Option Deed -> Nat -> [IO, STM] Ran
+settled plan before now last next = do
+  let way = append before (maybe [] (\deed -> [deed]) last)
+  checked <- checks-on now (deeds (map (\who -> person who plan.always) plan.people)) way []
+  case checked of
+    Err message -> Broken message
+    Ok possible -> do
+      state <- look now
+      Reached state last next possible
+
+checks-on: World -> List Deed -> (way: List Deed) -> (possible: List String) -> [IO, STM] Result String (List String)
+checks-on now checks way possible = case checks of
+  [] -> Ok possible
+  check : rest -> do
+    outcome <- done now check
+    case outcome of
+      Done _ -> checks-on now rest way (said check : possible)
+      Impossible _ -> checks-on now rest way possible
+      Wrong why -> Err (trouble now way check why)

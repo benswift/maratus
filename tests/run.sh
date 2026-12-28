@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are parts, markdown, highlight, form, uploads, assets, live, site, code, browser, data,
-# refuse and schema.
+# They are parts, markdown, highlight, form, uploads, story, assets, live, site, code, browser,
+# data, refuse and schema.
 # Without a name, all of them run. data and schema run PostgreSQL servers of their own, and
 # browser needs a Chrome, which CHROME can name.
 set -eu
@@ -19,6 +19,7 @@ run() {
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
+        story) program story && "$bin/story" ;;
         assets) program assets && uv run tests/assets.py "$bin/assets" ;;
         counter) program counter ;;
         live) built counter && node tests/live.mjs "$bin/counter" ;;
@@ -47,7 +48,7 @@ start() {
     } &
 }
 
-[ $# -gt 0 ] || set -- parts markdown highlight form uploads assets live site code browser data refuse schema
+[ $# -gt 0 ] || set -- parts markdown highlight form uploads story assets live site code browser data refuse schema
 rm -f "$bin/command.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" data "* | *" refuse "*) start command ;; esac
 case " $* " in *" live "* | *" browser "*) start counter ;; esac

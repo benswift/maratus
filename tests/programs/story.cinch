@@ -1,0 +1,324 @@
+-- Stories on a small site, with every step of `cinchweb/testing/story`, and the messages of
+-- stories that don't work out. Then `cinchweb/testing/explore`, which has to find mistakes.
+-- The live page of the site has the events of `cinchweb/live/action`.
+import algebra/semigroup
+import data/json
+import data/string as string
+import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
+import effect/test (Fail, Pass, assert-eq)
+import text/cookie as cookie
+import text/http as http
+import text/http (WireRequest)
+import text/json/types (FromJSON, ToJSON)
+import text/show (nat-to-string)
+import web/html as Html
+import web/live/template as Live
+import web/types (SafeHtml)
+import syntax web/html as html
+import syntax web/live/template as live
+
+import cinchweb/live (
+  Elsewhere, Event, Page, View, field, fields, go, message, page, refused, stay, tell
+)
+import cinchweb/live as refusal
+import cinchweb/live/action (send, sent)
+import cinchweb/serve (Answer, Reply, Telling, Live as LivePage, html-response, redirect)
+import cinchweb/testing (Test, suite)
+import cinchweb/testing/explore (Exploration, broken, explore, usual)
+import cinchweb/testing/story (
+  Site, Step, answers, at, beside, choose, click, click-nth, disconnect, enter, fill, meanwhile,
+  only, person, reads, reconnect, reload, sees, sees-no, story, tick, titled, untick, up-to-date,
+  visit, within
+)
+import cinchweb/words (after, before, split)
+
+main: [IO, MVar, STM] Int
+main = do
+  notes <- tvar-new-io start-notes
+  let site = notes-site notes True
+  good <- each-story site stories
+  bad <- each-story site mistakes
+  found <- explorations
+  suite (concat-map identity [good, map expected bad, found])
+
+each-story: Site -> List (String, List Step) -> [IO, STM] List Test
+each-story site all = case all of
+  [] -> []
+  (name, steps) : rest -> do
+    told <- story name site steps
+    others <- each-story site rest
+    told : others
+
+-- The site
+
+data Note = { id: Nat, text: String, by: String }
+
+start-notes: List Note
+start-notes = [Note { id = 1, text = "Milk", by = "Ada" }, Note { id = 2, text = "Bread", by = "Grace" }]
+
+-- | A site with notes that everybody sees. If `is-told` is False, it forgets to tell the open
+-- pages when a note goes.
+notes-site: TVar (List Note) -> (is-told: Bool) -> Site
+notes-site notes is-told = \request ->
+  let who = maybe "" cookie/value (http/req-cookie request "who")
+  in case (http/req-method request, http/req-path request) of
+    ("GET", "/") -> shown 200 "Notes" (html!{
+      <h1>Notes  <small>of the week</small></h1>
+      <p>You're {if who == "" then "a guest" else who}.</p>
+      <nav><a href="/list">List</a> <a href="forms?from=home">Forms</a> <a href="#end">The end</a> <a href="/old">Old address</a>
+        <a href="/loop">Loop</a> <a href="https://example.org/">Elsewhere</a> <a href="mailto:ada@example.org">Write to Ada</a>
+        <a href="/a%20b">With a space</a> <a href="/plain">Plain</a> <a href="/refused">Refused</a> <a href="/moved">Moved</a></nav>
+      <form method="post" action="/sign-in"><label>Name <input name="who" required></label><button>Sign in</button></form>
+      <form method="post" action="/sign-out"><button>Sign out</button></form>
+      <table>
+        <tr><td>Milk</td><td><a href="/forms?note=1">Edit</a></td></tr>
+        <tr><td>Bread</td><td><a href="/forms?note=2">Edit</a></td></tr>
+      </table>
+      <p hidden>A secret</p><script>"a script"</script>
+      <p id="end"><img src="/x.png" alt="A loaf"> The end</p>
+    })
+    ("GET", "/forms") -> shown 200 "Forms" (forms request)
+    ("GET", "/found") -> shown 200 "Found" (html!{<h1>Found</h1><p id="given">{maybe "nothing" identity (after "?" (http/req-request-uri request))}</p>})
+    ("POST", "/said") -> shown 200 "Said" (html!{<h1>Said</h1><p id="given">{maybe "" identity (string/from-bytes (http/req-body request))}</p>})
+    ("POST", "/sign-in") -> Reply (http/resp-with-header (redirect "/") "Set-Cookie" ("who=" <> maybe "" (\words -> maybe "" identity (after "=" words)) (string/from-bytes (http/req-body request)) <> "; Path=/; HttpOnly"))
+    ("POST", "/sign-out") -> Reply (http/resp-with-header (redirect "/") "Set-Cookie" "who=; Path=/; Max-Age=0")
+    ("GET", "/old") -> Reply (redirect "/found?old")
+    ("GET", "/loop") -> Reply (redirect "/loop")
+    ("GET", "/a b") -> shown 200 "A b" (html!{<h1>A b</h1>})
+    ("GET", "/plain") -> Reply (http/response-text 200 "a < b & c")
+    ("GET", "/refused") -> LivePage (refused refusal/NotFound) layout
+    ("GET", "/moved") -> LivePage (refused (Elsewhere "/found?moved")) layout
+    ("GET", "/list") -> LivePage (list notes who is-told) layout
+    ("POST", "/clear") -> do
+      atomically (tvar-modify notes (\_ -> []))
+      Telling [message "notes" JNull] (redirect "/list")
+    _ -> shown 404 "Not found" (html!{<h1>Not found</h1>})
+
+shown: Nat -> String -> Html/HtmlNode -> Answer
+shown status title content = Reply (html-response status (layout title (Html/render-html-safe content)))
+
+layout: (title: String) -> SafeHtml -> SafeHtml
+layout title content = Html/render-html-document (html!{<html lang="en"><head><title>{title}</title></head><body>{content}</body></html>})
+
+forms: WireRequest -> Html/HtmlNode
+forms request = html!{
+  <h1>Forms</h1>
+  <form action="/found">
+    <label for="q">Words</label> <input id="q" name="q" value="milk">
+    <label>In <select name="in"><option value="n">Notes</option><option value="p" selected>People</option></select></label>
+    <label><input type="checkbox" name="old" checked> Also old ones</label>
+    <fieldset><legend>Order</legend>
+      <label><input type="radio" name="by" value="date" checked> By date</label>
+      <label><input type="radio" name="by" value="name"> By name</label>
+    </fieldset>
+    <button>Search</button>
+  </form>
+  <form id="note" method="post" action="/said" aria-label="Note">
+    <input type="hidden" name="key" value="k 1">
+    <label>Text <textarea name="text">
+Old text</textarea></label>
+    <label>Title <input name="title" required></label>
+    <label>Number <input name="number" value="7" readonly></label>
+    <label>Off <input name="off" value="x" disabled></label>
+    <label>Tags <select name="tag" multiple><option selected>a</option><option>b</option><option selected>c</option></select></label>
+    <button name="do" value="save">Save</button> <button name="do" value="publish">Publish</button>
+    <button type="button">Preview</button> <button disabled>Delete</button>
+  </form>
+  <label>Lost <span>field</span></label>
+  <label for="nowhere">Astray</label>
+}
+
+data Action
+  | Add
+  | Typing
+  | Remove Nat
+  | Leave
+  deriving (ToJSON, FromJSON)
+
+data List-state = { notes: List Note, typed: String, last: String }
+
+list: TVar (List Note) -> String -> (is-told: Bool) -> Page
+list notes who is-told = page (View
+  { start = \_ -> do
+      now <- tvar-read-io notes
+      Ok (List-state { notes = now, typed = "", last = "" })
+  , event = \event now -> case sent event of
+      Some Add -> do
+        atomically (tvar-modify notes (\all -> append all [Note { id = next-id all, text = maybe "" identity (field "text" event), by = who }]))
+        after <- tvar-read-io notes
+        tell [message "notes" JNull] ({ ..now, notes = after, typed = "" })
+      Some Typing -> stay ({ ..now, typed = maybe "" identity (field "text" event), last = string/join (map (\(name, value) -> name <> "=" <> value) (fields event)) " " })
+      Some (Remove id) -> do
+        atomically (tvar-modify notes (filter (\one -> one.id /= id)))
+        after <- tvar-read-io notes
+        tell (if is-told then [message "notes" JNull] else []) ({ ..now, notes = after })
+      Some Leave -> go "/found?left" [] now
+      None -> stay now
+  , news = \_ now -> do
+      after <- tvar-read-io notes
+      { ..now, notes = after }
+  , topics = \_ -> ["notes"]
+  , title = \now -> nat-to-string (length-of now.notes) <> " notes"
+  , show = show-list
+  })
+
+next-id: List Note -> Nat
+next-id all = foldl (\most one -> if one.id >= most then one.id + 1 else most) 1 all
+
+length-of: List Note -> Nat
+length-of all = foldl (\count _ -> count + 1) 0 all
+
+show-list: List-state -> Live/LiveNode
+show-list now = live!{
+  <h1>List</h1>
+  <ul>
+    @for one in {now.notes} {
+      <li phx-key={nat-to-string one.id}>#{one.text} from #{one.by} <button phx-click={send (Remove one.id)}>Remove</button></li>
+    }
+  </ul>
+  <form phx-submit={send Add} phx-change={send Typing}>
+    <label>New note <input name="text" value={now.typed}></label>
+    <label>Comment <input name="comment"></label>
+    <button>Add</button>
+  </form>
+  <p id="typed">#{now.last}</p>
+  <div id="own" phx-update="ignore"><label>Mine <input name="mine"></label></div>
+  <button phx-click={send Leave}>Leave</button> <button phx-click="Remove 1">Forged</button>
+  <p><a href="/">Home</a></p>
+}
+
+-- What works
+
+stories: List (String, List Step)
+stories =
+  [ ("a page, its title and its links",
+      [ visit "/", answers 200, titled "Notes", sees "Notes of the week", sees "You're a guest.", sees "A loaf The end"
+      , sees-no "A secret", sees-no "a script", reads "h1" ["Notes of the week"], reads "td a" ["Edit", "Edit"], reads ".nothing" []
+      , click "Forms", at "/forms?from=home", titled "Forms" ])
+  , ("a link to a part of the page", [visit "/?a=b", click "The end", at "/?a=b"])
+  , ("a link with a space", [visit "/", click "With a space", titled "A b"])
+  , ("a redirect", [visit "/", click "Old address", at "/found?old", sees "old"])
+  , ("another site", [visit "/", click "Elsewhere", at "https://example.org/", reads "h1" []])
+  , ("an address for mail", [visit "/", click "Write to Ada", at "/"])
+  , ("a page that isn't there", [visit "/none", answers 404, sees "Not found"])
+  , ("a text that isn't HTML", [visit "/", click "Plain", sees "a < b & c"])
+  , ("a live page that isn't there", [visit "/", click "Refused", answers 404])
+  , ("a live page that leads elsewhere", [visit "/", click "Moved", at "/found?moved"])
+  , ("the same name in several rows",
+      [visit "/", beside "Bread" [click "Edit"], at "/forms?note=2", visit "/", click-nth "Edit" 1, at "/forms?note=1"])
+  , ("a part of the page", [visit "/", within "table" [sees "Milk", sees-no "Notes", reads "a" ["Edit", "Edit"]]])
+  , ("cookies, for each person",
+      [ person "Ada" [visit "/", fill "Name" "Ada", click "Sign in", at "/", sees "You're Ada."]
+      , person "Grace" [visit "/", sees "You're a guest.", fill "Name" "Grace", enter, sees "You're Grace."]
+      , person "Ada" [reload, sees "You're Ada.", click "Sign out", sees "You're a guest."]
+      , person "Grace" [reload, sees "You're Grace."] ])
+  , ("a form that asks", [visit "/forms", click "Search", at "/found?q=milk&in=p&old=on&by=date"])
+  , ("fields, lists and boxes",
+      [ visit "/forms", reads "#q" ["milk"], fill "Words" "bread & jam", choose "In" "Notes", untick "Also old ones", choose "Order" "By name"
+      , reads "#q" ["bread & jam"], click "Search", at "/found?q=bread+%26+jam&in=n&by=name" ])
+  , ("a box is ticked again", [visit "/forms", untick "Also old ones", tick "Also old ones", tick "By name", tick "By date", click "Search", at "/found?q=milk&in=p&old=on&by=date"])
+  , ("a form that's posted, with the button",
+      [visit "/forms", fill "Title" "A day", click "Publish", at "/said", sees "key=k+1&text=Old+text&title=A+day&number=7&tag=a&tag=c&do=publish"])
+  , ("Enter presses the first button", [visit "/forms", fill "Title" "x", enter, sees "do=save"])
+  , ("news reach everybody",
+      [ person "Ada" [visit "/list", titled "2 notes"]
+      , person "Grace" [visit "/list", fill "New note" "Jam", reads "#typed" ["text=Jam comment= _target=text"], click "Add", reads "li" ["Milk from Ada Remove", "Bread from Grace Remove", "Jam from Remove"], reads "input" ["", "", ""]]
+      , person "Ada" [titled "3 notes", sees "Jam", up-to-date, beside "Milk" [click "Remove"], sees-no "Milk"]
+      -- Only she sees what she has typed.
+      , person "Grace" [sees-no "Milk", titled "2 notes", within "ul" [up-to-date]]
+      ])
+  , ("what somebody types stays",
+      [ person "Ada" [visit "/list", fill "Mine" "My own", fill "Comment" "Not sent yet"]
+      , person "Grace" [visit "/list", fill "New note" "Tea", enter]
+      , person "Ada" [sees "Tea", reads "input" ["", "Not sent yet", "My own"], beside "Tea" [click "Remove"], reads "input" ["", "Not sent yet", "My own"]]
+      ])
+  , ("without a connection",
+      [ person "Ada" [visit "/list", disconnect]
+      , person "Grace" [visit "/list", fill "New note" "Salt", enter]
+      , person "Ada" [sees-no "Salt", fill "Comment" "Still here", reconnect, sees "Salt", reads "input" ["", "Still here", ""], beside "Salt" [click "Remove"]]
+      ])
+  , ("an event that leads to another page", [visit "/list", click "Leave", at "/found?left"])
+  , ("an event that the page doesn't know", [visit "/list", click "Forged", titled "2 notes", up-to-date])
+  , ("news from elsewhere",
+      [visit "/list", meanwhile "nothing changes" (\_ -> [message "notes" JNull]), up-to-date])
+  ]
+
+-- What doesn't. The name of each is the message that it has to have.
+
+mistakes: List (String, List Step)
+mistakes =
+  [ ("Somebody  visit \"/\"\nSomebody  click \"Nothing\"   <- there's nothing to click called \"Nothing\". There's \"List\", \"Forms\", \"The end\", \"Old address\", \"Loop\", \"Elsewhere\", \"Write to Ada\", \"With a space\", \"Plain\", \"Refused\", \"Moved\", \"Sign in\", \"Sign out\", \"Edit\", \"Edit\"", [visit "/", click "Nothing"])
+  , ("Somebody  click \"List\"   <- Somebody has no page open", [click "List"])
+  , ("Somebody  visit \"/\"\nSomebody  click \"Edit\"   <- there are 2 to click called \"Edit\". Say which with `beside` or `within`", [visit "/", click "Edit"])
+  , ("Somebody  visit \"/\"\nSomebody  beside \"Jam\" click \"Edit\"   <- there are no rows, items and the like with \"Jam\"", [visit "/", beside "Jam" [click "Edit"]])
+  , ("Somebody  visit \"/\"\nSomebody  within \"a\" sees \"x\"   <- there are 13 elements for \"a\"", [visit "/", within "a" [sees "x"]])
+  , ("Somebody  visit \"/\"\nSomebody  click \"Sign in\"   <- the browser doesn't send the form without \"Name\"", [visit "/", click "Sign in"])
+  , ("Somebody  visit \"/\"\nSomebody  click \"Loop\"   <- /loop leads from one address to the next without an end", [visit "/", click "Loop"])
+  , ("Somebody  visit \"/forms\"\nSomebody  click \"Delete\"   <- \"Delete\" is disabled", [visit "/forms", click "Delete"])
+  , ("Somebody  visit \"/forms\"\nSomebody  click \"Preview\"   <- \"Preview\" does nothing without a script", [visit "/forms", click "Preview"])
+  , ("Somebody  visit \"/forms\"\nSomebody  fill \"Number\" \"8\"   <- \"Number\" can only be read", [visit "/forms", fill "Number" "8"])
+  , ("Somebody  visit \"/forms\"\nSomebody  fill \"Off\" \"8\"   <- \"Off\" is disabled", [visit "/forms", fill "Off" "8"])
+  , ("Somebody  visit \"/forms\"\nSomebody  fill \"Lost field\" \"8\"   <- the label “Lost field” has no field", [visit "/forms", fill "Lost field" "8"])
+  , ("Somebody  visit \"/forms\"\nSomebody  fill \"Astray\" \"8\"   <- the label “Astray” is for “nowhere”, and no element has this id", [visit "/forms", fill "Astray" "8"])
+  , ("Somebody  visit \"/forms\"\nSomebody  tick \"Old\"   <- there's no such field called “Old”. There's “Also old ones”, “By date”, “By name”", [visit "/forms", tick "Old"])
+  , ("Somebody  visit \"/forms\"\nSomebody  choose \"In\" \"Animals\"   <- \"In\" has no option \"Animals\". There's \"Notes\", \"People\"", [visit "/forms", choose "In" "Animals"])
+  , ("Somebody  visit \"/forms\"\nSomebody  enter   <- Somebody isn't in a field", [visit "/forms", enter])
+  , ("Somebody  visit \"/forms\"\nSomebody  reads \"((\" []   <- “((” isn't a CSS selector", [visit "/forms", reads "((" []])
+  , ("Somebody  visit \"/list\"\nSomebody  disconnect\nSomebody  click \"Leave\"   <- the page isn't connected", [visit "/list", disconnect, click "Leave"])
+  , ("Somebody  visit \"/\"\nSomebody  disconnect   <- the page isn't connected", [visit "/", disconnect])
+  , ("Somebody  visit \"/\"\nSomebody  up-to-date   <- the page isn't connected", [visit "/", up-to-date])
+  , ("Somebody  visit \"/\"\nSomebody  answers 404   <- it's 200", [visit "/", answers 404])
+  , ("Somebody  visit \"/\"\nSomebody  at \"/list\"   <- it's \"/\"", [visit "/", at "/list"])
+  , ("Somebody  visit \"/\"\nSomebody  titled \"List\"   <- it's \"Notes\"", [visit "/", titled "List"])
+  , ("Somebody  visit \"/\"\nSomebody  sees \"Jam\"   <- it isn't there", [visit "/", sees "Jam"])
+  , ("Somebody  visit \"/\"\nSomebody  sees-no \"Milk\"   <- it's there", [visit "/", sees-no "Milk"])
+  ]
+
+-- The steps of the message, without the page below them
+expected: Test -> Test
+expected (wanted, checks) =
+  let got = case checks of
+        [Fail _ message] -> before "\n\n" message
+        _ -> "no mistake"
+  in ("a mistake: " <> last-line wanted, [assert-eq "the message" wanted got])
+
+last-line: String -> String
+last-line text = foldl (\_ line -> line) "" (split "\n" text)
+
+-- What `explore` finds
+
+explorations: [IO, MVar, STM] List Test
+explorations = do
+  let
+    on-list = Exploration { ..usual, first = [visit "/list"], clicks = False, always = [within "ul" [up-to-date]]
+      , steps = [beside "Milk" [click "Remove"], fill "New note" "Jam", enter, disconnect, reconnect] }
+    -- One page at a time, and no step but the links and buttons that are there
+    alone = Exploration { ..usual, people = ["Ada"], steps = [] }
+  fine <- on-notes "a list that tells everybody" True on-list
+  silent <- on-notes "a list that doesn't" False on-list
+  first-few <- on-notes "a few states" True ({ ..on-list, most = 5 })
+  links <- on-notes "links that lead nowhere" True ({ ..alone, longest = 1 })
+  nothing <- on-notes "a first step that isn't possible" True ({ ..alone, first = [visit "/list", click "Nothing"] })
+  typo <- on-notes "a step that isn't there" True ({ ..on-list, longest = 2, steps = [enter, fill "New note" "Jam", click "Remvoe"], always = [within ".lists" [up-to-date]] })
+  absent <- explore "a site that can't be got ready" alone (\_ -> broken "There's no such file")
+  [ outcome fine "a list that tells everybody (all 188 states up to 4 steps)"
+    , outcome silent "Vera  visit \"/list\"\nEdda  visit \"/list\"\nVera  beside \"Milk\" click \"Remove\"\nEdda  within \"ul\" up-to-date   <- a new page has \"- Bread from Grace [Remove]\" where this one has \"- Milk from Ada [Remove]\""
+    , outcome first-few "a few states (the first 5 states up to 4 steps)"
+    , outcome links "Ada  visit \"/\"\nAda  click \"Loop\"   <- /loop leads from one address to the next without an end"
+    , outcome nothing "Ada  visit \"/list\"\nAda  click \"Nothing\"   <- there's nothing to click called \"Nothing\". There's \"Remove\", \"Remove\", \"Add\", \"Leave\", \"Forged\", \"Home\""
+    , outcome typo "This was never possible in 2 steps:\n  click \"Remvoe\"\n  within \".lists\" up-to-date"
+    , outcome absent "There's no such file"
+    ]
+
+on-notes: String -> (is-told: Bool) -> Exploration -> [IO, MVar, STM] Test
+on-notes name is-told plan = explore name plan (\run -> do
+  notes <- tvar-new-io start-notes
+  run (notes-site notes is-told))
+
+-- The name of one that has gone well, or the steps of the message
+outcome: Test -> (wanted: String) -> Test
+outcome (name, checks) wanted =
+  let got = case checks of
+        [Fail _ message] -> before "\n\n" message
+        _ -> name
+  in ("explore: " <> last-line wanted, [assert-eq "the outcome" wanted got])

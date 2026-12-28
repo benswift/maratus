@@ -370,9 +370,9 @@ def code(home: Path) -> None:
         status, said = run(site, "build")
         check("a build with no changes", " 0 changed" in said and time.monotonic() - start < 2, said)
         status, said = tested.result()
-        check("its tests", status == 0 and "0 failures" in said, said)
+        check("its tests", status == 0 and "2 passed" in said, said)
         status, said = live_tested.result()
-        check("a live application: its tests", status == 0 and "0 failures" in said, said)
+        check("a live application: its tests", status == 0 and "2 passed" in said, said)
         status, said = live.result()
         check("a live application: a build", status == 0, said)
         for name, (_, words, line) in mistakes.items():
