@@ -24,6 +24,7 @@ if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"
 tar -xzf "$source/sqlite.tar.gz" -C "$source" --strip-components 1 sqlite-autoconf-3550000/sqlite3.c
 # shellcheck disable=SC2086 # the options are words
 "$clang" $options -c "$source/sqlite3.c" -o "$source/sqlite3.o"
-rm -f "$folder/libsqlite3.a"
-ar rcs "$folder/libsqlite3.a" "$source/sqlite3.o"
+ar rcs "$source/libsqlite3.a" "$source/sqlite3.o"
+# Several builds can get here at the same time.
+mv "$source/libsqlite3.a" "$folder/libsqlite3.a"
 echo "$stamp" >"$folder/stamp"

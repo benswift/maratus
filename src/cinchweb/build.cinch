@@ -16,7 +16,7 @@ import text/strconv as strconv
 import cinchweb/files (File)
 import cinchweb/files as files
 import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
-import cinchweb/project (Package, Plugin, absolute, inputs, packages-with, under)
+import cinchweb/project (Package, Plugin, absolute, framework, inputs, packages-with, under)
 import cinchweb/words (after, before, split, without-start)
 
 export Order (..), Built (..), build, check, check-each, checked-types, compiler
@@ -123,7 +123,7 @@ make verb order = do
       own-library <- absolute (checkout <> "/packages/stdlib")
       let needed = filter (\one -> one.folder /= own-library) all-needed
       native <- (if verb == "check" then Fine (Native { archives = [], libraries = [], stamps = [] })
-        else archives (checkout <> "/../llvm/bin/clang") order.work needed [])
+        else compiled-parts checkout order.work needed)
       sources <- inputs needed
       case native of
         Wrong problems -> Wrong problems
@@ -251,6 +251,47 @@ data Native = {
   stamps: List String,
 }
 
+-- | The C parts of all packages, and the libraries that one of them can make. The others are
+-- the system's.
+compiled-parts: (checkout: String) -> (work: String) -> List Package -> [IO] Checked Native
+compiled-parts checkout work needed = do
+  let pinned = checkout <> "/../llvm/bin/clang"
+  there <- files/exists pinned
+  let clang = if there then pinned else "clang"
+  made <- archives clang work needed []
+  case made of
+    Wrong problems -> Wrong problems
+    Fine one -> do
+      cache <- shared
+      let
+        wanted = filter (\name -> not (elem name one.libraries)) (nub (concat-map (\package -> package.libraries) needed))
+        scripts = concat-map (\package -> package.makes) needed
+      made-libraries clang cache (filter-map (\name -> map (\script -> (name, script)) (lookup name scripts)) wanted) one
+
+-- | A folder for libraries that all projects can use.
+shared: [IO] String
+shared = do
+  given <- env/lookup "CINCHWEB_CACHE"
+  home <- framework
+  case (given, home) of
+    (Ok (Some folder), _) | folder /= "" -> folder
+    (_, Some (folder, _)) -> under folder "build"
+    _ -> "build"
+
+made-libraries: (clang: String) -> (cache: String) -> List (String, String) -> Native -> [IO] Checked Native
+made-libraries clang cache scripts made = case scripts of
+  [] -> Fine made
+  (name, script) : rest -> do
+    let
+      folder = under cache name
+      file = folder <> "/lib" <> name <> ".a"
+    (status, said) <- files/output-of ["sh", script, clang, folder]
+    if status /= 0 then Wrong [problem script 0 ("this failed\n" <> said)]
+      else do
+        stamp <- stamp-of file
+        made-libraries clang cache rest (Native
+          { archives = append made.archives [file], libraries = name : made.libraries, stamps = append made.stamps [stamp] })
+
 -- | Compile the C parts of each package. Its script knows what's already done.
 archives: (clang: String) -> (work: String) -> List Package -> List Native -> [IO] Checked Native
 archives clang work needed made = case needed of
@@ -265,9 +306,8 @@ archives clang work needed made = case needed of
       let
         folder = under work ("native/" <> scan/join "-" (split "/" one.name))
         archive = folder <> ".a"
-      there <- files/exists clang
       (status, said) <- files/output-of
-        ["sh", "-c", "cd \"$1\" && exec sh \"$2\" \"$3\" \"$4\" \"$5\"", "sh", one.folder, script, if there then clang else "clang", folder, archive]
+        ["sh", "-c", "cd \"$1\" && exec sh \"$2\" \"$3\" \"$4\" \"$5\"", "sh", one.folder, script, clang, folder, archive]
       if status /= 0 then Wrong [problem script 0 ("this failed\n" <> said)]
         else do
           found <- files/below folder

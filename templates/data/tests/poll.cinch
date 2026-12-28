@@ -1,0 +1,35 @@
+-- Run this with `cinchweb postgres run cinchweb test`. Without a server, `cinchweb test` only
+-- does it on SQLite.
+import data/string as string
+import effect/stm (STM)
+import effect/test (Check, assert, assert-eq)
+
+import cinchweb/data (Db, Failure, explain)
+import cinchweb/data/testing (on-both)
+import cinchweb/testing (suite)
+
+import poll (choices, vote)
+import schema (AllChoicesRow, migrations)
+
+main: [IO, MVar, STM] Int
+main = do
+  cases <- on-both migrations (\db -> voting db)
+  suite cases
+
+voting: forall (r: Region). Db r -> [IO, MVar, STM] List (String, List Check)
+voting db = do
+  before <- choices db
+  case before of
+    Ok (_ : second : _) -> do
+      done <- vote db second.id
+      after <- choices db
+      [ ("a vote is kept", [assert "no failure" (either (\_ -> False) (\_ -> True) done)])
+      , ("it's for the right choice", [assert-eq "votes" "0 1 0" (counts after)])
+      ]
+    Ok _ -> [("the choices are there", [assert "there are three" False])]
+    Err why -> [("the choices are there", [assert (explain why) False])]
+
+counts: Result Failure (List AllChoicesRow) -> String
+counts found = case found of
+  Ok all -> string/join (map (\one -> string/from-i64 one.votes) all) " "
+  Err why -> explain why

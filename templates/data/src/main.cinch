@@ -1,0 +1,61 @@
+-- An application with a database, which is a file of SQLite unless you name another one:
+--
+--     cinchweb dev
+--     cinchweb serve --database postgres:SOCKET
+import text/http as http
+import text/http (WireRequest)
+import web/html as Html
+import web/types (SafeHtml)
+import syntax web/html as html
+import effect/stm (STM)
+
+import cinchweb/data (Db, explain)
+import cinchweb/data/open (with-database)
+import cinchweb/files as files
+import cinchweb/program (asked, secret-in, start)
+import cinchweb/serve (Answer, Live, Program, Reply, app)
+import cinchweb/terminal (Words, complain, option)
+
+import poll (poll)
+import schema (migrations)
+
+main: Program Int
+main = do
+  words <- asked [("database", "sqlite:FILE|postgres:SOCKET"), ("secret", "FILE")]
+  files/make-folder "build"
+  outcome <- with-database (maybe "sqlite:build/data.db" identity (option "database" words)) migrations (\db -> serve words db)
+  case outcome of
+    Ok code -> code
+    Err why -> do
+      complain (explain why)
+      1
+
+serve: forall (r: Region). Words -> Db r -> Program Int
+serve words db = do
+  -- Open pages go on after a restart if the secret is still the same.
+  secret <- secret-in (maybe "build/secret" identity (option "secret" words))
+  case secret of
+    Ok known -> start words (app known (\request -> answer db request))
+    Err why -> do
+      complain why
+      1
+
+answer: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
+answer db request = case http/req-path request of
+  "/" -> Live (poll db) layout
+  _ -> Reply (http/response-text 404 "Not found")
+
+-- | What's around a page. The script connects it.
+layout: (title: String) -> SafeHtml -> SafeHtml
+layout title content = Html/render-html-document (html!{
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>{title}</title>
+      <link rel="icon" href="data:,">
+      <script defer src="/_cinchweb/live.js"></script>
+    </head>
+    <body>{content}</body>
+  </html>
+})

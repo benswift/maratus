@@ -13,8 +13,8 @@ clang=$CINCH_HOME/../llvm/bin/clang
 upstream=$here/../../upstream/cinch-sqlite
 checker=$cache/checker/$(git -C "$upstream" rev-parse --short=12 HEAD)-$(basename "$CINCH_HOME")
 if [ ! -x "$checker" ]; then
-    sh "$here/sqlite.sh" "$clang" "$cache/sqlite"
+    sh "$here/sqlite.sh" "$clang" "$cache/sqlite3"
     mkdir -p "$cache/checker"
-    SQLITE=$cache/sqlite/libsqlite3.a sh "$upstream/tools/module.sh" build checker/main.cinch "$checker"
+    SQLITE=$cache/sqlite3/libsqlite3.a sh "$upstream/tools/module.sh" build checker/main.cinch "$checker"
 fi
 sh "$here/postgres.sh" run node "$here/schema.mjs" "$checker" src/schema.json "$@"

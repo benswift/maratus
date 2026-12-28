@@ -1,0 +1,84 @@
+-- A poll that keeps its votes. Everybody who has the page open sees each vote as it comes in.
+import data/json
+import data/string as string
+import effect/stm (STM)
+import text/strconv as strconv
+import web/live/template as Live
+import syntax web/live/template as live
+
+import cinchweb/data (Db, Failure, explain, reading, transaction, within)
+import cinchweb/data/table (Id, carry-out, look-up, no-policy)
+import cinchweb/live (Event, Later, Page, View, field, message, page, stay, tell)
+import cinchweb/terminal (complain)
+
+import schema (AllChoicesRow, Choice, all-choices, vote-for)
+
+export poll, choices, vote
+
+choices: forall (r: Region). Db r -> [IO, STM] Result Failure (List AllChoicesRow)
+choices db = look-up (reading db) no-policy all-choices ()
+
+vote: forall (r: Region). Db r -> Id Choice -> [IO, STM] Result Failure Unit
+vote db id = transaction identity db (\tx -> do
+  done <- carry-out (within tx) no-policy vote-for id
+  map (\_ -> ()) done)
+
+poll: forall (r: Region). Db r -> Page
+poll db = page (View
+  { start = \_ -> do
+      found <- choices db
+      case found of
+        Ok now -> Ok now
+        Err why -> do
+          complain (explain why)
+          Err Later
+  , event = \event now -> case (event.name, chosen event) of
+      ("vote", Some id) -> do
+        done <- vote db id
+        case done of
+          Err why -> do
+            complain (explain why)
+            stay now
+          Ok _ -> do
+            after <- again db now
+            tell [message "votes" JNull] after
+      _ -> stay now
+  , news = \_ now -> again db now
+  , topics = \_ -> ["votes"]
+  , title = \_ -> "What's for lunch?"
+  , show = show-choices
+  })
+
+chosen: Event -> Option (Id Choice)
+chosen event = do
+  text <-? field "choice" event
+  number <-? to-option (strconv/atoi text)
+  Some (Id number)
+
+-- | What the database has now, or what the page has if it doesn't answer.
+again: forall (r: Region). Db r -> List AllChoicesRow -> [IO, STM] List AllChoicesRow
+again db now = do
+  found <- choices db
+  case found of
+    Ok after -> after
+    Err why -> do
+      complain (explain why)
+      now
+
+show-choices: List AllChoicesRow -> Live/LiveNode
+show-choices now = live!{
+  <main>
+    <h1>What's for lunch?</h1>
+    <ul>
+      @for one in {now} {
+        <li phx-key={number one.id}>
+          <button phx-click="vote" phx-value-choice={number one.id}>#{one.name}</button>
+          <output>#{string/from-i64 one.votes}</output>
+        </li>
+      }
+    </ul>
+  </main>
+}
+
+number: Id Choice -> String
+number (Id one) = string/from-i64 one
