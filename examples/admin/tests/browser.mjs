@@ -1,0 +1,334 @@
+// Runs the admin in Chrome, on SQLite and on PostgreSQL: people with different rights on the
+// same pages, conflicts, bulk actions, the Markdown editor, and restarts of the server.
+//
+//     cinchweb postgres run node tests/browser.mjs [WORD]...
+//
+// With words, only the parts whose names have one of them run.
+import { mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
+import { admin, pause } from "./tools/admin.mjs";
+
+if (!whichChrome()) {
+  console.log("There's no Chrome here. Set CHROME to one");
+  process.exit(77);
+}
+let failed = 0;
+const check = (name, passed, more = "") => {
+  if (!passed) failed++;
+  console.log(passed ? "ok  " : "FAIL", name, passed && typeof more !== "number" ? "" : more);
+};
+
+const connected = () => document.documentElement.dataset.live === "connected";
+const shows = (selector, wanted) => document.querySelector(selector)?.innerText.includes(wanted) ?? false;
+const value = (selector) => document.querySelector(selector).value;
+
+/** A person with a browser of their own. */
+async function person(browser, server, account, options) {
+  const page = await browser.open(server.address + "/sign-in", options);
+  await page.click(`button[value="${account}"]`);
+  await page.until(connected);
+  return handy(browser, server, page);
+}
+
+/** Gives a page what these tests do with it. */
+const handy = (browser, server, page) => Object.assign(page, {
+  async visit(path) {
+    await page.go(server.address + path);
+    await page.until(connected);
+    // News only arrives once the server has answered the join.
+    await pause(50);
+  },
+  /** Opens another window of the same person. */
+  async another(path) {
+    const other = handy(browser, server, await browser.open(server.address + path, { beside: page }));
+    await other.until(connected);
+    await pause(50);
+    return other;
+  },
+  /** Puts a text into a field, the way somebody does who selects all of it and types. */
+  async fill(selector, text) {
+    await page.run((selector) => {
+      const field = document.querySelector(selector);
+      field.focus();
+      field.select?.();
+    }, selector);
+    if (text) await page.type(text);
+    else await page.press("Backspace");
+  },
+  /** Picks an option of a list, which has no text to type into. */
+  choose: (selector, value) => page.run((selector, value) => {
+    const field = document.querySelector(selector);
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, selector, value),
+  /** Presses the first button that starts with this label. */
+  push: (label) => page.run((label) => {
+    const button = [...document.querySelectorAll("main button")].find((one) => one.checkVisibility() && !one.classList.contains("unseen") && one.textContent.startsWith(label));
+    if (!button) throw new Error(`there's no button ${label}`);
+    button.focus();
+    button.click();
+  }, label),
+  says: (selector, text) => page.until(shows, { given: [selector, text] }),
+});
+
+const parts = {
+  async "a form"(browser, server, name) {
+    const edda = await person(browser, server, 2);
+    await edda.visit("/people/1/edit");
+    await edda.fill("#f-name", "");
+    await edda.press("Tab");
+    await edda.says(".field .problem", "Fill this in");
+    check(`${name}: leaving a field shows its error`, true);
+    // The error appears above Save, which moves down.
+    await edda.fill("#f-email", "not an address");
+    await edda.click("button.main", { hold: 300 });
+    await edda.until(() => document.activeElement.id === "f-name");
+    check(`${name}: a failed save focuses the first field with an error`, await edda.run(() => document.querySelectorAll("[aria-invalid=true]").length === 2 && document.querySelectorAll(".problems li").length === 2));
+    check(`${name}: a failed save keeps what was typed`, await edda.run(value, "#f-email") === "not an address");
+    await edda.fill("#f-name", "Greta Lind");
+    await edda.fill("#f-email", "greta@example.org");
+    await edda.until(() => !document.querySelector("[aria-invalid=true]"));
+    await edda.press("Enter");
+    await edda.until(() => location.pathname === "/people/1" && document.documentElement.dataset.live === "connected");
+    await edda.says(".notices", "Saved.");
+    check(`${name}: Enter saves, and opens the page of the row with a message`, await edda.run(shows, "h1", "Greta Lind"));
+    check(`${name}: the message is removed from the address`, await edda.run(() => location.search === ""));
+    check(`${name}: no errors in the console`, edda.problems.length === 0, edda.problems.join("\n"));
+    await edda.close();
+  },
+
+  async "two people"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    await Promise.all([edda.visit("/people/3/edit"), ada.visit("/people/3/edit")]);
+    await edda.fill("#f-job", "Principal Fellow");
+    await ada.fill("#f-name", "Ines M. Duarte");
+    await ada.push("Save");
+    const took = await edda.until((wanted) => document.querySelector("#f-name").value === wanted, { given: ["Ines M. Duarte"] });
+    check(`${name}: an untouched field shows the other person's change`, took < 1000, took);
+    check(`${name}: a changed field keeps its text and the focus`, await edda.run(() => document.activeElement.id === "f-job" && document.activeElement.value === "Principal Fellow"));
+    await edda.says(".notices", "Somebody else has just changed this");
+    await edda.push("Save");
+    await edda.says("h1", "Ines M. Duarte");
+    await edda.says(".facts", "Principal Fellow");
+    check(`${name}: both changes are saved`, true);
+
+    await Promise.all([edda.visit("/people/3/edit"), ada.visit("/people/3/edit")]);
+    await edda.fill("#f-job", "What Edda wants");
+    await ada.fill("#f-job", "What Ada wants");
+    await ada.push("Save");
+    await edda.says(".theirs", "What Ada wants");
+    check(`${name}: two changes to one field: both texts are shown`, await edda.run(value, "#f-job") === "What Edda wants");
+    await edda.push("Save");
+    await edda.says(".notices", "Choose which text to keep");
+    check(`${name}: saving fails until one of them is chosen`, await edda.run(() => location.pathname.endsWith("/edit")));
+    await edda.push("Keep mine");
+    await edda.until(() => !document.querySelector(".theirs"));
+    await edda.push("Save");
+    await edda.says(".facts", "What Edda wants");
+    check(`${name}: after Keep mine, saving works`, true);
+    await edda.close();
+    await ada.close();
+  },
+
+  async "texts that cross"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    /** Ada's form with this text, ready to be saved. */
+    const ready = async (row, field, text) => {
+      await ada.visit(`/people/${row}/edit`);
+      await ada.fill(field, text);
+      await pause(400);
+    };
+    const turned = (field) => (document.querySelector(field).closest("[data-turn]").dataset.turn !== "");
+
+    for (const field of ["#f-job", "#f-biography"]) {
+      await edda.visit("/people/9/edit");
+      await ready(9, field, `Ada's ${field}`);
+      await edda.fill(field, "Edda's");
+      await ada.push("Save");
+      await edda.until(turned, { given: [field], limit: 240 });
+      const text = await edda.run(value, field);
+      await edda.says(".theirs", `Ada's ${field}`);
+      check(`${name}: a text that isn't sent yet stays when somebody else saves the field (${field})`, text === "Edda's" && await edda.run(value, field) === "Edda's");
+      await edda.push("Save");
+      await edda.says(".notices", "Choose which text to keep");
+      const asked = edda.questions.length;
+      await edda.visit("/people");
+      check(`${name}: the browser asks before it leaves a form with unsaved text`, edda.questions.slice(asked).join() === "beforeunload");
+    }
+
+    await edda.visit("/people/10/edit");
+    const before = await edda.run(value, "#f-job");
+    await edda.fill("#f-job", "Something else");
+    await edda.fill("#f-job", before);
+    await pause(400);
+    await ready(10, "#f-job", "Ada's");
+    await ada.push("Save");
+    await edda.until((wanted) => document.querySelector("#f-job").value === wanted, { given: ["Ada's"] });
+    check(`${name}: a text that was typed and undone doesn't replace somebody else's`, await edda.run(() => document.activeElement.id === "f-job" && !document.querySelector(".theirs")));
+
+    await Promise.all([edda.close(), ada.close()]);
+  },
+
+  async "lists"(browser, server, name) {
+    const [edda, ada, vera] = await Promise.all([person(browser, server, 2), person(browser, server, 4), person(browser, server, 1)]);
+    await Promise.all([edda.visit("/people"), ada.visit("/people"), vera.visit("/people")]);
+    check(`${name}: a viewer sees no drafts, checkboxes or buttons`, await vera.run(() => document.querySelectorAll("tbody tr").length > 0 && document.querySelectorAll("[data-option=draft], main table button, .bar, .tick, main .button").length === 0));
+    check(`${name}: a viewer sees no columns, filters or tabs that say nothing`, await vera.run(() => !document.querySelector("main").innerText.includes("Owner") && !document.querySelector(".tabs")));
+    const tick = (page, row) => page.run((row) => document.querySelector(`#row-${row} input[type=checkbox]`).click(), row);
+    await tick(edda, 4);
+    await tick(edda, 5);
+    await edda.says(".bar .count", "2 chosen");
+    await edda.push("Back to draft");
+    await edda.says(".notices", "2");
+    await ada.until(() => ["4", "5"].every((row) => document.querySelector(`#row-${row} .option`).dataset.option === "draft"));
+    check(`${name}: a bulk action changes both rows, in the other browser too`, true);
+    await vera.until(() => document.querySelectorAll("tr.gone").length === 2);
+    check(`${name}: rows that became drafts disappear for the viewer`, await vera.run(() => !document.querySelector("main table").innerText.includes("Tomasz")));
+    await tick(edda, 4);
+    await edda.push("Delete");
+    await edda.says("h1", "Delete");
+    await edda.push("Cancel");
+    await edda.says("h1", "People");
+    check(`${name}: deleting asks for confirmation, and Cancel keeps the row and its tick`, await edda.run(() => document.querySelector("#row-4 input").checked));
+    await Promise.all([edda.close(), ada.close(), vera.close()]);
+  },
+
+  async "rights that change"(browser, server, name) {
+    const [eno, ada] = await Promise.all([person(browser, server, 3), person(browser, server, 4)]);
+    const draft = await eno.another("/people/14/edit");
+    await eno.visit("/people/15/edit");
+    await Promise.all([eno.fill("#f-job", "Typed before"), draft.fill("#f-job", "In a draft")]);
+    await pause(400);
+    const become = async (role) => {
+      await ada.visit("/accounts/3/edit");
+      await ada.choose("#f-role", role);
+      await ada.push("Save");
+      await ada.says(".notices", "Saved.");
+    };
+    await become("viewer");
+    await eno.says("main", "You can't do this any more");
+    check(`${name}: an open form loses Save when the role changes, and keeps the text`, await eno.run(value, "#f-job") === "Typed before");
+    await draft.says("h1", "This isn't here any more");
+    check(`${name}: a draft disappears, and what was typed is still there to copy`, await draft.run(() => document.querySelectorAll("main form").length === 0 && document.querySelector("#f-job").value === "In a draft"));
+    // The form's buttons are gone, but a script can still send the event.
+    const saved = await eno.run(async () => {
+      document.querySelector("#edit").requestSubmit();
+      await new Promise((done) => setTimeout(done, 500));
+      return document.querySelector(".notices").innerText;
+    });
+    check(`${name}: saving fails after the role has changed`, saved.includes("not by you"), saved);
+    await become("editor");
+    await eno.until(() => [...document.querySelectorAll("main .buttons button")].some((one) => one.textContent === "Save"));
+    check(`${name}: it gets Save back with the role`, await eno.run(value, "#f-job") === "Typed before");
+    // Sign out in another page of the same browser.
+    const other = await eno.another("/people");
+    await other.click(".who button");
+    await eno.says("h1", "You're signed out");
+    check(`${name}: signing out in one page empties the others`, await eno.run(() => !document.querySelector("#f-job")));
+    await Promise.all([eno.close(), draft.close(), other.close(), ada.close()]);
+  },
+
+  async "the editor"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    await edda.visit("/people/6/edit");
+    await edda.run(() => {
+      window.inside = document.querySelector("#f-biography");
+      window.heard = [];
+      for (const type of ["click", "keydown", "focusin", "input"]) document.addEventListener(type, (event) => event.target.closest?.("markdown-editor") && window.heard.push(type));
+      inside.focus();
+      inside.setSelectionRange(0, 4);
+    });
+    await edda.run(() => document.querySelector("markdown-editor [role=toolbar] button").click());
+    check(`${name}: the toolbar changes the text`, (await edda.run(value, "#f-biography")).startsWith("**Kofi**"));
+    await edda.run(() => inside.setSelectionRange(3, 7));
+    await ada.visit("/people/6/edit");
+    await ada.fill("#f-name", "Kofi B. Asante");
+    await ada.push("Save");
+    await edda.until(() => document.querySelector("#f-name").value === "Kofi B. Asante");
+    const kept = await edda.run(() => ({ same: document.querySelector("#f-biography") === inside, focus: document.activeElement === inside, from: inside.selectionStart, to: inside.selectionEnd, text: inside.value.slice(0, 8), bar: document.querySelectorAll("markdown-editor [role=toolbar] button").length }));
+    check(`${name}: an update keeps the editor's elements, focus and selection`, JSON.stringify(kept) === JSON.stringify({ same: true, focus: true, from: 3, to: 7, text: "**Kofi**", bar: 5 }), JSON.stringify(kept));
+    check(`${name}: only the events in data-sends leave the editor`, await edda.run(() => heard.includes("input") && !heard.includes("click") && !heard.includes("keydown") && !heard.includes("focusin")));
+    await ada.visit("/people/6/edit");
+    await ada.fill("#f-biography", "Ada's text");
+    await ada.push("Save");
+    await edda.says(".theirs", "Ada's text");
+    check(`${name}: a conflict leaves the text as it is`, (await edda.run(() => inside.value)).startsWith("**Kofi**"));
+    await edda.push("Use theirs");
+    await edda.until(() => inside.value === "Ada's text");
+    check(`${name}: Use theirs changes an attribute, and the editor shows that text`, await edda.run(() => document.querySelector("markdown-editor").dataset.text === "Ada's text" && document.querySelector("#f-biography") === inside));
+    await edda.push("Preview");
+    await edda.says(".preview", "text");
+    await edda.fill("#f-biography", "# Hello\n\n<script>window.bad = 1</script><img src=x onerror='window.bad = 2'>\n\n[a](javascript:window.bad=3) *yes*");
+    await edda.says(".preview", "yes");
+    await edda.until(() => document.querySelector(".preview em")?.textContent === "yes");
+    check(`${name}: the preview renders Markdown without scripts, handlers or javascript: links`, await edda.run(() => window.bad === undefined && !document.querySelector(".preview script, .preview [onerror], .preview a[href^=javascript]")), await edda.run(() => document.querySelector(".preview").innerHTML));
+    await Promise.all([edda.close(), ada.close()]);
+  },
+
+  async "a server that starts again"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    await edda.visit("/people/7/edit");
+    await edda.fill("#f-job", "Not saved yet");
+    await edda.fill("#f-biography", "Nor is this");
+    await pause(400);
+    const back = await server.again(async () => {
+      await edda.until(() => document.documentElement.dataset.live === "disconnected");
+      await edda.fill("#f-name", "Typed while it was away");
+      await edda.says(".cut", "The connection is gone");
+    });
+    await edda.until(connected, { limit: 20_000 });
+    await pause(400);
+    const kept = await edda.run(() => ["#f-name", "#f-job", "#f-biography"].map((one) => document.querySelector(one).value));
+    check(`${name}: a form keeps its texts over a restart of the server`, JSON.stringify(kept) === JSON.stringify(["Typed while it was away", "Not saved yet", "Nor is this"]), JSON.stringify(kept));
+    await edda.push("Save");
+    await edda.says(".notices", "Saved.");
+    await edda.says("main", "Nor is this");
+    check(`${name}: the form can be saved after the restart`, await edda.run(shows, "h1", "Typed while it was away"), back);
+
+    await edda.visit("/people/8/edit");
+    await edda.fill("#f-job", "Mine");
+    const biography = await edda.run(value, "#f-biography");
+    await ada.visit("/people/8/edit");
+    await pause(400);
+    await server.again(async () => {
+      await edda.until(() => document.documentElement.dataset.live === "disconnected");
+    }, async () => {
+      // Ada saves before Edda's browser has reconnected.
+      await ada.until(connected, { limit: 20_000 });
+      await ada.fill("#f-job", "Theirs");
+      await ada.fill("#f-name", "Their name");
+      await ada.fill("#f-biography", "Their text");
+      await ada.push("Save");
+      await ada.says(".notices", "Saved.");
+    });
+    await edda.until(connected, { limit: 20_000 });
+    await edda.says(".theirs", "Theirs");
+    check(`${name}: a change while Edda was disconnected shows as a conflict`, await edda.run(value, "#f-job") === "Mine");
+    await edda.until(() => document.querySelector("#f-biography").value === "Their text");
+    check(`${name}: untouched fields show what was saved meanwhile`, biography !== "Their text" && await edda.run(value, "#f-name") === "Their name" && await edda.run(() => document.querySelectorAll(".theirs").length === 1));
+    await Promise.all([edda.close(), ada.close()]);
+  },
+};
+
+const wanted = process.argv.slice(2);
+const folder = mkdtempSync(resolve("../../.local/scratch/browser-"));
+const databases = { SQLite: `sqlite:${join(folder, "admin.db")}`, PostgreSQL: `postgres:${process.env.POSTGRES_SOCKET}` };
+const browser = await chrome();
+try {
+  await Promise.all(Object.entries(databases).map(async ([name, database]) => {
+    const server = await admin(database, folder);
+    for (const [part, run] of Object.entries(parts)) {
+      if (wanted.length && !wanted.some((word) => part.includes(word))) continue;
+      const late = pause(60_000).then(() => { throw new Error("this takes more than a minute"); });
+      await Promise.race([run(browser, server, name), late]).catch((error) => check(`${name}: ${part}: ${error.message}`, false, error.stack));
+    }
+    await server.stop();
+    if (failed) console.log(server.said());
+  }));
+} finally {
+  await browser.close();
+  rmSync(folder, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} FAILED` : "all passed");
+process.exit(failed ? 1 : 0);

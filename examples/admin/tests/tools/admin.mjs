@@ -1,0 +1,53 @@
+// Starts the built admin for a test, on a database with the invented people.
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+
+export const program = resolve("build/dev/admin");
+export const pause = (time) => new Promise((done) => setTimeout(done, time));
+
+const ended = (child) => new Promise((done) => child.once("exit", done));
+
+/** Runs the program once, and returns its exit status. */
+export const once = (...words) => ended(spawn(program, words, { stdio: "inherit" }));
+
+/** Starts a server that the test can stop, and start again on the same port. */
+export async function admin(database, folder, { seeded = true } = {}) {
+  if (seeded && await once("seed", "--database", database)) throw new Error("the invented people can't be added");
+  let child, said = "", port = "0", address;
+  const start = async () => {
+    child = spawn(program, ["serve", "--database", database, "--port", port, "--secret", `${folder}/secret`], { stdio: ["ignore", "pipe", "pipe"] });
+    const mine = child;
+    process.once("exit", () => mine.kill());
+    address = await new Promise((done, failed) => {
+      const hear = (data) => {
+        said += data;
+        const found = /http:\/\/[\w.]+:(\d+)/.exec(String(data));
+        if (found) { port = found[1]; done(found[0]); }
+      };
+      child.stdout.on("data", hear);
+      child.stderr.on("data", hear);
+      child.once("exit", (code) => failed(new Error(`the server ended with ${code}: ${said}`)));
+    });
+  };
+  const stop = async () => {
+    const gone = ended(child);
+    child.kill();
+    await gone;
+  };
+  await start();
+  return {
+    get address() { return address; },
+    get pid() { return child.pid; },
+    said: () => said,
+    stop,
+    /** Stops the server, calls `between`, starts it again, and calls `after`. Returns ms. */
+    async again(between = async () => {}, after = async () => {}) {
+      await stop();
+      await between();
+      const begun = performance.now();
+      await start();
+      await after();
+      return Math.round(performance.now() - begun);
+    },
+  };
+}

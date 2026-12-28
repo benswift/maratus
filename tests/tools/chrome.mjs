@@ -66,12 +66,16 @@ export async function chrome() {
     /** Opens a page, in the same browser as `beside` or in a new one. */
     async open(url, { beside, width = 900, height = 700 } = {}) {
       const browserContextId = beside?.context ?? (await call("Target.createBrowserContext")).browserContextId;
-      const { targetId } = await call("Target.createTarget", { url: "about:blank", browserContextId, width, height });
+      const { targetId } = await call("Target.createTarget", { url: "about:blank", browserContextId, width, height, newWindow: true });
       const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
       const send = (method, params) => call(method, params, sessionId);
-      const problems = [];
+      const problems = [], questions = [];
       pages.set(sessionId, {
         heard({ method, params }) {
+          if (method === "Page.javascriptDialogOpening") {
+            questions.push(params.type);
+            send("Page.handleJavaScriptDialog", { accept: true });
+          }
           if (method === "Runtime.exceptionThrown") problems.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
           if (method === "Runtime.consoleAPICalled" && params.type === "error") problems.push(params.args.map((one) => one.value ?? one.description).join(" "));
           if (method === "Log.entryAdded" && params.entry.level === "error") problems.push(`${params.entry.text} ${params.entry.url ?? ""}`);
@@ -83,6 +87,8 @@ export async function chrome() {
         context: browserContextId,
         /** What the page itself complained about. */
         problems,
+        /** The dialogs that the page has opened, such as "beforeunload". They're all accepted. */
+        questions,
         send,
         /** Runs a function in the page, with arguments that JSON can hold. */
         async run(what, ...given) {
@@ -106,8 +112,8 @@ export async function chrome() {
           await send("Page.navigate", { url: address });
           await page.until((wanted) => document.readyState === "complete" && location.href === wanted, { given: [new URL(address).href] });
         },
-        /** Clicks in the middle of an element, as a mouse does. */
-        async click(selector) {
+        /** Clicks in the middle of an element, as a mouse does that stays down for `hold` ms. */
+        async click(selector, { hold = 0 } = {}) {
           const { x, y } = await page.run((selector) => {
             const element = document.querySelector(selector);
             if (!element) throw new Error(`there's no ${selector} to click`);
@@ -115,11 +121,14 @@ export async function chrome() {
             const { x, y, width, height } = element.getBoundingClientRect();
             return { x: x + width / 2, y: y + height / 2 };
           }, selector);
-          for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+          const mouse = (type) => send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+          await mouse("mousePressed");
+          if (hold) await wait(hold);
+          await mouse("mouseReleased");
         },
         type: (text) => send("Input.insertText", { text }),
         async press(key) {
-          for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}), windowsVirtualKeyCode: { Enter: 13, Escape: 27, Tab: 9 }[key] });
+          for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}), windowsVirtualKeyCode: { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 }[key] });
         },
         close: () => call("Target.closeTarget", { targetId }),
       };
