@@ -140,6 +140,27 @@ async function living(browser) {
   await ada.click("#more");
   await ben.until(() => document.querySelector("#heard").textContent === "1");
   check("live: news arrive again", true);
+
+  // tests/programs/connection.cinch is a model of these two.
+  const before = await ada.run(() => Number(document.querySelector("#count").textContent));
+  await ada.run(() => {
+    const socket = window.cinchwebSocket, hear = socket.conn.onmessage;
+    for (const one of socket.channels) one.timeout = 50;
+    socket.conn.onmessage = (event) => setTimeout(() => hear(event), 400);
+  });
+  await ada.click("#more");
+  await ada.until(() => document.querySelector("#heard").textContent === "2");
+  check("live: an answer that comes too late still counts", await ada.run((count) => document.querySelector("#count").textContent === String(count + 2), before),
+    await ada.run(() => document.querySelector("#count").textContent));
+  const heard = await ada.run(() => {
+    const change = (join) => window.cinchwebSocket._onMessage(JSON.stringify([join, null, "lv:live", "diff", { 1: "99" }]));
+    const now = () => document.querySelector("#heard").textContent;
+    change("0");
+    const old = now();
+    change(window.cinchwebSocket.channels[0].joinRef());
+    return [old, now()];
+  });
+  check("live: news for an earlier connection doesn't", heard.join() === "2,99", heard.join());
   await second.stop();
 }
 

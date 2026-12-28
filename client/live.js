@@ -3,6 +3,30 @@
 // shown at the moment, the page stays and joins again after a few seconds. Runs after
 // cinch-live.js, in the same file.
 (function () {
+  // Each change is made from the version of the page that the server sent before it, so the
+  // page has to take all of them, and none that belongs to an earlier connection. The model in
+  // tests/programs/connection.cinch shows what happens otherwise. The client drops an answer
+  // that takes longer than ten seconds:
+  const { CinchChannel, LiveViewInstance } = globalThis.CinchLive;
+  const { pushEvent } = LiveViewInstance.prototype;
+  LiveViewInstance.prototype.pushEvent = function (...given) {
+    const push = pushEvent.apply(this, given), { channel } = this;
+    push.receive("timeout", () => {
+      if (!push.sent) return;
+      const name = channel.replyEventName(push.ref);
+      channel.on(name, ({ status, response }) => {
+        channel.off(name);
+        if (status === "ok" && response && response.diff) this.applyDiff(response.diff, false);
+      });
+    });
+    return push;
+  };
+  // and it takes news for an earlier connection.
+  const { isMember } = CinchChannel.prototype;
+  CinchChannel.prototype.isMember = function (topic, event, payload, joinRef) {
+    return isMember.call(this, topic, event, payload, joinRef) && (!joinRef || joinRef === this.joinRef());
+  };
+
   const socket = new CinchLiveSocket("/_cinchweb/live", { hooks: globalThis.cinchwebHooks || {} });
   const root = document.documentElement;
   const mark = (state) => root.setAttribute("data-live", state);

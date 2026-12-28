@@ -1,0 +1,225 @@
+-- What a live page and the server say to each other, as a model that the compiler checks in
+-- full whenever it builds this program: every order of events for one page, a person who clicks
+-- twice, somebody else who changes the data twice, one broken connection and one slow answer to
+-- a join. If a rule doesn't hold, the build ends with the shortest way there.
+--
+-- The rules of the browser's side are in client/live.js, on top of upstream's cinch-live.js,
+-- and those of the server's side in `cinchweb/serve`.
+
+-- | On the way to the server. Each message has a number of its own.
+data Up
+  | Join Nat
+  | Click Nat
+
+-- | On the way to the browser: the answer to a join with this number, which has the whole page
+-- as of a version, the answer to a click, and what others have changed.
+data Down
+  | Whole Nat Nat
+  | Answer Change
+  | News Change
+
+-- | It's for the page with this join. The real one doesn't say which versions it leads from and
+-- to. Put on another version, it would make a page that never was.
+data Change = { join: Nat, from: Nat, to: Nat }
+
+data Status
+  | Apart
+  | Joining Nat
+  | Joined Nat
+
+data Browser = {
+  status: Status,
+  -- | The version that people see.
+  shows: Nat,
+  -- | Clicks that wait until the page is connected again.
+  held: Nat,
+}
+
+-- | What the server knows of the page: its join, the version it was last given, and whether
+-- there's news for it.
+data Open = { join: Nat, has: Nat, is-behind: Bool }
+
+data Server = {
+  -- | The last version that was saved.
+  version: Nat,
+  open: Option Open,
+}
+
+data Line = {
+  is-up: Bool,
+  up: List Up,
+  down: List Down,
+  -- | Clicks that were on their way when the connection broke. They can still get there.
+  late: Nat,
+  browser: Browser,
+  server: Server,
+  -- | The number for the next message
+  next: Nat,
+  -- What has happened, to limit it and for the rules
+  clicks: Nat,
+  counted: Nat,
+  writes: Nat,
+  losses: Nat,
+  retries: Nat,
+  -- | A change was put on a version that it wasn't made from, or a page went back to an older
+  -- version.
+  is-wrong: Bool,
+}
+
+start: Line
+start = Line
+  { is-up = False, up = [], down = [], late = 0
+  , browser = Browser { status = Apart, shows = 0, held = 0 }
+  , server = Server { version = 0, open = None }
+  , next = 1, clicks = 0, counted = 0, writes = 0, losses = 0, retries = 0, is-wrong = False }
+
+-- The browser
+
+join: Line -> Line
+join now = Line { ..now, next = now.next + 1, up = append now.up [Join now.next]
+  , browser = Browser { ..now.browser, status = Joining now.next } }
+
+connect: Line -> Option Line
+connect now = if now.is-up then None else Some (join (Line { ..now, is-up = True }))
+
+-- | An answer to a join that takes longer than ten seconds. The browser asks once more, on the
+-- same connection.
+join-again: Line -> Option Line
+join-again now = case now.browser.status of
+  Joining _ | now.is-up && now.retries < 1 -> Some (join (Line { ..now, retries = now.retries + 1 }))
+  _ -> None
+
+click: Line -> Option Line
+click now = if now.clicks >= 2 then None else
+  let after = Line { ..now, clicks = now.clicks + 1 }
+  in case now.browser.status of
+    Joined _ -> Some (sent 1 after)
+    _ -> Some (Line { ..after, browser = Browser { ..now.browser, held = now.browser.held + 1 } })
+
+sent: Nat -> Line -> Line
+sent clicks now = if clicks == 0 then now
+  else sent (clicks - 1) (Line { ..now, next = now.next + 1, up = append now.up [Click now.next] })
+
+-- | A click that waits longer than ten seconds isn't sent.
+forget: Line -> Option Line
+forget now =
+  let held = now.browser.held
+  in if held == 0 then None else Some (Line { ..now, browser = Browser { ..now.browser, held = held - 1 } })
+
+-- | Only what's about the last join counts. An answer to a click counts however late it is,
+-- because the server goes on from there.
+receive: Line -> Option Line
+receive now = case now.down of
+  [] -> None
+  first : rest ->
+    let after = Line { ..now, down = rest }
+    in Some (case (first, now.browser.status) of
+      (Whole number version, Joining mine) | mine == number ->
+        sent now.browser.held (shown version (Line { ..after, browser = Browser { ..now.browser, status = Joined number, held = 0 } }))
+      (Answer change, Joined mine) | mine == change.join -> changed change after
+      (News change, Joined mine) | mine == change.join -> changed change after
+      _ -> after)
+
+changed: Change -> Line -> Line
+changed change now = shown change.to (Line { ..now, is-wrong = now.is-wrong || now.browser.shows /= change.from })
+
+shown: Nat -> Line -> Line
+shown version now = Line { ..now, browser = Browser { ..now.browser, shows = version }
+  , is-wrong = now.is-wrong || version < now.browser.shows }
+
+-- The server
+
+serve: Line -> Option Line
+serve now = case now.up of
+  [] -> None
+  Join number : rest ->
+    let open = Open { join = number, has = now.server.version, is-behind = False }
+    in Some (Line { ..now, up = rest, server = Server { ..now.server, open = Some open }
+      , down = append now.down [Whole number now.server.version] })
+  Click _ : rest ->
+    let after = saved (Line { ..now, up = rest, counted = now.counted + 1 })
+    in case after.server.open of
+      None -> Some after
+      Some open ->
+        let to = after.server.version
+        in Some (Line { ..after, server = Server { ..after.server, open = Some (Open { ..open, has = to }) }
+          , down = append now.down [Answer (Change { join = open.join, from = open.has, to })] })
+
+-- | Something is saved, and the open page will hear about it, also if it was the page's own
+-- click.
+saved: Line -> Line
+saved now = Line { ..now, server = Server { version = now.server.version + 1
+  , open = map (\open -> Open { ..open, is-behind = True }) now.server.open } }
+
+-- | Somebody else saves something.
+write: Line -> Option Line
+write now = if now.writes >= 2 then None else Some (saved (Line { ..now, writes = now.writes + 1 }))
+
+-- | The page reads what there is now, once for all the news that has come in.
+tell: Line -> Option Line
+tell now = case now.server.open of
+  Some open | open.is-behind ->
+    let
+      to = now.server.version
+      after = Line { ..now, server = Server { ..now.server, open = Some (Open { ..open, has = to, is-behind = False }) } }
+    in if open.has == to then Some after
+      else Some (Line { ..after, down = append now.down [News (Change { join = open.join, from = open.has, to })] })
+  _ -> None
+
+-- The connection
+
+-- | What was on its way is gone, apart from clicks that the server may still read.
+lose: Line -> Option Line
+lose now = if not now.is-up || now.losses >= 1 then None
+  else Some (Line { ..now, is-up = False, up = [], down = [], losses = now.losses + 1
+    , late = foldl (\count one -> if is-click one then count + 1 else count) 0 now.up
+    , browser = Browser { ..now.browser, status = Apart }
+    , server = Server { ..now.server, open = None } })
+
+is-click: Up -> Bool
+is-click one = case one of
+  Click _ -> True
+  _ -> False
+
+arrive-late: Line -> Option Line
+arrive-late now =
+  let late = now.late
+  in if late == 0 then None else Some (saved (Line { ..now, late = late - 1, counted = now.counted + 1 }))
+
+-- The rules
+
+is-quiet: Line -> Bool
+is-quiet now = is-empty now.up && is-empty now.down && now.late == 0
+  && (maybe False (\open -> not open.is-behind) now.server.open)
+
+is-current: Line -> Bool
+is-current now = now.is-up && is-quiet now && now.browser.shows == now.server.version && now.browser.held == 0
+
+machine Page
+  state = Line
+  init = start
+  actions = [connect, join-again, click, forget, receive, serve, write, tell, lose, arrive-late]
+  max_states = 10000
+
+  -- | A change is only put on the version that it was made from, and a page never goes back.
+  #[invariant]
+  fits: Line -> Bool
+  fits now = not now.is-wrong
+
+  -- | Once nothing is on its way, the page shows what was saved last.
+  #[invariant]
+  settled: Line -> Bool
+  settled now = not (is-quiet now) || now.browser.shows == now.server.version
+
+  -- | No click counts twice, whatever happens to the connection.
+  #[invariant]
+  once: Line -> Bool
+  once now = now.counted <= now.clicks
+
+  -- | However it goes, it ends with a page that's connected and shows what was saved last.
+  #[liveness(to = (\now -> is-current now))]
+  catches-up: Line -> Bool
+  catches-up _ = True
+
+main: Int
+main = 0
