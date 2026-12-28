@@ -151,6 +151,8 @@ def f(): return "<b>"
 | a | b |
 |---|--:|
 | 1 | 2 |
+
+## Content
 """)
     write(posts / "parts.mdx", """---
 title: Parts
@@ -180,7 +182,7 @@ See [the code](hello.md#code)
     page = (dist / "posts/links/index.html").read_text()
     check("links between files", page.count('href="/posts/hello/"') == 1 and page.count('href="/posts/f%C3%BCr%20dich/"') == 2 and 'href="/posts/hello/#code"' in page, page)
     check("pictures beside a page", page.count('src="/posts/my%20picture.svg"') == 2 and "posts/my picture.svg" in made, page)
-    check("ids of headings", 'id="a-part"' in page and 'id="a-part-1"' in page)
+    check("ids of headings", all(page.count(f'id="{one}"') == 1 for one in ("a-part", "a-part-1", "content", "Content")), page)
     check("colours in code", '<span class="hl-keyword">def</span>' in page and "&lt;b&gt;" in page, page)
     check("titles are text", "<h1>Links &lt;here&gt;</h1>" in page and "<title>Links &lt;here&gt; · A &amp; B</title>" in page, page)
     check("what a page says of itself", all(one in page for one in ('lang="en-AU"', '<link rel="canonical" href="https://example.org/posts/links/">', '<meta name="description" content="All kinds of links">')), page)
