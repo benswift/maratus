@@ -32,7 +32,7 @@ in it has changed.
 9. [JavaScript and WebAssembly](guides/javascript.md)
 10. [Slides](guides/decks.md)
 
-## Modules
+## What to import
 
 A project only compiles what it imports, so a site without a database has none of
 the code for one.
@@ -51,5 +51,5 @@ the code for one.
 
 Cinch is young and changes every day. This version of CinchWeb works with one
 revision of its compiler. Compiling the program of a small site takes half a
-minute, and an application with resources takes about 50 seconds. Nobody has run
-it for the public yet. It has only been tested on Linux on x86-64.
+minute, and that of an application with resources 50 to 70 seconds. Nobody has
+run it for the public yet. It has only been tested on Linux on x86-64.
