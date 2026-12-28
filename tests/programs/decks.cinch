@@ -1,4 +1,5 @@
--- Reads the decks in `tests/decks`, and makes QR codes.
+-- Reads the decks in `tests/decks`, and makes QR codes. With the words `build` or `serve`, it's the
+-- site with these decks, for `tests/decks.mjs`.
 import algebra/semigroup
 import data/bytes as bytes
 import data/list (iterate, length-nat)
@@ -12,21 +13,60 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import cinchweb/content (Entry)
-import cinchweb/decks (Page, folder, page, sections)
+import cinchweb/content/links (Places, beside, link-files)
+import cinchweb/decks (Page, folder, page, sections, speaker-script)
+import cinchweb/decks/player (Player, player)
 import cinchweb/decks/slides (Slide, slides)
 import cinchweb/decode (Decoder, only, required, text)
 import cinchweb/markdown/components (usual)
 import cinchweb/problem (Checked, Fine, Wrong, all-of, and-then, describe)
 import cinchweb/qr (Grid, dark-ones, grid)
+import cinchweb/serve (Program)
+import cinchweb/site (Output, Setting, program-with, site)
+import cinchweb/site as website
+import cinchweb/terminal (arguments)
 import cinchweb/testing (suite)
 import cinchweb/words (after, before, split)
 
-main: [IO] Int
+main: Program Int
 main = do
-  talks <- folder (only (required "title" text)) "tests/decks/talks"
-  unread <- folder (only (required "title" text)) "tests/decks/unread"
-  unshown <- folder (only (required "title" text)) "tests/decks/unshown"
-  nowhere <- folder (only (required "title" text)) "tests/decks/nowhere"
+  words <- arguments
+  case words of
+    [] -> checks
+    _ -> program-with (site make) words
+
+title: Decoder String
+title = only (required "title" text)
+
+make: Setting -> [IO] Checked (List Output)
+make _ = do
+  talks <- folder title "tests/decks/talks"
+  others <- beside "tests/decks" "/"
+  shown <- player "/player/"
+  let address = \deck -> string/concat-all ["/", deck.name, "/"]
+  and-then (\all -> and-then
+    (\linked -> map (\pages -> concat-map identity [pages, linked.used, shown.outputs])
+      (all-of (map (\deck -> map (\slides -> website/Page (address deck) (page (about shown deck) slides)) (sections usual deck)) linked.entries)))
+    (link-files (Places { pages = map (\deck -> (deck.file, address deck)) all, others, drafts = [] }) all)) talks
+
+about: Player -> Entry String -> Page
+about shown deck = Page
+  { title = deck.front, language = "en-AU", description = ""
+  , head =
+      [ html!{<meta http-equiv="content-security-policy" content={policy}>}
+      , html!{<link rel="icon" href="data:,">}
+      , shown.styles, shown.look, shown.script ] }
+
+policy: String
+policy = string/concat-all
+  ["default-src 'none'; frame-src 'self'; img-src 'self' blob: data:; media-src blob:; style-src 'self' 'unsafe-inline'; script-src 'self' ", speaker-script]
+
+checks: [IO] Int
+checks = do
+  talks <- folder title "tests/decks/talks"
+  unread <- folder title "tests/decks/unread"
+  unshown <- folder title "tests/decks/unshown"
+  nowhere <- folder title "tests/decks/nowhere"
   suite
     [("a deck has the name of its file, or of its folder",
         [assert-eq "names and titles" "bread: Bread, castles: Castles" (listed (\one -> one.name <> ": " <> one.front) talks)
@@ -104,6 +144,10 @@ bread = """
   </div>
   </div>
   </div></div></section>
+  <section><p class="picture"><img src="../plan.svg" alt="Bread"></p>
+  </section>
+  <section><p>Nobody adds the yeast.</p>
+  </section>
 
   """
 

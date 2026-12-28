@@ -3,7 +3,7 @@
 # They are parts, arriving, markdown, decks, highlight, form, uploads, story, connection, assets,
 # live, floods, site, code, browser, data, refuse and schema.
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
-# data, schema and guides run PostgreSQL servers of their own. browser and guides need a
+# data, schema and guides run PostgreSQL servers of their own. browser, decks and guides need a
 # Chrome, which CHROME can name.
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,7 +18,7 @@ run() {
         parts) program parts && "$bin/parts" ;;
         arriving) program arriving && "$bin/arriving" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
-        decks) program decks && "$bin/decks" ;;
+        decks) program decks && "$bin/decks" && node tests/decks.mjs "$bin/decks" "$bin/talks" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;

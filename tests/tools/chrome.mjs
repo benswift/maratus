@@ -28,7 +28,8 @@ export function whichChrome() {
 
 const wait = (time) => new Promise((done) => setTimeout(done, time));
 
-export async function chrome() {
+/** Starts one, with more of its own options in `flags`. */
+export async function chrome({ flags = [] } = {}) {
   const program = whichChrome();
   if (!program) throw new Error("there's no Chrome here. Set CHROME to one");
   const profile = mkdtempSync(join(tmpdir(), "chrome-"));
@@ -37,7 +38,7 @@ export async function chrome() {
   const child = spawn(program, [
     "--headless=new", "--no-sandbox", "--remote-debugging-pipe", "--no-first-run",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
-    `--user-data-dir=${profile}`, "about:blank",
+    ...flags, `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const gone = new Promise((done) => child.once("exit", done));
   process.once("exit", () => child.kill("SIGKILL"));

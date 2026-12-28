@@ -4,14 +4,15 @@
 adds the rest: a whiteboard (`board.js`, and `ink.js` for what's drawn on it), a
 clock, a timer, and a note for somebody's first visit. `deck.css` says where
 things are, and leaves colours, fonts and the classes of slides to the style
-that comes after it.
+that comes after it. `look.css` is the usual one.
 
 It does what Ben's package astromotion does for a deck, in the framework's own
 code.
 
-They're modules that browsers can load as they are. A site that bundles its
-scripts with Vite can import them too, as `pilots/benswift.me/client/deck.ts`
-does.
+They're modules that browsers can load as they are. `cinchweb/decks/player` puts
+all of these files into a site, and a program that imports it has them inside
+(`native/decks.c`). A site that bundles its scripts with Vite can import them
+from here, as `pilots/benswift.me/client/deck.ts` does.
 
 ## From others
 
