@@ -6,6 +6,7 @@
 // With words, only the parts whose names have one of them run.
 import { pause } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
+import { picture } from "./tools/picture.mjs";
 import { visitor } from "./tools/visitor.mjs";
 
 const cast = {
@@ -22,6 +23,7 @@ const owns = (who, row) => who.role === "admin" || (who.role === "editor" && row
 const sees = (who, row) => row.state === "published" || owns(who, row);
 const actions = {
   edit: owns,
+  portrait: owns,
   publish: (who, row) => owns(who, row) && row.state === "draft",
   unpublish: (who, row) => owns(who, row) && row.state === "published",
   "hand-over": (who) => who.role === "admin",
@@ -201,7 +203,8 @@ const parts = {
           for (const row of rowsOf(server, resource)) {
             await expect(sees(who, row) ? 200 : 404, "GET", `/${resource}/${row.id}`);
             for (const [action, may] of Object.entries(actions)) {
-              const status = !sees(who, row) ? 404 : may(who, row) ? 200 : 403;
+              const isThere = sees(who, row) && (action !== "portrait" || resource === "people");
+              const status = !isThere ? 404 : may(who, row) ? 200 : 403;
               await expect(status, "GET", `/${resource}/${row.id}/${action}`);
               if (status !== 200)
                 await expect(status, "POST", `/${resource}/${row.id}/${action}`, values);
@@ -780,6 +783,197 @@ const parts = {
       back.status,
     );
     open.close();
+  },
+
+  async portraits(server, name) {
+    const people = await everyone(server),
+      colour = name.length;
+    const stored = (id) => server.sql(`SELECT portrait, version FROM person WHERE id = ${id}`)[0];
+    const send = (person, id, file, { version = stored(id)[1], fields = {} } = {}) => {
+      const form = new FormData();
+      if (version !== null) form.set("form.version", version);
+      for (const [field, text] of Object.entries(fields)) form.set(field, text);
+      if (file) form.set("portrait", file, file.name);
+      return people[person].request("POST", `/people/${id}/portrait`, { body: form });
+    };
+    const png = (width, height = 40) =>
+      new File([picture(width, height, colour)], "Zoë “at home”.png", { type: "image/png" });
+
+    const first = png(60),
+      saved = await send("Edda", 11, first),
+      [file] = stored(11),
+      address = `/people/11/portrait/${file}`;
+    check(
+      `${name}: an owner uploads a portrait`,
+      saved.status === 303 &&
+        saved.to === "/people/11?did=portrait" &&
+        /^[0-9a-f]{64}\.png$/.test(file),
+      `${saved.status} ${saved.to} ${file}`,
+    );
+    const page = await people.Vera.request("GET", "/people/11"),
+      sent = await people.Vera.bytes(address);
+    check(
+      `${name}: whoever sees the person sees it`,
+      page.text.includes(`<img class="picture" src="${address}"`) &&
+        sent.status === 200 &&
+        sent.bytes.equals(Buffer.from(await first.arrayBuffer())),
+      sent.status,
+    );
+    check(
+      `${name}: as a picture that can't do anything else`,
+      sent.headers.get("content-type") === "image/png" &&
+        sent.headers.get("x-content-type-options") === "nosniff" &&
+        sent.headers.get("content-security-policy") === "default-src 'none'; sandbox" &&
+        sent.headers.get("cache-control") === "private, no-cache",
+      JSON.stringify([...sent.headers]),
+    );
+    const again = await people.Vera.bytes(address, { "if-none-match": sent.headers.get("etag") });
+    check(
+      `${name}: a browser that has it doesn't get it again`,
+      again.status === 304 && again.bytes.length === 0,
+      again.status,
+    );
+
+    // Person 1 is a draft of Edda's, who gets the same picture.
+    const draft = await send("Edda", 1, first);
+    const hidden = await Promise.all([
+      people.Vera.bytes(address.replace("/11/", "/1/")),
+      people.Eno.bytes(address.replace("/11/", "/1/")),
+      people.Edda.bytes(address.replace("/11/", "/1/")),
+    ]);
+    check(
+      `${name}: the portrait of a draft is only there for its owner, even if the file is the same`,
+      draft.status === 303 &&
+        stored(1)[0] === file &&
+        hidden.map(({ status }) => status).join() === "404,404,200",
+      hidden.map(({ status }) => status).join(),
+    );
+    const nobody = await visitor(server),
+      away = await nobody.request("GET", address);
+    check(`${name}: nobody gets it without an account`, away.status === 303, away.status);
+    const others = await Promise.all(
+      [
+        "/people/11/portrait/" + "0".repeat(64) + ".png",
+        "/people/12/portrait/" + file,
+        "/people/11/portrait/..%2F..%2Fsecret",
+        "/people/11/name/" + file,
+        "/people/11/portrait/" + file + "/more",
+        "/publications/4/portrait/" + file,
+      ].map((path) => people.Ada.bytes(path)),
+    );
+    check(
+      `${name}: other names of files aren't there`,
+      others.every(({ status }) => status === 404),
+      others.map(({ status }) => status).join(),
+    );
+
+    const rights = [
+      await people.Vera.request("GET", "/people/11/portrait"),
+      await send("Vera", 11, png(61)),
+      await people.Eno.request("GET", "/people/11/portrait"),
+      await send("Eno", 11, png(61)),
+      await send("Eno", 1, png(61)),
+      await send("Edda", 9999, png(61), { version: 1 }),
+    ];
+    check(
+      `${name}: nobody else can change it`,
+      rights.map(({ status }) => status).join() === "403,403,403,403,404,404" &&
+        stored(11)[0] === file,
+      rights.map(({ status }) => status).join(),
+    );
+
+    const kept = server.uploads(),
+      before = everything(server),
+      wrong = [];
+    const refused = async (what, words, answer) => {
+      const { status, text } = await answer,
+        said = text.replaceAll("&#39;", "'");
+      if (status !== 422 || !said.includes(words))
+        wrong.push(
+          `${what}: ${status} ${/<div class="notices"[\s\S]*?<\/div>/.exec(text)?.[0] ?? text.slice(0, 200)}`,
+        );
+    };
+    const named = (content, title = "a.png") => new File([content], title, { type: "image/png" });
+    await refused("no file", "Choose a file first.", send("Edda", 11, null));
+    await refused("an empty file", "Use a PNG or a JPEG.", send("Edda", 11, named("")));
+    await refused(
+      "a page with the name of a picture",
+      "Use a PNG or a JPEG.",
+      send("Edda", 11, named("<html><script>alert(1)</script>")),
+    );
+    await refused(
+      "a drawing",
+      "Use a PNG or a JPEG.",
+      send("Edda", 11, named("<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>")),
+    );
+    await refused(
+      "a file that only starts like a picture",
+      "Use a PNG or a JPEG.",
+      send("Edda", 11, named(Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]))),
+    );
+    await refused(
+      "a picture that's too wide",
+      "This picture has 4001 by 40 pixels.",
+      send("Edda", 11, png(4001)),
+    );
+    await refused(
+      "one with too many bytes",
+      "This file has 2.1 MB. Use one with up to 2 MB.",
+      send("Edda", 11, named(Buffer.concat([picture(60, 40, colour), Buffer.alloc(2_000_000)]))),
+    );
+    await refused(
+      "a text in place of the file",
+      "Choose a file first.",
+      send("Edda", 11, null, { fields: { portrait: file } }),
+    );
+    await refused(
+      "a version from before",
+      "has changed since you last saw it",
+      send("Edda", 11, png(61), { version: 1 }),
+    );
+    await refused(
+      "no version",
+      "has changed since you last saw it",
+      send("Edda", 11, png(61), { version: null }),
+    );
+    await refused(
+      "a form of another kind",
+      "This isn't a form with files.",
+      people.Edda.request("POST", "/people/11/portrait", {
+        form: { portrait: file, "form.version": stored(11)[1] },
+      }),
+    );
+    await refused(
+      "a form that's cut off",
+      "This form didn't arrive as a whole.",
+      people.Edda.request("POST", "/people/11/portrait", {
+        body: "--x\r\nContent-Disposition: form-data; name=portrait; filename=a.png\r\n\r\n",
+        headers: { "content-type": "multipart/form-data; boundary=x" },
+      }),
+    );
+    check(
+      `${name}: what isn't a portrait changes nothing, and the page says why`,
+      wrong.length === 0 && everything(server) === before,
+      wrong.join("\n"),
+    );
+    // The two with an old version are pictures that could have been kept.
+    check(
+      `${name}: only pictures are kept`,
+      server.uploads().length === kept.length + 1 &&
+        server.uploads().every((title) => /^[0-9a-f]{64}\.png$/.test(title)),
+      server.uploads().join(),
+    );
+
+    const removed = await send("Edda", 11, null, { fields: { "form.do": "remove" } });
+    const gone = await people.Vera.bytes(address);
+    check(
+      `${name}: an owner removes it`,
+      removed.status === 303 &&
+        stored(11)[0] === "" &&
+        gone.status === 404 &&
+        server.uploads().includes(file),
+      `${removed.status} ${stored(11)} ${gone.status}`,
+    );
   },
 
   async "odd addresses"(server, name) {

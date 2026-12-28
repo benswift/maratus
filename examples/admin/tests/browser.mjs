@@ -5,9 +5,12 @@
 //     cinchweb postgres run node tests/browser.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
 import { pause } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
+import { picture } from "./tools/picture.mjs";
 
 if (!whichChrome()) {
   console.log("There's no Chrome here. Set CHROME to one");
@@ -316,6 +319,45 @@ const parts = {
     await edda.says(".preview", "yes");
     await edda.until(() => document.querySelector(".preview em")?.textContent === "yes");
     check(`${name}: the preview renders Markdown without scripts, handlers or javascript: links`, await edda.run(() => window.bad === undefined && !document.querySelector(".preview script, .preview [onerror], .preview a[href^=javascript]")), await edda.run(() => document.querySelector(".preview").innerHTML));
+    await Promise.all([edda.close(), ada.close()]);
+  },
+
+  async "a portrait"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    const [small, big] = ["small", "big"].map((title) => join(server.folder, `${title}-${name}.png`));
+    writeFileSync(small, picture(60, 40, 8));
+    writeFileSync(big, Buffer.concat([picture(60, 40, 8), Buffer.alloc(2_000_000)]));
+    await edda.visit("/people/6");
+    await edda.click('a[href="/people/6/portrait"]');
+    await edda.until(() => location.pathname === "/people/6/portrait");
+    await edda.until(connected);
+    await edda.attach("#f-file", big);
+    const said = await edda.run(() => document.querySelector("#f-file").validationMessage);
+    await edda.push("Save");
+    await pause(200);
+    check(`${name}: the browser doesn't send a file with too many bytes`, said === "This file has 2.1 MB. Use one with up to 2 MB." && server.uploads().length === 0, said);
+
+    await edda.attach("#f-file", small);
+    await edda.run(() => { window.input = document.querySelector("#f-file"); });
+    const version = await edda.run(value, "[name='form.version']");
+    await ada.visit("/people/6/edit");
+    await ada.fill("#f-name", "Renamed meanwhile");
+    await ada.save();
+    await edda.says("h1", "Portrait of Renamed meanwhile");
+    check(`${name}: a file stays chosen while somebody else changes the person`, await edda.run(() => input === document.querySelector("#f-file") && input.files[0].name.startsWith("small-")) && await edda.run(value, "[name='form.version']") === String(Number(version) + 1));
+    await edda.save();
+    await edda.until(() => document.querySelector(".picture")?.naturalWidth === 60);
+    check(`${name}: the page of the person shows the picture`, await edda.run(() => document.querySelector(".picture").alt === "Renamed meanwhile"));
+    await ada.until(() => document.querySelector(".picture")?.naturalWidth === 60);
+    check(`${name}: so does a page that was open already`, true);
+
+    await edda.click('a[href="/people/6/portrait"]');
+    await edda.says("main", "Another picture");
+    await edda.push("Remove the picture");
+    await edda.says(".notices", "Saved.");
+    await ada.until(() => !document.querySelector(".picture"));
+    check(`${name}: and it's gone once somebody has removed it`, !await edda.run(() => document.querySelector(".picture")));
+    check(`${name}: the browser found nothing wrong with these pages`, edda.problems.length === 0, edda.problems.join("\n"));
     await Promise.all([edda.close(), ada.close()]);
   },
 

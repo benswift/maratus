@@ -11,11 +11,11 @@ const ended = (child) => new Promise((done) => child.once("exit", done));
 export const once = (...words) => ended(spawn(program, words, { stdio: "inherit" }));
 
 /** Starts a server that the test can stop, and start again on the same port. */
-export async function admin(database, folder, { seeded = true } = {}) {
+export async function admin(database, folder, { seeded = true, uploads = `${folder}/uploads` } = {}) {
   if (seeded && await once("seed", "--database", database)) throw new Error("the invented people can't be added");
   let child, said = "", port = "0", address;
   const start = async () => {
-    child = spawn(program, ["serve", "--database", database, "--port", port, "--secret", `${folder}/secret`], { stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(program, ["serve", "--database", database, "--port", port, "--secret", `${folder}/secret`, "--uploads", uploads], { stdio: ["ignore", "pipe", "pipe"] });
     const mine = child;
     process.once("exit", () => mine.kill());
     address = await new Promise((done, failed) => {

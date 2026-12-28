@@ -137,6 +137,11 @@ export async function chrome() {
           await mouse("mouseReleased");
         },
         type: (text) => send("Input.insertText", { text }),
+        /** Chooses a file, by its path on this computer. */
+        async attach(selector, file) {
+          const { result } = await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
+          await send("DOM.setFileInputFiles", { files: [file], objectId: result.objectId });
+        },
         async press(key) {
           for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}), windowsVirtualKeyCode: { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 }[key] });
         },

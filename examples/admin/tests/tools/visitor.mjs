@@ -23,6 +23,12 @@ export async function visitor(server, account) {
       return { status: answer.status, to: answer.headers.get("location"), headers: answer.headers, text };
     },
 
+    /** Gets a file. */
+    async bytes(path, headers = {}) {
+      const answer = await fetch(server.address + path, { redirect: "manual", headers: { cookie, ...headers } });
+      return { status: answer.status, headers: answer.headers, bytes: Buffer.from(await answer.arrayBuffer()) };
+    },
+
     /** Opens a live page, as the script in a browser does. */
     async open(path) {
       const { status, text } = await me.request("GET", path);

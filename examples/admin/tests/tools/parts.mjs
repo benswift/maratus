@@ -1,6 +1,6 @@
 // What the tests of the admin share: checks, and the loop over the parts and the databases.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { admin, pause } from "./admin.mjs";
@@ -27,7 +27,14 @@ export async function onBoth(parts, ...given) {
   ];
   try {
     await Promise.all(databases.map(async ([name, database, sql]) => {
-      const server = Object.assign(await admin(database, folder), { sql });
+      const uploads = join(folder, name);
+      const server = Object.assign(await admin(database, folder, { uploads }), {
+        sql,
+        /** For the files of the test itself. */
+        folder,
+        /** The names in the folder for uploads. */
+        uploads: () => (existsSync(uploads) ? readdirSync(uploads) : []),
+      });
       for (const [part, run] of chosen) {
         const late = pause(60_000).then(() => { throw new Error("this takes more than a minute"); });
         await Promise.race([run(...given, server, name), late]).catch((error) => check(`${name}: ${part}: ${error.message}`, false, error.stack));
