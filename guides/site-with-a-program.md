@@ -194,11 +194,12 @@ look about content = Html/render-html-document (html!{
       {about.head}
     </head>
     <body>
+      <a class="skip" href="#Content">Skip to the content</a>
       <header class="page-head">
         <a class="site" href={about.home}>{about.site}</a>
         <nav aria-label="Site"><ul>{map menu-item about.menu}</ul></nav>
       </header>
-      <main>{content}</main>
+      <main id="Content">{content}</main>
       <footer class="page-foot"><p>Cooked and written by Edda</p></footer>
     </body>
   </html>
