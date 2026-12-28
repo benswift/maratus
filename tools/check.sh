@@ -6,8 +6,16 @@
 # `cinch check` alone doesn't find the syntax of html! and live! for a module in a folder.
 set -eu
 cd "$(dirname "$0")/.."
-# shellcheck disable=SC2046 # one word for each module
-[ $# -gt 0 ] || set -- $(sed -n 's/^  { name = "\([^"]*\)".*/\1/p' package.toml)
+if [ $# = 0 ]; then
+    # shellcheck disable=SC2046 # one word for each module
+    set -- $(cd src && find . -name '*.cinch' | sed 's|^\./||; s|\.cinch$||' | sort)
+    for module in "$@"; do
+        grep -q "name = \"$module\", path = \"src/$module.cinch\"" package.toml || {
+            echo "package.toml: $module isn't in the list of modules"
+            exit 1
+        }
+    done
+fi
 root=${CINCHWEB_CACHE:-$PWD/build}/check-$$
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root"
