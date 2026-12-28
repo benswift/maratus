@@ -3,10 +3,11 @@
 # First the migrations, the program and the suite, at the same time. Then the pages, over HTTP
 # and in Chrome and Firefox, which CHROME and FIREFOX can name, and what happens when a database
 # or a disk fails.
-# With --release the suite is optimised.
+# With --release the program and the suite are built as for a release.
 set -eu
 cd "$(dirname "$0")/.."
 logs=$PWD/build/logs
+[ "${1:-}" != --release ] || export ADMIN=build/release/admin
 mkdir -p "$logs"
 rm -f "${logs:?}"/*
 
@@ -36,7 +37,7 @@ finish() {
 
 start schema cinchweb schema --check
 start suite cinchweb postgres run cinchweb test "$@"
-start build cinchweb build
+start build cinchweb build "$@"
 finish schema suite build
 start http cinchweb postgres run node tests/http.mjs
 start chrome cinchweb postgres run node tests/browser.mjs
