@@ -1116,10 +1116,18 @@ const parts = {
       });
       check(
         `${name}: ${method} isn't answered with a page`,
-        got.status === 404 || got.status === 405,
+        got.status === 405 && got.headers.get("allow") === "GET, HEAD, POST",
         got.status,
       );
     }
+    const heads = [];
+    for (const path of ["/people", "/people/2", "/people/0"])
+      heads.push(await ada.request("HEAD", path));
+    check(
+      `${name}: HEAD has the status of the page`,
+      heads.map(({ status, text }) => status + text).join() === "200,200,404",
+      heads.map(({ status, text }) => status + text).join(),
+    );
     const other = await ada.request("POST", "/people/2/unpublish", {
       form: { "form.version": 1 },
       headers: { origin: "http://evil.example", "sec-fetch-site": "cross-site" },
