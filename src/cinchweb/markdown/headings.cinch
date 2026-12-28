@@ -1,0 +1,80 @@
+-- Gives every heading an id, so that a link can go to it, and lists them for a table of
+-- contents.
+import algebra/semigroup
+import data/hash-map as table
+import data/string as string
+import data/unicode as unicode
+import text/show (nat-to-string)
+
+import cinchweb/markdown/tree (Block, Document, Heading, Items, Item, Node, Quote, plain-text)
+
+export Section (..), with-ids, sections, slug
+
+data Section = { level: Nat, id: String, title: String }
+
+-- | Ids as GitHub makes them: `What's new?` becomes `whats-new`, and a second one
+-- `whats-new-1`. A heading that has an id keeps it.
+with-ids: Document -> Document
+with-ids document =
+  let (content, _) = nodes document.content table/empty
+  in Document { ..document, content }
+
+#[diverges]
+nodes: List Node -> table/HashMap String Nat -> (List Node, table/HashMap String Nat)
+nodes given used = case given of
+  [] -> ([], used)
+  node : rest ->
+    let
+      (block, after) = block-with-ids node.block used
+      (others, last) = nodes rest after
+    in (Node { line = node.line, block } : others, last)
+
+#[diverges]
+block-with-ids: Block -> table/HashMap String Nat -> (Block, table/HashMap String Nat)
+block-with-ids block used = case block of
+  Heading level None content ->
+    let (id, after) = unused (slug (plain-text content)) used
+    in (Heading level (Some id) content, after)
+  Heading _ (Some id) _ -> (block, table/insert-str id 0 used)
+  Quote content ->
+    let (changed, after) = nodes content used
+    in (Quote changed, after)
+  Items first tight items ->
+    let (changed, after) = items-with-ids items used
+    in (Items first tight changed, after)
+  _ -> (block, used)
+
+#[diverges]
+items-with-ids: List Item -> table/HashMap String Nat -> (List Item, table/HashMap String Nat)
+items-with-ids items used = case items of
+  [] -> ([], used)
+  item : rest ->
+    let
+      (content, after) = nodes item.content used
+      (others, last) = items-with-ids rest after
+    in (Item { task = item.task, content } : others, last)
+
+-- | The id, or the first of `id-1`, `id-2` and so on that isn't taken.
+#[diverges]
+unused: String -> table/HashMap String Nat -> (String, table/HashMap String Nat)
+unused wanted used = case table/lookup-str wanted used of
+  None -> (wanted, table/insert-str wanted 0 used)
+  Some count ->
+    let
+      next = wanted <> "-" <> nat-to-string (count + 1)
+      counted = table/insert-str wanted (count + 1) used
+    in if is-some (table/lookup-str next used) then unused wanted counted
+      else (next, table/insert-str next 0 counted)
+
+-- | Words as part of an address: letters, digits, `-` and `_`, in lower case.
+slug: String -> String
+slug words = string/pack (filter-map (\char -> case () of
+  _ | char == ' ' -> Some '-'
+  _ | char == '-' || char == '_' || unicode/is-letter char || unicode/is-digit char || unicode/is-mark char -> Some (unicode/to-lower char)
+  _ -> None) (string/unpack words))
+
+-- | The headings outside quotes and lists that have an id, in order.
+sections: Document -> List Section
+sections document = filter-map (\node -> case node.block of
+  Heading level (Some id) content -> Some (Section { level, id, title = plain-text content })
+  _ -> None) document.content

@@ -1,0 +1,246 @@
+-- Addresses, and those in HTML: which there are, and what they should be instead.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list (length-nat)
+import data/nat as nat
+import data/path as path
+import data/string as string
+import text/html as html
+import text/scan as scan
+import text/uri as uri
+
+import cinchweb/words (before, split)
+
+export is-relative, parts, resolve, absolute, encoded, link-to
+export Attribute (..), attributes, in-html, with-lines, ids, change
+
+-- | Whether an address starts from the file that it's in: not `https://…`, `/…`, `#…` or
+-- `mailto:…`.
+is-relative: String -> Bool
+is-relative address = address /= "" && not (scan/string-starts-with "/" address) && not (scan/string-starts-with "#" address)
+  && not (scan/string-starts-with "?" address) && not (has-scheme address)
+
+has-scheme: String -> Bool
+has-scheme address =
+  let start = before "/" (before "?" (before "#" address))
+  in scan/string-contains ":" start
+
+-- | An address without its `?…#…`, and that end.
+parts: String -> (String, String)
+parts address =
+  let
+    plain = before "?" (before "#" address)
+    size = string/byte-length plain
+  in (plain, string/slice-bytes address size (string/byte-length address))
+
+-- | The file that a relative address in another file stands for.
+resolve: (file: String) -> (address: String) -> String
+resolve file address =
+  let plain = maybe address identity (to-option (uri/decode address))
+  in path/to-string (path/normalize (path/join (path/from-string (path/dirname (path/from-string file))) (path/from-string plain)))
+
+-- | An address with everything in it: `../b/` on the page `/a/` of `https://x.org` is
+-- `https://x.org/b/`.
+absolute: (site: String) -> (page: String) -> (address: String) -> String
+absolute site page address = encoded (case () of
+  _ | scan/string-starts-with "//" address -> address
+  _ | scan/string-starts-with "/" address -> site <> address
+  _ | address == "" || scan/string-starts-with "#" address || scan/string-starts-with "?" address -> site <> page <> address
+  _ | is-relative address -> site <> from-page page address
+  _ -> address)
+
+from-page: (page: String) -> (address: String) -> String
+from-page page address =
+  let
+    (plain, end) = parts address
+    folder = if scan/string-ends-with "/" page then page else path/to-string (path/join (path/from-string (path/dirname (path/from-string page))) (path/from-string ""))
+    whole = path/to-string (path/normalize (path/join (path/from-string folder) (path/from-string plain)))
+    slash = if scan/string-ends-with "/" plain && not (scan/string-ends-with "/" whole) then "/" else ""
+  in whole <> slash <> end
+
+-- | The address in a link to an output, whose own address is as people read it: `/f%C3%BCr/`
+-- for `/für/`.
+link-to: (output: String) -> String
+link-to output = scan/join "/" (map uri/encode (split "/" output))
+
+-- | An address in which whatever can't be there is escaped. What's escaped already stays as
+-- it is.
+encoded: String -> String
+encoded address =
+  let raw = string/to-bytes address
+  in if safe-from raw 0 then address else string/concat-all (escaped-from address raw 0 0)
+
+safe-from: Bytes -> Nat -> Bool
+safe-from raw at = if at < bytes/len raw then is-safe (bytes/get raw at) && safe-from raw (at + 1) else True
+
+-- The runs of safe bytes, and what stands for the others
+escaped-from: String -> Bytes -> (start: Nat) -> (at: Nat) -> List String
+escaped-from text raw start at =
+  if at < bytes/len raw then
+    if is-safe (bytes/get raw at) then escaped-from text raw start (at + 1)
+    else string/slice-bytes text start at : percent (bytes/get raw at) : escaped-from text raw (at + 1) (at + 1)
+  else [string/slice-bytes text start at]
+
+percent: Nat -> String
+percent byte = string/concat-all ["%", hex-digit (nat/div byte 16), hex-digit (nat/rem byte 16)]
+
+hex-digit: Nat -> String
+hex-digit digit = string/slice "0123456789ABCDEF" digit (digit + 1)
+
+is-safe: Nat -> Bool
+is-safe byte =
+  byte >= 97 && byte <= 122 || byte >= 64 && byte <= 90 || byte >= 35 && byte <= 59 || byte == 33
+    || byte == 61 || byte == 63 || byte == 95 || byte == 126
+
+-- In HTML
+
+-- | The value of an attribute, from one byte of the HTML to another.
+data Attribute = { tag: String, name: String, from: Nat, to: Nat }
+
+-- | All attributes with a value, in order. Comments, scripts and styles have none.
+attributes: String -> List Attribute
+attributes source = in-text source (string/to-bytes source) 0 []
+
+#[diverges]
+in-text: String -> Bytes -> Nat -> List Attribute -> List Attribute
+in-text source raw at found = case next-byte source at 60 of
+  None -> reverse found
+  Some open ->
+    let first = byte raw (open + 1)
+    in case () of
+      _ | first == 33 && byte raw (open + 2) == 45 && byte raw (open + 3) == 45 -> in-text source raw (after-mark source (open + 4) "-->") found
+      _ | is-letter first ->
+        let
+          end = word-end raw (open + 1)
+          tag = scan/string-downcase-ascii (string/slice-bytes source (open + 1) end)
+        in in-tag source raw tag end found
+      _ -> in-text source raw (open + 1) found
+
+#[diverges]
+in-tag: String -> Bytes -> String -> Nat -> List Attribute -> List Attribute
+in-tag source raw tag at found =
+  let start = skip-between raw at
+  in case () of
+    _ | start >= bytes/len raw -> reverse found
+    _ | byte raw start == 62 ->
+      let next = if elem tag ["script", "style"] then after-mark source (start + 1) ("</" <> tag) else start + 1
+      in in-text source raw next found
+    _ ->
+      let
+        end = if byte raw start == 61 then start + 1 else name-end raw start
+        name = scan/string-downcase-ascii (string/slice-bytes source start end)
+        sign = skip-space raw end
+      in if byte raw sign /= 61 then in-tag source raw tag sign found
+        else
+          let
+            open = skip-space raw (sign + 1)
+            quote = byte raw open
+          in if quote == 34 || quote == 39 then
+              let close = maybe (bytes/len raw) identity (next-byte source (open + 1) (if quote == 34 then 34 else 39))
+              in in-tag source raw tag (close + 1) (Attribute { tag, name, from = open + 1, to = close } : found)
+            else
+              let close = bare-end raw open
+              in in-tag source raw tag (if close == open then open + 1 else close) (Attribute { tag, name, from = open, to = close } : found)
+
+byte: Bytes -> Nat -> Nat
+byte raw at = if at < bytes/len raw then bytes/get raw at else 0
+
+next-byte: String -> Nat -> U8 -> Option Nat
+next-byte source at wanted = case (nat/checked-to-i64 at, nat/checked-to-i64 (string/byte-length source)) of
+  (Some start, Some end) | start < end -> nat/checked-from-i64 (string/find-byte-from source start end wanted)
+  _ -> None
+
+after-mark: String -> Nat -> String -> Nat
+after-mark source at mark =
+  let size = string/byte-length source
+  in case nat/checked-to-i64 at of
+    None -> size
+    Some start -> case nat/checked-from-i64 (string/find-substring-from source start (string/to-bytes mark)) of
+      Some found -> found + string/byte-length mark
+      None -> size
+
+is-letter: Nat -> Bool
+is-letter one = one >= 97 && one <= 122 || one >= 65 && one <= 90
+
+is-space: Nat -> Bool
+is-space one = one == 32 || one >= 9 && one <= 13
+
+word-end: Bytes -> Nat -> Nat
+word-end raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if is-space one || one == 47 || one == 62 then at else word-end raw (at + 1)
+  else at
+
+name-end: Bytes -> Nat -> Nat
+name-end raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if is-space one || one == 47 || one == 62 || one == 61 then at else name-end raw (at + 1)
+  else at
+
+bare-end: Bytes -> Nat -> Nat
+bare-end raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if is-space one || one == 62 then at else bare-end raw (at + 1)
+  else at
+
+skip-space: Bytes -> Nat -> Nat
+skip-space raw at = if at < bytes/len raw then
+    if is-space (bytes/get raw at) then skip-space raw (at + 1) else at
+  else at
+
+skip-between: Bytes -> Nat -> Nat
+skip-between raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if is-space one || one == 47 then skip-between raw (at + 1) else at
+  else at
+
+is-address: Attribute -> Bool
+is-address one = elem one.name ["href", "src", "poster", "srcset", "imagesrcset"]
+
+-- | Every address that the HTML links to or shows, as the browser sees it.
+in-html: String -> List String
+in-html source = concat-map (addresses-of source) (filter is-address (attributes source))
+
+addresses-of: String -> Attribute -> List String
+addresses-of source one =
+  let value = html/unescape (string/slice-bytes source one.from one.to)
+  in if is-set one then map (\(address, _) -> address) (candidates value) else [scan/string-strip value]
+
+-- | The same with the line of each, if the first line of the HTML has this number.
+with-lines: (first: Nat) -> String -> List (String, Nat)
+with-lines first source = numbered source 0 first (filter is-address (attributes source))
+
+numbered: String -> (from: Nat) -> (line: Nat) -> List Attribute -> List (String, Nat)
+numbered source from line found = case found of
+  [] -> []
+  one : rest ->
+    let here = line + nat/saturating-sub (length-nat (split "\n" (string/slice-bytes source from one.from))) 1
+    in append (map (\address -> (address, here)) (addresses-of source one)) (numbered source one.from here rest)
+
+is-set: Attribute -> Bool
+is-set one = one.name == "srcset" || one.name == "imagesrcset"
+
+-- | The addresses in a `srcset`, and what's said about the size of each.
+candidates: String -> List (String, String)
+candidates value = filter-map (\one -> case scan/string-words one of
+  address : rest -> Some (address, scan/join " " rest)
+  [] -> None) (split ", " (scan/join " " (scan/string-words value)))
+
+ids: String -> List String
+ids source = filter-map (\one -> if one.name == "id" || one.name == "name" && one.tag == "a"
+  then Some (html/unescape (string/slice-bytes source one.from one.to)) else None) (attributes source)
+
+-- | Change every address.
+change: (String -> String) -> String -> String
+change to source = string/concat-all (changed-from to source 0 (filter is-address (attributes source)))
+
+changed-from: (String -> String) -> String -> Nat -> List Attribute -> List String
+changed-from to source at found = case found of
+  [] -> [string/slice-bytes source at (string/byte-length source)]
+  one : rest ->
+    let
+      value = html/unescape (string/slice-bytes source one.from one.to)
+      next = if is-set one
+        then scan/join ", " (map (\(address, size) -> scan/string-strip (to address <> " " <> size)) (candidates value))
+        else to value
+    in string/slice-bytes source at one.from : html/escape next : changed-from to source one.to rest
