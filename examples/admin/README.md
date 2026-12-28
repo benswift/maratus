@@ -31,7 +31,7 @@ people.
 Whoever adds a row owns it, and it starts as a draft. A published row has to
 become a draft again before anybody can delete it. Only admins give a row to
 another owner, rename or delete a tag, and change accounts. When an account
-changes, the pages that are open with it follow at once.
+changes, the pages that are open with it change at once.
 
 **Signing in is only for a demonstration.** The page lists the accounts, and a
 click on one is enough. Don't let other people reach this server, and don't put
@@ -61,7 +61,8 @@ in `each-resource`. Projects came last, and took 32 lines of Cinch.
 
 ## Tests
 
-`mise run test:admin` runs all of these on both databases, in two minutes. After
+`mise run test:admin` runs all of these on both databases, in two to three
+minutes. With `--release` after it, they run against optimised builds. After
 `cinchweb build`, each also runs by itself. A WORD picks the parts that have it
 in their name:
 

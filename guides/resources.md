@@ -207,9 +207,9 @@ If two people edit the same book, each sees what the other has saved in the
 fields that they haven't changed themselves. If both have changed the same
 field, they choose which text to keep.
 
-In the list, people can tick several books and lend or delete them at once,
-either all of them or none. The page leaves out those that can't be lent, and
-says how many that were.
+In the list, people can tick several books and lend or delete them at once.
+Books that can't be lent are left out, and the page says how many that were. If
+one of the others fails, the action changes none of them.
 
 The pages also work without scripts, as ordinary links and forms. The texts on
 them that don't come from the declaration, such as "Search", are in English.
@@ -271,8 +271,11 @@ The last column gives them an order:
       [linked "authors" "Authors" authorship-table authorship.publication-id authorship.person-id (Some authorship.position) subjects/people
 ```
 
-An action that has `"authors"` in its `links` lets people choose them. With
-`listed-links = ["authors"]` the list shows them, and with
+An action that has `"authors"` in its `links` lets people choose them. When they
+change the authors, the action writes all rows for them in the table in between
+again, so any other column there gets its default.
+
+With `listed-links = ["authors"]` the list shows them, and with
 `narrowed-links = ["authors"]` it can be narrowed to those of one person, as in
 `/publications?authors=12`. On the page of a person, a link with
 `found-by "authors"` leads to that list if there are more publications than the
@@ -287,9 +290,12 @@ What deleting a row does with others that refer to it is up to the table. With
 says that others still refer to it.
 
 Nobody sees the title of a row that they may not see, neither in a list nor
-among the choices. Two resources can refer to each other in circles, and two
-Cinch modules can't, so the admin keeps its
-[subjects](../../pilots/admin/src/admin/subjects.cinch) in a file of their own.
+among the choices. If an author is hidden from somebody, the form of the
+publication doesn't mention them, and saving it keeps the link.
+
+Two resources can refer to each other in circles, and two Cinch modules can't,
+so the admin keeps its [subjects](../../pilots/admin/src/admin/subjects.cinch)
+in a file of their own.
 
 ## Pictures
 

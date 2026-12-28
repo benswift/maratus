@@ -347,7 +347,9 @@ build/release/lunch serve --port 4000
 
 It only answers the computer that it runs on, unless you add `--everywhere`. It
 speaks plain HTTP, so put it behind a proxy that does TLS and passes the name of
-the host on.
+the host on. A mistake in the program that ends it, such as recursion that's too
+deep, ends it for everybody. So let something start it again, such as systemd
+with `Restart=always`.
 
 `app` in `src/main.cinch` makes an `App`, and these fields of it matter on a
 server:
@@ -361,5 +363,5 @@ server:
 - `origins` names other sites whose pages may send forms or connect
 - `cookie` is the name of the cookie that says who somebody is
 
-This poll forgets everything when the program ends. [Databases](databases.md)
-keep it.
+This poll has its votes in memory, so they're gone when the program ends. With a
+[database](databases.md) they stay.

@@ -208,7 +208,7 @@ don't show it on a page.
 ## Mistakes
 
 Columns that aren't there, tables that differ between the two databases and SQL
-that only one of them knows are found before the program is compiled:
+that only works on one of them are found before the program is compiled:
 
 ```sh fails
 sed -i 's/SET votes = votes + 1/SET vote = votes + 1/' statements.sql
