@@ -1,5 +1,5 @@
 #!/bin/sh
-# Write what the compiler has to know of a project's databases: schema.sh [--check]
+# Write the facts about a project's databases that the compiler needs: schema.sh [--check]
 #
 # In the project's folder it reads migrations/sqlite, migrations/postgres and statements.sql,
 # and writes src/schema.json. schema.mjs says how. `cinchweb schema` runs this.
