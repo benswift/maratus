@@ -25,7 +25,7 @@ import cinchweb/data/table (
 export Subject (..), subject, Target (..), target, policies
 export Input (..), Shape (..), input, refers, may-refer
 export needed, with-help, starting, shaped, up-to, that, email, labelled
-export Link (..), linked
+export Link (..), linked, found-by
 export Action (..), Does (..), adding, changing, removing, may-ever
 export Resource (..), resource, shown-to, input-for, input-called, action-called, link-called
 export picture-of, picture-called
@@ -217,6 +217,9 @@ data Link actor r = {
   theirs: String,
   place: Option String,
   to: Target actor,
+  -- | The column or the link by which the list of the other resource can be narrowed to these
+  -- rows.
+  by: Option String,
 }
 
 -- | The table in between can be the other table itself. With
@@ -233,7 +236,13 @@ linked name label through mine theirs place to = Link
       Some field -> Some field.column.name
       None -> None)
   , to = target to
+  , by = None
   }
+
+-- | Say how the list of the other resource can be narrowed to these rows, by the name of a
+-- column or a link there. The page of a row then leads to all of them if it doesn't show them.
+found-by: forall actor r. (name: String) -> Link actor r -> Link actor r
+found-by name link = Link { ..link, by = Some name }
 
 -- Actions
 
@@ -297,14 +306,15 @@ data Resource actor r = {
   listed: List (Column r),
   searched: List (Column r),
   sorted: List (Column r),
-  -- | Columns that a list can be narrowed by: those with options, and those that refer to
-  -- another row.
+  -- | Columns that a list can be narrowed by: those with options, those with a yes or a no, and
+  -- those that refer to another row.
   narrowed: List (Column r),
   -- | The column whose options the list counts.
   tallied: Option (Column r),
   links: List (Link actor r),
-  -- | The links that a list shows.
+  -- | The links that a list shows, and those that it can be narrowed by.
   listed-links: List String,
+  narrowed-links: List String,
   -- | What to say when a constraint of the table stops an action, by its name.
   explained: List (String, String),
   -- | What else has to hold after an action that adds or changes a row. Each gives what's
@@ -319,7 +329,7 @@ data Resource actor r = {
 resource: forall actor r. Subject actor r -> (many: String) -> Field r (Id r) -> Field r I64 -> Resource actor r
 resource known many id version = Resource
   { known, id, version, many, inputs = [], listed = [], searched = [known.title], sorted = [known.title], narrowed = [], tallied = None
-  , links = [], listed-links = [], explained = [], checks = [], stamps = \_ _ -> [], actions = []
+  , links = [], listed-links = [], narrowed-links = [], explained = [], checks = [], stamps = \_ _ -> [], actions = []
   }
 
 -- | The resource as its pages show it to somebody: without the columns and links to rows that
@@ -332,12 +342,14 @@ shown-to actor about =
       _ -> True)
     inputs = filter is-open about.inputs
     links = filter (\link -> not (link.to.is-closed actor)) about.links
+    is-link = \name -> any (\link -> link.name == name) links
     has-input = \column -> any (\one -> one.column.name == column.name) inputs || is-empty (filter (\one -> one.column.name == column.name) about.inputs)
   in Resource
     { ..about, inputs, links
     , listed = filter has-input about.listed
     , narrowed = filter has-input about.narrowed
-    , listed-links = filter (\name -> any (\link -> link.name == name) links) about.listed-links
+    , listed-links = filter is-link about.listed-links
+    , narrowed-links = filter is-link about.narrowed-links
     }
 
 input-for: forall actor r. Resource actor r -> Column r -> Option (Input actor r)
@@ -504,6 +516,9 @@ gaps: forall actor r. actor -> Resource actor r -> List String
 gaps actor about =
   let
     names = map (\one -> one.name) about.actions
+    fields = append (map (\one -> one.column.name) about.inputs) (map (\one -> one.name) about.links)
+    without-link = \which links -> filter-map (\name ->
+      if is-some (link-called about name) then None else Some (string/concat-all [which, " names a link that isn't there: ", name])) links
     without-input = \which columns -> filter-map (\column -> (case input-for about column of
       None -> Some (string/concat-all [which, " names the column ", column.name, ", which has no input"])
       Some _ -> None)) columns
@@ -516,16 +531,27 @@ gaps actor about =
       ]
     found = concat-map identity
       [map (\name -> string/concat "there are two actions called " name) (repeated names)
+      , map (\name -> string/concat "there are two columns or links called " name) (repeated fields)
       , lists
-      , concat-map (\column -> if elem column.name reserved-names then [string/concat-all ["a list can't be narrowed by ", column.name, ", because its address uses the name for something else"]] else []) about.narrowed
-      , concat-map (\name -> if is-some (link-called about name) then [] else [string/concat "listed-links names a link that isn't there: " name]) about.listed-links
+      , filter-map (\name -> if elem name reserved-names then Some (string/concat-all ["a list can't be narrowed by ", name, ", because its address uses the name for something else"]) else None)
+          (append (map (\column -> column.name) about.narrowed) about.narrowed-links)
+      , filter-map (\column -> maybe None (\one -> if is-choice one then None else Some (string/concat-all ["a list can't be narrowed by ", column.name, ", because it has no values to choose from"])) (input-for about column)) about.narrowed
+      , without-link "listed-links" about.listed-links
+      , without-link "narrowed-links" about.narrowed-links
       , concat-map (\(name, _) -> if is-some (lookup name about.known.table.rules) then [] else [string/concat "explained names a constraint that isn't there: " name]) about.explained
       , concat-map (\act -> map (\one -> string/concat-all ["the action ", act.name, ": ", one]) (action-gaps actor about act)) about.actions
       ]
   in map (\one -> string/concat-all [about.known.name, ": ", one]) found
 
--- | What the address of a list says besides the columns that narrow it: a search, how it's
--- sorted, the page, and what somebody has just done.
+is-choice: forall actor r. Input actor r -> Bool
+is-choice one = case one.shape of
+  Options _ -> True
+  Tick -> True
+  Refers _ -> True
+  _ -> False
+
+-- | What the address of a list says besides the columns and links that narrow it: a search, how
+-- it's sorted, the page, and what somebody has just done.
 reserved-names: List String
 reserved-names = ["q", "sort", "page", "did"]
 

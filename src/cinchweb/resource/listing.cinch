@@ -8,6 +8,7 @@ import algebra/semigroup
 import data/list (nub)
 import data/string as string
 import effect/stm (STM)
+import text/strconv as strconv
 import web/live/template as Live
 import syntax web/live/template as live
 
@@ -15,8 +16,8 @@ import cinchweb/data (Db, Failure, Whole, explain, reading)
 import cinchweb/data/table (Column, Id)
 import cinchweb/live (Event, Message, Refusal, Step, fields, stay, tell)
 import cinchweb/resource (
-  Action, Adds, Changes, Input, Options, Refers, Removes, Resource, action-called, input-for,
-  link-called, may-ever, shown-to
+  Action, Adds, Changes, Input, Options, Refers, Removes, Resource, Target, Tick, action-called,
+  input-for, link-called, may-ever, shown-to
 )
 import cinchweb/resource/addresses (list-address, new-address, row-address, sorted-by)
 import cinchweb/resource/look (
@@ -24,7 +25,7 @@ import cinchweb/resource/look (
 )
 import cinchweb/resource/store (
   Asked, Chosen, Search, Seen, act, again, choices, chosen-in, chosen-text, find-rows, news-ids,
-  numbers, page-size, topic-of
+  numbers, page-size, titles, topic-of
 )
 import cinchweb/resource/visit (Anything, Inner, News, Rows, later, trouble-text)
 import cinchweb/terminal (log)
@@ -81,7 +82,7 @@ targets about =
 opened: forall (r: Region) actor t. Db r -> Resource actor t -> Search -> String -> actor -> [IO, STM] Result Refusal (Listing t)
 opened db about search said actor = do
   found <- find-rows (reading db) about actor search
-  filters <- filter-choices db about actor (filters-of about) []
+  filters <- filter-choices db actor search.only (filters-of about) []
   case (found, filters) of
     (Err why, _) -> later why
     (_, Err why) -> later why
@@ -89,27 +90,63 @@ opened db about search said actor = do
       { search, rows = all.rows, gone = [], total = all.total, found = all.total, tally = all.tally
       , filters = some, ticked = [], notice = if said == "" then Quiet else Good said, asks = None })
 
--- | The columns that a list can be narrowed by, without the one that has its own row of links.
-filters-of: forall actor r. Resource actor r -> List (Input actor r)
-filters-of about =
-  let tallied = maybe "" (\column -> column.name) about.tallied
-  in filter-map (\column -> if column.name == tallied then None else input-for about column) about.narrowed
+-- | A column or a link that a list can be narrowed by.
+data Filter actor = { name: String, label: String, values: Values actor }
 
-filter-choices: forall (r: Region) actor t. Db r -> Resource actor t -> actor -> List (Input actor t) -> List (String, List (String, String)) -> [IO, STM] Result Failure (List (String, List (String, String)))
-filter-choices db about actor inputs found = case inputs of
+data Values actor
+  | Fixed (List (String, String))
+  | IdsOf (Target actor)
+
+-- | The filters of a list, without the column that has its own row of links.
+filters-of: forall actor r. Resource actor r -> List (Filter actor)
+filters-of about =
+  let
+    tallied = maybe "" (\column -> column.name) about.tallied
+    columns = filter-map (\column -> (case input-for about column of
+      Some input | column.name /= tallied -> maybe None (\values -> Some (Filter { name = column.name, label = input.label, values })) (values-of input)
+      _ -> None)) about.narrowed
+    links = filter-map (\name -> (case link-called about name of
+      Some link -> Some (Filter { name, label = link.label, values = IdsOf link.to })
+      None -> None)) about.narrowed-links
+  in append columns links
+
+values-of: forall actor r. Input actor r -> Option (Values actor)
+values-of input = case input.shape of
+  Options options -> Some (Fixed options)
+  Tick -> Some (Fixed [("yes", "Yes"), ("no", "No")])
+  Refers to -> Some (IdsOf to)
+  _ -> None
+
+-- | How many rows a filter has to choose from. The address of a list can also name any other.
+most-choices: I64
+most-choices = 200
+
+filter-choices: forall (r: Region) actor. Db r -> actor -> (chosen: List (String, String)) -> List (Filter actor) -> List (String, List (String, String)) -> [IO, STM] Result Failure (List (String, List (String, String)))
+filter-choices db actor chosen filters found = case filters of
   [] -> Ok (reverse found)
-  input : rest -> do
-    some <- (case input.shape of
-      Options options -> Ok options
-      Refers to -> do
-        rows <- choices (reading db) to actor "" 200
+  one : rest -> do
+    some <- (case one.values of
+      Fixed options -> Ok options
+      IdsOf to -> do
+        rows <- ids-to-choose db actor to (maybe None (\text -> to-option (strconv/atoi text)) (lookup one.name chosen))
         case rows of
           Ok all -> Ok (map (\(id, title) -> (string/from-i64 id, title)) all)
-          Err why -> Err why
-      _ -> Ok [])
+          Err why -> Err why)
     case some of
       Err why -> Err why
-      Ok options -> filter-choices db about actor rest ((input.column.name, options) : found)
+      Ok options -> filter-choices db actor chosen rest ((one.name, options) : found)
+
+-- | The first rows by title, and the one that the list is narrowed to now.
+ids-to-choose: forall (r: Region) actor. Db r -> actor -> Target actor -> (now: Option I64) -> [IO, STM] Result Failure (List (I64, String))
+ids-to-choose db actor to now = do
+  first <- choices (reading db) to actor "" most-choices
+  case (first, now) of
+    (Ok all, Some id) | not (any (\(one, _) -> one == id) all) -> do
+      named <- titles (reading db) to actor [id]
+      case named of
+        Ok more -> Ok (append more all)
+        Err why -> Err why
+    _ -> first
 
 id-of: forall t. Seen t -> I64
 id-of seen = number-of seen.row.id
@@ -143,7 +180,7 @@ heard db about actor news state =
   in case news of
     Anything -> do
       after <- refreshed db about actor True here state
-      filters <- filter-choices db about actor (filters-of (shown-to actor about)) []
+      filters <- filter-choices db actor state.search.only (filters-of (shown-to actor about)) []
       case (after, filters) of
         (Err why, _) -> Err why
         (_, Err why) -> Err why
@@ -309,19 +346,22 @@ search-form about state =
       <form class="search" method="get" action={"/" <> about.known.name}>
         {map (\(name, text) -> live!{<input type="hidden" name={name} value={text}>}) kept}
         <div><label for="search-q">Search</label><input type="search" id="search-q" name="q" value={search.words}></div>
-        {map (\input -> filter-field input state) (filters-of about)}
+        {map (\one -> filter-field one state) (filters-of about)}
         <button>Search</button>
         {if is-narrowed then live!{<a href={list-address about ({ ..search, words = "", only = filter (\(name, _) -> name == tallied) search.only, page = 1 })}>Clear</a>} else nothing}
       </form>
     </search>}
 
-filter-field: forall actor t. Input actor t -> Listing t -> Live/LiveNode
-filter-field input state =
+filter-field: forall actor t. Filter actor -> Listing t -> Live/LiveNode
+filter-field one state =
   let
-    name = input.column.name
+    name = one.name
     chosen = maybe "" identity (lookup name state.search.only)
-    options = ("", "Any") : maybe [] identity (lookup name state.filters)
-  in live!{<div><label for={"search-" <> name}>#{input.label}</label><select id={"search-" <> name} name={name}>{map (\(option, label) ->
+    given = maybe [] identity (lookup name state.filters)
+    -- An address can name a row that this person can't see. Then the list is empty.
+    unknown = if chosen == "" || is-some (lookup chosen given) then [] else [(chosen, "one that you can't see")]
+    options = ("", "Any") : append unknown given
+  in live!{<div><label for={"search-" <> name}>#{one.label}</label><select id={"search-" <> name} name={name}>{map (\(option, label) ->
       if option == chosen then live!{<option value={option} selected>#{label}</option>} else live!{<option value={option}>#{label}</option>}) options}</select></div>}
 
 -- | The rows in a form, so that something can be done with those that are ticked.

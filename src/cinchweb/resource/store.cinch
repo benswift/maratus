@@ -84,6 +84,9 @@ parts about actor columns acts =
     , map (\act -> Part { kind = Flags, sql = written (scoped (act.allows actor)) table }) acts
     ]
 
+-- In a statement, `other row` is a row that another one refers to or is linked with, and
+-- `link row` is one of the table between them. With the space, no table has the same name.
+
 -- | The columns that refer to other rows.
 references: forall actor r. Resource actor r -> List (Column r) -> List (Column r, Target actor)
 references about columns = filter-map (\column -> (case input-called about column.name of
@@ -95,8 +98,8 @@ references about columns = filter-map (\column -> (case input-called about colum
 -- | The title of the row with this id, or NULL if somebody may not see it.
 title-of: forall actor. actor -> Target actor -> (id: String) -> Sql
 title-of actor to id = concat-map identity
-  [[Say (string/concat-all ["(SELECT \"other\".", quoted to.title, " FROM ", quoted to.table, " AS \"other\" WHERE \"other\".\"id\" = ", id, " AND "])]
-  , to.seen actor "other"
+  [[Say (string/concat-all ["(SELECT \"other row\".", quoted to.title, " FROM ", quoted to.table, " AS \"other row\" WHERE \"other row\".\"id\" = ", id, " AND "])]
+  , to.seen actor "other row"
   , [Say ")"]
   ]
 
@@ -189,19 +192,19 @@ data Belonging = { owner: I64, id: I64, title: String, total: I64 }
 link-rows: forall (r: Region) actor t. Reads r -> Link actor t -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
 link-rows reads link actor limit owners = do
   let
-    owner = string/concat "\"link\"." (quoted link.mine)
-    title = string/concat "\"other\"." (quoted link.to.title)
-    order = maybe "" (\name -> string/concat-all ["\"link\".", quoted name, ", "]) link.place
+    owner = string/concat "\"link row\"." (quoted link.mine)
+    title = string/concat "\"other row\"." (quoted link.to.title)
+    order = maybe "" (\name -> string/concat-all ["\"link row\".", quoted name, ", "]) link.place
     sql = concat-map identity
       [[Say (string/concat-all
-          ["SELECT \"owner\", \"id\", \"title\", \"total\" FROM (SELECT ", owner, " AS \"owner\", \"other\".\"id\" AS \"id\", ", title, " AS \"title\""
+          ["SELECT \"owner\", \"id\", \"title\", \"total\" FROM (SELECT ", owner, " AS \"owner\", \"other row\".\"id\" AS \"id\", ", title, " AS \"title\""
           , ", count(*) OVER (PARTITION BY ", owner, ") AS \"total\""
-          , ", row_number() OVER (PARTITION BY ", owner, " ORDER BY ", order, "lower(", title, "), \"other\".\"id\") AS \"place\""
-          , " FROM ", quoted link.through, " AS \"link\" JOIN ", quoted link.to.table, " AS \"other\" ON \"other\".\"id\" = \"link\".", quoted link.theirs
+          , ", row_number() OVER (PARTITION BY ", owner, " ORDER BY ", order, "lower(", title, "), \"other row\".\"id\") AS \"place\""
+          , " FROM ", quoted link.through, " AS \"link row\" JOIN ", quoted link.to.table, " AS \"other row\" ON \"other row\".\"id\" = \"link row\".", quoted link.theirs
           , " WHERE ", owner, " IN ("])]
       , listed (map (\id -> [Put (Whole id)]) owners)
       , [Say ") AND "]
-      , link.to.seen actor "other"
+      , link.to.seen actor "other row"
       , [Say ") AS \"ranked\" WHERE \"place\" <= ", Put (Whole limit), Say " ORDER BY \"owner\", \"place\""]
       ]
   found <- rows reads [Wholes, Wholes, Texts, Wholes] sql
@@ -215,7 +218,8 @@ link-rows reads link actor limit owners = do
 
 data Search = {
   words: String,
-  -- | Values for some of the columns that the resource can be narrowed by.
+  -- | Values for some of the columns that the resource can be narrowed by, and ids for some of
+  -- the links.
   only: List (String, String),
   -- | The column to sort by. An empty name, or one that isn't for sorting, is the usual one.
   by: String,
@@ -284,12 +288,14 @@ shown-links about = filter-map (\name -> link-called about name) about.listed-li
 is-tallied: forall actor r. Resource actor r -> String -> Bool
 is-tallied about name = maybe False (\column -> column.name == name) about.tallied
 
--- | The rows where a column has this value. A name that the resource can't be narrowed by is
--- ignored. A value that the column can't have finds nothing, and neither does the id of a row
--- that this person can't see.
+-- | The rows where a column has this value, or that are linked with the row that has this id. A
+-- name that the resource can't be narrowed by is ignored. A value that the column can't have
+-- finds nothing, and neither does the id of a row that this person can't see.
 with-value: forall actor r. Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
 with-value about actor name text =
-  if text == "" || not (any (\column -> column.name == name) about.narrowed) then all-of []
+  if text == "" then all-of []
+    else if elem name about.narrowed-links then maybe (all-of []) (\link -> links-to about actor link text) (link-called about name)
+    else if not (any (\column -> column.name == name) about.narrowed) then all-of []
     else case input-called about name of
       None -> all-of []
       Some input -> case parsed input text of
@@ -297,6 +303,18 @@ with-value about actor name text =
         Ok cell -> case input.shape of
           Refers to -> both (equals input.column cell) (refers-to-seen actor to input.column)
           _ -> equals input.column cell
+
+links-to: forall actor r. Resource actor r -> actor -> Link actor r -> (id: String) -> Condition r
+links-to about actor link text = case strconv/atoi text of
+  Err _ -> any-of []
+  Ok id -> Condition (\row -> concat-map identity
+    [[Say (string/concat-all
+        ["(EXISTS (SELECT 1 FROM ", quoted link.through, " AS \"link row\" JOIN ", quoted link.to.table, " AS \"other row\" ON \"other row\".\"id\" = \"link row\".", quoted link.theirs
+        , " WHERE \"link row\".", quoted link.mine, " = ", place row about.id.column, " AND \"other row\".\"id\" = "])
+      , Put (Whole id), Say " AND "]
+    , link.to.seen actor "other row"
+    , [Say "))"]
+    ])
 
 refers-to-seen: forall actor r. actor -> Target actor -> Column r -> Condition r
 refers-to-seen actor to column = Condition (\row -> concat-map identity
@@ -353,22 +371,22 @@ again reads about actor ids = case ids of
 -- narrows them down.
 choices: forall (r: Region) actor. Reads r -> Target actor -> actor -> (search: String) -> (limit: I64) -> [IO, STM] Result Failure (List (I64, String))
 choices reads to actor search limit = titled reads to
-  (concat-map identity [to.seen actor "other", [Say " AND "], to.matching search "other"])
+  (concat-map identity [to.seen actor "other row", [Say " AND "], to.matching search "other row"])
   [Say " LIMIT ", Put (Whole limit)]
 
 -- | The titles of some rows, without those that this person can't see.
 titles: forall (r: Region) actor. Reads r -> Target actor -> actor -> List I64 -> [IO, STM] Result Failure (List (I64, String))
 titles reads to actor ids = case ids of
   [] -> Ok []
-  _ -> titled reads to (concat-map identity [to.seen actor "other", [Say " AND \"other\".\"id\" IN ("], listed (map (\id -> [Put (Whole id)]) ids), [Say ")"]]) []
+  _ -> titled reads to (concat-map identity [to.seen actor "other row", [Say " AND \"other row\".\"id\" IN ("], listed (map (\id -> [Put (Whole id)]) ids), [Say ")"]]) []
 
 titled: forall (r: Region) actor. Reads r -> Target actor -> Sql -> Sql -> [IO, STM] Result Failure (List (I64, String))
 titled reads to condition ending = do
-  let title = string/concat-all ["\"other\".", quoted to.title]
+  let title = string/concat-all ["\"other row\".", quoted to.title]
   found <- rows reads [Wholes, Texts] (concat-map identity
-    [[Say (string/concat-all ["SELECT \"other\".\"id\", ", title, " FROM ", quoted to.table, " AS \"other\" WHERE "])]
+    [[Say (string/concat-all ["SELECT \"other row\".\"id\", ", title, " FROM ", quoted to.table, " AS \"other row\" WHERE "])]
     , condition
-    , [Say (string/concat-all [" ORDER BY lower(", title, "), \"other\".\"id\""])]
+    , [Say (string/concat-all [" ORDER BY lower(", title, "), \"other row\".\"id\""])]
     , ending
     ])
   case found of
