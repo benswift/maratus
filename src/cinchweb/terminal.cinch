@@ -1,0 +1,70 @@
+-- What a program says to somebody at a terminal, and how it's told what to do.
+import algebra/semigroup
+import data/bytes as bytes
+import data/string as string
+import effect/process as process
+import foreign/managed (with-alive)
+import text/scan as scan
+import text/strconv as strconv
+
+import cinchweb/problem (Problem, describe)
+import cinchweb/words (split)
+
+export say, complain, complain-of, arguments, Words (..), sorted, option, has, port-option
+
+foreign import ccall "cinchweb_files_say" raw-say: I64 -> I64 -> I64 -> [IO] I64
+
+-- | Write a line.
+say: String -> [IO] Unit
+say line = write 1 (line <> "\n")
+
+-- | Write a line about something that's wrong.
+complain: String -> [IO] Unit
+complain line = write 2 (line <> "\n")
+
+#[inline(never)]
+write: I64 -> String -> [IO] Unit
+write where-to words = do
+  let content = string/to-bytes words
+  _ <- with-alive content (raw-say where-to (bytes-data content) (bytes/len-i64 content))
+  ()
+
+complain-of: List Problem -> [IO] Unit
+complain-of problems = complain (scan/join "\n" (map describe problems))
+
+-- | The words after the name of the program.
+arguments: [IO] List String
+arguments = do
+  given <- process/args
+  maybe [] identity (to-option given)
+
+-- | What somebody asked for, as in `build pages --port 4000 --drafts`.
+data Words = { plain: List String, options: List (String, String) }
+
+-- | Sort out options from other words. `takes` has the names of those with a value.
+sorted: (takes: List String) -> List String -> Words
+sorted takes words = sorted-from takes words [] []
+
+sorted-from: List String -> List String -> List String -> List (String, String) -> Words
+sorted-from takes words plain options = case words of
+  [] -> Words { plain = reverse plain, options = reverse options }
+  word : rest | not (scan/string-starts-with "--" word) -> sorted-from takes rest (word : plain) options
+  word : rest ->
+    let name = string/slice-bytes word 2 (string/byte-length word)
+    in case split "=" name of
+      before : _ : _ -> sorted-from takes rest plain ((before, string/slice-bytes name (string/byte-length before + 1) (string/byte-length name)) : options)
+      _ -> case rest of
+        value : others | elem name takes -> sorted-from takes others plain ((name, value) : options)
+        _ -> sorted-from takes rest plain ((name, "") : options)
+
+option: (name: String) -> Words -> Option String
+option name words = lookup name words.options
+
+has: (name: String) -> Words -> Bool
+has name words = is-some (option name words)
+
+-- | The port that somebody asked for with `--port`, or this one.
+port-option: I64 -> Words -> I64
+port-option usual words = case option "port" words of
+  Some digits -> either (\_ -> usual) identity (strconv/atoi digits)
+  None -> usual

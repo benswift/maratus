@@ -1,0 +1,131 @@
+-- A static site: a function that makes all of its pages, and the program around it, which
+-- `cinchweb build`, `cinchweb dev` and `cinchweb serve` run.
+--
+-- Every build makes every page, and then only writes those that differ. So a page can use
+-- anything that it needs, and there's nothing to keep track of.
+import algebra/semigroup
+import data/string as string
+import effect/clock as clock
+import text/http (WireRequest)
+import text/show (nat-to-string)
+
+import cinchweb/develop (develop)
+import cinchweb/live (Message)
+import cinchweb/problem (Checked, Fine, Wrong, Problem)
+import cinchweb/serve (App, Answer, run, usual-limits)
+import cinchweb/site/output (Copy, File, Moved, Output, Page, write-all)
+import cinchweb/site/preview as preview
+import cinchweb/terminal (Words, arguments, complain, complain-of, has, option, port-option, say, sorted)
+
+export Site (..), Setting (..), Output, Page, File, Copy, Moved, site, program
+
+data Site = {
+  -- | The folder for the finished files.
+  out: String,
+  -- | Folders and files that pages are made from. While somebody works on the site, a change
+  -- in them makes it again.
+  watches: List String,
+  make: Setting -> [IO] Checked (List Output),
+  -- | What to do in the folder of the finished files after a build, such as an index for search.
+  finish: (folder: String) -> [IO] Checked Unit,
+}
+
+data Setting = {
+  -- | Whether to show what isn't finished.
+  drafts: Bool,
+  -- | Whether somebody is working on the site, who sees it at an address on their computer.
+  developing: Bool,
+}
+
+-- | A site with the usual folders.
+site: (make: Setting -> [IO] Checked (List Output)) -> Site
+site make = Site
+  { out = "dist"
+  , watches = ["content", "assets", "public", "data", "site.toml"]
+  , make
+  , finish = \_ -> Fine ()
+  }
+
+-- | The program of a site. Its first argument says what to do.
+program: Site -> [IO, MVar] Int
+program given = do
+  words <- arguments
+  let asked = sorted ["port", "out", "problems"] words
+  case asked.plain of
+    "build" : _ -> build given asked
+    "dev" : _ -> work-on given asked
+    "serve" : _ -> show-finished given asked
+    _ -> do
+      complain "This is the program of a site. It takes build, dev or serve."
+      2
+
+build: Site -> Words -> [IO] Int
+build given asked = do
+  start <- clock/monotonic-ns
+  made <- given.make (Setting { drafts = has "drafts" asked, developing = False })
+  let out = maybe given.out identity (option "out" asked)
+  written <- (case made of
+    Wrong found -> Wrong found
+    Fine outputs -> write-all out outputs)
+  finished <- (case written of
+    Wrong found -> Wrong found
+    Fine _ -> given.finish out)
+  end <- clock/monotonic-ns
+  case (written, finished) of
+    (Wrong found, _) -> failed found
+    (_, Wrong found) -> failed found
+    (Fine done, Fine _) -> do
+      say (string/concat-all
+        [ out, ": ", counted done.pages "page", " and ", counted done.others "other file"
+        , ", ", nat-to-string done.changed, " changed, ", nat-to-string done.removed, " removed, in "
+        , string/from-u64 (div-u64 (saturating-sub-u64 end start) 1000000), " ms" ])
+      0
+
+failed: List Problem -> [IO] Int
+failed found = do
+  complain-of found
+  1
+
+counted: Nat -> String -> String
+counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
+
+work-on: Site -> Words -> [IO, MVar] Int
+work-on given asked = do
+  let
+    make = \_ -> given.make (Setting { drafts = not (has "no-drafts" asked), developing = True })
+    problems = maybe "" identity (option "problems" asked)
+  (now, _) <- preview/first given.watches make
+  served (develop problems (local asked now
+    (\state request -> preview/answer state request)
+    (\state -> preview/renew given.watches make state)))
+
+show-finished: Site -> Words -> [IO, MVar] Int
+show-finished given asked =
+  let out = maybe given.out identity (option "out" asked)
+  in served (local asked () (\_ request -> preview/from-folder out request) (\state -> (state, [])))
+
+-- | A server for one person's computer, unless they ask for more.
+local: Words -> s -> (s -> WireRequest -> [IO] Answer) -> (s -> [IO] (s, List Message)) -> App s
+local asked state answer every = App
+  { port = port-option 4000 asked
+  , everywhere = has "everywhere" asked
+  , secret = string/to-bytes "nothing here is signed"
+  , cookie = "session"
+  , origins = []
+  , limits = usual-limits
+  , state
+  , answer
+  , pace = 1000
+  , every
+  }
+
+-- | What the program ends with if it can't have the port, which `cinchweb dev` looks for.
+port-in-use: Int
+port-in-use = 98
+
+served: App s -> [IO, MVar] Int
+served given = do
+  ok <- run given (\port -> say ("http://localhost:" <> string/from-i64 port <> "/"))
+  if ok then 0 else do
+    complain ("Something else is using port " <> string/from-i64 given.port <> ". Choose another with --port")
+    port-in-use

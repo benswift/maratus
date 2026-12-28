@@ -1,0 +1,234 @@
+-- The command `cinchweb`, which makes, builds, serves and tests projects.
+import algebra/semigroup
+import data/nat as nat
+import data/string as string
+import effect/clock as clock
+import text/scan as scan
+import text/show (nat-to-string)
+
+import cinchweb/build (Built, Order, build, check)
+import cinchweb/files as files
+import cinchweb/problem (Checked, Fine, Wrong, Problem, describe)
+import cinchweb/project (Package, absolute, inputs, packages, under)
+import cinchweb/terminal (Words, arguments, complain, complain-of, has, say, sorted)
+import cinchweb/words (split)
+
+main: [IO, MVar] Int
+main = do
+  words <- arguments
+  case words of
+    "dev" : rest -> with-program (develop rest)
+    "build" : rest -> with-program (build-all rest)
+    "serve" : rest -> with-program (serve rest)
+    "check" : _ -> with-program check-only
+    [] -> do
+      say usage
+      0
+    "help" : _ -> do
+      say usage
+      0
+    "--help" : _ -> do
+      say usage
+      0
+    name : rest -> other name rest
+
+usage: String
+usage = """
+  cinchweb makes websites and applications in Cinch.
+
+    cinchweb new NAME      make a project
+    cinchweb dev           show it while you work on it
+    cinchweb build         make the finished site or program
+    cinchweb serve         show the finished site, or run the program
+    cinchweb check         look for mistakes
+    cinchweb test          run its tests
+    cinchweb docs          make the documentation of a package
+
+  Give a command --help for its options.
+  """
+
+-- | Any other command is a program of its own, called `cinchweb-NAME`.
+other: String -> List String -> [IO] Int
+other name words = do
+  itself <- files/program
+  let beside = maybe "" files/folder-of itself <> "/cinchweb-" <> name
+  there <- files/exists beside
+  child <- files/start "" ((if there then beside else "cinchweb-" <> name) : words)
+  case child of
+    None -> 1
+    Some number -> waited number
+
+#[diverges]
+waited: I64 -> [IO] Int
+waited child = do
+  status <- files/ended child
+  case status of
+    Some 127 -> do
+      complain "There's no such command. `cinchweb help` lists them"
+      127
+    Some code -> maybe 1 to-int (nat/checked-from-i64 code)
+    None -> do
+      files/pause 20
+      waited child
+
+-- Projects with a program
+
+-- | The project in the folder that we're in.
+data Project = { folder: String, name: String, program: String, needs: List Package }
+
+with-program: (Project -> [IO] Int) -> [IO] Int
+with-program act = do
+  folder <- absolute "."
+  found <- packages folder
+  case found of
+    Wrong problems -> do
+      complain-of problems
+      1
+    Fine (first : rest) -> case first.main of
+      Some file -> act (Project { folder, name = last-part first.name, program = file, needs = first : rest })
+      None -> do
+        complain "This package has no program. Name it in package.toml:\n\n  [cinchweb]\n  main = \"src/main.cinch\""
+        1
+    Fine [] -> 1
+
+last-part: String -> String
+last-part name = case reverse (split "/" name) of
+  one : _ -> one
+  [] -> name
+
+order: Project -> (kind: String) -> List String -> Order
+order project kind options = Order
+  { project = project.folder
+  , program = project.program
+  , output = under project.folder ("build/" <> kind <> "/" <> project.name)
+  , work = under project.folder ("build/" <> kind <> "/work")
+  , options
+  }
+
+-- | Compile, and say how long it took.
+compiled: Order -> [IO] Checked Built
+compiled wanted = do
+  start <- clock/monotonic-ns
+  made <- build wanted
+  end <- clock/monotonic-ns
+  case made of
+    Fine done | done.fresh -> say ("compiled in " <> seconds (saturating-sub-u64 end start))
+    _ -> ()
+  made
+
+seconds: U64 -> String
+seconds nanos =
+  let tenths = div-u64 nanos 100000000
+  in string/from-u64 (div-u64 tenths 10) <> "." <> string/from-u64 (rem-u64 tenths 10) <> " s"
+
+release: List String -> (String, List String)
+release words = if elem "--release" words then ("release", ["--opt-level", "3"]) else ("dev", [])
+
+build-all: List String -> Project -> [IO] Int
+build-all words project = do
+  let (kind, options) = release words
+  made <- compiled (order project kind options)
+  case made of
+    Wrong problems -> failed problems
+    Fine _ -> run-program project kind ("build" : filter (\word -> word /= "--release") words)
+
+serve: List String -> Project -> [IO] Int
+serve words project = do
+  let (kind, options) = release words
+  made <- compiled (order project kind options)
+  case made of
+    Wrong problems -> failed problems
+    Fine _ -> run-program project kind ("serve" : filter (\word -> word /= "--release") words)
+
+check-only: Project -> [IO] Int
+check-only project = do
+  made <- check (order project "dev" [])
+  case made of
+    Wrong problems -> failed problems
+    Fine _ -> 0
+
+failed: List Problem -> [IO] Int
+failed problems = do
+  here <- absolute "."
+  complain-of (map (shorter here) problems)
+  1
+
+-- | Name files from the folder that we're in.
+shorter: String -> Problem -> Problem
+shorter here found =
+  let start = here <> "/"
+  in if scan/string-starts-with start found.file
+    then Problem { ..found, file = string/slice-bytes found.file (string/byte-length start) (string/byte-length found.file) }
+    else found
+
+run-program: Project -> String -> List String -> [IO] Int
+run-program project kind words = do
+  child <- files/start project.folder ((order project kind []).output : words)
+  case child of
+    None -> 1
+    Some number -> waited number
+
+-- Development
+
+-- | Keep the program running, and build it again when a file has changed. If that fails, the
+-- last one that worked goes on, and shows in the browser what's wrong.
+develop: List String -> Project -> [IO] Int
+develop words project = do
+  let problems-file = under project.folder "build/dev/problems"
+  files/remove problems-file
+  now <- stamp project
+  watch (Running { words = "dev" : "--problems" : problems-file : words, project, problems-file, stamp = "", child = None }) now
+
+data Running = {
+  words: List String,
+  project: Project,
+  problems-file: String,
+  -- | What the files were like when the last build started.
+  stamp: String,
+  child: Option I64,
+}
+
+#[diverges]
+watch: Running -> (now: String) -> [IO] Int
+watch running now =
+  if now == running.stamp then do
+      ended <- (case running.child of
+        Some child -> files/ended child
+        None -> None)
+      case ended of
+        Some 98 -> 1
+        Some 0 -> 0
+        Some status -> do
+          complain ("the program ended with " <> string/from-i64 status <> ". Waiting for a change")
+          again ({ ..running, child = None })
+        None -> again running
+    else do
+      made <- compiled (order running.project "dev" [])
+      here <- absolute "."
+      case made of
+        Wrong problems -> do
+          let shown = map (shorter here) problems
+          complain-of shown
+          noted <- files/write running.problems-file (string/to-bytes (scan/join "\n\n" (map describe shown)))
+          ignore noted
+          again ({ ..running, stamp = now })
+        Fine done -> do
+          files/remove running.problems-file
+          if is-some running.child && not done.fresh then again ({ ..running, stamp = now })
+            else do
+              case running.child of
+                Some child -> files/stop child
+                None -> ()
+              child <- files/start running.project.folder ((order running.project "dev" []).output : running.words)
+              again ({ ..running, stamp = now, child })
+
+again: Running -> [IO] Int
+again running = do
+  files/pause 200
+  now <- stamp running.project
+  watch running now
+
+stamp: Project -> [IO] String
+stamp project = do
+  found <- inputs project.needs
+  scan/join "\n" (map (\(folder, file) -> folder <> "/" <> file.name <> " " <> nat-to-string file.size <> " " <> nat-to-string file.changed) found)

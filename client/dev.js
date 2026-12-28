@@ -1,0 +1,40 @@
+// For pages that somebody is working on: load them again when they have changed, and show
+// what's wrong when they can't be made.
+(() => {
+  const here = (address) => decodeURI(new URL(address, location.href).pathname);
+  const source = new EventSource("/_cinchweb/changes");
+  let lost = false;
+  source.onerror = () => { lost = true; };
+  source.onopen = () => { if (lost) location.reload(); };
+
+  source.addEventListener("changed", (event) => {
+    const changed = new Set(JSON.parse(event.data));
+    const styles = [...document.querySelectorAll('link[rel~="stylesheet"]')].filter((link) => changed.has(here(link.href)));
+    const fresh = new Set(styles.map((link) => here(link.href)));
+    const used = performance.getEntriesByType("resource").filter((one) => one.name.startsWith(location.origin + "/")).map((one) => here(one.name));
+    if (changed.has(here(location.href)) || used.some((name) => changed.has(name) && !fresh.has(name))) return location.reload();
+    for (const link of styles) {
+      const next = link.cloneNode();
+      const address = new URL(link.href);
+      address.searchParams.set("changed", Date.now());
+      next.href = address;
+      next.addEventListener("load", () => link.remove(), { once: true });
+      link.after(next);
+    }
+  });
+
+  const show = (text) => {
+    document.querySelector("cinchweb-problems")?.remove();
+    if (!text) return;
+    const box = document.createElement("cinchweb-problems");
+    box.attachShadow({ mode: "open" }).innerHTML = `<style>
+      :host { position: fixed; inset: auto 0 0 0; z-index: 2147483647; }
+      div { max-height: 70vh; overflow: auto; padding: 1rem 1.25rem; color: #fff; background: #3b0d11; border-top: 4px solid #ff6b6b; font: 14px/1.5 ui-monospace, monospace; }
+      pre { margin: 0; white-space: pre-wrap; font: inherit; }
+    </style><div role="alert"><pre></pre></div>`;
+    box.shadowRoot.querySelector("pre").textContent = text;
+    document.documentElement.append(box);
+  };
+  source.addEventListener("problems", (event) => show(JSON.parse(event.data)));
+  fetch("/_cinchweb/problems").then((answer) => answer.text()).then(show, () => {});
+})();

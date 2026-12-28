@@ -1,0 +1,80 @@
+-- What's wrong in files that somebody wrote, and values that may come with such problems.
+import algebra/semigroup
+import category/applicative (Applicative)
+import category/functor (Functor)
+import text/show (nat-to-string)
+
+export Problem (..), problem, describe
+export Checked (..), both, all-of, and-then, in-file, from-result
+
+-- | Line 0 stands for the whole file, and column 0 for the whole line.
+data Problem = { file: String, line: Nat, column: Nat, what: String }
+
+problem: (file: String) -> (line: Nat) -> (what: String) -> Problem
+problem file line what = Problem { file, line, column = 0, what }
+
+-- | One line, as compilers write it, so that editors can go there.
+describe: Problem -> String
+describe found = place found <> found.what
+
+place: Problem -> String
+place found = case () of
+  _ | found.file == "" -> ""
+  _ | found.line == 0 -> found.file <> ": "
+  _ | found.column == 0 -> found.file <> ":" <> nat-to-string found.line <> ": "
+  _ -> found.file <> ":" <> nat-to-string found.line <> ":" <> nat-to-string found.column <> ": "
+
+-- | A value, or everything that's wrong. Two of them combined with `<*>` have the problems of
+-- both, so that somebody can fix them all at once.
+data Checked a
+  | Fine a
+  | Wrong (List Problem)
+
+instance Functor_Checked: Functor Checked
+  map f checked = case checked of
+    Fine value -> Fine (f value)
+    Wrong problems -> Wrong problems
+  (<$>) f checked = map f checked
+
+instance Applicative_Checked: Applicative Checked
+  pure value = Fine value
+  (<*>) f checked = both f checked
+  lift-a2 f first second = both (map f first) second
+
+both: Checked (a -> b) -> Checked a -> Checked b
+both function argument = case function of
+  Fine f -> case argument of
+    Fine value -> Fine (f value)
+    Wrong problems -> Wrong problems
+  Wrong first -> case argument of
+    Fine _ -> Wrong first
+    Wrong second -> Wrong (append first second)
+
+-- | All the values, or all the problems.
+all-of: List (Checked a) -> Checked (List a)
+all-of checked = gathered checked [] []
+
+gathered: List (Checked a) -> List a -> List Problem -> Checked (List a)
+gathered checked values problems = case checked of
+  [] -> case problems of
+    [] -> Fine (reverse values)
+    _ -> Wrong (reverse problems)
+  Fine value : rest -> gathered rest (value : values) problems
+  Wrong more : rest -> gathered rest values (append (reverse more) problems)
+
+-- | Go on with a value, if there is one.
+and-then: (a -> Checked b) -> Checked a -> Checked b
+and-then next checked = case checked of
+  Fine value -> next value
+  Wrong problems -> Wrong problems
+
+-- | Name the file of the problems that don't have one.
+in-file: String -> Checked a -> Checked a
+in-file file checked = case checked of
+  Fine value -> Fine value
+  Wrong problems -> Wrong (map (\found -> if found.file == "" then Problem { ..found, file } else found) problems)
+
+from-result: (file: String) -> Result String a -> Checked a
+from-result file result = case result of
+  Ok value -> Fine value
+  Err what -> Wrong [problem file 0 what]

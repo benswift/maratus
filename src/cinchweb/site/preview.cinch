@@ -1,0 +1,158 @@
+-- Shows a static site in a browser: the finished files in a folder, or the pages as they are
+-- while somebody works on them.
+import algebra/semigroup
+import data/hash-map as table
+import data/string as string
+import text/http as http
+import text/http (WireRequest, WireResponse)
+import text/scan as scan
+import text/show (nat-to-string)
+import text/uri as uri
+import web/types (safe-html-raw)
+
+import cinchweb/develop (changed, problems)
+import cinchweb/files as files
+import cinchweb/live (Message)
+import cinchweb/media (content-type)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, describe)
+import cinchweb/project (under)
+import cinchweb/serve (Answer, Reply)
+import cinchweb/site/output (Copy, File, Moved, Output, Page, address-of, faults, file-name)
+import cinchweb/terminal (complain-of, say)
+import cinchweb/words (split)
+
+export Preview, first, answer, renew, from-folder
+
+data Preview = {
+  -- | The files that pages are made from, as they were the last time.
+  stamps: table/HashMap String (Nat, Nat),
+  -- | What's in the site, by the name of its file.
+  outputs: table/HashMap String Output,
+}
+
+type Make = Unit -> [IO] Checked (List Output)
+
+-- | The site as it is now. If it can't be made, there's nothing in it yet.
+first: (watches: List String) -> Make -> [IO] (Preview, List Message)
+first watches make = renew watches make (Preview { stamps = table/empty, outputs = table/empty })
+
+-- | Make the site again if a file has changed, and tell the browser what's different.
+renew: (watches: List String) -> Make -> Preview -> [IO] (Preview, List Message)
+renew watches make preview = do
+  stamps <- stamps-of watches table/empty
+  let touched = differences preview.stamps stamps
+  if is-empty touched && table/size stamps > 0 then (preview, [])
+    else do
+      made <- make ()
+      case checked made of
+        Wrong found -> do
+          complain-of found
+          (Preview { ..preview, stamps }, [problems (scan/join "\n" (map describe found))])
+        Fine outputs -> do
+          let
+            now = by-name outputs
+            different = changes touched preview.outputs now
+          if table/size preview.outputs > 0 && not (is-empty different)
+            then say ("changed " <> summary different)
+            else ()
+          (Preview { stamps, outputs = now }, [problems "", changed different])
+
+checked: Checked (List Output) -> Checked (List Output)
+checked made = case made of
+  Wrong found -> Wrong found
+  Fine outputs -> case faults outputs of
+    [] -> Fine outputs
+    found -> Wrong found
+
+summary: List String -> String
+summary addresses = case addresses of
+  one : two : three : four : rest -> scan/join ", " [one, two, three] <> " and " <> nat-to-string (list-size (four : rest)) <> " more"
+  few -> scan/join ", " few
+
+list-size: List a -> Nat
+list-size values = foldl (\count _ -> count + 1) 0 values
+
+by-name: List Output -> table/HashMap String Output
+by-name outputs = table/from-pairs (map (\one -> (file-name (address-of one), one)) outputs)
+
+stamps-of: List String -> table/HashMap String (Nat, Nat) -> [IO] table/HashMap String (Nat, Nat)
+stamps-of names found = case names of
+  [] -> found
+  name : rest -> do
+    alone <- files/about name
+    listed <- (case alone of
+      Some file -> [file]
+      None -> do
+        inside <- files/below name
+        map (\file -> files/File { ..file, name = under name file.name }) inside)
+    stamps-of rest (foldl (\held file -> table/insert-str file.name (file.size, file.changed) held) found listed)
+
+-- | The names that are new, gone or different.
+differences: table/HashMap String (Nat, Nat) -> table/HashMap String (Nat, Nat) -> List String
+differences old new = append
+  (filter-map (\(name, stamp) -> if table/lookup-str name old == Some stamp then None else Some name) (table/to-list new))
+  (filter-map (\(name, _) -> if is-some (table/lookup-str name new) then None else Some name) (table/to-list old))
+
+-- | The addresses whose content isn't what it was.
+changes: List String -> table/HashMap String Output -> table/HashMap String Output -> List String
+changes touched old new = append
+  (filter-map (\(name, output) -> case table/lookup-str name old of
+    Some before | is-same touched before output -> None
+    _ -> Some (address-of output)) (table/to-list new))
+  (filter-map (\(name, output) -> if is-some (table/lookup-str name new) then None else Some (address-of output)) (table/to-list old))
+
+is-same: List String -> Output -> Output -> Bool
+is-same touched before now = case (before, now) of
+  (Page _ one, Page _ other) -> safe-html-raw one == safe-html-raw other
+  (File _ one, File _ other) -> one == other
+  (Copy _ one, Copy _ other) -> one == other && not (elem other touched)
+  (Moved _ one, Moved _ other) -> one == other
+  _ -> False
+
+-- | What a browser gets for an address while somebody works on the site.
+answer: Preview -> WireRequest -> [IO] Answer
+answer preview request = case wanted request of
+  None -> Reply (http/response-text 400 "Bad request")
+  Some address -> case table/lookup-str (file-name address) preview.outputs of
+    Some output -> do
+      response <- shown 200 output
+      Reply response
+    None | is-some (table/lookup-str (file-name (address <> "/")) preview.outputs) ->
+      Reply (http/response-redirect 302 (address <> "/"))
+    None -> case table/lookup-str "404.html" preview.outputs of
+      Some output -> do
+        response <- shown 404 output
+        Reply response
+      None -> Reply (http/response-bytes 404 "text/html; charset=utf-8" (string/to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>There's no such page.</p>\n"))
+
+shown: Nat -> Output -> [IO] WireResponse
+shown status output = case output of
+  Page _ content -> http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content))
+  File address content -> http/response-bytes status (content-type (file-name address)) content
+  Moved _ to -> http/response-redirect 302 to
+  Copy address from -> do
+    content <- files/read from
+    case content of
+      Some found -> http/response-bytes status (content-type address) found
+      None -> http/response-text 404 "Not found"
+
+-- | The address in a request, decoded, if it could be one in a site.
+wanted: WireRequest -> Option String
+wanted request = do
+  address <-? to-option (uri/decode (http/req-path request))
+  if scan/string-starts-with "/" address && not (elem ".." (split "/" address)) then Some address else None
+
+-- | What a browser gets for a file below a folder.
+from-folder: (folder: String) -> WireRequest -> [IO] Answer
+from-folder folder request = case wanted request of
+  None -> Reply (http/response-text 400 "Bad request")
+  Some address -> do
+    let name = file-name address
+    content <- files/read (under folder name)
+    index <- files/about (under folder (file-name (address <> "/")))
+    missing <- files/read (under folder "404.html")
+    case (content, index, missing) of
+      (Some found, _, _) -> Reply (http/response-bytes 200 (content-type name) found)
+      (_, Some _, _) -> Reply (http/response-redirect 301 (address <> "/"))
+      (_, _, Some page) -> Reply (http/response-bytes 404 "text/html; charset=utf-8" page)
+      _ -> Reply (http/response-text 404 "Not found")

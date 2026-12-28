@@ -1,0 +1,194 @@
+-- The packages that a program is made of, from their manifests.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (concat, nub)
+import data/path (from-string, join, to-string)
+import effect/env as env
+import effect/file (fs-canonicalize)
+import text/scan as scan
+import text/toml as toml
+
+import cinchweb/files as files
+import cinchweb/problem (Checked, Fine, Wrong, problem)
+import cinchweb/words (split, without-end)
+
+export Package (..), Plugin (..), packages, inputs, absolute, under, manifest-name
+
+data Package = {
+  name: String,
+  version: String,
+  folder: String,
+  -- | The folders that the names of its modules start from.
+  roots: List String,
+  -- | Libraries to link with, as after `-l`.
+  libraries: List String,
+  plugins: List Plugin,
+  -- | A script that compiles its C parts: `sh SCRIPT CLANG FOLDER ARCHIVE`, called in the
+  -- package's folder.
+  native: Option String,
+  -- | The program, if it's one.
+  main: Option String,
+}
+
+-- | A module that may make declarations while the compiler runs.
+data Plugin = { name: String, allow: List String }
+
+manifest-name: String
+manifest-name = "package.toml"
+
+-- | The package in a folder, and then all that it needs, each once.
+packages: (folder: String) -> [IO] Checked (List Package)
+packages folder = do
+  found <- absolute folder
+  gathered [found] table/empty []
+
+#[diverges]
+gathered: List String -> table/HashMap String Unit -> List Package -> [IO] Checked (List Package)
+gathered waiting seen found = case waiting of
+  [] -> Fine (reverse found)
+  folder : rest | is-some (table/lookup-str folder seen) -> gathered rest seen found
+  folder : rest -> do
+    read <- package folder
+    case read of
+      Wrong problems -> Wrong problems
+      Fine (one, needs) -> gathered (append rest needs) (table/insert-str folder () seen) (one : found)
+
+absolute: String -> [IO] String
+absolute name = do
+  found <- fs-canonicalize (from-string name)
+  case found of
+    Ok path -> to-string path
+    Err _ -> name
+
+under: (folder: String) -> (name: String) -> String
+under folder name = to-string (join (from-string folder) (from-string name))
+
+-- | A package, and the folders of those that it needs.
+package: String -> [IO] Checked (Package, List String)
+package folder = do
+  let file = under folder manifest-name
+  words <- files/read-text file
+  case words of
+    None -> Wrong [problem file 0 "there's no such file"]
+    Some source -> case toml/decode source of
+      Err (toml/Syntax line what) -> Wrong [problem file line what]
+      Err (toml/DuplicateKey name) -> Wrong [problem file 0 ("there are two of " <> name)]
+      Err _ -> Wrong [problem file 0 "this isn't TOML"]
+      Ok manifest -> do
+        needs <- dependencies folder file (rows (field "dependencies" manifest)) []
+        case needs of
+          Wrong problems -> Wrong problems
+          Fine folders -> Fine (described folder manifest, folders)
+
+described: String -> toml/Value -> Package
+described folder manifest =
+  let ours = field "cinchweb" manifest
+  in Package
+    { name = maybe folder identity (words-in "name" manifest)
+    , version = maybe "0.0.0" identity (words-in "version" manifest)
+    , folder
+    , roots = nub (roots folder (items (field "modules" manifest)))
+    , libraries = concat-map all-words (option-list (and-in "libs" (field "link" manifest)))
+    , plugins = filter-map plugin (items (field "meta_plugins" manifest))
+    , native = map (under folder) (and-in-words "native" ours)
+    , main = map (under folder) (and-in-words "main" ours)
+    }
+
+-- | `src/web/html.cinch` is the module `web/html` below the root `src`.
+roots: String -> List toml/Value -> List String
+roots folder modules = case modules of
+  [] -> [under folder "src"]
+  _ -> filter-map (\one -> case words-in "path" one of
+    None -> None
+    Some path ->
+      let name = maybe path (\given -> given <> ".cinch") (words-in "name" one)
+      in if path == name then Some folder
+        else case without-end ("/" <> name) path of
+          Some root -> Some (under folder root)
+          None -> Some (files/folder-of (under folder path))) modules
+
+plugin: toml/Value -> Option Plugin
+plugin row = case words-in "module" row of
+  None -> None
+  Some name -> Some (Plugin { name, allow = concat-map all-words (option-list (field "allow" row)) })
+
+-- | Only folders count, as nothing is fetched. The compiler's own packages, such as
+-- `cinch/web`, can also be named by version, and are then the ones beside the compiler.
+dependencies: String -> String -> List (String, toml/Value) -> List String -> [IO] Checked (List String)
+dependencies folder file needs found = case needs of
+  [] -> Fine (reverse found)
+  (name, about) : rest -> case words-in "path" about of
+    Some path -> do
+      one <- absolute (under folder path)
+      dependencies folder file rest (one : found)
+    None -> do
+      home <- env/lookup "CINCH_HOME"
+      case (home, split "/" name) of
+        (Ok (Some checkout), "cinch" : short : []) -> do
+          one <- absolute (under checkout ("packages/" <> short))
+          dependencies folder file rest (one : found)
+        _ -> Wrong [problem file 0 ("\"" <> name <> "\" needs a path, as in { path = \"../" <> name <> "\" }")]
+
+-- | Every file that a build of these packages reads, so that a change can start another one.
+inputs: List Package -> [IO] List (String, files/File)
+inputs found = inputs-of found []
+
+inputs-of: List Package -> List (List (String, files/File)) -> [IO] List (String, files/File)
+inputs-of found gathered = case found of
+  [] -> concat (reverse gathered)
+  one : rest -> do
+    sources <- below-each one.roots []
+    native <- (case one.native of
+      None -> []
+      Some script -> below-each (nub [files/folder-of script, under one.folder "native"]) [])
+    inputs-of rest (native : sources : gathered)
+
+below-each: List String -> List (List (String, files/File)) -> [IO] List (String, files/File)
+below-each folders gathered = case folders of
+  [] -> concat (reverse gathered)
+  folder : rest -> do
+    found <- files/below folder
+    below-each rest (filter-map (\file -> if is-made file.name then None else Some (folder, file)) found : gathered)
+
+-- | The compiler leaves a folder `build` beside what it checks.
+is-made: String -> Bool
+is-made name = not (scan/string-ends-with ".cinch" name)
+  && (scan/string-starts-with "build/" name || scan/string-contains "/build/" name)
+
+-- Reading TOML
+
+field: String -> toml/Value -> Option toml/Value
+field name value = lookup name (rows (Some value))
+
+rows: Option toml/Value -> List (String, toml/Value)
+rows value = case value of
+  Some (toml/TTable found) -> found
+  _ -> []
+
+items: Option toml/Value -> List toml/Value
+items value = case value of
+  Some (toml/TArray found) -> found
+  _ -> []
+
+words-in: String -> toml/Value -> Option String
+words-in name value = case field name value of
+  Some (toml/TString words) -> Some words
+  _ -> None
+
+and-in: String -> Option toml/Value -> Option toml/Value
+and-in name value = lookup name (rows value)
+
+and-in-words: String -> Option toml/Value -> Option String
+and-in-words name value = case and-in name value of
+  Some (toml/TString words) -> Some words
+  _ -> None
+
+all-words: toml/Value -> List String
+all-words value = filter-map (\one -> case one of
+  toml/TString words -> Some words
+  _ -> None) (items (Some value))
+
+option-list: Option a -> List a
+option-list found = case found of
+  Some value -> [value]
+  None -> []
