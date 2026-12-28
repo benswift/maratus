@@ -518,6 +518,22 @@ const onlyInChrome = {
     }
   },
 
+  async "an impact slide and one with a darker picture have light text"({ check, open }) {
+    const grounds = [];
+    for (const scheme of ["light", "dark"]) {
+      const page = await open("/castles/#/1", { media: { "prefers-color-scheme": scheme } });
+      for (const kind of ["", "dark", "impact"]) {
+        const all = await page.run(written, kind);
+        const [{ colour }] = await page.run(texts, ".present h1");
+        const on = `${kind || "usual"} slides in ${scheme} colours`;
+        const found = contrast(colour, [0, 0, 0]);
+        check(`a darker picture on ${on}`, found > 12, `a contrast of ${found} with black`);
+        if (kind === "impact") grounds.push(all.map(({ colours }) => colours[0].join()).join(" "));
+      }
+    }
+    check("impact slides are the same in both", grounds[0] === grounds[1], grounds);
+  },
+
   async "every slide can be read in the overview, and so can the notes and the field for a number"({
     check,
     open,
@@ -663,5 +679,20 @@ tell(
   wanted.length > 20 && filesIn(inSite).length === wanted.length && different.length === 0,
   different,
 );
+// A deck belongs to its site, and both have their own copy of the colours.
+const coloursIn = (file) =>
+  new Map(
+    readFileSync(join(cwd, "client", file), "utf8")
+      .matchAll(
+        /^ +(--[a-z]+): (light-dark\(oklch.*\));$|^ +:?(?:is\()?(\.hl-.*?)\)? \{\s+color: (.*);$/gm,
+      )
+      .map(([, name, value, code, colour]) => [name ?? code, value ?? colour]),
+  );
+const [ofPages, ofSlides] = ["theme.css", "decks/look.css"].map(coloursIn);
+const others = [...ofSlides].filter(([name, colour]) => ofPages.get(name) !== colour);
+tell("slides have the colours of pages", ofSlides.size === 19 && others.length === 0, [
+  ofSlides.size,
+  ...others,
+]);
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);

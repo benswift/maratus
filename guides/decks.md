@@ -346,9 +346,10 @@ with "notes:", and `(image: A jar)` stands for a picture.
 ```
 
 The usual look is in [cascade layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer),
-so your rules go before it, however short their selectors are. Its properties
-are at the top of [look.css](../client/decks/look.css), and those of the
-whiteboard in [board.js](../client/decks/board.js).
+so your rules go before it, however short their selectors are. Its colours are
+those of the site's usual pages. Its properties are at the top of
+[look.css](../client/decks/look.css), and those of the whiteboard in
+[board.js](../client/decks/board.js).
 
 Slides are light or dark like the computer that shows them. `color-scheme: dark`
 in `:root` makes them always dark. The usual font is Overpass. It's a part of the
