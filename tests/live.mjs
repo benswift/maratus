@@ -56,6 +56,9 @@ a.send(event(5, "entitle", { name: "Ada", tags: ["a", "b"], _target: ["tags[]"] 
 check("the title at first", (await (await fetch(origin + "/")).text()).includes("<title>Counter</title>") && joined.text.includes('"title":"Counter"'));
 check("a new title, with all the fields", entitled.text.includes('"diff":{"title":"name=Ada tags[]=a tags[]=b _target=tags[]"}'), entitled.text);
 check("no title if it's the same", ![more, news, named, none].some((one) => one.text.includes('"title"')));
+{ const same = (a, b) => ["content-type", "cache-control", "content-security-policy"].every((name) => a.headers.get(name) === b.headers.get(name));
+  const [got, head, none] = await Promise.all([fetch(origin + "/"), fetch(origin + "/", { method: "HEAD" }), fetch(origin + "/none", { method: "HEAD" })]);
+  check("HEAD gives what GET does, without the body", head.status === 200 && same(got, head) && Number(head.headers.get("content-length")) > 100 && await head.text() === "" && none.status === 404, `${head.status} ${head.headers.get("content-length")} ${none.status}`); }
 { const calls = async () => Number(await (await fetch(origin + "/calls")).text()), first = await calls(), t = Date.now();
   const abort = new AbortController(), r = await fetch(origin + "/news", { signal: abort.signal }); let got = "";
   setTimeout(() => a.send(event(9, "more")), 250); setTimeout(() => fetch(origin + "/both", { method: "POST", redirect: "manual" }), 350);
