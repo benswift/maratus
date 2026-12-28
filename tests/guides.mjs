@@ -233,6 +233,14 @@ const goesOn = { testing: "live-application/lunch" };
 
 let browser;
 const open = async (address) => (await (browser ??= chrome())).open(address);
+/** Waits until `cinchweb dev` has what was just written. It looks a few times a second. */
+async function served(address) {
+  const end = performance.now() + 10_000;
+  while (!(await fetch(address)).ok) {
+    if (performance.now() > end) throw new Error(`${address} isn't there after 10 s`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
 const shows = (selector, text) =>
   [...document.querySelectorAll(selector)].map((one) => one.textContent.trim()).join("|") === text;
 
@@ -269,6 +277,33 @@ const checks = {
     const parts = ["“Quotes” become curly, and – as well as — dashes", 'href="#code-with-a-title"', '<h2 id="code-with-a-title">', '<p class="callout-title">Worms</p>', "<summary>What do they like?</summary>", "<figcaption>worms.py</figcaption>", "<table>", 'type="checkbox"', "<kbd>Ctrl</kbd>", "Any old wood will do."];
     const missing = parts.filter((one) => !page.includes(one));
     expect("everything shows", !missing.length, missing);
+  },
+  async decks({ server, expect }) {
+    // The last file in the guide
+    await served(`${server.address}/deck.css`);
+    const first = await open(`${server.address}/sourdough/#/3`);
+    await first.until(shows, { given: [".present h2", "It comes with the flour"] });
+    const page = await open(`${server.address}/everything/#/start`);
+    await page.until(() => document.querySelector(".reveal.ready .present h1"));
+    expect("it has the font of deck.css", await page.run(() => getComputedStyle(document.querySelector(".present h1")).fontFamily.startsWith("Georgia")));
+    const count = () => document.querySelectorAll(".slides > section").length;
+    expect("nine slides are there", (await page.run(count)) === 9, await page.run(count));
+    const isAt = (number) => location.hash === `#/${number}`;
+    for (const number of [2, 3]) {
+      await page.press("ArrowRight");
+      await page.until(isAt, { given: [number] });
+    }
+    await page.press("ArrowRight");
+    await page.until(() => document.querySelector(".present .fragment.visible"));
+    expect("the paragraph comes before the next slide", await page.run(isAt, 3));
+    const whole = await open(`${server.address}/everything/?long#/start`);
+    expect("the long one has another", (await whole.run(count)) === 10, await whole.run(count));
+    const short = await open(`${server.address}/short/#/2`);
+    await short.until(shows, { given: [".present h2", "Thank you"] });
+    const front = await open(`${server.address}/`);
+    await front.until(() => document.querySelector('a[href="/sourdough/"]'));
+    const problems = [first, page, whole, short, front].flatMap((one) => one.problems);
+    expect("the pages have nothing to complain about", !problems.length, problems);
   },
   async javascript({ server, expect }) {
     const page = await open(`${server.address}/posts/frost/`);

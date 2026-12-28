@@ -21,6 +21,9 @@ Each Markdown file in `content` is a page:
 | `content/about.md` | `/about/` |
 | `content/posts/hello.md` | `/posts/hello/` |
 | `content/posts/index.md` | `/posts/` |
+| `content/talk.deck.mdx` | `/talk/`, a deck of [slides](decks.md) |
+
+Files and folders whose names start with `_` don't make a page.
 
 Here's one more:
 

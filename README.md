@@ -3,6 +3,7 @@
 CinchWeb makes websites and web applications in [Cinch](https://cinch.systems/).
 
 - A folder of Markdown is a site as it is, without any code.
+- A deck of slides is a Markdown file too.
 - A site can have a program, for types, layouts and pages of its own.
 - An application can have pages that stay connected to the server and change when
   the data does. It needs no JavaScript of its own for that.
@@ -29,6 +30,7 @@ in it has changed.
 7. [Resources](guides/resources.md)
 8. [Testing](guides/testing.md)
 9. [JavaScript and WebAssembly](guides/javascript.md)
+10. [Slides](guides/decks.md)
 
 ## Modules
 
@@ -39,6 +41,7 @@ the code for one.
 | --- | --- | --- |
 | sites | [cinchweb/site](src/cinchweb/site.cinch) | [content](src/cinchweb/content.cinch), [content/links](src/cinchweb/content/links.cinch) and [decode](src/cinchweb/decode.cinch) to read files, [assets](src/cinchweb/assets.cinch), [vite](src/cinchweb/vite.cinch), [feed](src/cinchweb/feed.cinch), [sitemap](src/cinchweb/sitemap.cinch), [theme](src/cinchweb/theme.cinch) |
 | Markdown | [cinchweb/markdown](src/cinchweb/markdown.cinch) | [tree](src/cinchweb/markdown/tree.cinch), [html](src/cinchweb/markdown/html.cinch), [headings](src/cinchweb/markdown/headings.cinch), [code](src/cinchweb/markdown/code.cinch), [links](src/cinchweb/markdown/links.cinch), [components](src/cinchweb/markdown/components.cinch), [untrusted](src/cinchweb/markdown/untrusted.cinch) |
+| slides | [cinchweb/decks](src/cinchweb/decks.cinch) | [player](src/cinchweb/decks/player.cinch) for the browser, [slides](src/cinchweb/decks/slides.cinch), [qr](src/cinchweb/qr.cinch) |
 | live pages | [cinchweb/live](src/cinchweb/live.cinch) | [serve](src/cinchweb/serve.cinch) and [program](src/cinchweb/program.cinch) for the server around them, [serve/folder](src/cinchweb/serve/folder.cinch), [action](src/cinchweb/live/action.cinch) for events with types, [uploads](src/cinchweb/uploads.cinch) |
 | databases | [cinchweb/data](src/cinchweb/data.cinch) | [open](src/cinchweb/data/open.cinch), [table](src/cinchweb/data/table.cinch) |
 | resources | [cinchweb/resource](src/cinchweb/resource.cinch) | [pages](src/cinchweb/resource/pages.cinch), [store](src/cinchweb/resource/store.cinch), [visit](src/cinchweb/resource/visit.cinch), [look](src/cinchweb/resource/look.cinch) |
