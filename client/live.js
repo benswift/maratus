@@ -27,6 +27,19 @@
     return isMember.call(this, topic, event, payload, joinRef) && (!joinRef || joinRef === this.joinRef());
   };
 
+  // The client sets the title to that of the page. The layout can have more around it, such as
+  // the name of the site, and that goes around each new title too.
+  const { applyDiff } = LiveViewInstance.prototype;
+  const aroundTitle = ({ dataset: { title = "" } }) => {
+    const own = title.trim().replace(/\s+/g, " "), whole = document.title, at = own ? whole.indexOf(own) : -1;
+    return at < 0 ? ["", ""] : [whole.slice(0, at), whole.slice(at + own.length)];
+  };
+  LiveViewInstance.prototype.applyDiff = function (...given) {
+    this.aroundTitle ||= aroundTitle(this.el);
+    applyDiff.apply(this, given);
+    if (typeof this.tree.title === "string") document.title = this.aroundTitle.join(this.tree.title);
+  };
+
   const socket = new CinchLiveSocket("/_cinchweb/live", { hooks: globalThis.cinchwebHooks || {} });
   const root = document.documentElement;
   const mark = (state) => root.setAttribute("data-live", state);
