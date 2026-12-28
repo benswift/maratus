@@ -18,8 +18,9 @@ import cinchweb/words (pieces, split, without-end)
 
 export Element (..), page, elements, matching, text-of, described, exact
 export given, has, is-seen, is-off, name-of, called, usable, fields, labelled, options, boxes
-export form-of, default-button, form-data, missing, nearest, emptied
-export typed, ticked, picked, focused, unfocused, focus-mark, patched, joined-words, value, raw-text
+export form-of, form-fields, together, default-button, form-data, missing, nearest, emptied
+export typed, ticked, picked, answered, focused, unfocused, focus-mark, patched
+export joined-words, value, is-ticked, is-same-choice, raw-text
 
 -- | An element, and those around it from the inside out. `at` is its number on the page.
 data Element = {
@@ -38,6 +39,10 @@ typed-mark = " typed"
 
 ticked-mark: String
 ticked-mark = " ticked"
+
+-- On what somebody has changed, until the server has answered an event with it.
+new-mark: String
+new-mark = " new"
 
 focus-mark: String
 focus-mark = " focus"
@@ -177,8 +182,8 @@ exact-pieces: Node -> List String -> List String
 exact-pieces nodes found = case nodes of
   HtmlElement name attributes inside next ->
     let
-      marks = filter-map (\mark -> map (\state -> (mark, state)) (lookup mark attributes)) [typed-mark, ticked-mark, focus-mark]
-      others = filter (\(other, _) -> not (among other [number-mark, typed-mark, ticked-mark, focus-mark])) attributes
+      marks = filter-map (\mark -> map (\state -> (mark, state)) (lookup mark attributes)) [typed-mark, ticked-mark, new-mark, focus-mark]
+      others = filter (\(other, _) -> not (among other [number-mark, typed-mark, ticked-mark, new-mark, focus-mark])) attributes
       opened = foldl (\before (other, state) -> state : "\u{1}" : other : "\u{1}" : before) (name : "\u{2}" : found) (append marks others)
     in exact-pieces next ("\u{4}" : exact-pieces inside ("\u{3}" : opened))
   HtmlText words next -> exact-pieces next (words : found)
@@ -375,6 +380,7 @@ raw-pieces nodes found = case nodes of
   HtmlDoctypeNode _ _ _ next -> raw-pieces next found
   HtmlNodesEnd -> found
 
+-- | Whether a box is ticked now, or a radio button chosen.
 is-ticked: Element -> Bool
 is-ticked one = case given ticked-mark one of
   Some state -> state == "yes"
@@ -398,6 +404,13 @@ chosen one = case (given typed-mark one, filter (\each -> has "selected" each) (
   (_, [], _) -> []
   (_, some, _) -> map (\each -> (option-value each, text-of each.inside)) (if has "multiple" one then some else take 1 (reverse some))
 
+-- | Whether a field has the same choice after a step as before it. Browsers don't report that,
+-- but they do report a text that somebody has typed again.
+is-same-choice: (before: Element) -> (after: Element) -> Bool
+is-same-choice before after =
+  let values = \one -> map (\(each, _) -> each) (chosen one)
+  in not (is-text before) && is-ticked before == is-ticked after && values before == values after
+
 -- | The boxes to tick, or the ones of which only one can be.
 boxes: (kind: String) -> Element -> Bool
 boxes wanted one = one.name == "input" && kind one == wanted
@@ -419,6 +432,17 @@ is-submit one = (one.name == "button" || one.name == "input") && among (kind one
 
 belongs: List Element -> (form: Element) -> Element -> Bool
 belongs all form one = map (\found -> found.at) (form-of all one) == Some form.at
+
+-- | The fields of a form, wherever they are on the page.
+form-fields: List Element -> (form: Element) -> List Element
+form-fields all form = filter (\one -> is-field one && belongs all form one) all
+
+-- | The fields that change together: a radio button with the others of its group, and any other
+-- one by itself.
+together: List Element -> Element -> List Element
+together all one = if not (boxes "radio" one) then [one]
+  else filter (\other -> boxes "radio" other && given "name" other == given "name" one
+    && map (\form -> form.at) (form-of all other) == map (\form -> form.at) (form-of all one)) all
 
 -- | What the browser sends for a form, in order. The button that was pressed is a part of it.
 form-data: List Element -> (form: Element) -> (button: Option Element) -> List (String, String)
@@ -478,7 +502,10 @@ marked theirs nodes = case nodes of
 
 -- | Type into a field, in place of what's there.
 typed: (at: Nat) -> String -> Node -> Node
-typed at words tree = changed at (\attributes -> with-attribute typed-mark words attributes) (focused at tree)
+typed at words tree = changed at (with-new typed-mark words) (focused at tree)
+
+with-new: (mark: String) -> (state: String) -> List (String, String) -> List (String, String)
+with-new mark state attributes = with-attribute new-mark "" (with-attribute mark state attributes)
 
 -- | Tick a box, or remove the tick. Of the boxes of which only one can be ticked, the others
 -- of the same form lose theirs.
@@ -486,25 +513,42 @@ ticked: (at: Nat) -> Bool -> Node -> Node
 ticked at state tree =
   let
     all = elements tree
-    others = case find (\one -> one.at == at) all of
-      Some one | boxes "radio" one -> filter (\other -> boxes "radio" other && other.at /= at && given "name" other == given "name" one
-        && map (\form -> form.at) (form-of all other) == map (\form -> form.at) (form-of all one)) all
-      _ -> []
-    without = foldl (\now other -> changed other.at (\attributes -> with-attribute ticked-mark "no" attributes) now) tree others
-  in changed at (\attributes -> with-attribute ticked-mark (if state then "yes" else "no") attributes) (focused at without)
+    others = maybe [] (\one -> filter (\other -> other.at /= at) (together all one)) (find (\one -> one.at == at) all)
+    without = foldl (\now other -> changed other.at (with-new ticked-mark "no") now) tree others
+  in changed at (with-new ticked-mark (if state then "yes" else "no")) (focused at without)
 
 -- | Choose an option of a list by its value.
 picked: (at: Nat) -> (value: String) -> Node -> Node
-picked at value tree = changed at (\attributes -> with-attribute typed-mark value attributes) (focused at tree)
+picked at value tree = changed at (with-new typed-mark value) (focused at tree)
+
+-- | The server has answered an event with what's in these fields.
+answered: List Element -> Node -> Node
+answered them tree = foldl (\now one ->
+  changed one.at (\attributes -> filter (\(name, _) -> name /= new-mark) attributes) now) tree (filter (\one -> has new-mark one) them)
 
 -- | Move to this field. The browser's client leaves the field that somebody is in alone.
 focused: (at: Nat) -> Node -> Node
 focused at tree = changed at (\attributes -> with-attribute focus-mark "" attributes) (unfocused tree)
 
+-- | Leave the field that somebody is in. If the server has answered an event with the text, it
+-- shows the server's from now on.
 unfocused: Node -> Node
 unfocused tree = case find (\one -> has focus-mark one) (elements tree) of
-  Some one -> changed one.at (\attributes -> filter (\(name, _) -> name /= focus-mark) attributes) tree
+  Some one ->
+    let gone = if is-text one && not (has new-mark one) && has-given one && not (is-own one) then [focus-mark, typed-mark] else [focus-mark]
+    in changed one.at (\attributes -> filter (\(name, _) -> not (among name gone)) attributes) tree
   None -> tree
+
+-- A field that people type in
+is-text: Element -> Bool
+is-text one = one.name == "textarea" || (one.name == "input" && not (boxes "checkbox" one || boxes "radio" one))
+
+-- Whether the server says what's in it. An `input` without a `value` belongs to the browser.
+has-given: Element -> Bool
+has-given one = one.name /= "input" || has "value" one
+
+is-own: Element -> Bool
+is-own one = is-some (nearest (\each -> given "phx-update" each == Some "ignore") one)
 
 -- Change the attributes of one element.
 changed: Nat -> (List (String, String) -> List (String, String)) -> Node -> Node
@@ -518,31 +562,61 @@ changed at change nodes = case nodes of
   HtmlNodesEnd -> HtmlNodesEnd
 
 -- | The new version of a page, with what stays from the one before, going by the rules of
--- `cinch-live.js`: the field that somebody is in keeps its text, and the others only if the new
--- version says nothing about it. A list goes back to what the new version has. An element with
--- `phx-update="ignore"` stays as it is.
+-- `cinch-live.js` with our patches. What somebody has changed stays until the server has
+-- answered an event with it, or until the server gives the field another value than before. After
+-- that, a text stays while somebody is in the field, or if the new version has no `value` for
+-- it. An element with `phx-update="ignore"` stays as it is.
 patched: (before: Node) -> (after: Node) -> Node
 patched before after =
   let
     olds = elements before
     kept = filter (\one -> has typed-mark one || has ticked-mark one || has focus-mark one || given "phx-update" one == Some "ignore") olds
   in if is-empty kept then after
-    else foldl (\tree old -> carried old tree) after (map (\one -> (place one, one)) kept)
+    else foldl (\tree old -> carried olds old tree) after (map (\one -> (place one, one)) kept)
 
-carried: (String, Element) -> Node -> Node
-carried (at-place, old) tree = case find (\one -> place one == at-place && one.name == old.name) (elements tree) of
-  None -> tree
-  Some new -> if given "phx-update" old == Some "ignore" then page-again (swapped new.at old tree)
-    else
-      let
-        is-in-it = has focus-mark old
-        keeps-text = old.name /= "select" && ((is-in-it && not (has "data-cinch-force-value" new)) || (new.name == "input" && not (has "value" new)))
-        marks = concat
-          [ if is-in-it then [(focus-mark, "")] else []
-          , if keeps-text then mark-of typed-mark old else []
-          , if is-in-it then mark-of ticked-mark old else []
-          ]
-      in changed new.at (\attributes -> append marks attributes) tree
+carried: (olds: List Element) -> (String, Element) -> Node -> Node
+carried olds (at-place, old) tree =
+  let
+    news = elements tree
+    -- Several can have the same place, and then the first is still the first.
+    alike = \all -> filter (\one -> place one == at-place && one.name == old.name) all
+    turn = length-nat (filter (\one -> one.at < old.at) (alike olds))
+  in case drop turn (alike news) of
+    [] -> tree
+    new : _ -> if given "phx-update" old == Some "ignore" then page-again (swapped new.at old tree)
+      else
+        let
+          is-forced = has "data-cinch-force-value" new
+          is-in-it = has focus-mark old
+          keeps-text = is-text old && ((is-in-it && not is-forced) || not (has-given new))
+          -- In a list without keys, a box can become the one of another row.
+          is-other = kind new /= kind old || (not (is-text old) && given "value" new /= given "value" old)
+          is-new = has new-mark old && not is-forced && not is-other && (keeps-text || is-same olds old news new)
+          marks = concat
+            [ if is-in-it then [(focus-mark, "")] else []
+            , if is-new then [(new-mark, "")] else []
+            , if is-new || keeps-text then append (mark-of typed-mark old) (mark-of ticked-mark old) else []
+            ]
+        in changed new.at (\attributes -> append marks attributes) tree
+
+-- Whether what somebody has changed can stay, because the new version has the same for the
+-- field as the one before. If it only has none of a group of radio buttons any more, the others
+-- of the group are still the same.
+is-same: List Element -> Element -> List Element -> Element -> Bool
+is-same olds old news new =
+  let
+    after = given-content news new
+    is-there = old.name /= "select" || elem (value old) (map (\(each, _) -> each) (options new))
+  in is-there && (after == given-content olds old || (boxes "radio" old && is-empty after && not (has "checked" old)))
+
+-- What the server has put in a field.
+given-content: List Element -> Element -> List String
+given-content all one = case (one.name, kind one) of
+  ("textarea", _) -> [raw-text one.inside]
+  ("select", _) -> map option-value (filter (\each -> has "selected" each) (options-in one))
+  ("input", "checkbox") -> if has "checked" one then ["yes"] else []
+  ("input", "radio") -> map (\other -> maybe "on" identity (given "value" other)) (filter (\other -> has "checked" other) (together all one))
+  _ -> [maybe "" identity (given "value" one)]
 
 mark-of: String -> Element -> List (String, String)
 mark-of mark one = case given mark one of
@@ -573,7 +647,6 @@ place one = case key one of
   None -> string/join
     [ maybe "" identity (case filter-map key one.around of { nearest-key : _ -> Some nearest-key; [] -> None })
     , one.name, maybe "" identity (given "name" one)
-    , if boxes "checkbox" one || boxes "radio" one then maybe "" identity (given "value" one) else ""
     ] " "
 
 key: Element -> Option String

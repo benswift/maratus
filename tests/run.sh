@@ -1,10 +1,11 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are parts, arriving, markdown, decks, highlight, form, uploads, story, connection, assets,
-# live, floods, site, code, browser, slides, data, refuse and schema.
+# They are parts, arriving, markdown, decks, highlight, form, uploads, story, fields, connection,
+# assets, live, floods, site, code, browser, slides, data, refuse and schema.
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
-# data, schema and guides run PostgreSQL servers of their own. browser, decks, slides and guides
-# need a Chrome, which CHROME can name, and browser also uses a Firefox if there's one.
+# data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
+# guides need a Chrome, which CHROME can name. browser and fields also use a Firefox if there's
+# one.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${CINCHWEB_CACHE:-$PWD/build}/tests
@@ -24,6 +25,7 @@ run() {
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
         story) program story && "$bin/story" ;;
+        fields) program fields && node tests/fields.mjs "$bin/fields" ;;
         connection) program connection ;;
         assets) program assets && uv run tests/assets.py "$bin/assets" ;;
         counter) program counter ;;
@@ -56,7 +58,7 @@ start() {
     } &
 }
 
-[ $# -gt 0 ] || set -- parts arriving markdown decks highlight form uploads story connection assets live floods site code browser slides data refuse schema
+[ $# -gt 0 ] || set -- parts arriving markdown decks highlight form uploads story fields connection assets live floods site code browser slides data refuse schema
 rm -f "$bin/command.result" "$bin/cinchweb-slides.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
 case " $* " in *" slides "* | *" guides "*) start cinchweb-slides ;; esac

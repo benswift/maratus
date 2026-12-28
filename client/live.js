@@ -14,9 +14,9 @@
     push.receive("timeout", () => {
       if (!push.sent) return;
       const name = channel.replyEventName(push.ref);
-      channel.on(name, ({ status, response }) => {
+      channel.on(name, (answer) => {
         channel.off(name);
-        if (status === "ok" && response && response.diff) this.applyDiff(response.diff, false);
+        push.matchReceive(answer);
       });
     });
     return push;

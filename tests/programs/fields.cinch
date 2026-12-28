@@ -1,0 +1,235 @@
+-- A live page with every kind of field, for tests/fields.mjs. It takes the same steps in Chrome
+-- and in `cinchweb/testing/story`, and compares what's in the fields after each one.
+--
+--     fields serve          says where it is when it's ready
+--     fields replay FILE    takes the steps in the file, and writes what the page has after each
+--
+-- The file has a line for each step, with tabs between its words, and an empty line between two
+-- stories. The output has the same lines.
+import algebra/semigroup
+import data/json
+import data/string as string
+import effect/process as process
+import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
+import text/http as http
+import text/http (WireRequest)
+import text/scan as scan
+import text/show (nat-to-string)
+import web/html as Html
+import web/live/template as Live
+import web/types (SafeHtml)
+import syntax web/html as html
+import syntax web/live/template as live
+
+import cinchweb/files as files
+import cinchweb/live (Event, Page, View, field, message, page, stay, tell)
+import cinchweb/serve (Answer, App, Live as LivePage, Reply, Telling, run, usual-limits)
+import cinchweb/terminal (complain, say)
+import cinchweb/testing/story (
+  Deed, Impossible, Outcome, Site, Step, Wrong, World, choose, click, deeds, disconnect, done, enter,
+  fill, meanwhile, reconnect, tick, trouble, untick, visit, world
+)
+import cinchweb/testing/story as story
+import cinchweb/words (after, split)
+
+-- The page
+
+-- | What the server has for each kind of field.
+data Fields = { text: String, long: String, box: Bool, way: String, pick: String }
+
+nothing: Fields
+nothing = Fields { text = "", long = "", box = False, way = "", pick = "one" }
+
+-- | For the form without a `phx-change`. From one turn to the next, some of it stays the same.
+offered: Nat -> Fields
+offered turn = case turn of
+  1 -> Fields { text = "given", long = "a line", box = True, way = "a", pick = "two" }
+  2 -> Fields { text = "", long = "a line", box = True, way = "c", pick = "two" }
+  3 -> Fields { text = "given", long = "", box = False, way = "", pick = "three" }
+  _ -> nothing
+
+-- | Two lists have these rows, one of them with an `id` for each.
+rows: Nat -> List String
+rows turn = case turn of
+  1 -> ["c", "a", "b"]
+  2 -> ["b"]
+  3 -> ["a", "b", "c"]
+  _ -> ["a", "b"]
+
+-- | `turn` is the same for all pages of a story, and `count` says how many events this page had.
+data State = { heard: Fields, solo: String, alone: Bool, turn: Nat, count: Nat }
+
+fields: TVar (List (String, Nat)) -> (story: String) -> Page
+fields turns name = page (View
+  { start = \_ -> do
+      turn <- turn-of turns name
+      Ok (State { heard = nothing, solo = "", alone = False, turn, count = 0 })
+  , event = \event before -> do
+      let now = State { ..before, count = before.count + 1 }
+      case event.name of
+        "typing" -> stay (State { ..now, heard = heard-in event })
+        "send" -> stay (State { ..now, heard = nothing })
+        "solo" -> stay (State { ..now, solo = maybe "" identity (field "solo" event) })
+        "alone" -> stay (State { ..now, alone = is-yes event.value })
+        "give" -> do
+          give turns name
+          turn <- turn-of turns name
+          tell [message name JNull] ({ ..now, turn })
+        _ -> stay now
+  , news = \_ now -> do
+      turn <- turn-of turns name
+      { ..now, turn }
+  , topics = \_ -> [name]
+  , title = \_ -> "Fields"
+  , show = show-fields
+  })
+
+-- | The server removes spaces around a text, and has A for a C.
+heard-in: Event -> Fields
+heard-in event =
+  let text = \name -> maybe "" identity (field name event)
+  in Fields { text = scan/string-strip (text "text"), long = text "long", box = text "box" == "yes", way = if text "way" == "c" then "a" else text "way", pick = text "pick" }
+
+is-yes: Json -> Bool
+is-yes value = case value of
+  JObj "value" (JBool state) _ -> state
+  JObj _ _ rest -> is-yes rest
+  _ -> False
+
+turn-of: TVar (List (String, Nat)) -> String -> [IO, STM] Nat
+turn-of turns name = do
+  all <- tvar-read-io turns
+  maybe 0 identity (lookup name all)
+
+give: TVar (List (String, Nat)) -> String -> [IO, STM] ()
+give turns name = atomically (tvar-modify turns (\all ->
+  (name, next (maybe 0 identity (lookup name all))) : filter (\(other, _) -> other /= name) all))
+
+next: Nat -> Nat
+next turn = if turn == 3 then 0 else turn + 1
+
+show-fields: State -> Live/LiveNode
+show-fields now = live!{
+  <form phx-change="typing" phx-submit="send">
+    {kinds "" now.heard}
+    <button>Send</button>
+  </form>
+  <form phx-submit="keep" data-turn={nat-to-string now.turn}>
+    {kinds "Free " (offered now.turn)}
+    <p><label>Bare <input name="bare"></label></p>
+    <p><label>Solo <input name="solo" value={now.solo} phx-change="solo"></label></p>
+    <button>Keep</button>
+  </form>
+  <form>
+    <div>@for one in {rows now.turn} {<p>{box ("Row " <> one) "row" one False []}</p>}</div>
+    <div>@for one in {rows now.turn} {<p id={"kept-" <> one}>{box ("Kept " <> one) "kept" one False []}</p>}</div>
+  </form>
+  <p>{box "Alone" "alone" "yes" now.alone [Live/live-attr "phx-change" "alone"]}</p>
+  <button phx-click="give">Give</button> <button phx-click="nothing">Nothing</button>
+  <output>#{nat-to-string now.count}</output>
+}
+
+-- | One of each kind. The labels start with these words.
+kinds: (start: String) -> Fields -> Live/LiveNode
+kinds start now = live!{<div>
+  <p><label>#{start <> "Text"} <input name="text" value={now.text}></label></p>
+  <p><label>#{start <> "Long"} <textarea name="long">#{now.long}</textarea></label></p>
+  <p>{box (start <> "Box") "box" "yes" now.box []}</p>
+  <p>{way start "a" now.way}</p>
+  <p>{way start "b" now.way}</p>
+  <p>{way start "c" now.way}</p>
+  <p><label>#{start <> "Pick"} <select name="pick">{option "one" now.pick}{option "two" now.pick}{option "three" now.pick}</select></label></p>
+</div>}
+
+way: (start: String) -> String -> (chosen: String) -> Live/LiveNode
+way start value chosen =
+  Live/live-el "label" [] [Live/live-el "input" (append [Live/live-attr "type" "radio", Live/live-attr "name" "way", Live/live-attr "value" value] (if value == chosen then [Live/live-bool-attr "checked"] else [])) []
+    , Live/live-text (string/concat-all [" ", start, "Way ", value])]
+
+box: (label: String) -> (name: String) -> String -> Bool -> List Live/LiveAttr -> Live/LiveNode
+box label name value is-ticked more =
+  Live/live-el "label" [] [Live/live-el "input" (concat-map identity [[Live/live-attr "type" "checkbox", Live/live-attr "name" name, Live/live-attr "value" value], if is-ticked then [Live/live-bool-attr "checked"] else [], more]) []
+    , Live/live-text (" " <> label)]
+
+option: String -> (chosen: String) -> Live/LiveNode
+option value chosen = if value == chosen then live!{<option selected>#{value}</option>} else live!{<option>#{value}</option>}
+
+-- The site
+
+-- | Each story has pages of its own, as in `/?17`.
+site: TVar (List (String, Nat)) -> Site
+site turns request =
+  let name = maybe "" identity (after "?" (http/req-request-uri request))
+  in case (http/req-method request, http/req-path request) of
+    ("GET", "/") -> LivePage (fields turns name) layout
+    ("POST", "/others") -> do
+      give turns name
+      Telling [message name JNull] (http/response-text 200 "")
+    _ -> Reply (http/response-text 404 "")
+
+layout: (title: String) -> SafeHtml -> SafeHtml
+layout title content = Html/render-html-document (html!{
+  <html lang="en">
+    <head><meta charset="utf-8"><title>{title}</title><link rel="icon" href="data:,"><script defer src="/_cinchweb/live.js"></script></head>
+    <body>{content}</body>
+  </html>
+})
+
+-- The same without a browser
+
+-- | A step from its words. The last one is nobody's, and says what's wrong.
+step: TVar (List (String, Nat)) -> List String -> Step
+step turns words = case words of
+  ["fill", label, text] -> fill label text
+  ["tick", label] -> tick label
+  ["untick", label] -> untick label
+  ["choose", label, option] -> choose label option
+  ["click", name] -> click name
+  ["enter"] -> enter
+  ["disconnect"] -> disconnect
+  ["reconnect"] -> reconnect
+  ["others"] -> meanwhile "others" (\_ -> do
+    give turns ""
+    [message "" JNull])
+  _ -> click (string/concat-all ["a step that isn't there: ", string/join words " "])
+
+replayed: List String -> [IO, STM] ()
+replayed stories = case stories of
+  [] -> ()
+  first : rest -> do
+    turns <- tvar-new-io []
+    all-shown (world (site turns)) (deeds (visit "/" : map (\line -> step turns (split "\t" line)) (split "\n" first)))
+    say ""
+    replayed rest
+
+all-shown: World -> List Deed -> [IO, STM] ()
+all-shown now steps = case steps of
+  [] -> ()
+  first : rest -> do
+    outcome <- done now first
+    case outcome of
+      story/Done there -> do
+        say (string/join (drop 3 (split "\n" (trouble there [] first ""))) "\t")
+        all-shown there rest
+      Impossible why -> say ("! " <> why)
+      Wrong why -> say ("! " <> why)
+
+main: [IO, MVar, STM] Int
+main = do
+  given <- process/args
+  case given of
+    Ok ["serve"] -> do
+      turns <- tvar-new-io []
+      let app = App
+            { port = 0, everywhere = False, secret = string/to-bytes "not a secret", cookie = "session"
+            , origins = [], limits = usual-limits, state = (), answer = \_ request -> site turns request
+            , pace = 1000, every = \_ -> ((), []) }
+      ok <- run app (\port -> say (string/concat-all ["http://127.0.0.1:", string/from-i64 port]))
+      if ok then 0 else 1
+    Ok ["replay", name] -> do
+      text <- files/read-text name
+      replayed (maybe [] (split "\n\n") text)
+      0
+    _ -> do
+      complain "fields serve, or fields replay FILE"
+      2

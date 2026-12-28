@@ -36,9 +36,10 @@ import cinchweb/live as live
 import cinchweb/serve (Answer, Live, News, Reply, Telling, refusal-in)
 import cinchweb/testing (Test)
 import cinchweb/testing/page (
-  Element, boxes, called, default-button, described, elements, focused, form-data, form-of,
-  given, has, is-off, joined-words, labelled, matching, missing, name-of, nearest, options,
-  patched, picked, text-of, ticked, typed, unfocused, usable
+  Element, answered, boxes, called, default-button, described, elements, focused, form-data,
+  form-fields, form-of, given, has, is-off, is-same-choice, is-ticked, joined-words, labelled,
+  matching, missing, name-of, nearest, options, patched, picked, text-of, ticked, together, typed,
+  unfocused, usable
 )
 import cinchweb/testing/page as seen
 import cinchweb/words (after, before, pieces, split, without-start)
@@ -535,7 +536,7 @@ submitted now one open all form button =
       _ -> given name form
   in case (empty, in-live open (nearest (has "phx-submit") form)) of
     (_ : _, _) -> Impossible ("the browser doesn't send the form without " <> string/join (map quoted empty) " and ")
-    (_, Some bound) -> send now one open (Event
+    (_, Some bound) -> send now one ({ ..open, tree = answered (form-fields all form) open.tree }) (Event
       { name = maybe "" identity (given "phx-submit" bound), kind = "submit"
       , value = object (append (phx-values bound) (as-json data-given)) })
     _ -> case (target open.address (maybe open.address identity (setting "action")), setting "method") of
@@ -587,7 +588,8 @@ fill: (label: String) -> (text: String) -> Step
 fill label text = deed ("fill " <> quoted label <> " " <> quoted text) (\place now ->
   in-field place now label (\one -> not (boxes "checkbox" one || boxes "radio" one || one.name == "select")) (\_ field tree -> Ok (typed field.at text tree)))
 
--- | Choose an option of the list with this label, or of the group of buttons.
+-- | Choose an option of the list with this label, or of the group of buttons. If it's chosen
+-- already, browsers send nothing.
 choose: (label: String) -> (option: String) -> Step
 choose label option = deed ("choose " <> quoted label <> " " <> quoted option) (\place now -> with-part place now (\one open all part -> do
   let
@@ -607,7 +609,7 @@ is-group-called label all one = case one.name of
   "fieldset" -> any (\each -> each.name == "legend" && text-of each.inside == joined-words label) (elements one.inside)
   _ -> given "role" one == Some "radiogroup" && name-of all one == joined-words label
 
--- | Tick a box, or choose a radio button.
+-- | Tick a box, or choose a radio button. If it's ticked already, nothing is sent.
 tick: (label: String) -> Step
 tick label = deed ("tick " <> quoted label) (\place now ->
   in-field place now label (\one -> boxes "checkbox" one || boxes "radio" one) (\_ field tree -> Ok (ticked field.at True tree)))
@@ -635,16 +637,18 @@ change now one open before field tree = do
     after = Open { ..open, tree }
     all = elements tree
     now-field = maybe field identity (find (\each -> each.at == field.at) all)
-  case in-live open (nearest (has "phx-change") now-field) of
+  if is-same-choice field now-field then Done (with-person ({ ..one, open = Some (Open { ..open, tree = focused field.at open.tree }) }) now)
+    else case in-live open (nearest (has "phx-change") now-field) of
     None -> Done (with-person ({ ..one, open = Some after }) now)
     Some bound -> do
       let
         name = maybe "" identity (given "name" now-field)
         found = case form-of all now-field of
           Some form -> append (as-json (form-data all form None)) [("_target", as-list [JStr name])]
-          None -> [("value", JStr (seen/value now-field))]
+          None -> [("value", if boxes "checkbox" now-field then JBool (is-ticked now-field) else JStr (seen/value now-field))]
+        sent = if bound.name == "form" then form-fields all bound else together all now-field
       if is-connected open then
-          send now one after (Event { name = maybe "" identity (given "phx-change" bound), kind = "change", value = object (append (phx-values bound) found) })
+          send now one ({ ..after, tree = answered sent tree }) (Event { name = maybe "" identity (given "phx-change" bound), kind = "change", value = object (append (phx-values bound) found) })
         else Done (with-person ({ ..one, open = Some after }) now)
 
 -- | Press Enter in the field that was filled in last.
@@ -671,8 +675,8 @@ disconnect = deed "disconnect" (\place now -> with-page place now (\one open -> 
   Some live | live.is-on -> Done (with-person ({ ..one, open = Some (Open { ..open, live = Some (Connected { ..live, is-on = False }) }) }) now)
   _ -> Impossible "the page isn't connected"))
 
--- | Connect the page again. The server makes its state from the start, and what's typed into
--- the field that this person is in stays.
+-- | Connect the page again. The server makes its state from the start. What's in the field that
+-- this person is in stays, and so does what they have changed in fields without a `phx-change`.
 reconnect: Step
 reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> case open.live of
   Some live | not live.is-on -> do
@@ -681,7 +685,11 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
       Live shown around -> do
         again <- live/begin shown
         case again of
-          Ok session -> Done (with-person ({ ..one, open = Some (shown-again open (Connected { session, around, is-on = True }) session) }) now)
+          Ok session ->
+            let
+              sent = filter (\each -> is-some (nearest (has "phx-change") each)) (elements open.tree)
+              left = Open { ..open, tree = answered sent open.tree }
+            in Done (with-person ({ ..one, open = Some (shown-again left (Connected { session, around, is-on = True }) session) }) now)
           Err Later -> Impossible "the page can't be shown now"
           Err _ -> load now one (get open.address) 10
       -- The browser loads what there is instead.

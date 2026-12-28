@@ -165,8 +165,9 @@ that's there already:
 ["1","4","lv:live","phx_reply",{"status":"ok","response":{"diff":{"2":"This is there already."}}}]
 ```
 
-- in a list, `phx-key` says which row is which. When one row changes, the server
-  sends the texts of all of them
+- in a list, `phx-key` says which row is which. Without it, a text that somebody
+  has typed in the first row ends up in a row that's added above it, and ticks
+  are lost. When one row changes, the server sends the texts of all of them
 - a text in braces without the `#` belongs to the markup. If it changes, the
   server sends everything around it again
 
@@ -187,9 +188,14 @@ form with this name, or the attribute `phx-value-name`, and `fields event` has
 all of them. A browser can send any event, whether or not the page has a button
 for it, so `event` checks what somebody may do.
 
-While somebody is typing in a field, the server doesn't change its text. A field
-with another `phx-key` is a new field, and that's how the one above is empty
-again after each choice.
+A field keeps what somebody has put in it until the server has answered an event
+with it. From then on it shows what the server has, which can be the same text
+without the spaces around it. A text only changes once somebody has left the
+field. In a form without a `phx-change`, the fields keep their content until the
+form is sent, or until the server gives them another value than before.
+
+A field with another `phx-key` is a new field, and that's how the one above is
+empty again after each choice.
 
 The name of an event is a text, so the compiler doesn't notice a wrong one.
 [cinchweb/live/action](../src/cinchweb/live/action.cinch) makes events from a
