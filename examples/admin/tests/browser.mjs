@@ -5,7 +5,7 @@
 //     cinchweb postgres run node tests/browser.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
 import { admin, pause } from "./tools/admin.mjs";
@@ -340,7 +340,8 @@ const parts = {
 };
 
 const wanted = process.argv.slice(2);
-const folder = mkdtempSync(resolve("../../.local/scratch/browser-"));
+mkdirSync("build", { recursive: true });
+const folder = mkdtempSync(resolve("build/browser-"));
 const databases = { SQLite: `sqlite:${join(folder, "admin.db")}`, PostgreSQL: `postgres:${process.env.POSTGRES_SOCKET}` };
 const browser = await chrome();
 try {
