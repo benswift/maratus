@@ -631,6 +631,31 @@ const parts = {
     await edda.push("Back to draft");
     await edda.says(".notices", "It's a draft again: 2.");
     check(`${name}: and an action takes them`, true);
+
+    await ada.visit("/tags");
+    await tick(ada, 1);
+    await tick(ada, 2);
+    await ada.says("main", "2 chosen");
+    await ada.run(() => {
+      cinchwebSocket.manualClose = true;
+      cinchwebSocket.conn.close();
+    });
+    await ada.until(() => document.documentElement.dataset.live === "disconnected");
+    const other = await ada.another("/tags");
+    await tick(other, 2);
+    await other.push("Delete");
+    await other.says("h1", "Delete");
+    await other.push("Delete");
+    await other.says(".notices", "Deleted: 1.");
+    await other.close();
+    await ada.run(() => {
+      cinchwebSocket.manualClose = false;
+      cinchwebSocket.connect();
+    });
+    await ada.until(() => document.documentElement.dataset.live === "connected" && !document.querySelector("#row-2"));
+    await pause(100);
+    const left = await ada.run(() => [document.querySelector(".bar .count").textContent, ...[...document.querySelectorAll("tbody input:checked")].map((one) => one.closest("tr").id)].join());
+    check(`${name}: a row that was deleted meanwhile doesn't count as chosen`, left === "1 chosen,row-1", left);
     await Promise.all([edda.close(), ada.close()]);
   },
 };
