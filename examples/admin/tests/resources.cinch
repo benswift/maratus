@@ -11,8 +11,8 @@ import cinchweb/data (Db, Failure, Put, Say, Sql, Tx, Whole, change, explain, re
 import cinchweb/data/table (Id, add-row, give, look-up)
 import cinchweb/data/testing (on-both)
 import cinchweb/resource (
-  Action, Failed, Invalid, Missing, Problem, Refused, Resource, Stale, Unaccepted, action-called, gaps,
-  shown-text, target
+  Action, Failed, Invalid, Link, Missing, Problem, Refused, Resource, Stale, Unaccepted, action-called,
+  gaps, shown-text, target
 )
 import cinchweb/resource/store (
   Asked, Chosen, Done, Found, Search, Seen, Trouble, act, asked, choices, everything, find-rows, one
@@ -67,7 +67,8 @@ all-cases db = do
       g <- removing-people db cast
       h <- own-statement db cast
       i <- many-links db cast
-      concat-map identity [a, b, c, d, e, f, g, h, i]
+      j <- narrowed-by-links db cast
+      concat-map identity [a, b, c, d, e, f, g, h, i, j]
 
 -- Declarations that can't work, which the compiler doesn't see
 
@@ -95,6 +96,10 @@ declarations =
         (found (new-only (\one -> Action { ..one, accepts = person.changed-at.column : one.accepts })))
     , assert-eq "a link that isn't there" "people: listed-links names a link that isn't there: friends; people: the action new: it takes a link that isn't there: friends"
         (found (Resource { ..new-only (\one -> Action { ..one, links = ["friends"] }), listed-links = ["friends"] }))
+    , assert-eq "what a list can't be narrowed by" "people: a list can't be narrowed by page, because its address uses the name for something else; people: a list can't be narrowed by job, because it has no values to choose from; people: narrowed-links names a link that isn't there: page"
+        (found (Resource { ..people, narrowed = person.job.column : people.narrowed, narrowed-links = ["publications", "page"] }))
+    , assert-eq "a link with the name of a column" "people: there are two columns or links called job"
+        (found (Resource { ..people, links = map (\link -> Link { ..link, name = if link.name == "talks" then "job" else link.name }) people.links }))
     , assert-eq "a constraint that isn't there" "people: explained names a constraint that isn't there: person_mail_key"
         (found (Resource { ..people, explained = [("person_mail_key", "")] }))
     , assert-eq "a picture with something else" "people: the action new: it accepts the picture portrait, so it has to be a change that accepts nothing else"
@@ -495,6 +500,44 @@ linking db cast = do
       ])
   ]
 
+narrowed-by-links: forall (r: Region). Db r -> Cast -> [IO, STM] List (String, List Check)
+narrowed-by-links db cast = do
+  a <- person-called db cast.edda "Writer A"
+  b <- person-called db cast.edda "Writer B"
+  hidden <- person-called db cast.eno "Writer Hidden"
+  let
+    by = \title authors -> Asked { values = [("title", title), ("kind", "article"), ("year", "2026")], links = [("authors", map number authors)] }
+    only = \names -> Search { ..everything, words = "joint", only = map (\(name, id) -> (name, string/from-i64 (number id))) names }
+  one-of-a <- doing db publications "new" cast.edda [] (by "Joint 1" [a])
+  of-both <- doing db publications "new" cast.edda [] (by "Joint 2" [b, a])
+  of-hidden <- doing db publications "new" cast.ada [] (by "Joint 3" [hidden, b])
+  _ <- doing-quietly db publications "publish" cast.edda (first-id of-both)
+  _ <- doing-quietly db publications "publish" cast.ada (first-id of-hidden)
+  by-a <- listed db publications cast.edda (only [("authors", a)])
+  by-a-and-b <- listed db publications cast.edda (only [("authors", a), ("authors", b)])
+  drafts <- listed db publications cast.edda ({ ..only [], only = [("authors", string/from-i64 (number a)), ("state", "draft")] })
+  for-eno <- listed db publications cast.eno (only [("authors", hidden)])
+  for-edda <- listed db publications cast.edda (only [("authors", hidden)])
+  all-for-edda <- listed db publications cast.edda (only [])
+  nobody <- listed db publications cast.edda (only [("authors", Id 999999)])
+  nonsense <- listed db publications cast.edda ({ ..only [], only = [("authors", "1 OR 1=1")] })
+  other <- listed db publications cast.edda (only [("speakers", a)])
+  [("a list can be narrowed by a link",
+      [assert-eq "both are there" "done done" (told one-of-a <> " " <> told of-both)
+      , assert-eq "those of one author" "2, Joint 1, Joint 2" by-a
+      , assert-eq "those that two have written together" "1, Joint 2" by-a-and-b
+      , assert-eq "with a column as well" "1, Joint 1" drafts
+      , assert-eq "an author who isn't there" "0" nobody
+      , assert-eq "a text that isn't an id" "0" nonsense
+      , assert-eq "a link that can't narrow the list is ignored" "3, Joint 1, Joint 2, Joint 3" other
+      ])
+  , ("a list doesn't tell what a hidden person has written",
+      [assert-eq "whoever sees the person sees it" "1, Joint 3" for-eno
+      , assert-eq "others see the publication" "3, Joint 1, Joint 2, Joint 3" all-for-edda
+      , assert-eq "and not that the person is an author" "0" for-edda
+      ])
+  ]
+
 many-at-once: forall (r: Region). Db r -> Cast -> [IO, STM] List (String, List Check)
 many-at-once db cast = do
   a <- person-called db cast.edda "Many A"
@@ -605,6 +648,7 @@ many-links db cast = do
   in-list <- find-rows (reading db) tags cast.edda ({ ..everything, words = "many" })
   for-edda <- one (reading db) tags cast.edda (first-id many)
   for-vera <- one (reading db) tags cast.vera (first-id many)
+  all-of-them <- find-rows (reading db) publications cast.vera ({ ..everything, only = [("tags", string/from-i64 (number (first-id many)))] })
   replaced <- doing db publications "edit" cast.edda [at (first-id made) 1] (Asked { values = [], links = [("tags", [number (first-id few)])] })
   renamed <- doing db publications "edit" cast.edda [at (first-id made) 1] (plain [("title", "Copy 0")])
   [("links with many rows",
@@ -612,6 +656,7 @@ many-links db cast = do
       , assert-eq "a list has 5 of them, and the number of the others" "5 and 225" (either explain (\found -> maybe "not found" linked-publications (nth 0 found.rows)) in-list)
       , assert-eq "a page has 200" "200 and 30" (either explain (\found -> maybe "not found" linked-publications found) for-edda)
       , assert-eq "the number leaves out what somebody can't see" "200 and 29" (either explain (\found -> maybe "not found" linked-publications found) for-vera)
+      , assert-eq "a list narrowed by the link has all of them" "229" (either explain (\found -> string/from-i64 found.total) all-of-them)
       , assert-eq "more than 200 can't be replaced" "Copy: invalid tags: These are too many to change here." (told replaced)
       , assert-eq "the row can still be changed" "done" (told renamed)
       ])

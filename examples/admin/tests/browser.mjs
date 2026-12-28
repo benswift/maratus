@@ -255,6 +255,18 @@ const parts = {
     await Promise.all([edda.close(), ada.close(), vera.close()]);
   },
 
+  async "a list narrowed by a link"(browser, server, name) {
+    const edda = await person(browser, server, 2);
+    await edda.visit("/publications");
+    const [author, id] = await edda.run(() => { const link = document.querySelector("tbody .references a"); return [link.textContent, link.pathname.split("/").pop()]; });
+    await edda.choose("#search-authors", id);
+    await edda.push("Search");
+    await edda.until((id) => new URLSearchParams(location.search).get("authors") === id && document.documentElement.dataset.live === "connected", { given: [id] });
+    const lists = await edda.run(() => [...document.querySelectorAll("tbody tr")].map((row) => row.querySelector(".references").innerText));
+    check(`${name}: an author chosen above the list leaves their publications`, lists.length > 0 && lists.every((names) => names.includes(author)) && await edda.run((id) => document.querySelector("#search-authors").value === id, id), `${author}: ${lists.join("; ")}`);
+    await edda.close();
+  },
+
   async "links in lists"(browser, server, name) {
     const [edda, eno, vera] = await Promise.all([person(browser, server, 2), person(browser, server, 3), person(browser, server, 1)]);
     const add = async (page, path, link, id) => {

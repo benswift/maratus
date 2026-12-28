@@ -282,6 +282,43 @@ const parts = {
             wrong.push(`${person} /${resource}: a search finds ${row.title}`);
         }
       }
+      // Links that a list can be narrowed by: the table between the two, its columns, and the
+      // resource of the other rows.
+      const links = [
+        ["publications", "authors", "authorship", "publication_id", "person_id", "people"],
+        ["publications", "tags", "publication_tag", "publication_id", "tag_id", "tags"],
+        ["talks", "speakers", "speaker", "talk_id", "person_id", "people"],
+        ["talks", "tags", "talk_tag", "talk_id", "tag_id", "tags"],
+        ["projects", "members", "member", "project_id", "person_id", "people"],
+      ];
+      for (const [resource, link, between, mine, theirs, other] of links) {
+        const both = server
+            .sql(`SELECT ${mine}, ${theirs} FROM ${between}`)
+            .map((pair) => pair.map(Number)),
+          known =
+            other === "tags"
+              ? server.sql("SELECT id FROM tag").map(([id]) => Number(id))
+              : rowsOf(server, other)
+                  .filter((row) => sees(who, row))
+                  .map((row) => row.id),
+          open = rowsOf(server, resource)
+            .filter((row) => sees(who, row))
+            .map((row) => row.id);
+        let page;
+        for (const id of new Set(both.map(([, id]) => id))) {
+          page = await get(`/${resource}?${link}=${id}`);
+          const wanted = known.includes(id)
+            ? both.filter(([row, one]) => one === id && open.includes(row)).map(([row]) => row)
+            : [];
+          if (sorted(idsIn(page)) !== sorted(wanted))
+            wrong.push(`${person} /${resource}?${link}=${id}: ${sorted(idsIn(page))}`);
+        }
+        page = await get(`/${resource}`);
+        if (sorted(optionsOf(page, `search-${link}`)) !== sorted(known))
+          wrong.push(
+            `${person} /${resource}: ${link} to choose: ${sorted(optionsOf(page, `search-${link}`))}`,
+          );
+      }
       if (who.role === "viewer") continue;
       const form = await get("/talks/new"),
         paper = await get("/publications/new");
@@ -1137,6 +1174,32 @@ const parts = {
       other.status === 403 &&
         server.sql("SELECT state FROM person WHERE id = 2")[0][0] === "published",
       other.status,
+    );
+  },
+
+  async "more linked rows than a page shows"(server, name) {
+    const vera = await visitor(server, 1);
+    server.sql(
+      "INSERT INTO publication (owner_id, state, title, kind, year, changed_at) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 210) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = 4 RETURNING id",
+    );
+    server.sql(
+      "INSERT INTO publication_tag (publication_id, tag_id) SELECT id, 7 FROM publication WHERE title LIKE 'Copy %' RETURNING tag_id",
+    );
+    const { text } = await vera.request("GET", "/tags/7"),
+      [, address, more] = /and <a href="(\/publications[^"]*)">(\d+) more<\/a>/.exec(text) ?? [],
+      list = (await vera.request("GET", address ?? "/")).text,
+      pages = Number(/Page 1 of (\d+)/.exec(list)?.[1]),
+      wanted = Number(
+        server.sql(
+          "SELECT count(*) FROM publication_tag JOIN publication ON id = publication_id WHERE tag_id = 7 AND state = 'published'",
+        )[0][0],
+      );
+    check(
+      `${name}: the page of a tag shows 200, and leads to a list of all`,
+      address === "/publications?tags=7" &&
+        Number(more) === wanted - 200 &&
+        pages === Math.ceil(wanted / 25),
+      `${address} ${more} ${pages} ${wanted}`,
     );
   },
 };
