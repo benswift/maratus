@@ -1,13 +1,77 @@
--- Reading memory that a C library owns. Nothing here is safe: a wrong address ends the program.
+-- Memory that C owns, or that it changes. Nothing here is safe: a wrong address ends the program.
 import data/bytes as bytes
+import data/bytes/build as build
 import data/nat as nat
 import data/string as string
 import foreign/managed (with-alive)
 
-export text-at
+export byte-at, short-at, int-at, word-at, bytes-at, text-at
+export set-int, set-word
+export zeroed, free, with-text
 
 foreign import ccall "memmove" move: (to: I64) -> (from: I64) -> (size: I64) -> [IO] I64
 foreign import ccall "strlen" length-at: I64 -> [IO] I64
+foreign import ccall "calloc" allocate: (count: I64) -> (size: I64) -> [IO] I64
+
+-- | Give memory from `zeroed` back.
+foreign import ccall "free" free: (address: I64) -> [IO] Unit
+
+-- | As much memory as this, with zeros in it. It's there until somebody frees it.
+zeroed: (size: I64) -> [IO] I64
+zeroed size = allocate 1 size
+
+-- Numbers
+
+prim byte-at: I64 -> [IO] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %n = load i8, ptr %p, align 1
+    %v = zext i8 %n to i64
+    ret i64 %v
+  }
+
+-- | Two bytes, for a number that's never below zero.
+prim short-at: I64 -> [IO] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %n = load i16, ptr %p, align 1
+    %v = zext i16 %n to i64
+    ret i64 %v
+  }
+
+-- | An `int` of C, or any four bytes with a sign.
+prim int-at: I64 -> [IO] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %n = load i32, ptr %p, align 1
+    %v = sext i32 %n to i64
+    ret i64 %v
+  }
+
+-- | Eight bytes, such as an address.
+prim word-at: I64 -> [IO] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i64, ptr %p, align 1
+    ret i64 %v
+  }
+
+prim set-int: (address: I64) -> I64 -> [IO] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %n = trunc i64 %1 to i32
+    store i32 %n, ptr %p, align 1
+    ret i64 %1
+  }
+
+prim set-word: (address: I64) -> I64 -> [IO] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i64 %1, ptr %p, align 1
+    ret i64 %1
+  }
+
+-- Texts
 
 -- | The text at an address, up to its final zero. It's empty if the address is 0, or if it
 -- isn't UTF-8.
@@ -17,9 +81,17 @@ text-at address = if address == 0 then "" else do
   found <- bytes-at address size
   maybe "" identity (string/from-bytes found)
 
+-- | A copy of what's there.
 #[inline(never)]
 bytes-at: I64 -> (size: I64) -> [IO] Bytes
 bytes-at address size = do
   let copy = bytes/new (maybe 0 identity (nat/checked-from-i64 size))
   _ <- with-alive copy (move (bytes-data copy) address (bytes/len-i64 copy))
   copy
+
+-- | Call C with the address of a text that ends with a zero.
+#[inline(never)]
+with-text: forall a. String -> ((address: I64) -> [IO] a) -> [IO] a
+with-text words call = do
+  let ended = build/concat [string/to-bytes words, bytes/from-u8s [0]]
+  with-alive ended (call (bytes-data ended))

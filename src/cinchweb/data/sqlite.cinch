@@ -6,7 +6,9 @@
 -- Outside a transaction the connection can only read. A transaction takes the lock for
 -- writing when it begins, so it can't fail later because another program has the lock.
 import algebra/semigroup ((<>))
+import data/machine
 import data/string as string
+import effect/clock (monotonic-ns)
 import effect/stm (STM)
 import sqlite (
   Conn, Error, Failed, Integer, ManyRows, Mismatch, Mismatched, Positional, ReadWrite, Row,
@@ -22,17 +24,10 @@ import cinchweb/data (
   Moment, Moments, SQLite, Taken, Texts, Unfit, Unsure, Whole, Wholes, Words, lend
 )
 import cinchweb/data/table (Migrations)
+import cinchweb/memory (free, set-word, word-at, zeroed)
 import cinchweb/words (before, replace, split)
 
 export with-file, migrate
-
-foreign import ccall "cinchweb_sqlite_watch" watch: (connection: I64) -> [IO] I64
-foreign import ccall "cinchweb_sqlite_allow" allow: (milliseconds: I64) -> [IO] I64
-
--- | How long a statement may take, in milliseconds. The server has one thread, so everyone
--- waits for it.
-statement-limit: I64
-statement-limit = 2000
 
 -- | How long to wait for another program's lock, in milliseconds.
 lock-limit: I32
@@ -46,15 +41,16 @@ with-file path prepare use = do
   case opened of
     Err problem -> Err (failure problem)
     Ok conn -> do
-      ready <- make-ready (borrow conn) prepare
-      case ready of
-        Err problem -> do
-          sqlite/close conn
-          Err (failure problem)
+      deadline <- zeroed 8
+      ready <- make-ready (borrow conn) deadline prepare
+      outcome <- (case ready of
+        Err problem -> Err (failure problem)
         Ok _ -> do
-          outcome <- use (lend (engine (borrow conn)))
-          sqlite/close conn
-          Ok outcome
+          done <- use (lend (engine (borrow conn) deadline))
+          Ok done)
+      sqlite/close conn
+      free deadline
+      outcome
 
 -- | Run the migrations that a database lacks, all or none, and check that it then has the
 -- tables that the program was built with. It's what `with-file` can take to get ready.
@@ -64,40 +60,41 @@ migrate wanted conn = do
   _ <-? migration/migrate conn (migration/Migrations { steps, shape = Some (replace "\n" "" wanted.shape) })
   Ok ()
 
-make-ready: Ref (Conn ReadWrite) -> (forall (s: Region). Ref s (Conn ReadWrite) -> [IO] Result Error Unit) -> [IO] Result Error Unit
-make-ready conn prepare = do
+make-ready: Ref (Conn ReadWrite) -> (deadline: I64) -> (forall (s: Region). Ref s (Conn ReadWrite) -> [IO] Result Error Unit) -> [IO] Result Error Unit
+make-ready conn deadline prepare = do
   -- Others can read while this program writes, such as a backup.
   _ <-? sqlite/pragma conn "journal_mode = WAL"
   _ <-? prepare conn
   sqlite/busy-timeout conn lock-limit
-  _ <- watch (sqlite/raw conn)
+  function <- late-address 0
+  while-running (sqlite/raw conn) 1000 function deadline
   sqlite/pragma conn "query_only = ON"
 
-engine: forall (r: Region). Ref r (Conn ReadWrite) -> Engine r
-engine conn = Engine
+engine: forall (r: Region). Ref r (Conn ReadWrite) -> (deadline: I64) -> Engine r
+engine conn deadline = Engine
   { dialect = SQLite
-  , query = \kinds sql given -> query conn kinds sql given
-  , execute = \sql given -> execute conn sql given
-  , begin = \_ -> begin conn
-  , commit = \_ -> commit conn
-  , rollback = \_ -> rollback conn
+  , query = \kinds sql given -> query conn deadline kinds sql given
+  , execute = \sql given -> execute conn deadline sql given
+  , begin = \_ -> begin conn deadline
+  , commit = \_ -> commit conn deadline
+  , rollback = \_ -> rollback conn deadline
   }
 
-query: Ref (Conn ReadWrite) -> List Kind -> String -> List Cell -> [IO] Result Failure (List (List Cell))
-query conn kinds sql given = do
-  _ <- allow statement-limit
+query: Ref (Conn ReadWrite) -> (deadline: I64) -> List Kind -> String -> List Cell -> [IO] Result Failure (List (List Cell))
+query conn deadline kinds sql given = do
+  limit deadline
   found <- sqlite/query conn (statement kinds sql) given
   lifted found
 
-execute: Ref (Conn ReadWrite) -> String -> List Cell -> [IO] Result Failure I64
-execute conn sql given = do
-  _ <- allow statement-limit
+execute: Ref (Conn ReadWrite) -> (deadline: I64) -> String -> List Cell -> [IO] Result Failure I64
+execute conn deadline sql given = do
+  limit deadline
   counted <- sqlite/exec-count conn (sqlite/command sql) (map value given)
   lifted counted
 
-begin: Ref (Conn ReadWrite) -> [IO] Result Failure Unit
-begin conn = do
-  _ <- allow 0
+begin: Ref (Conn ReadWrite) -> (deadline: I64) -> [IO] Result Failure Unit
+begin conn deadline = do
+  _ <- set-word deadline 0
   begun <- sqlite/exec-script conn "PRAGMA query_only = OFF; BEGIN IMMEDIATE"
   case begun of
     Ok _ -> Ok ()
@@ -105,16 +102,16 @@ begin conn = do
       only-read conn
       Err (failure problem)
 
-commit: Ref (Conn ReadWrite) -> [IO] Result Failure Unit
-commit conn = do
-  _ <- allow 0
+commit: Ref (Conn ReadWrite) -> (deadline: I64) -> [IO] Result Failure Unit
+commit conn deadline = do
+  _ <- set-word deadline 0
   kept <- sqlite/exec-script conn "COMMIT"
   case kept of
     Ok _ -> do
       only-read conn
       Ok ()
     Err problem -> do
-      rollback conn
+      rollback conn deadline
       Err (case failure problem of
         Away why | not (is-incomplete problem) -> Unsure why
         other -> other)
@@ -127,9 +124,9 @@ is-incomplete problem = case problem of
   _ -> False
 
 -- | SQLite has ended the transaction by itself after some errors, such as a full disk.
-rollback: Ref (Conn ReadWrite) -> [IO] Unit
-rollback conn = do
-  _ <- allow 0
+rollback: Ref (Conn ReadWrite) -> (deadline: I64) -> [IO] Unit
+rollback conn deadline = do
+  _ <- set-word deadline 0
   open <- sqlite/in-transaction conn
   (if open then do
       undone <- sqlite/exec-script conn "ROLLBACK"
@@ -141,6 +138,35 @@ only-read: Ref (Conn ReadWrite) -> [IO] Unit
 only-read conn = do
   done <- sqlite/pragma conn "query_only = ON"
   ignore done
+
+-- The time for a statement
+
+-- SQLite has no limit itself. It calls `late` after every so many steps of a statement, with
+-- the address of the deadline: a time on the clock of `monotonic-ns`, or 0 if there's none.
+
+foreign import ccall "sqlite3_progress_handler" while-running: (connection: I64) -> (steps: I32) -> (function: I64) -> (argument: I64) -> [IO] Unit
+
+-- | A statement may take two seconds. The server has one thread, so everyone waits for it.
+limit: (deadline: I64) -> [IO] Unit
+limit deadline = do
+  now <- monotonic-ns
+  _ <- set-word deadline (wrapping-u64-to-i64 (wrapping-add-u64 now 2000000000))
+  ()
+
+-- | With 1, SQLite stops the statement.
+late: (deadline: I64) -> [IO] I32
+late deadline = do
+  until <- word-at deadline
+  now <- monotonic-ns
+  if until /= 0 && until < wrapping-u64-to-i64 now then 1 else 0
+
+foreign export ccall "cinchweb_sqlite_late" late: I64 -> [IO] I32
+
+prim late-address: I64 -> [IO] I64
+  unsafe llvm {
+    %address = ptrtoint ptr @cinchweb_sqlite_late to i64
+    ret i64 %address
+  } uses (cinchweb_sqlite_late: I64 -> I32)
 
 -- Values
 
