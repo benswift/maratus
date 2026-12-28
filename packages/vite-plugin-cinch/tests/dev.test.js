@@ -7,11 +7,14 @@ import { counter, project, size } from "./project.js";
 test("the dev server serves the module, and compiles it again after an edit to an import", async () => {
   // An import can be outside the project, where Vite doesn't watch by itself.
   const shared = project({ "steps/size.cinch": size("0.5") });
-  const site = project({
-    "index.html": '<script type="module" src="/main.js"></script>',
-    "main.js": 'import { load } from "./counter.cinch?wasm";\nload();\n',
-    "counter.cinch": counter,
-  }, { folders: [shared.root] });
+  const site = project(
+    {
+      "index.html": '<script type="module" src="/main.js"></script>',
+      "main.js": 'import { load } from "./counter.cinch?wasm";\nload();\n',
+      "counter.cinch": counter,
+    },
+    { folders: [shared.root] },
+  );
   const server = await site.serve();
   if (!server.watcher.getWatched()[site.root]) await once(server.watcher, "ready");
   const { port } = /** @type {import("node:net").AddressInfo} */ (server.httpServer?.address());
@@ -29,7 +32,10 @@ test("the dev server serves the module, and compiles it again after an edit to a
       return found;
     };
     const glue = await follow("/main.js", /from "([^"]+cinch[^"]+)"/);
-    assert.match(await (await get(await follow(glue, /import \{ loader \} from "([^"]+)"/))).text(), /instantiate/);
+    assert.match(
+      await (await get(await follow(glue, /import \{ loader \} from "([^"]+)"/))).text(),
+      /instantiate/,
+    );
     const asset = await follow(glue, /import url from "([^"]+)"/);
     const binary = await get(await follow(asset, /export default "([^"]+)"/));
     assert.match(String(binary.headers.get("Content-Type")), /^application\/wasm/);

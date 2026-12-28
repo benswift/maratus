@@ -36,7 +36,9 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
   });
 
   test("a syntax error", async () => {
-    const { place } = await failure({ "browser.cinch": `${start}\ngo: = 1\n${exporting("Unit -> I32")}` });
+    const { place } = await failure({
+      "browser.cinch": `${start}\ngo: = 1\n${exporting("Unit -> I32")}`,
+    });
     assert.equal(place, "browser.cinch:5");
   });
 
@@ -52,7 +54,8 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
     const { message, place } = await failure(
       {
         "browser.cinch": `${start}import pages/home (title)\n\ngo: Unit -> I32\ngo _ = title\n${exporting("Unit -> I32")}`,
-        "shared/pages/home.cinch": "-- A page.\n\nimport secrets (key)\n\nexport title\n\ntitle = key\n",
+        "shared/pages/home.cinch":
+          "-- A page.\n\nimport secrets (key)\n\nexport title\n\ntitle = key\n",
         "shared/secrets.cinch": "-- Keys.\n#![meta(server-only)]\n\nexport key\n\nkey = 1\n",
       },
       { folders: ["shared"] },

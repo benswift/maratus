@@ -81,7 +81,9 @@ export function describe(module) {
     }
     if (reserved.includes(name) || names.has(name)) {
       throw new SourceError(
-        names.has(name) ? `There are two exports called "${name}".` : `Every instance has a \`${name}\` already.`,
+        names.has(name)
+          ? `There are two exports called "${name}".`
+          : `Every instance has a \`${name}\` already.`,
         place,
       );
     }
@@ -112,7 +114,9 @@ export function describe(module) {
  */
 function identifier(name, index) {
   const words = (name ?? "").split(/[-']/).filter(Boolean);
-  const joined = words.map((word, i) => (i ? word[0].toUpperCase() + word.slice(1) : word)).join("");
+  const joined = words
+    .map((word, i) => (i ? word[0].toUpperCase() + word.slice(1) : word))
+    .join("");
   if (!joined) return `argument${index + 1}`;
   return keywords.has(joined) ? `${joined}_` : joined;
 }
@@ -131,11 +135,17 @@ const keywords = new Set(
  */
 export function checkTypes({ functions }, compiled) {
   for (const { name, parameters, result, place } of functions) {
-    const expected = signature(parameters.map(({ type }) => type.wasm), [result.wasm]);
+    const expected = signature(
+      parameters.map(({ type }) => type.wasm),
+      [result.wasm],
+    );
     const found = compiled.get(name);
     const actual = found ? signature(found.parameters, found.results) : "missing";
     if (actual !== expected) {
-      throw new SourceError(`"${name}" should be ${expected} in WebAssembly, and it's ${actual}.`, place);
+      throw new SourceError(
+        `"${name}" should be ${expected} in WebAssembly, and it's ${actual}.`,
+        place,
+      );
     }
   }
 }

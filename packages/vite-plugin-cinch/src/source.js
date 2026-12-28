@@ -105,13 +105,13 @@ const unwrap = (type) => type.replace(/^\(\s*([\w/]+)\s*\)$/, "$1");
 export function readModule(text) {
   const code = withoutComments(text);
 
-  const imports = [...code.matchAll(/^([ \t]*)import[ \t]+([a-z_][\w'-]*(?:\/[a-z_][\w'-]*)*)/gm)].map(
-    (found) => ({
-      name: found[2],
-      conditional: /#\[when\b[^\n]*\]\s*$/.test(code.slice(0, found.index)),
-      place: placeOf(text, found.index + found[1].length),
-    }),
-  );
+  const imports = [
+    ...code.matchAll(/^([ \t]*)import[ \t]+([a-z_][\w'-]*(?:\/[a-z_][\w'-]*)*)/gm),
+  ].map((found) => ({
+    name: found[2],
+    conditional: /#\[when\b[^\n]*\]\s*$/.test(code.slice(0, found.index)),
+    place: placeOf(text, found.index + found[1].length),
+  }));
 
   const aliases = new Map(
     [...code.matchAll(/^type[ \t]+([A-Z]\w*)[ \t]*=[ \t]*([\w/]+)[ \t]*$/gm)].map((found) => [
@@ -127,7 +127,8 @@ export function readModule(text) {
       const end = /\n(?=\S)/.exec(code.slice(rest));
       const stop = end ? rest + end.index : code.length;
       const symbol = /"([^"]*)"/.exec(text.slice(rest, stop));
-      const [, binding = "", type = ""] = /([\w'-]+)\s*:\s*([^]*)/.exec(code.slice(rest, stop)) ?? [];
+      const [, binding = "", type = ""] =
+        /([\w'-]+)\s*:\s*([^]*)/.exec(code.slice(rest, stop)) ?? [];
       return { symbol: symbol?.[1] ?? binding, binding, type, place: placeOf(text, found.index) };
     });
 
@@ -139,7 +140,13 @@ export function readModule(text) {
       ...parameter,
       name: parameter.name ?? definition.signature.parameters[i]?.name ?? null,
     }));
-    return { name: symbol, binding, signature: { ...signature, parameters }, docs: definition.docs, place };
+    return {
+      name: symbol,
+      binding,
+      signature: { ...signature, parameters },
+      docs: definition.docs,
+      place,
+    };
   });
 
   const server = /^#!\[meta\([^\n)]*\bserver-only\b[^\n]*\]/m.exec(code);
@@ -170,7 +177,10 @@ function readDefinition(text, code, name) {
   const start = comment.findIndex((line) => /^-- \|/.test(line));
   return {
     signature: readSignature(code.slice(rest, end ? rest + end.index : undefined)),
-    docs: start < 0 ? [] : comment.slice(start).map((line) => line.replace(/^--( \|)? ?/, "").trimEnd()),
+    docs:
+      start < 0
+        ? []
+        : comment.slice(start).map((line) => line.replace(/^--( \|)? ?/, "").trimEnd()),
   };
 }
 
@@ -181,6 +191,8 @@ function readDefinition(text, code, name) {
  */
 export function findDefinition(text, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const found = new RegExp(`^(?:prim[ \\t]+)?(\\(?${escaped}\\)?)(?=[ \\t:=])`, "m").exec(withoutComments(text));
+  const found = new RegExp(`^(?:prim[ \\t]+)?(\\(?${escaped}\\)?)(?=[ \\t:=])`, "m").exec(
+    withoutComments(text),
+  );
   return found && placeOf(text, found.index + found[0].length - found[1].length);
 }

@@ -27,7 +27,13 @@ const target = "wasm32-unknown-unknown";
 
 // Everything here is in Safari 18.2, Firefox 121 and Chrome 112 or newer. The compiler makes
 // tail calls, which are the newest of these.
-const clangFlags = [`--target=${target}`, "-O2", "-msimd128", "-mbulk-memory", "-Wno-override-module"];
+const clangFlags = [
+  `--target=${target}`,
+  "-O2",
+  "-msimd128",
+  "-mbulk-memory",
+  "-Wno-override-module",
+];
 // Without specialisation, the solver in this repository is 17 kB instead of 37, and as fast.
 const cinchFlags = ["emit-ir", "--no-specialise-arguments", "--target", target];
 const linkerFlags = [
@@ -56,17 +62,29 @@ export function findTools(env = process.env) {
     throw new CinchError(`There's no compiler at ${cinch}. CINCH_HOME is ${home}.`);
   }
   const onPath = (/** @type {string} */ name) =>
-    (env.PATH ?? "").split(delimiter).map((folder) => join(folder, name)).find(existsSync);
+    (env.PATH ?? "")
+      .split(delimiter)
+      .map((folder) => join(folder, name))
+      .find(existsSync);
   const beside = join(home, "../llvm/bin");
-  const clang = [env.CINCH_CLANG, join(beside, "clang"), onPath("clang")].find((path) => path && existsSync(path));
-  if (!clang) {
-    throw new CinchError("There's no Clang on the PATH or beside CINCH_HOME. CINCH_CLANG can say where it is.");
-  }
-  const linker = [env.CINCH_WASM_LD, join(dirname(clang), "wasm-ld"), join(beside, "wasm-ld"), onPath("wasm-ld")].find(
+  const clang = [env.CINCH_CLANG, join(beside, "clang"), onPath("clang")].find(
     (path) => path && existsSync(path),
   );
+  if (!clang) {
+    throw new CinchError(
+      "There's no Clang on the PATH or beside CINCH_HOME. CINCH_CLANG can say where it is.",
+    );
+  }
+  const linker = [
+    env.CINCH_WASM_LD,
+    join(dirname(clang), "wasm-ld"),
+    join(beside, "wasm-ld"),
+    onPath("wasm-ld"),
+  ].find((path) => path && existsSync(path));
   if (!linker) {
-    throw new CinchError("There's no wasm-ld on the PATH or beside Clang. It's part of LLD, and CINCH_WASM_LD can say where it is.");
+    throw new CinchError(
+      "There's no wasm-ld on the PATH or beside Clang. It's part of LLD, and CINCH_WASM_LD can say where it is.",
+    );
   }
   return { cinch, clang, linker, library: join(home, "packages/stdlib") };
 }
@@ -173,10 +191,16 @@ export async function runCinch(cinch, args, staged, sources) {
  * @param {string} output @param {Map<string, Source>} sources
  */
 export function readMessage(output, sources) {
-  const found = /^cinch: (?:([\w./'-]+\.cinch): )?(\d+):(\d+): ([^]*?)(?: \(in ([\w./'-]+\.cinch)\))?$/.exec(output);
+  const found =
+    /^cinch: (?:([\w./'-]+\.cinch): )?(\d+):(\d+): ([^]*?)(?: \(in ([\w./'-]+\.cinch)\))?$/.exec(
+      output,
+    );
   const source = found && sources.get((found[1] ?? found[5] ?? "").replace(/\.cinch$/, ""));
   if (!found || !source) return new CinchError(output.replace(/^cinch: /, ""));
-  return new CinchError(found[4], source.file, { line: Number(found[2]), column: Number(found[3]) });
+  return new CinchError(found[4], source.file, {
+    line: Number(found[2]),
+    column: Number(found[3]),
+  });
 }
 
 /**
@@ -191,7 +215,9 @@ export function readMessage(output, sources) {
 async function explain({ imports, ir, exports, program, tools }) {
   const { entry, sources } = program;
   const foreign = [...sources.values()].flatMap(({ file, module }) =>
-    module.foreignImports.filter(({ symbol }) => imports.includes(symbol)).map((found) => ({ ...found, file })),
+    module.foreignImports
+      .filter(({ symbol }) => imports.includes(symbol))
+      .map((found) => ({ ...found, file })),
   )[0];
   if (foreign) {
     return new CinchError(
@@ -208,7 +234,8 @@ async function explain({ imports, ir, exports, program, tools }) {
 
   const own = (/** @type {string} */ symbol) => {
     const found = sourceOf(symbol);
-    const source = found && (sources.get(found.module) ?? (found.module === "main" ? entry : undefined));
+    const source =
+      found && (sources.get(found.module) ?? (found.module === "main" ? entry : undefined));
     return source && { source, name: found.name };
   };
   /** @type {Map<string, { source: Source, name: string, through: string | null, needs: string[] }>} */
@@ -222,7 +249,11 @@ async function explain({ imports, ir, exports, program, tools }) {
     const library = at > 0 ? sourceOf(steps[at - 1]) : null;
     const key = `${caller.source.name}.${caller.name}`;
     if (!blamed.has(key)) {
-      blamed.set(key, { ...caller, through: library && `\`${library.name}\` from \`${library.module}\``, needs });
+      blamed.set(key, {
+        ...caller,
+        through: library && `\`${library.name}\` from \`${library.module}\``,
+        needs,
+      });
     }
   }
   const lines = [...blamed.values()].slice(0, 6).map(({ source, name, through, needs }) => {
@@ -230,7 +261,9 @@ async function explain({ imports, ir, exports, program, tools }) {
     const where = `${relative(dirname(entry.file), source.file)}${place ? `:${place.line}` : ""}`;
     const what = needs.some((symbol) => /^cinch_(alloc|free|drop)/.test(symbol))
       ? "the heap"
-      : needs.map((symbol) => (symbol === "cinch_panic" ? "to stop with a panic" : `\`${symbol}\``)).join(", ");
+      : needs
+          .map((symbol) => (symbol === "cinch_panic" ? "to stop with a panic" : `\`${symbol}\``))
+          .join(", ");
     return `  ${where}: \`${name}\` needs ${what}${through ? `, through ${through}` : ""}`;
   });
   const [first] = blamed.values();

@@ -53,7 +53,8 @@ export function readProgram({ file, folders, library, browser }) {
   /** @param {Source} source */
   const chain = (source) => {
     const names = [source.name];
-    for (let at = importers.get(source.name); at; at = importers.get(at.name)) names.unshift(at.name);
+    for (let at = importers.get(source.name); at; at = importers.get(at.name))
+      names.unshift(at.name);
     return names.join(" → ");
   };
 

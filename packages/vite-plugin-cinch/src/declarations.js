@@ -45,8 +45,9 @@ ${functions.map(declareFunction).join("\n")}
 /** @param {Interface["functions"][number]} declared */
 function declareFunction({ name, docs, parameters, result }) {
   const list = parameters.map(({ name, type }) => `${name}: ${type.typescript}`).join(", ");
-  const comment = docs.length > 1
-    ? `    /**\n${docs.map((line) => `     * ${line}`.trimEnd()).join("\n")}\n     */\n`
-    : docs.map((line) => `    /** ${line} */\n`).join("");
+  const comment =
+    docs.length > 1
+      ? `    /**\n${docs.map((line) => `     * ${line}`.trimEnd()).join("\n")}\n     */\n`
+      : docs.map((line) => `    /** ${line} */\n`).join("");
   return `${comment.replaceAll("*/ ", "* / ")}    ${name}(${list}): ${result.typescript};`;
 }

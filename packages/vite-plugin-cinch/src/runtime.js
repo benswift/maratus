@@ -68,7 +68,8 @@ function instantiate(file, module, functions) {
     if (conversion === "u64") {
       return (/** @type {any[]} */ ...given) => BigInt.asUintN(64, call(...given));
     }
-    if (conversion === "f32-array") return (/** @type {any[]} */ ...given) => numbers(call(...given));
+    if (conversion === "f32-array")
+      return (/** @type {any[]} */ ...given) => numbers(call(...given));
     return call;
   };
 

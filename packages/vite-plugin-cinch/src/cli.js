@@ -61,7 +61,10 @@ function types(folder) {
     cwd: folder,
     exclude: (name) => skipped.has(basename(name)) || basename(name).startsWith("."),
   })
-    .map((file) => ({ file: join(folder, file), module: readModule(readFileSync(join(folder, file), "utf8")) }))
+    .map((file) => ({
+      file: join(folder, file),
+      module: readModule(readFileSync(join(folder, file), "utf8")),
+    }))
     .filter(({ module }) => module.exports.length > 0);
 
   const problems = files.flatMap(({ file }, i) => {
@@ -119,7 +122,9 @@ async function test(files) {
     );
     const { code, output } = await finish(binary);
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    process.stdout.write(`${output}${file}: ${code === 0 ? "passed" : `failed (${code})`}, ${seconds} s\n`);
+    process.stdout.write(
+      `${output}${file}: ${code === 0 ? "passed" : `failed (${code})`}, ${seconds} s\n`,
+    );
     return code === 0;
   };
   try {
@@ -153,6 +158,8 @@ function finish(binary) {
     child.stdout.on("data", (chunk) => output.push(chunk));
     child.stderr.on("data", (chunk) => output.push(chunk));
     child.on("error", fail);
-    child.on("close", (code, signal) => done({ code: code ?? signal ?? "?", output: String(Buffer.concat(output)) }));
+    child.on("close", (code, signal) =>
+      done({ code: code ?? signal ?? "?", output: String(Buffer.concat(output)) }),
+    );
   });
 }

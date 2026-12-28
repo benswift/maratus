@@ -10,12 +10,20 @@ import { counter, project, size } from "./project.js";
 const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const tsc = fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url));
 
-const types = (/** @type {string[]} */ ...args) => spawnSync(process.execPath, [cli, "types", ...args], { encoding: "utf8" });
+const types = (/** @type {string[]} */ ...args) =>
+  spawnSync(process.execPath, [cli, "types", ...args], { encoding: "utf8" });
 
 test("TypeScript checks the calls from the declarations, without Vite or the compiler", () => {
   const site = project({
     "tsconfig.json": JSON.stringify({
-      compilerOptions: { strict: true, noEmit: true, target: "ES2024", module: "ESNext", moduleResolution: "bundler", types: [] },
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        target: "ES2024",
+        module: "ESNext",
+        moduleResolution: "bundler",
+        types: [],
+      },
     }),
     "src/counter.cinch": counter,
     "src/steps/size.cinch": size("0.5"),
@@ -27,7 +35,8 @@ export const total: number = module.next(counter) + module.numbers(counter, 2).v
 export const big: bigint = module.wide(3n);
 `,
   });
-  const check = () => spawnSync(process.execPath, [tsc, "-p", "."], { cwd: site.root, encoding: "utf8" }).stdout;
+  const check = () =>
+    spawnSync(process.execPath, [tsc, "-p", "."], { cwd: site.root, encoding: "utf8" }).stdout;
 
   assert.match(check(), /Cannot find module '\.\/counter\.cinch\?wasm'/);
   const folder = join(site.root, "src");

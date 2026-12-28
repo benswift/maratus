@@ -28,12 +28,10 @@ test("a signature gives its parameters and its result, without the effects", () 
 
 test("a module gives its imports, exports, comments and names", () => {
   const module = readModule(counter);
-  assert.deepEqual(module.imports.map(({ name }) => name), [
-    "browser/memory",
-    "browser/memory",
-    "data/machine",
-    "steps/size",
-  ]);
+  assert.deepEqual(
+    module.imports.map(({ name }) => name),
+    ["browser/memory", "browser/memory", "data/machine", "steps/size"],
+  );
   assert.deepEqual(module.aliases, new Map([["Counter", "Handle"]]));
   const [create] = module.exports;
   assert.deepEqual(create.docs, [
@@ -45,7 +43,10 @@ test("a module gives its imports, exports, comments and names", () => {
     { name: "first", type: "F32" },
     { name: "how-many", type: "I32" },
   ]);
-  assert.equal(create.place.line, counter.split("\n").findIndex((line) => line.startsWith("foreign export")) + 1);
+  assert.equal(
+    create.place.line,
+    counter.split("\n").findIndex((line) => line.startsWith("foreign export")) + 1,
+  );
 });
 
 test("commented and quoted imports don't count, and conditional ones are marked", () => {
@@ -69,21 +70,35 @@ import g
 });
 
 test("only types that JavaScript can pass are allowed", () => {
-  const exporting = (/** @type {string} */ type, more = "") => () =>
-    describe(readModule(`${more}foreign export ccall "f" f: ${type}\n`));
+  const exporting =
+    (/** @type {string} */ type, more = "") =>
+    () =>
+      describe(readModule(`${more}foreign export ccall "f" f: ${type}\n`));
   assert.throws(exporting("String -> I32"), /`String` can't cross/);
   assert.throws(exporting("F32Array -> Unit"), /can only be a result/);
   assert.throws(exporting("Loop -> Unit", "type Loop = Loop\n"), /`Loop` can't cross/);
-  assert.throws(() => describe(readModule('foreign export ccall "dispose" f: I32 -> I32\n')), /has a `dispose` already/);
-  assert.throws(() => describe(readModule('foreign export ccall "a-b" f: I32 -> I32\n')), /isn't a name in JavaScript/);
+  assert.throws(
+    () => describe(readModule('foreign export ccall "dispose" f: I32 -> I32\n')),
+    /has a `dispose` already/,
+  );
+  assert.throws(
+    () => describe(readModule('foreign export ccall "a-b" f: I32 -> I32\n')),
+    /isn't a name in JavaScript/,
+  );
   assert.throws(() => describe(readModule("f: I32\n")), /Nothing here is for JavaScript/);
-  assert.deepEqual(exporting("Size -> Size", "type Size = Count\ntype Count = I32\n")().handles, []);
+  assert.deepEqual(
+    exporting("Size -> Size", "type Size = Count\ntype Count = I32\n")().handles,
+    [],
+  );
 });
 
 test("the compiler's messages lead to the real file", () => {
   const source = { name: "a/b", file: "/project/a/b.cinch", text: "", module: readModule("") };
   const sources = new Map([["a/b", source]]);
-  for (const output of ["cinch: 3:7: a problem (in a/b.cinch)", "cinch: a/b.cinch: 3:7: a problem"]) {
+  for (const output of [
+    "cinch: 3:7: a problem (in a/b.cinch)",
+    "cinch: a/b.cinch: 3:7: a problem",
+  ]) {
     const { message, file, place } = readMessage(output, sources);
     assert.deepEqual([message, file, place], ["a problem", source.file, { line: 3, column: 7 }]);
   }

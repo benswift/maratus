@@ -43,7 +43,11 @@ export function project(files, options) {
     },
     /** Loads a module in Node, as a test runner or a server-side renderer does. */
     async load(/** @type {string} */ path) {
-      const server = await createServer({ ...config, server: { middlewareMode: true, ws: false }, appType: "custom" });
+      const server = await createServer({
+        ...config,
+        server: { middlewareMode: true, ws: false },
+        appType: "custom",
+      });
       after(() => server.close());
       return server.ssrLoadModule(path);
     },

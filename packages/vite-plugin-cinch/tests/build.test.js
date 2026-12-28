@@ -30,7 +30,10 @@ test("a build has the module as a hashed asset, and nothing of the source", asyn
   const [script] = assets.filter((name) => name.endsWith(".js"));
   const text = readFileSync(join(site.root, "dist/assets", script), "utf8");
   assert.match(text, new RegExp(`/assets/${wasm.replaceAll(".", "\\.")}`));
-  assert.ok(!text.includes(site.root) && !text.includes("wrapping-add"), "the script has the source in it");
+  assert.ok(
+    !text.includes(site.root) && !text.includes("wrapping-add"),
+    "the script has the source in it",
+  );
 
   // Another base, and the same module: the cache has it.
   const started = performance.now();
@@ -41,7 +44,9 @@ test("a build has the module as a hashed asset, and nothing of the source", asyn
 
   site.write({ "src/count/steps/size.cinch": size("0.25") });
   await site.build();
-  const changed = readdirSync(join(site.root, "dist/assets")).filter((name) => name.endsWith(".wasm"));
+  const changed = readdirSync(join(site.root, "dist/assets")).filter((name) =>
+    name.endsWith(".wasm"),
+  );
   assert.notDeepEqual(changed, [wasm], "an edit to an import didn't change the hash");
 });
 

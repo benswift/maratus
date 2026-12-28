@@ -53,7 +53,9 @@ export default function cinch({ folders = [] } = {}) {
     checkTypes(described, readBinary(result.bytes).exports);
     if (result.milliseconds !== null) {
       const size = (result.bytes.length / 1000).toFixed(1);
-      logger?.info(`${relative(root, file)}: ${size} kB in ${(result.milliseconds / 1000).toFixed(1)} s`);
+      logger?.info(
+        `${relative(root, file)}: ${size} kB in ${(result.milliseconds / 1000).toFixed(1)} s`,
+      );
     }
     return { described, ...result };
   }
@@ -70,7 +72,9 @@ export default function cinch({ folders = [] } = {}) {
 
     async resolveId(source, importer) {
       if (!source.endsWith(query)) return;
-      const found = await this.resolve(source.slice(0, -"?wasm".length), importer, { skipSelf: true });
+      const found = await this.resolve(source.slice(0, -"?wasm".length), importer, {
+        skipSelf: true,
+      });
       return found && `${found.id}?wasm`;
     },
 
