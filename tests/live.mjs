@@ -41,19 +41,21 @@ check("a new title, with all the fields", entitled.text.includes('"diff":{"title
 check("no title if it's the same", ![more, news, named, none].some((one) => one.text.includes('"title"')));
 { const calls = async () => Number(await (await fetch(origin + "/calls")).text()), first = await calls(), t = Date.now();
   const abort = new AbortController(), r = await fetch(origin + "/news", { signal: abort.signal }); let got = "";
-  setTimeout(() => a.send(event(9, "more")), 250);
-  try { for await (const d of r.body) { got += Buffer.from(d); if (/event: counter\n/.test(got) && got.split("event: calls").length > 6) break; } } catch {}
+  setTimeout(() => a.send(event(9, "more")), 250); setTimeout(() => fetch(origin + "/both", { method: "POST", redirect: "manual" }), 350);
+  try { for await (const d of r.body) { got += Buffer.from(d); if (got.split("event: counter\n").length > 2 && got.split("event: calls").length > 6) break; } } catch {}
   abort.abort(); const passed = Date.now() - t, more = await calls() - first;
   check("a stream of events", r.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
-  check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`); await a.next(); await a.next(); }
+  check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`); await a.next(); await a.next();
+  const heard = await a.next(); a.send(event(10, "nothing")); const after = await a.next();
+  check("a message on two topics comes once", heard.text.includes('"diff"') && after.text.includes("phx_reply"), after.text); }
 { const post = (headers, path = "/add") => raw(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\nConnection: close\r\n${headers.map((h) => h + "\r\n").join("")}\r\n`);
   check("news from a request", (await post([])).includes("303") && (await a.next()).text.includes('"diff"'));
   const s = net.connect(port, "127.0.0.1"); s.on("error", () => {}); s.write("POST /add HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n".repeat(2)); await a.next(); check("news from two at once", (await a.next()).text.includes('"diff"')); s.destroy();
   const passes = async (name, headers) => { const said = await post(headers); check("a change " + name, said.includes("303") && (await a.next()).text.includes('"diff"'), said); };
   const fails = async (name, headers) => { const said = await post(headers); check("no change " + name, said.includes("403"), said); };
-  await passes("from our own page", ["Sec-Fetch-Site: same-origin", `Origin: ${origin}`]); await passes("from the reader's own hand", ["Sec-Fetch-Site: none"]); await passes("from our page in an old browser", [`Origin: ${origin}`]);
-  await fails("from another site", ["Sec-Fetch-Site: cross-site", "Origin: http://evil.example"]); await fails("from a neighbour", ["Sec-Fetch-Site: same-site", "Origin: http://other.example"]); await fails("from another site that hides its name", ["Sec-Fetch-Site: cross-site"]);
-  await fails("from another site in an old browser", ["Origin: http://evil.example"]); await fails("from nowhere in an old browser", ["Origin: null"]); await fails("from an origin that only starts like ours", [`Origin: ${origin}.evil.example`]);
+  await passes("from our own page", ["Sec-Fetch-Site: same-origin", `Origin: ${origin}`]); await passes("from a bookmark", ["Sec-Fetch-Site: none"]); await passes("from our page in an old browser", [`Origin: ${origin}`]);
+  await fails("from another site", ["Sec-Fetch-Site: cross-site", "Origin: http://evil.example"]); await fails("from another host of the same site", ["Sec-Fetch-Site: same-site", "Origin: http://other.example"]); await fails("from another site without an Origin", ["Sec-Fetch-Site: cross-site"]);
+  await fails("from another site in an old browser", ["Origin: http://evil.example"]); await fails("from Origin: null in an old browser", ["Origin: null"]); await fails("from an origin that only starts like ours", [`Origin: ${origin}.evil.example`]);
   const seen = await fetch(origin + "/", { headers: { "Sec-Fetch-Site": "cross-site" } }); check("another site can link to us", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'"); }
 check("another site's page", (await connect({ Origin: "http://evil.example" })).status === 403);
 check("no origin", (await connect({})).status === 403);

@@ -79,8 +79,8 @@ data Answer
   | Telling (List Message) WireResponse
   -- | A live page, and what to put around it.
   | Live Page ((title: String) -> SafeHtml -> SafeHtml)
-  -- | The news on these topics, for an `EventSource` in the browser. A message's topic is the
-  -- name of the event.
+  -- | The news on these topics, for an `EventSource` in the browser. The name of an event is
+  -- the topic.
   | News (List String)
 
 data Limits = {
@@ -561,24 +561,34 @@ spread: U64 -> List Message -> Peers -> [IO, STM] Peers
 spread now news peers = case news of
   [] -> peers
   first : rest -> do
-    after <- to-each now first (table/to-list peers) peers
+    after <- to-each now first (topics-of first) (table/to-list peers) peers
     spread now rest after
 
-to-each: U64 -> Message -> List (Nat, Peer) -> Peers -> [IO, STM] Peers
-to-each now news listed peers = case listed of
+-- | The topics of a message. There can be thousands, one for each row.
+type Topics = table/HashMap String Unit
+
+topics-of: Message -> Topics
+topics-of news = foldl (\known topic -> table/insert-str topic () known) table/empty (news.topic : news.also)
+
+-- | The first topic that a page or a stream has in common with a message.
+shared: Topics -> List String -> Option String
+shared named topics = find (\topic -> is-some (table/lookup-str topic named)) topics
+
+to-each: U64 -> Message -> Topics -> List (Nat, Peer) -> Peers -> [IO, STM] Peers
+to-each now news named listed peers = case listed of
   [] -> peers
-  (key, Following follower) : rest | any (follows news) follower.pages -> do
-    pages <- told follower.connection news follower.pages
-    to-each now news rest (table/insert-nat key (Following ({ ..follower, pages })) peers)
-  (key, Listening connection topics _) : rest | elem news.topic topics -> do
-    _ <- loop/send connection (sent-event news)
-    to-each now news rest (table/insert-nat key (Listening connection topics now) peers)
-  _ : rest -> to-each now news rest peers
+  (key, Following follower) : rest | any (follows named) follower.pages -> do
+    pages <- told follower.connection news named follower.pages
+    to-each now news named rest (table/insert-nat key (Following ({ ..follower, pages })) peers)
+  (key, Listening connection topics _) : rest | is-some (shared named topics) -> do
+    _ <- loop/send connection (sent-event (maybe news.topic identity (shared named topics)) news)
+    to-each now news named rest (table/insert-nat key (Listening connection topics now) peers)
+  _ : rest -> to-each now news named rest peers
 
 -- | JSON has no line breaks, which would end the event.
-sent-event: Message -> Bytes
-sent-event news = build/concat
-  [string/to-bytes (string/concat-all ["event: ", one-line news.topic, "\ndata: "])
+sent-event: (topic: String) -> Message -> Bytes
+sent-event topic news = build/concat
+  [string/to-bytes (string/concat-all ["event: ", one-line topic, "\ndata: "])
   , json/ordered-bytes news.body
   , string/to-bytes "\n\n"
   ]
@@ -586,15 +596,15 @@ sent-event news = build/concat
 one-line: String -> String
 one-line words = replace "\r" " " (replace "\n" " " words)
 
-follows: Message -> Open -> Bool
-follows news open = elem news.topic (live/topics open.session)
+follows: Topics -> Open -> Bool
+follows named open = is-some (shared named (live/topics open.session))
 
-told: Connection -> Message -> List Open -> [IO, STM] List Open
-told connection news pages = case pages of
+told: Connection -> Message -> Topics -> List Open -> [IO, STM] List Open
+told connection news named pages = case pages of
   [] -> []
   open : rest -> do
-    after <- (if follows news open then hear-news connection news open else open)
-    others <- told connection news rest
+    after <- (if follows named open then hear-news connection news open else open)
+    others <- told connection news named rest
     after : others
 
 hear-news: Connection -> Message -> Open -> [IO, STM] Open
