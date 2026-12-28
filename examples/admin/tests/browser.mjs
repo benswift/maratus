@@ -133,6 +133,64 @@ const parts = {
     await ada.close();
   },
 
+  async "the keyboard"(browser, server, name) {
+    const edda = handy(browser, server, await browser.open(server.address + "/sign-in")), hidden = new Set();
+    /** Presses Tab until this has the focus, and notes where the focus can't be seen. */
+    const tabTo = async (selector) => {
+      for (let i = 0; i < 80; i++) {
+        await edda.press("Tab");
+        const { here, seen, what } = await edda.run((selector) => {
+          const one = document.activeElement, { outlineStyle } = getComputedStyle(one), { width, height } = one.getBoundingClientRect();
+          // In a date field, Chrome draws an outline of its own around the button for the calendar.
+          const isButton = one.type === "date" && !one.matches(":focus-visible");
+          return { here: one.matches(selector), seen: isButton || (outlineStyle !== "none" && width > 1 && height > 1), what: one.outerHTML.slice(0, 80) };
+        }, selector);
+        if (!seen) hidden.add(what);
+        if (here) return;
+      }
+      throw new Error(`Tab doesn't lead to ${selector}`);
+    };
+    const enter = async (selector, path) => {
+      await tabTo(selector);
+      await edda.press("Enter");
+      await edda.until((path) => location.pathname === path && document.documentElement.dataset.live === "connected", { given: [path] });
+      await pause(50);
+    };
+    await enter('button[value="2"]', "/people");
+    await enter('a[href="/people/6"]', "/people/6");
+    await enter('a[href="/people/6/edit"]', "/people/6/edit");
+    await tabTo("#f-name");
+    await edda.press("Backspace");
+    await tabTo("#f-job");
+    await edda.type("Reader");
+    await tabTo("main button.main");
+    await edda.press("Enter");
+    await edda.until(() => document.activeElement.id === "f-name" && document.activeElement.getAttribute("aria-invalid") === "true");
+    check(`${name}: after a mistake the focus is on it, and the title says so`, (await edda.run(() => document.title)).startsWith("Problem: This isn't saved yet"), await edda.run(() => document.title));
+    await edda.type("Kofi A. Asante");
+    await edda.press("Enter");
+    await edda.says("h1", "Kofi A. Asante");
+    await edda.until(connected);
+    check(`${name}: somebody can sign in, find a person and change them without a mouse`, await edda.run(() => document.querySelector(".facts").innerText.includes("Reader") && document.title === "Saved. Kofi A. Asante · People · Admin"), await edda.run(() => document.title));
+
+    await edda.visit("/publications/4/edit");
+    const authors = () => edda.run(() => [...document.querySelectorAll("#f-authors .pick > span")].map((one) => one.textContent).join());
+    const before = (await authors()).split(","), at = () => edda.run(() => [document.activeElement.firstChild.textContent, document.activeElement.closest("li")?.innerText.split("\n")[0], document.activeElement.getAttribute("aria-disabled")].join());
+    await tabTo("#f-authors li:first-child button[value^='lower:']");
+    for (const [order, disabled] of [[[1, 0, 2], "false"], [[1, 2, 0], "true"], [[1, 2, 0], "true"]]) {
+      await edda.press("Enter");
+      await edda.until((wanted) => [...document.querySelectorAll("#f-authors .pick > span")].map((one) => one.textContent).join() === wanted, { given: [order.map((i) => before[i]).join()] });
+      await pause(50);
+      const now = await at();
+      check(`${name}: Down moves an author, and the button keeps the focus`, now === `Down,${before[0]},${disabled}`, now);
+    }
+    await edda.save();
+    check(`${name}: the new order is saved`, (await edda.run(() => document.querySelector("main").innerText)).replaceAll("\n", ",").includes([before[1], before[2], before[0]].join()));
+    check(`${name}: the focus can be seen everywhere`, hidden.size === 0, [...hidden].join("\n"));
+    check(`${name}: no errors in the console`, edda.problems.length === 0, edda.problems.join("\n"));
+    await edda.close();
+  },
+
   async "texts that cross"(browser, server, name) {
     const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
     /** Ada's form with this text, ready to be saved. */
