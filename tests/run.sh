@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are markdown, highlight, form, assets, live, site, code, browser, data, refuse and schema.
+# They are parts, markdown, highlight, form, assets, live, site, code, browser, data, refuse
+# and schema.
 # Without a name, all of them run. data and schema run PostgreSQL servers of their own, and
 # browser needs a Chrome, which CHROME can name.
 set -eu
@@ -13,6 +14,7 @@ program() { sh tools/build.sh "tests/programs/$1.cinch" "$bin/$1"; }
 run() {
     case "$1" in
         command) sh tools/build.sh command/main.cinch bin/cinchweb ;;
+        parts) program parts && "$bin/parts" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
@@ -44,7 +46,7 @@ start() {
     } &
 }
 
-[ $# -gt 0 ] || set -- markdown highlight form assets live site code browser data refuse schema
+[ $# -gt 0 ] || set -- parts markdown highlight form assets live site code browser data refuse schema
 rm -f "$bin/command.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" data "* | *" refuse "*) start command ;; esac
 case " $* " in *" live "* | *" browser "*) start counter ;; esac
