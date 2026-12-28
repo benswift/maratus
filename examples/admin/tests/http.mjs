@@ -15,8 +15,18 @@ const cast = {
   Eno: { id: 3, role: "editor" },
   Ada: { id: 4, role: "admin" },
 };
-const tables = { people: "person", publications: "publication", events: "event", talks: "talk" };
-const titles = { people: "name", publications: "title", events: "title", talks: "title" };
+// The resources with an owner and a state: the table, the column of the title, and what a form
+// needs besides the title.
+const resources = {
+  people: { table: "person", title: "name", needs: {} },
+  publications: {
+    table: "publication",
+    title: "title",
+    needs: { kind: "book", year: 2024, "authors[]": 2 },
+  },
+  events: { table: "event", title: "title", needs: { starts_on: "2027-01-02" } },
+  talks: { table: "talk", title: "title", needs: {} },
+};
 
 // The rules of the admin, written a second time, so that a mistake in a declaration shows.
 const owns = (who, row) => who.role === "admin" || (who.role === "editor" && row.owner === who.id);
@@ -34,7 +44,7 @@ const actions = {
 const rowsOf = (server, resource) =>
   server
     .sql(
-      `SELECT id, owner_id, state, ${titles[resource]}, version FROM ${tables[resource]} ORDER BY id`,
+      `SELECT id, owner_id, state, ${resources[resource].title}, version FROM ${resources[resource].table} ORDER BY id`,
     )
     .map(([id, owner, state, title, version]) => ({
       id: Number(id),
@@ -197,7 +207,7 @@ const parts = {
           kind: "book",
           year: 2020,
         };
-        for (const resource of Object.keys(tables)) {
+        for (const resource of Object.keys(resources)) {
           await expect(who.role === "viewer" ? 403 : 200, "GET", `/${resource}/new`);
           if (who.role === "viewer") await expect(403, "POST", `/${resource}/new`, values);
           for (const row of rowsOf(server, resource)) {
@@ -244,7 +254,7 @@ const parts = {
       wrong = [];
     for (const [person, who] of Object.entries(cast)) {
       const get = async (path) => (await people[person].request("GET", path)).text;
-      for (const resource of Object.keys(tables)) {
+      for (const resource of Object.keys(resources)) {
         const all = rowsOf(server, resource),
           seen = all.filter((row) => sees(who, row)),
           found = [];
@@ -292,6 +302,75 @@ const parts = {
       wrong.length === 0,
       wrong.join("\n"),
     );
+  },
+
+  async "a row from new to deleted"(server, name) {
+    const people = await everyone(server);
+    for (const [resource, { table, title, needs }] of Object.entries(resources)) {
+      const wrong = [],
+        expect = (what, passed, got) => passed || wrong.push(`${what}: ${got}`),
+        count = () => Number(server.sql(`SELECT count(*) FROM ${table}`)[0][0]),
+        before = count();
+      const get = (person, path) => people[person].request("GET", path);
+      const post = (path, form) =>
+        people.Edda.request("POST", path, { form: { "form.do": "save", ...form } });
+
+      const empty = await post(`/${resource}/new`, { "form.version": 0 });
+      expect(
+        "an empty form",
+        empty.status === 422 && empty.text.includes('aria-invalid="true"') && count() === before,
+        empty.status,
+      );
+      const added = await post(`/${resource}/new`, {
+        "form.version": 0,
+        [title]: "Fresh & new",
+        ...needs,
+      });
+      const [row, id] = /^\/\w+\/(\d+)/.exec(added.to) ?? [];
+      expect("adding", added.status === 303 && row && count() === before + 1, added.status);
+      const version = () => server.sql(`SELECT version FROM ${table} WHERE id = ${id}`)[0][0],
+        change = (action, form) => post(`${row}/${action}`, { "form.version": version(), ...form }),
+        seenBy = async (person) => {
+          const page = await get(person, row),
+            list = await get(person, `/${resource}?q=fresh`);
+          return page.text.includes("Fresh &amp; new") && idsIn(list.text).includes(Number(id));
+        };
+      expect("a draft is only for its owner", (await seenBy("Edda")) && !(await seenBy("Eno")));
+
+      const list = await people.Vera.open(`/${resource}?q=fresh`),
+        published = await change("publish");
+      expect("publishing", published.status === 303 && (await seenBy("Vera")), published.status);
+      const old = version(),
+        edited = await change("edit", { [title]: "Fresh & changed" }),
+        late = await post(`${row}/edit`, { "form.version": old, [title]: "Too late" });
+      expect("editing", edited.status === 303, edited.status);
+      expect("a late change", late.status === 422, late.status);
+      const page = await get("Vera", row);
+      expect("the page", page.text.includes("Fresh &amp; changed"), page.status);
+      const early = await change("delete");
+      expect("deleting what's published", early.status === 403, early.status);
+      await change("unpublish");
+      expect("back to a draft", !(await seenBy("Vera")));
+      const deleted = await change("delete");
+      expect(
+        "deleting",
+        deleted.status === 303 && count() === before && (await get("Edda", row)).status === 404,
+        deleted.status,
+      );
+      await pause(50);
+      const news = JSON.stringify(list.pushes);
+      expect(
+        "an open list says that it has changed",
+        news.includes("The list has changed since you opened it.") && !news.includes("Fresh"),
+        news,
+      );
+      list.close();
+      check(
+        `${name}: ${resource}: add, publish, edit, take back and delete`,
+        wrong.length === 0,
+        wrong.join("\n"),
+      );
+    }
   },
 
   async "forms with more than they should have"(server, name) {
@@ -553,7 +632,7 @@ const parts = {
         form: {
           "form.do": "save",
           "form.version": server.sql(
-            `SELECT version FROM ${tables[resource]} WHERE id = ${id}`,
+            `SELECT version FROM ${resources[resource].table} WHERE id = ${id}`,
           )[0][0],
           ...form,
         },
