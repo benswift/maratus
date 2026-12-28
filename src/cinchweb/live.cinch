@@ -1,23 +1,28 @@
 -- Pages that a server keeps up to date. A view says how to make its state, what an event or
 -- a message changes, and how to show the state. It can read and write whatever it likes,
--- because its functions have `IO`, and `STM` for the databases of `cinchweb/data`. The server runs them one at a time.
+-- because its functions have `IO`, and `STM` for the databases of `cinchweb/data`. The server
+-- runs them one at a time.
 --
 -- The markup, the comparison of two versions and what goes over the wire come from
 -- `web/live/template` and its browser client.
+import algebra/semigroup
 import data/json
 import data/nat as nat
 import effect/stm (STM)
 import text/strconv as strconv
-import web/live/template (LiveNode, LiveTree, compute-live-diff, live-diff-is-empty, live-diff-to-json, live-tree-to-json, render-live-initial-tree, render-live-tree-html)
+import web/live/template (
+  LiveNode, LiveTree, compute-live-diff, live-diff-to-json, live-tree-to-json,
+  render-live-initial-tree, render-live-tree-html
+)
 import web/types (SafeHtml)
 
-export Event (..), field, number-field
+export Event (..), field, number-field, fields
 export Message (..), message
 export Refusal (..)
 export Step (..), Next (..), stay, tell, go
 export View (..)
 export Page, page
-export Session, begin, html, rendered, topics, Reaction (..), react, hear
+export Session, begin, html, title, rendered, topics, Reaction (..), react, hear
 
 -- What a browser sends
 
@@ -38,6 +43,29 @@ in-object name value = case value of
         _ -> None
       else in-object name rest
   _ -> None
+
+-- | All fields with their texts, in order. A name that ends in `[]` can come more than once.
+-- `_target` is the name of the field that has just changed.
+fields: Event -> List (String, String)
+fields event = pairs event.value
+
+pairs: Json -> List (String, String)
+pairs value = case value of
+  JObj name found rest -> append (texts-of name found) (pairs rest)
+  _ -> []
+
+-- | The browser sends `tags[]` as a list called `tags`.
+texts-of: String -> Json -> List (String, String)
+texts-of name found = case found of
+  JStr text -> [(name, text)]
+  JArr _ _ -> if name == "_target" then take 1 (items name found) else items (name <> "[]") found
+  _ -> []
+
+items: String -> Json -> List (String, String)
+items name list = case list of
+  JArr (JStr text) rest -> (name, text) : items name rest
+  JArr _ rest -> items name rest
+  _ -> []
 
 number-field: (name: String) -> Event -> Option Nat
 number-field name event = do
@@ -89,6 +117,8 @@ data View s = {
   event: Event -> s -> [IO, STM] Step s,
   news: Message -> s -> [IO, STM] s,
   topics: s -> List String,
+  -- | What the browser calls the page.
+  title: s -> String,
   show: s -> LiveNode,
 }
 
@@ -106,6 +136,7 @@ page view = Page (\_ -> do
 -- | A page that's open, as it was last shown.
 data Session = {
   tree: LiveTree,
+  title: String,
   follows: List String,
   on-event: Event -> [IO, STM] Reaction,
   on-news: Message -> [IO, STM] Session,
@@ -117,6 +148,7 @@ data Reaction = { session: Session, messages: List Message, next: Next }
 session: forall s. View s -> s -> Session
 session view state = Session
   { tree = render-live-initial-tree (view.show state)
+  , title = view.title state
   , follows = view.topics state
   , on-event = \event -> do
       step <- view.event event state
@@ -132,9 +164,25 @@ begin (Page start) = start ()
 html: Session -> SafeHtml
 html now = render-live-tree-html now.tree
 
+title: Session -> String
+title now = now.title
+
 -- | The whole page, for a browser that has just connected.
 rendered: Session -> Json
-rendered now = live-tree-to-json now.tree
+rendered now = entitled now.title (live-tree-to-json now.tree)
+
+-- | The browser's client takes the title from the tree, or from a change to it.
+entitled: String -> Json -> Json
+entitled words tree = case tree of
+  JObj _ _ _ -> JObj "title" (JStr words) tree
+  JObjEnd -> JObj "title" (JStr words) tree
+  _ -> tree
+
+-- | What the browser has to change to get from one version of a page to the next.
+changes: Session -> Session -> Json
+changes before after =
+  let diff = live-diff-to-json (compute-live-diff before.tree after.tree)
+  in if after.title == before.title then diff else entitled after.title diff
 
 topics: Session -> List String
 topics now = now.follows
@@ -143,11 +191,12 @@ topics now = now.follows
 react: Session -> Event -> [IO, STM] (Reaction, Json)
 react before event = do
   reaction <- before.on-event event
-  (reaction, live-diff-to-json (compute-live-diff before.tree reaction.session.tree))
+  (reaction, changes before reaction.session)
 
 -- | Pass on a message, and give what the browser has to change, if anything.
 hear: Session -> Message -> [IO, STM] (Session, Option Json)
 hear before news = do
   after <- before.on-news news
-  let diff = compute-live-diff before.tree after.tree
-  (after, if live-diff-is-empty diff then None else Some (live-diff-to-json diff))
+  (after, case changes before after of
+    JObjEnd -> None
+    some -> Some some)
