@@ -4,8 +4,10 @@
 import data/string as string
 import web/types (SafeHtml)
 
+import cinchweb/yaml (Value)
+
 export Document (..), Node (..), Block (..), Item (..), Alignment (..), Note (..)
-export Inline (..), Target (..), Mark (..)
+export Inline (..), Target (..), Mark (..), Use (..)
 export plain-text, each-block, each-inline, in-document
 
 data Document = {
@@ -34,6 +36,21 @@ data Block
   | Table (List Alignment) (List (List (List Inline)))
   -- | HTML that the program made.
   | Made SafeHtml
+  -- | Something that the site shows in its own way. `cinchweb/markdown/components` does that.
+  | Component Use
+
+-- | A component where a page uses it: `:::tip[Heads up]` with everything up to its `:::`, or
+-- `<Picture file="cat.webp" />`.
+data Use = {
+  name: String,
+  -- | What's in the brackets, or between two tags in the middle of a paragraph.
+  label: List Inline,
+  -- | Its attributes as fields, which a decoder from `cinchweb/decode` can read.
+  given: Value,
+  -- | Whether its end is there. Without one, everything that follows is in it.
+  closed: Bool,
+  content: List Node,
+}
 
 -- | `task` says whether a box in front of the item is ticked, if there is one.
 data Item = { task: Option Bool, content: List Node }
@@ -61,6 +78,7 @@ data Inline
   | Image Target (List Inline)
   | NoteMark Mark
   | MadeText SafeHtml
+  | ComponentText Use
 
 data Target = { address: String, title: String, line: Nat }
 
@@ -85,40 +103,44 @@ words inline = case inline of
   Image _ content -> concat-map words content
   NoteMark _ -> []
   MadeText _ -> []
+  ComponentText use -> concat-map words use.label
 
--- | Change each block, those inside others first.
-each-block: (Node -> Node) -> List Node -> List Node
-each-block change nodes = map (block-within change) nodes
+-- | Change each block, those inside others first. One can become several, or none: a frame
+-- around a table is `Made` HTML before it and after it.
+each-block: (Node -> List Node) -> List Node -> List Node
+each-block change nodes = concat-map (block-within change) nodes
 
 -- These three end, because each step goes to a part of the node.
 -- workaround: tree-in-a-list-of-records
 #[diverges]
-block-within: (Node -> Node) -> Node -> Node
+block-within: (Node -> List Node) -> Node -> List Node
 block-within change node = case node of
   Node line block -> change (Node line (blocks-inside change block))
 
 #[diverges]
-blocks-inside: (Node -> Node) -> Block -> Block
+blocks-inside: (Node -> List Node) -> Block -> Block
 blocks-inside change block = case block of
-  Quote content -> Quote (map (block-within change) content)
+  Quote content -> Quote (concat-map (block-within change) content)
   Items first tight items -> Items first tight (map (blocks-in-item change) items)
+  Component use -> Component (Use { ..use, content = concat-map (block-within change) use.content })
   _ -> block
 
 #[diverges]
-blocks-in-item: (Node -> Node) -> Item -> Item
+blocks-in-item: (Node -> List Node) -> Item -> Item
 blocks-in-item change item = case item of
-  Item task content -> Item task (map (block-within change) content)
+  Item task content -> Item task (concat-map (block-within change) content)
 
 -- | Change each piece of the text, those inside others first. A piece can become several, or
 -- none.
 each-inline: (Inline -> List Inline) -> List Node -> List Node
-each-inline change nodes = each-block (\node -> Node { line = node.line, block = text-inside change node.block }) nodes
+each-inline change nodes = each-block (\node -> [Node { line = node.line, block = text-inside change node.block }]) nodes
 
 text-inside: (Inline -> List Inline) -> Block -> Block
 text-inside change block = case block of
   Paragraph content -> Paragraph (concat-map (inline-within change) content)
   Heading level id content -> Heading level id (concat-map (inline-within change) content)
   Table alignments rows -> Table alignments (map (map (concat-map (inline-within change))) rows)
+  Component use -> Component (Use { ..use, label = concat-map (inline-within change) use.label })
   _ -> block
 
 inline-within: (Inline -> List Inline) -> Inline -> List Inline
@@ -128,6 +150,7 @@ inline-within change inline = change (case inline of
   Struck content -> Struck (concat-map (inline-within change) content)
   Link target content -> Link target (concat-map (inline-within change) content)
   Image target content -> Image target (concat-map (inline-within change) content)
+  ComponentText use -> ComponentText (Use { ..use, label = concat-map (inline-within change) use.label })
   _ -> inline)
 
 -- | Do the same to the text and to its footnotes.

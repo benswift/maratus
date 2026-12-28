@@ -1,0 +1,541 @@
+-- Components in Markdown as MDX writes them: `<Picture file="cat.webp" alt="A cat" />`, or
+-- `<Aside>` and `</Aside>` around other things. The parser for Markdown doesn't know them, so
+-- `taken` puts a mark in place of each tag, which the parser takes for a word, and `put-back`
+-- makes components of the marks in the tree. A mark in code becomes what was there before.
+import algebra/semigroup
+import data/bytes as bytes
+import data/hash-map as table
+import data/list (length-nat)
+import data/nat as nat
+import data/string as string
+import text/html as html
+import text/scan as scan
+import text/show (nat-to-string)
+import text/strconv as strconv
+
+import cinchweb/markdown/tree (Block, Code, CodeText, Component, ComponentText, Document, Emphasis, Heading, Html, HtmlText, Image, Inline, Item, Items, LineEnd, Link, Node, Note, Paragraph, Quote, Strong, Struck, Table, Target, Text, Use)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, and-then, both, problem)
+import cinchweb/words (after, before, replace, split)
+import cinchweb/yaml (Content, Field, Fields, Flag, Value, Whole, Words)
+import cinchweb/yaml as yaml
+
+export Tag, taken, put-back, fields
+
+data Tag = {
+  kind: Kind,
+  source: String,
+  -- | The line that it starts on, and the one that its mark is on.
+  line: Nat,
+  marked: Nat,
+  -- | How many lines it goes on for, which are gone from the text.
+  extra: Nat,
+}
+
+data Kind
+  | Opens String Value
+  | Closes String
+  | Single String Value
+  -- | A space that a formatter wrote as `{" "}`
+  | Space
+  -- | An import or a comment
+  | Dropped
+  -- | What's wrong with it, if it isn't in code
+  | Broken String
+
+-- These two never stand for a character, so no text has them.
+mark-start: String
+mark-start = "\u{FDD0}"
+
+mark-end: String
+mark-end = "\u{FDD1}"
+
+-- Before the parser
+
+-- | The source with a mark for each tag, and the tags. Its first line has this number.
+taken: (first-line: Nat) -> String -> [IO] (String, List Tag)
+taken first-line given = do
+  let
+    source = replace mark-start "" given
+    raw = string/to-bytes source
+    found = found-from source raw 0 []
+  tags <- known source found 0 first-line first-line []
+  (string/concat-all (between source found 0 0), tags)
+
+-- | Where a tag is, and what it says.
+data Found = { from: Nat, to: Nat, tag: Raw }
+
+data Raw
+  | RawOpens String (List Given)
+  | RawCloses String
+  | RawSingle String (List Given)
+  | RawSpace
+  | RawDropped
+  | RawBroken String
+
+data Given = { name: String, at: Nat, value: Said }
+
+data Said
+  | Plain Content
+  -- | What's in the braces of `size={3}`
+  | Braces String
+
+#[diverges]
+found-from: String -> Bytes -> Nat -> List Found -> List Found
+found-from source raw at found =
+  if at < bytes/len raw then
+    let
+      one = bytes/get raw at
+      before-it = if at == 0 then 10 else byte raw (nat/saturating-sub at 1)
+      next = case () of
+        _ | before-it == 92 -> None
+        _ | one == 60 -> tag-at source raw at
+        _ | one == 123 -> expression-at source raw at
+        _ | one == 105 && before-it == 10 -> import-at source raw at
+        _ -> None
+    in case next of
+      Some tag -> found-from source raw (if tag.to > at then tag.to else at + 1) (tag : found)
+      None -> found-from source raw (at + 1) found
+  else reverse found
+
+tag-at: String -> Bytes -> Nat -> Option Found
+tag-at source raw at = case () of
+  _ | is-capital (byte raw (at + 1)) ->
+    let
+      end = name-end raw (at + 1)
+      name = string/slice-bytes source (at + 1) end
+      (given, close) = given-from source raw end []
+      broken = Found { from = at, to = end, tag = RawBroken ("<" <> name <> " doesn't go on as a tag. Write it as <" <> name <> " name=\"value\" />, or with \\< if it isn't one") }
+    in Some (case () of
+      _ | byte raw close == 62 -> Found { from = at, to = close + 1, tag = RawOpens name given }
+      _ | byte raw close == 47 && byte raw (close + 1) == 62 -> Found { from = at, to = close + 2, tag = RawSingle name given }
+      _ -> broken)
+  _ | byte raw (at + 1) == 47 && is-capital (byte raw (at + 2)) ->
+    let
+      end = name-end raw (at + 2)
+      close = skip-space raw end
+    in if byte raw close == 62 then Some (Found { from = at, to = close + 1, tag = RawCloses (string/slice-bytes source (at + 2) end) }) else None
+  _ -> None
+
+expression-at: String -> Bytes -> Nat -> Option Found
+expression-at source raw at = case () of
+  _ | starts source at "{\" \"}" -> Some (Found { from = at, to = at + 5, tag = RawSpace })
+  _ | starts source at "{/*" -> case after-mark source (at + 3) "*/}" of
+    Some end -> Some (Found { from = at, to = end, tag = RawDropped })
+    None -> None
+  _ -> None
+
+-- | `import Picture from "../Picture.astro";`, also over several lines
+import-at: String -> Bytes -> Nat -> Option Found
+import-at source raw at =
+  if not (starts source at "import ") then None
+  else
+    let
+      quote = names-end raw (at + 7)
+      close = quote-end raw (quote + 1) (byte raw quote)
+      semicolon = if byte raw (close + 1) == 59 then close + 2 else close + 1
+      end = spaces-end raw semicolon
+      names = scan/string-strip (string/slice-bytes source (at + 7) quote)
+      is-one = is-quote (byte raw quote) && byte raw close == byte raw quote
+        && (names == "" || scan/string-ends-with "from" names) && (byte raw end == 10 || byte raw end == 13 || end >= bytes/len raw)
+    in if is-one then Some (Found { from = at, to = end, tag = RawDropped }) else None
+
+-- | `name`, `name="value"`, `name='value'`, `name=value`, `name={value}`, `#id` and `.class`,
+-- and where something else comes.
+#[diverges]
+given-from: String -> Bytes -> Nat -> List Given -> (List Given, Nat)
+given-from source raw from found =
+  let
+    at = skip-space raw from
+    one = byte raw at
+    named = \name value -> Given { name, at, value }
+  in case () of
+    _ | one == 35 || one == 46 ->
+      let end = bare-end raw (at + 1)
+      in if end == at + 1 then (reverse found, at)
+        else given-from source raw end (named (if one == 35 then "id" else "class") (Plain (Words (string/slice-bytes source (at + 1) end))) : found)
+    _ | not (in-name one) -> (reverse found, at)
+    _ ->
+      let
+        end = name-end raw at
+        name = string/slice-bytes source at end
+        value = end + 1
+        open = byte raw value
+        words = \to -> html/unescape (string/slice-bytes source (value + 1) to)
+      in case () of
+        _ | byte raw end /= 61 -> given-from source raw end (named name (Plain (Flag True)) : found)
+        _ | is-quote open ->
+          let close = quote-end raw (value + 1) open
+          in if close >= bytes/len raw then (reverse found, close)
+            else given-from source raw (close + 1) (named name (Plain (Words (words close))) : found)
+        _ | open == 123 ->
+          let close = braces-end raw (value + 1) 0
+          in if close >= bytes/len raw then (reverse found, close)
+            else given-from source raw (close + 1) (named name (Braces (string/slice-bytes source (value + 1) close)) : found)
+        _ ->
+          let close = bare-end raw value
+          in if close == value then (reverse found, value)
+            else given-from source raw close (named name (Plain (bare (string/slice-bytes source value close))) : found)
+
+-- | A value without quotes: a number, true, false or a word.
+bare: String -> Content
+bare word = case word of
+  "true" -> Flag True
+  "false" -> Flag False
+  _ -> case strconv/atoi word of
+    Ok number -> Whole number
+    Err _ -> Words word
+
+-- | The attributes of a directive, as in `{#here .wide src="cat.webp"}`.
+fields: (line: Nat) -> (attributes: String) -> Value
+fields line attributes =
+  let (given, _) = given-from attributes (string/to-bytes attributes) 1 []
+  in Value { line, content = Fields (filter-map (\one -> case one.value of
+    Plain content -> Some (Field { name = one.name, value = Value { line, content } })
+    Braces _ -> None) given) }
+
+-- | The text with marks. They're numbered in order.
+between: String -> List Found -> (at: Nat) -> (number: Nat) -> List String
+between source found at number = case found of
+  [] -> [string/slice-bytes source at (string/byte-length source)]
+  one : rest -> string/slice-bytes source at one.from : mark-start : nat-to-string number : mark-end : between source rest one.to (number + 1)
+
+-- | The tags with their lines, and with values for what's in braces. `line` is that of the
+-- source, and `marked` that of the text with marks.
+known: String -> List Found -> (at: Nat) -> (line: Nat) -> (marked: Nat) -> List Tag -> [IO] List Tag
+known source found at line marked tags = case found of
+  [] -> reverse tags
+  one : rest -> do
+    let
+      before-it = line-breaks (string/slice-bytes source at one.from)
+      text = string/slice-bytes source one.from one.to
+      extra = line-breaks text
+      here = line + before-it
+      place = \from -> here + line-breaks (string/slice-bytes source one.from from)
+    kind <- case one.tag of
+      RawOpens name given -> with-values given place (Opens name _) here
+      RawSingle name given -> with-values given place (Single name _) here
+      RawCloses name -> Closes name
+      RawSpace -> Space
+      RawDropped -> Dropped
+      RawBroken what -> Broken what
+    known source rest one.to (here + extra) (marked + before-it)
+      (Tag { kind, source = text, line = here, marked = marked + before-it, extra } : tags)
+
+line-breaks: String -> Nat
+line-breaks text = nat/saturating-sub (length-nat (split "\n" text)) 1
+
+with-values: List Given -> (Nat -> Nat) -> (Value -> Kind) -> (line: Nat) -> [IO] Kind
+with-values given place make line = do
+  read <- values given place []
+  case read of
+    Ok all -> make (Value { line, content = Fields all })
+    Err what -> Broken what
+
+-- | JSON is YAML, and so are the objects and lists that people write in braces.
+values: List Given -> (Nat -> Nat) -> List Field -> [IO] Result String (List Field)
+values given place found = case given of
+  [] -> Ok (reverse found)
+  one : rest ->
+    let line = place one.at
+    in case one.value of
+      Plain content -> values rest place (Field { name = one.name, value = Value { line, content } } : found)
+      Braces text -> do
+        read <- yaml/read line text
+        case read of
+          Ok value -> values rest place (Field { name = one.name, value } : found)
+          Err mistake -> Err ("the value of " <> one.name <> " has to be plain data. " <> mistake.what)
+
+byte: Bytes -> Nat -> Nat
+byte raw at = if at < bytes/len raw then bytes/get raw at else 0
+
+starts: String -> Nat -> String -> Bool
+starts source at word = string/slice-bytes source at (at + string/byte-length word) == word
+
+after-mark: String -> Nat -> String -> Option Nat
+after-mark source at mark = case nat/checked-to-i64 at of
+  None -> None
+  Some start -> case nat/checked-from-i64 (string/find-substring-from source start (string/to-bytes mark)) of
+    Some found -> Some (found + string/byte-length mark)
+    None -> None
+
+is-capital: Nat -> Bool
+is-capital one = one >= 65 && one <= 90
+
+is-quote: Nat -> Bool
+is-quote one = one == 34 || one == 39
+
+is-space: Nat -> Bool
+is-space one = one == 32 || one >= 9 && one <= 13
+
+-- Letters, digits and `-`, `.`, `:`, `_`, or a part of a letter that isn't in ASCII
+in-name: Nat -> Bool
+in-name one = one >= 97 && one <= 122 || is-capital one || one >= 48 && one <= 58 || one == 45 || one == 46 || one == 95 || one >= 128
+
+name-end: Bytes -> Nat -> Nat
+name-end raw at = if at < bytes/len raw then (if in-name (bytes/get raw at) then name-end raw (at + 1) else at) else at
+
+skip-space: Bytes -> Nat -> Nat
+skip-space raw at = if at < bytes/len raw then (if is-space (bytes/get raw at) then skip-space raw (at + 1) else at) else at
+
+spaces-end: Bytes -> Nat -> Nat
+spaces-end raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if one == 32 || one == 9 then spaces-end raw (at + 1) else at
+  else at
+
+quote-end: Bytes -> Nat -> (quote: Nat) -> Nat
+quote-end raw at quote = if at < bytes/len raw then (if bytes/get raw at == quote then at else quote-end raw (at + 1) quote) else at
+
+-- What a value without quotes, an id or a class can't have in it
+bare-end: Bytes -> Nat -> Nat
+bare-end raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if is-space one || is-quote one || one == 125 || one == 62 || one == 60 || one == 61 || one == 96 then at else bare-end raw (at + 1)
+  else at
+
+-- Names, commas, stars and braces, before the quote of an import
+names-end: Bytes -> Nat -> Nat
+names-end raw at = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in if in-name one || is-space one || one == 44 || one == 42 || one == 36 || one == 123 || one == 125 then names-end raw (at + 1) else at
+  else at
+
+-- | Where braces close that are open already, past strings and other braces.
+#[diverges]
+braces-end: Bytes -> Nat -> (depth: Nat) -> Nat
+braces-end raw at depth = if at < bytes/len raw then
+    let one = bytes/get raw at
+    in case () of
+      _ | is-quote one || one == 96 -> braces-end raw (quote-end raw (at + 1) one + 1) depth
+      _ | one == 123 -> braces-end raw (at + 1) (depth + 1)
+      _ | one == 125 -> if depth == 0 then at else braces-end raw (at + 1) (nat/saturating-sub depth 1)
+      _ -> braces-end raw (at + 1) depth
+  else bytes/len raw
+
+-- After the parser
+
+type Tags = table/HashMap String Tag
+
+-- | Something from the text, or a tag between such things.
+data Piece a
+  | Content a
+  | Tagged Tag
+
+-- | The document with components in place of the marks.
+put-back: List Tag -> Document -> Checked Document
+put-back tags document = case tags of
+  [] -> Fine document
+  _ ->
+    let
+      numbered = table/from-pairs (with-numbers 0 tags)
+      line = line-of tags
+    in both
+      (map (\content notes -> Document { content, notes }) (in-nodes numbered line document.content))
+      (all-of (map (\note -> map (\content -> Note { ..note, content }) (in-nodes numbered line note.content)) document.notes))
+
+with-numbers: Nat -> List Tag -> List (String, Tag)
+with-numbers next tags = case tags of
+  [] -> []
+  tag : rest -> (nat-to-string next, tag) : with-numbers (next + 1) rest
+
+-- | The line in the source for one in the text with marks.
+line-of: List Tag -> Nat -> Nat
+line-of tags line = case tags of
+  [] -> line
+  tag : rest -> if tag.marked < line then tag.extra + line-of rest line else line
+
+#[diverges]
+in-nodes: Tags -> (Nat -> Nat) -> List Node -> Checked (List Node)
+in-nodes tags line nodes = and-then
+  (\pieces -> nested (\tag name given content closed ->
+    Node { line = tag.line, block = Component (Use { name, label = [], given, closed, content }) }) (concat-map identity pieces))
+  (all-of (map (in-node tags line) nodes))
+
+#[diverges]
+in-node: Tags -> (Nat -> Nat) -> Node -> Checked (List (Piece Node))
+in-node tags line node =
+  let
+    here = line node.line
+    as-block = \block -> [Content (Node { line = here, block })]
+  in case node.block of
+    Paragraph content -> and-then (paragraph here) (in-text tags line content)
+    Heading level id content -> map (\inside -> as-block (Heading level id inside)) (in-inlines tags line content)
+    Code info code -> Fine (as-block (Code (restored tags info) (restored tags code)))
+    Quote content -> map (\inside -> as-block (Quote inside)) (in-nodes tags line content)
+    Items first tight items -> map (\inside -> as-block (Items first tight inside))
+      (all-of (map (\item -> map (\content -> Item { ..item, content }) (in-nodes tags line item.content)) items))
+    Html source -> Fine (if is-closed-off source then as-block (Html (restored tags source))
+      else map (\piece -> case piece of
+        Content text -> Content (Node { line = here, block = Html text })
+        Tagged tag -> Tagged tag) (at-marks tags source))
+    Table alignments rows -> map (\inside -> as-block (Table alignments inside)) (all-of (map (\row -> all-of (map (in-inlines tags line) row)) rows))
+    Component use -> both
+      (map (\label content -> as-block (Component (Use { ..use, label, content, given = moved line use.given }))) (in-inlines tags line use.label))
+      (in-nodes tags line use.content)
+    block -> Fine (as-block block)
+
+moved: (Nat -> Nat) -> Value -> Value
+moved line given = Value { line = line given.line, content = case given.content of
+  Fields fields -> Fields (map (\one -> Field { ..one, value = Value { ..one.value, line = line one.value.line } }) fields)
+  content -> content }
+
+-- | HTML in which nothing else can be: a comment, a script, a style or ready-made text.
+is-closed-off: String -> Bool
+is-closed-off source = any (\start -> scan/string-starts-with start (scan/string-lstrip source)) ["<!--", "<script", "<style", "<pre", "<textarea"]
+
+-- | A paragraph, and the tags in it that are about whole blocks: all of them if there's
+-- nothing else, one that has the rest in it, and those whose other half is elsewhere.
+#[diverges]
+paragraph: Nat -> List (Piece Inline) -> Checked (List (Piece Node))
+paragraph line found =
+  let pieces = trimmed found
+  in case pieces of
+    _ | all (\piece -> is-tag piece || is-blank piece) pieces -> Fine (filter-map (\piece -> case piece of
+      Tagged tag -> Some (Tagged tag)
+      Content _ -> None) pieces)
+    Tagged tag : rest | is-some (opened tag) -> case until-closed (maybe "" identity (opened tag)) rest 0 [] of
+      None -> map (Tagged tag : _) (paragraph line rest)
+      Some (inside, close, []) -> map (\blocks -> append (Tagged tag : blocks) [Tagged close]) (paragraph line inside)
+      _ -> last-tags line pieces
+    _ -> last-tags line pieces
+
+#[diverges]
+last-tags: Nat -> List (Piece Inline) -> Checked (List (Piece Node))
+last-tags line pieces = case reverse pieces of
+  Tagged tag : earlier | closes-alone tag earlier -> map (\blocks -> append blocks [Tagged tag]) (paragraph line (reverse earlier))
+  _ -> map (\content -> [Content (Node { line, block = Paragraph content })]) (text-of pieces)
+
+text-of: List (Piece Inline) -> Checked (List Inline)
+text-of pieces = nested (\_ name given content closed -> ComponentText (Use { name, label = content, given, closed, content = [] })) pieces
+
+opened: Tag -> Option String
+opened tag = case tag.kind of
+  Opens name _ -> Some name
+  _ -> None
+
+closed-by: Tag -> Option String
+closed-by tag = case tag.kind of
+  Closes name -> Some name
+  _ -> None
+
+-- | What comes before the tag that closes this one, that tag, and what follows it.
+until-closed: String -> List (Piece Inline) -> (depth: Nat) -> List (Piece Inline) -> Option (List (Piece Inline), Tag, List (Piece Inline))
+until-closed name pieces depth found = case pieces of
+  [] -> None
+  Tagged tag : rest | closed-by tag == Some name ->
+    if depth == 0 then Some (reverse found, tag, rest) else until-closed name rest (nat/saturating-sub depth 1) (Tagged tag : found)
+  Tagged tag : rest | opened tag == Some name -> until-closed name rest (depth + 1) (Tagged tag : found)
+  piece : rest -> until-closed name rest depth (piece : found)
+
+-- | Whether a last tag closes one that isn't in the same paragraph. `earlier` goes backwards.
+closes-alone: Tag -> List (Piece Inline) -> Bool
+closes-alone tag earlier = case closed-by tag of
+  None -> False
+  Some name -> unopened name earlier 0
+
+unopened: String -> List (Piece Inline) -> (depth: Nat) -> Bool
+unopened name earlier depth = case earlier of
+  [] -> True
+  Tagged tag : rest | closed-by tag == Some name -> unopened name rest (depth + 1)
+  Tagged tag : rest | opened tag == Some name -> if depth == 0 then False else unopened name rest (nat/saturating-sub depth 1)
+  _ : rest -> unopened name rest depth
+
+is-tag: Piece a -> Bool
+is-tag piece = case piece of
+  Tagged _ -> True
+  Content _ -> False
+
+is-blank: Piece Inline -> Bool
+is-blank piece = case piece of
+  Content LineEnd -> True
+  Content (Text text) -> scan/string-strip text == ""
+  _ -> False
+
+trimmed: List (Piece Inline) -> List (Piece Inline)
+trimmed pieces = reverse (without-blanks (reverse (without-blanks pieces)))
+
+without-blanks: List (Piece Inline) -> List (Piece Inline)
+without-blanks pieces = case pieces of
+  piece : rest | is-blank piece -> without-blanks rest
+  _ -> pieces
+
+#[diverges]
+in-inlines: Tags -> (Nat -> Nat) -> List Inline -> Checked (List Inline)
+in-inlines tags line content = and-then text-of (in-text tags line content)
+
+#[diverges]
+in-text: Tags -> (Nat -> Nat) -> List Inline -> Checked (List (Piece Inline))
+in-text tags line content = map (concat-map identity) (all-of (map (in-inline tags line) content))
+
+#[diverges]
+in-inline: Tags -> (Nat -> Nat) -> Inline -> Checked (List (Piece Inline))
+in-inline tags line inline =
+  let
+    within = \make content -> map (\inside -> [Content (make inside)]) (in-inlines tags line content)
+    leads = \target -> Target { address = restored tags target.address, title = restored tags target.title, line = line target.line }
+  in case inline of
+    Text text -> Fine (concat-map (\piece -> case piece of
+      Content words -> [Content (Text words)]
+      Tagged tag -> case tag.kind of
+        Space -> [Content (Text " ")]
+        Dropped -> []
+        _ -> [Tagged tag]) (at-marks tags text))
+    CodeText code -> Fine [Content (CodeText (restored tags code))]
+    HtmlText source -> Fine [Content (HtmlText (restored tags source))]
+    Emphasis content -> within Emphasis content
+    Strong content -> within Strong content
+    Struck content -> within Struck content
+    Link target content -> within (Link (leads target)) content
+    Image target content -> within (Image (leads target)) content
+    _ -> Fine [Content inline]
+
+-- | What's between the marks, and the tags.
+at-marks: Tags -> String -> List (Piece String)
+at-marks tags text = case split mark-start text of
+  first : others -> append (words-of first) (concat-map (\part ->
+    let rest = words-of (maybe "" identity (after mark-end part))
+    in maybe rest (\tag -> Tagged tag : rest) (table/lookup-str (before mark-end part) tags)) others)
+  [] -> []
+
+words-of: String -> List (Piece String)
+words-of text = if text == "" then [] else [Content text]
+
+-- | The text as it was before `taken`.
+restored: Tags -> String -> String
+restored tags text = string/concat-all (map (\piece -> case piece of
+  Content words -> words
+  Tagged tag -> tag.source) (at-marks tags text))
+
+-- | Put what's between two tags into a component.
+nested: (Tag -> String -> Value -> List a -> Bool -> a) -> List (Piece a) -> Checked (List a)
+nested make pieces =
+  let (found, _, wrong) = until-end make [] pieces
+  in if is-empty wrong then Fine found else Wrong wrong
+
+-- `open` has the names of the components around these, starting with the nearest.
+#[diverges]
+until-end: (Tag -> String -> Value -> List a -> Bool -> a) -> (open: List String) -> List (Piece a) -> (List a, List (Piece a), List Problem)
+until-end make open pieces = case pieces of
+  [] -> ([], [], [])
+  Content one : rest ->
+    let (more, left, wrong) = until-end make open rest
+    in (one : more, left, wrong)
+  Tagged tag : rest ->
+    let
+      go-on = \first after-it before-it ->
+        let (more, left, wrong) = until-end make open after-it
+        in (append first more, left, append before-it wrong)
+      wrong-here = \what -> [problem "" tag.line what]
+    in case tag.kind of
+      Single name given -> go-on [make tag name given [] True] rest []
+      Opens name given ->
+        let
+          (inside, after-it, wrong) = until-end make (name : open) rest
+          (closed, others) = case after-it of
+            Tagged end : more | closed-by end == Some name -> (True, more)
+            _ -> (False, after-it)
+          ends = if closed then [] else wrong-here ("<" <> name <> "> has no end. It needs </" <> name <> ">, or a / before its own >")
+        in go-on [make tag name given inside closed] others (append wrong ends)
+      Closes name -> if elem name open then ([], pieces, []) else go-on [] rest (wrong-here ("</" <> name <> "> closes nothing here"))
+      Broken what -> go-on [] rest (wrong-here what)
+      _ -> go-on [] rest []

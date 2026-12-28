@@ -1,12 +1,25 @@
--- Markdown on standard input, HTML on standard output. The argument `smart` turns on curly
--- quotes, and `tree` can be read twice to see that a second document doesn't see the first.
+-- Markdown on standard input, HTML on standard output. Its arguments are options: `smart` for
+-- curly quotes, `components` for the tags of MDX, whose names and attributes come out as text,
+-- `usual` for the directives that every site has, and `untrusted`. With `many`, the input has
+-- several documents with a zero after each one, and so does the output.
+import algebra/semigroup
 import data/bytes/build as build
 import data/string as string
 import effect/process as process
-import web/types (safe-html-raw)
+import text/scan as scan
+import text/show (nat-to-string)
+import web/html as Html
+import web/types (SafeHtml, safe-html-raw)
+import syntax web/html as html
 
 import cinchweb/markdown as markdown
-import cinchweb/markdown/html as html
+import cinchweb/markdown/components (place, usual)
+import cinchweb/markdown/html as markdown-html
+import cinchweb/markdown/tree (Document, Use)
+import cinchweb/markdown/untrusted (untrusted)
+import cinchweb/problem (Checked, Fine, Wrong, and-then, describe, in-file)
+import cinchweb/words (split)
+import cinchweb/yaml (Content, Field, Fields, Flag, Fraction, Items, Nothing, Value, Whole, Words)
 
 #[diverges]
 input: List Bytes -> [IO] Bytes
@@ -20,12 +33,43 @@ main: [IO] Int
 main = do
   source <- input []
   given <- process/args
-  let options = markdown/Options { first-line = 1, smart = (case given of Ok (first : _) -> first == "smart"; _ -> False) }
-  read <- markdown/read options (maybe "" identity (string/from-bytes source))
-  case read of
-    Err problem -> do
-      _ <- ioWrite (string/to-bytes problem)
-      1
-    Ok document -> do
-      _ <- ioWrite (string/to-bytes (safe-html-raw (html/document document)))
-      0
+  let
+    words = either (\_ -> []) identity given
+    text = maybe "" identity (string/from-bytes source)
+  each (converted words) (if elem "many" words then split "\u{0}" text else [text])
+
+each: (String -> [IO] String) -> List String -> [IO] Int
+each change texts = case texts of
+  [] -> 0
+  text : rest -> do
+    made <- change text
+    _ <- ioWrite (string/to-bytes (if is-empty rest then made else made <> "\u{0}"))
+    each change rest
+
+converted: List String -> String -> [IO] String
+converted words text = do
+  read <- markdown/read (markdown/Options
+    { first-line = 1, smart = elem "smart" words, components = elem "components" words }) text
+  let
+    safe = if elem "untrusted" words then untrusted else identity
+    placed = \document -> if elem "usual" words then place usual document
+      else if elem "components" words then place spelt document
+      else Fine document
+  case in-file "page.md" (and-then (\document -> placed (safe document)) read) of
+    Fine document -> safe-html-raw (markdown-html/document document)
+    Wrong problems -> scan/join "\n" (map describe problems)
+
+-- | A component with its name and its attributes, to see what was read.
+spelt: Use -> SafeHtml -> Checked SafeHtml
+spelt use content = Fine (Html/render-html-safe (html!{<x-component data-name={use.name} data-line={nat-to-string use.given.line} data-given={shown use.given} data-open={use.closed == False}>{content}</x-component>}))
+
+shown: Value -> String
+#[diverges]
+shown value = case value.content of
+  Nothing -> "null"
+  Flag held -> if held then "true" else "false"
+  Whole held -> string/from-i64 held
+  Fraction _ -> "fraction"
+  Words words -> "'" <> words <> "'"
+  Items items -> "[" <> scan/join ", " (map shown items) <> "]"
+  Fields fields -> "{" <> scan/join ", " (map (\one -> one.name <> ": " <> shown one.value) fields) <> "}"

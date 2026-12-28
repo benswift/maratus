@@ -152,6 +152,24 @@ def f(): return "<b>"
 |---|--:|
 | 1 | 2 |
 """)
+    write(posts / "parts.mdx", """---
+title: Parts
+---
+
+import Thing from "../thing.astro";
+
+:::warning[Mind the *gap*]
+See [the code](hello.md#code)
+
+| a |
+|---|
+| 1 |
+:::
+
+:::details
+## Inside
+:::
+""")
     write(site / "public/robots.txt", "User-agent: *\n")
     write(site / "public/.well-known/thing", "yes\n")
     write(site / "public/.env", "SECRET=1\n")
@@ -197,6 +215,9 @@ def f(): return "<b>"
     code, said = run(site, "build")
     check("old pages go away", code == 0 and not (dist / "posts/für dich").exists() and (dist / "posts/for you/index.html").exists(), said)
 
+    page = (site / "dist/posts/parts/index.html").read_text()
+    check("a callout", '<aside class="callout warning" role="note"><p class="callout-title">Mind the <em>gap</em></p>' in page and '<a href="/posts/hello/#code">the code</a>' in page and '<div class="wide"' in page, page)
+    check("details, with a heading to link to", "<details><summary>Details</summary>" in page and 'id="inside"' in page and "import" not in page, page)
     mistakes = {
         "front matter": ("---\ntitle: [a\n---\n", r"bad\.md:\d+: "),
         "an unknown field": ("---\ntitel: a\n---\n", r"bad\.md:2: \"titel\" isn't a field"),

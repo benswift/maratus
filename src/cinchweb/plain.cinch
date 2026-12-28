@@ -18,16 +18,17 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import cinchweb/addresses (absolute, change, is-relative, link-to, parts, resolve)
-import cinchweb/content (Entry, address-of, folder)
+import cinchweb/content (Entry, address-of, folder, is-page)
 import cinchweb/decode (Decoder, date-time, flag, list, only, optional, or-else, text)
 import cinchweb/feed (Feed, Story, atom, rss)
 import cinchweb/files as files
 import cinchweb/markdown/code (with-code)
+import cinchweb/markdown/components (place, usual)
 import cinchweb/markdown/headings (slug, with-ids)
 import cinchweb/markdown/html as markdown-html
 import cinchweb/markdown/links (readdress, targets)
-import cinchweb/markdown/tree (Heading, Target, plain-text)
-import cinchweb/problem (Checked, Fine, Wrong, Problem, and-then, problem)
+import cinchweb/markdown/tree (Document, Heading, Target, plain-text)
+import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, and-then, in-file, problem)
 import cinchweb/project (under)
 import cinchweb/site (Copy, File, Output, Page, Setting, Site, site)
 import cinchweb/site/links (Broken, broken, problem-of)
@@ -121,7 +122,7 @@ make setting = do
   public <- files/below "public"
   style <- style-sheet
   let
-    beside = filter-map (\file -> if is-some (without-end ".md" file.name) then None else Some file.name) others
+    beside = filter-map (\file -> if is-page file.name then None else Some file.name) others
     copies = map (\file -> Copy ("/" <> file.name) (under "public" file.name)) public
     styled = if any (\file -> "/" <> file.name == style-address) public then [] else [File style-address style]
   case (known, read) of
@@ -190,16 +191,22 @@ finished setting known posts others =
   let
     dated = newest (filter (\post -> is-some post.front.date) posts)
     layout = framed setting known posts dated
-    pages = concat-lists
-      [ map (post-page layout posts dated) posts
-      , folder-pages layout posts
+    lists = concat-lists
+      [ folder-pages layout posts
       , tag-pages layout posts
       , [Page "/404.html" (layout "" "Not found" "" (Html/render-html-safe (html!{<h1>Not found</h1><p>There's no page at this address. <a href="/">Go to the start</a>.</p>})))]
       ]
-    outputs = concat-lists [pages, others, feeds setting known dated pages]
-  in case broken outputs of
-    [] -> Fine outputs
-    problems -> Wrong (map (from-file posts) problems)
+  in and-then
+    (\texts ->
+      let pages = append texts lists
+      in and-then
+        (\fed ->
+          let outputs = concat-lists [pages, others, fed]
+          in case broken outputs of
+            [] -> Fine outputs
+            problems -> Wrong (map (from-file posts) problems))
+        (feeds setting known dated pages))
+    (all-of (map (post-page layout posts dated) posts))
 
 -- | The line of the file that a page's broken link comes from.
 from-file: List Post -> Broken -> Problem
@@ -271,11 +278,18 @@ own-heading post = case post.body.content of
     _ -> None
   [] -> None
 
-body-html: Post -> SafeHtml
-body-html post = markdown-html/document (with-wide-tables (with-anchors (with-code (with-ids post.body))))
+-- | The text as HTML, after some more changes to it.
+shown: (Document -> Document) -> Post -> Checked SafeHtml
+shown change-it post = in-file post.file (map markdown-html/document (place usual (change-it post.body)))
 
-post-page: Layout -> List Post -> List Post -> Post -> Output
-post-page layout posts dated post =
+for-page: Document -> Document
+for-page body = with-wide-tables (with-anchors (with-code (with-ids body)))
+
+post-page: Layout -> List Post -> List Post -> Post -> Checked Output
+post-page layout posts dated post = map (around-post layout posts dated post) (shown for-page post)
+
+around-post: Layout -> List Post -> List Post -> Post -> SafeHtml -> Output
+around-post layout posts dated post content =
   let
     title = title-of post
     heading = if is-some (own-heading post) then Html/HtmlEmpty else html!{<h1>{title}</h1>}
@@ -285,7 +299,7 @@ post-page layout posts dated post =
   in Page (address-of post.name) (layout (address-of post.name) title post.front.description (Html/render-html-safe (html!{<article>
 {heading}
 {when-written post}
-{body-html post}
+{content}
 {tag-links post.front.tags}
 </article>
 {inside}})))
@@ -368,25 +382,26 @@ tag-pages layout posts =
 has-feeds: Setting -> About -> List Post -> Bool
 has-feeds setting known dated = not (is-empty dated) && (known.address /= "" || setting.developing)
 
-feeds: Setting -> About -> List Post -> List Output -> List Output
+feeds: Setting -> About -> List Post -> List Output -> Checked (List Output)
 feeds setting known dated pages =
   let
     home = if known.address == "" then "http://localhost" else known.address
-    feed = \address -> Feed
+    feed = \stories address -> Feed
       { title = known.title, description = known.description, home = home <> "/", address = home <> address
-      , author = known.author, language = known.language, stories = map (feed-story known home) (take 20 dated) }
+      , author = known.author, language = known.language, stories }
+    written = if has-feeds setting known dated then take 20 dated else []
     mapped = filter-map (\output -> case output of
       Page address _ | address /= "/404.html" -> Some (home <> link-to address, None)
       _ -> None) pages
-  in append
-    (if has-feeds setting known dated then [File "/feed.xml" (atom (feed "/feed.xml")), File "/rss.xml" (rss (feed "/rss.xml"))] else [])
-    (if known.address /= "" || setting.developing then [File "/sitemap.xml" (sitemap mapped)] else [])
+  in map
+    (\stories -> append
+      (if is-empty stories then [] else [File "/feed.xml" (atom (feed stories "/feed.xml")), File "/rss.xml" (rss (feed stories "/rss.xml"))])
+      (if known.address /= "" || setting.developing then [File "/sitemap.xml" (sitemap mapped)] else []))
+    (all-of (map (\post -> map (feed-story known home post) (shown identity post)) written))
 
-feed-story: About -> (home: String) -> Post -> Story
-feed-story known home post =
-  let
-    page = link-to (address-of post.name)
-    content = markdown-html/document post.body
+feed-story: About -> (home: String) -> Post -> SafeHtml -> Story
+feed-story known home post content =
+  let page = link-to (address-of post.name)
   in Story
     { title = title-of post
     , address = home <> page

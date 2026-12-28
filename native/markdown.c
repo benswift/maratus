@@ -1,6 +1,7 @@
 // CommonMark with GitHub's additions, parsed by cmark-gfm. Its tree goes to Cinch as a
 // stream: each node has its kind, its line and its own fields, then its children, and a
 // zero after the last of them. `cinchweb/markdown` has the same list of kinds.
+#include "directives.h"
 #include "stream.h"
 
 #include "cmark-gfm-core-extensions.h"
@@ -8,7 +9,7 @@
 #include "node.h"
 
 enum kind {
-    END, PARAGRAPH, HEADING, CODE_BLOCK, QUOTE, LIST, ITEM, RULE, HTML_BLOCK, TABLE, ROW, CELL, NOTE,
+    END, PARAGRAPH, HEADING, CODE_BLOCK, QUOTE, LIST, ITEM, RULE, HTML_BLOCK, TABLE, ROW, CELL, NOTE, DIRECTIVE,
     TEXT = 20, SOFT_BREAK, HARD_BREAK, CODE, HTML, EMPHASIS, STRONG, LINK, IMAGE, STRUCK, NOTE_MARK
 };
 enum { TOO_DEEP = -2, NO_MEMORY = -3, DEEPEST = 200 };
@@ -30,7 +31,14 @@ static int put_node(cmark_node *node, long before) {
     cmark_node_type type = cmark_node_get_type(node);
     long line = before + cmark_node_get_start_line(node);
 #define START(kind) (put_byte(&tree, kind), put_number(&tree, line))
-    if (type == CMARK_NODE_PARAGRAPH) START(PARAGRAPH);
+    const struct directive *directive = directive_of(node);
+    if (directive) {
+        START(DIRECTIVE);
+        put_string(&tree, directive->name);
+        put_string(&tree, directive->attributes);
+        put_byte(&tree, directive->closed);
+        put_byte(&tree, directive->labelled);
+    } else if (type == CMARK_NODE_PARAGRAPH) START(PARAGRAPH);
     else if (type == CMARK_NODE_HEADING) {
         START(HEADING);
         put_number(&tree, cmark_node_get_heading_level(node));
@@ -115,6 +123,7 @@ int64_t cinchweb_markdown_parse(const char *text, int64_t size, int64_t lines_be
     tree = (struct stream){0};
 
     cmark_parser *parser = cmark_parser_new(options);
+    cmark_parser_attach_syntax_extension(parser, directives());
     for (size_t i = 0; i < sizeof extensions / sizeof *extensions; i++)
         cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(extensions[i]));
     cmark_parser_feed(parser, text, (size_t)size);
