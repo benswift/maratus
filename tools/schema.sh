@@ -17,6 +17,4 @@ if [ ! -x "$checker" ]; then
     mkdir -p "$cache/checker"
     SQLITE=$cache/sqlite3/libsqlite3.a sh "$upstream/tools/module.sh" build checker/main.cinch "$checker"
 fi
-# The project can be anywhere, so this is the Node of the workspace, if mise has it.
-node=$(mise -C "$here/../.." which node 2>/dev/null) || node=node
-sh "$here/postgres.sh" run "$node" "$here/schema.mjs" "$checker" "$@"
+sh "$here/postgres.sh" run node "$here/schema.mjs" "$checker" "$@"
