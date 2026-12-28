@@ -50,26 +50,34 @@ broken outputs =
   let
     pages = filter-map (\one -> case one of
       Page address content ->
-        let source = safe-html-raw content
-        in Some (address, source, attributes source)
+        let
+          source = safe-html-raw content
+          found = attributes source
+        in Some (address, shown-in source found, ids source found)
       _ -> None) outputs
     files = table/from-pairs (map (\one -> (file-name (address-of one), ())) outputs)
-    marks = table/from-pairs (map (\(address, source, found) ->
-      (file-name address, table/from-pairs (map (\id -> (id, ())) (ids source found)))) pages)
-  in concat-map (\(address, source, found) -> filter-map (missing files marks address) (shown-in source found)) pages
+    marks = table/from-pairs (map (\(address, _, ids) -> (file-name address, table/from-pairs (map (\id -> (id, ())) ids))) pages)
+    -- What starts with `/` means the same on every page, and most pages have the same ones.
+    shared = table/from-pairs (concat-map (\(_, shown, _) -> map (\address -> (address, ())) (filter is-whole shown)) pages)
+    known = table/from-pairs (map (\(address, _) -> (address, wrong-with files marks "/" address)) (table/to-list shared))
+    wrong = \page address -> if is-whole address then maybe None identity (table/lookup-str address known) else wrong-with files marks page address
+  in concat-map (\(page, shown, _) -> filter-map (\address -> map (\what -> Broken { page, address, what }) (wrong page address)) shown) pages
 
-missing: table/HashMap String Unit -> table/HashMap String (table/HashMap String Unit) -> String -> String -> Option Broken
-missing files marks page address =
+is-whole: String -> Bool
+is-whole address = scan/string-starts-with "/" address
+
+-- | What's wrong with an address on a page.
+wrong-with: table/HashMap String Unit -> table/HashMap String (table/HashMap String Unit) -> (page: String) -> (address: String) -> Option String
+wrong-with files marks page address =
   let whole = absolute "" page address
-  in if scan/string-starts-with "//" address || not (scan/string-starts-with "/" whole) then None else
+  in if scan/string-starts-with "//" address || not (is-whole whole) then None else
     let
       (plain, end) = parts whole
       file = file-name (decoded plain)
-      wrong = \what -> Some (Broken { page, address, what })
-    in if is-none (table/lookup-str file files) then wrong "a link leads nowhere"
+    in if is-none (table/lookup-str file files) then Some "a link leads nowhere"
       else case (without-start "#" end, table/lookup-str file marks) of
         (Some mark, Some there) | names-a-part mark && is-none (table/lookup-str (decoded mark) there) ->
-          wrong "a link leads to a part that its page doesn't have"
+          Some "a link leads to a part that its page doesn't have"
         _ -> None
 
 -- | Whether what follows the `#` is an id. `:~:` starts some words to look for, and a script
