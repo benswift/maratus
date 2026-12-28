@@ -1,0 +1,97 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""Names that change with the content of a file, and those from Vite's manifest.
+
+    tests/assets.py PROGRAM
+
+PROGRAM is tests/programs/assets.cinch, built."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PROGRAM = str(Path(sys.argv[1]).resolve())
+failed = 0
+
+
+def check(name: str, passed: object, detail: object = "") -> None:
+    global failed
+    failed += not passed
+    print("ok  " if passed else "FAIL", name, "" if passed else detail)
+
+
+def run(home: Path, *words: str) -> list[str]:
+    return subprocess.run([PROGRAM, *words], cwd=home, capture_output=True, text=True, timeout=20, check=True).stdout.rstrip("\n").split("\n")
+
+
+def write(file: Path, content: str | bytes) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(content.encode() if isinstance(content, str) else content)
+
+
+def digits(content: str | bytes) -> str:
+    return hashlib.sha256(content.encode() if isinstance(content, str) else content).hexdigest()[:8]
+
+
+def folders(home: Path) -> None:
+    font = bytes(range(256))
+    base = "@font-face { src: url(fonts/a%20b.woff2?#iefix) format('x'), url( \"fonts/a b.woff2\" ) }"
+    main = "@import 'base.css';\n/* url(gone.svg) */\na { content: 'url(gone.svg)'; background: url(data:image/svg+xml,x), url(/x.svg), url(#y), url('img/é.svg#part') }"
+    write(home / "assets/css/fonts/a b.woff2", font)
+    write(home / "assets/css/base.css", base)
+    write(home / "assets/css/main.css", main)
+    write(home / "assets/css/img/é.svg", "<svg/>")
+    write(home / "assets/app.min.js", "let x = 1;")
+    write(home / "assets/LICENSE", "words")
+    new_base = base.replace("fonts/a%20b.woff2", f"/a/css/fonts/a%20b.{digits(font)}.woff2").replace('"fonts/a b.woff2"', f'"/a/css/fonts/a%20b.{digits(font)}.woff2"')
+    new_main = main.replace("'base.css'", f"'/a/css/base.{digits(new_base)}.css'").replace("img/é.svg", f"/a/css/img/%C3%A9.{digits('<svg/>')}.svg")
+    lines = run(home, "assets", "hashed", "css/main.css", "css/fonts/a b.woff2", "app.min.js", "LICENSE", "nope.css")
+    text = "\n".join(lines)
+    check("a font", f"/a/css/fonts/a b.{digits(font)}.woff2 < assets/css/fonts/a b.woff2" in lines, text)
+    check("a style with a font", f"/a/css/base.{digits(new_base)}.css = {new_base}" in lines, text)
+    check("a style with another one", f"/a/css/main.{digits(new_main)}.css = {new_main}" in text, text)
+    check("addresses for links", lines[-5:] == [
+        f"css/main.css -> /a/css/main.{digits(new_main)}.css", f"css/fonts/a b.woff2 -> /a/css/fonts/a%20b.{digits(font)}.woff2",
+        f"app.min.js -> /a/app.{digits('let x = 1;')}.min.js", f"LICENSE -> /a/LICENSE.{digits('words')}", "there's no nope.css among the assets"], text)
+    lines = run(home, "assets", "plain", "css/main.css")
+    check("their own names while somebody works on it", "/a/css/main.css < assets/css/main.css" in lines and lines[-1] == "css/main.css -> /a/css/main.css", lines)
+    write(home / "assets/css/main.css", "a {}\nb { background: url(gone.svg) }")
+    check("a missing file", run(home, "assets", "hashed") == ["assets/css/main.css:2: there's no file assets/css/gone.svg"], run(home, "assets", "hashed"))
+    write(home / "assets/css/main.css", "@import 'base.css';")
+    write(home / "assets/css/base.css", "@import 'main.css';")
+    check("a circle", all("these styles import each other" in line for line in run(home, "assets", "hashed")))
+    write(home / "scripts/a.js", 'import { b } from "./b.js";')
+    check("a script that needs another one", "Build it with Vite" in run(home, "scripts", "hashed")[0])
+    check("a folder that isn't there", run(home, "nothing", "hashed") == [""])
+
+
+def manifest(home: Path) -> None:
+    for name in ("main-1.js", "a-2.js", "b-3.js", "main-4.css", "b-5.css", "x-6.js"):
+        write(home / "built" / name, name)
+    chunks = {
+        "src/main.ts": {"file": "main-1.js", "src": "src/main.ts", "isEntry": True, "imports": ["_a.js"], "dynamicImports": ["x.ts"], "css": ["main-4.css"]},
+        "_a.js": {"file": "a-2.js", "imports": ["_b.js", "src/main.ts"]}, "_b.js": {"file": "b-3.js", "css": ["b-5.css"]}, "x.ts": {"file": "x-6.js", "isDynamicEntry": True},
+    }
+    write(home / "built/manifest.json", json.dumps(chunks, indent=2))
+    text = "\n".join(run(home, "built", "vite", "src/main.ts"))
+    check("what a script needs", text.endswith('<link rel="stylesheet" href="/client/b-5.css">\n<link rel="stylesheet" href="/client/main-4.css">\n<link rel="modulepreload" href="/client/a-2.js">\n<link rel="modulepreload" href="/client/b-3.js">\n<script type="module" src="/client/main-1.js"></script>'), text)
+    check("all its files", text.count(" < built/") == 6 and "manifest" not in text, text)
+    check("a script that isn't there", run(home, "built", "vite", "y.ts")[-1] == "Vite built no y.ts")
+    (home / "built/.vite").mkdir()
+    (home / "built/manifest.json").rename(home / "built/.vite/manifest.json")
+    check("the usual place of a manifest", run(home, "built", "vite", "src/main.ts")[-1] == text.split("\n")[-1])
+    check("no manifest", "there's no manifest.json here" in run(home, "scripts", "vite", "x")[0])
+
+
+with tempfile.TemporaryDirectory() as folder:
+    folders(Path(folder))
+    manifest(Path(folder))
+print(f"{failed} FAILED" if failed else "all passed")
+sys.exit(1 if failed else 0)

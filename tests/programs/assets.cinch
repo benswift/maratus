@@ -1,0 +1,50 @@
+-- Shows what becomes of the folder in its first argument, for tests/assets.py: the address of
+-- each name and what's written there, or what's wrong. The second argument is `hashed`,
+-- `plain` or `vite`, and for Vite the third one is a script.
+import algebra/semigroup
+import data/string as string
+import effect/process as process
+import text/scan as scan
+import web/html as Html
+import web/types (safe-html-raw)
+
+import cinchweb/assets as assets
+import cinchweb/problem (Checked, Fine, Wrong, and-then, describe)
+import cinchweb/site/output (Copy, File, Moved, Output, Page)
+import cinchweb/vite as vite
+
+main: [IO] Int
+main = do
+  given <- process/args
+  shown <- (case given of
+    Ok [place, "vite", name] -> do
+      built <- vite/bundle "/client/" place
+      map-lines (map (\one -> append (written (vite/outputs one)) [either-script (vite/script name one)]) built)
+    Ok (place : kind : names) -> do
+      found <- assets/folder (kind == "plain") "/a/" place
+      map-lines (map (\one -> append (written (assets/outputs one)) (map (\name -> named name one) names)) found)
+    _ -> "which folder?")
+  _ <- ioWrite (string/to-bytes (shown <> "\n"))
+  0
+
+map-lines: Checked (List String) -> [IO] String
+map-lines checked = case checked of
+  Fine lines -> scan/join "\n" lines
+  Wrong problems -> scan/join "\n" (map describe problems)
+
+written: List Output -> List String
+written outputs = map (\one -> case one of
+  Copy address from -> address <> " < " <> from
+  File address content -> address <> " = " <> maybe "" identity (string/from-bytes content)
+  Page address _ -> address
+  Moved address _ -> address) outputs
+
+named: String -> assets/Assets -> String
+named name found = case assets/address name found of
+  Fine address -> name <> " -> " <> address
+  Wrong problems -> scan/join "\n" (map describe problems)
+
+either-script: Checked Html/HtmlNode -> String
+either-script found = case found of
+  Fine node -> safe-html-raw (Html/render-html-safe node)
+  Wrong problems -> scan/join "\n" (map describe problems)

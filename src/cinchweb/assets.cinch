@@ -1,0 +1,210 @@
+-- Styles, pictures, fonts and scripts under names that change with what's in them:
+-- `site.css` becomes `/assets/site.3f9a1c2b.css`, which a browser can keep as long as it
+-- likes. While somebody works on a site, the files have their own names.
+--
+--     assets <- folder setting.developing "/assets/" "assets"
+--     … address "site.css" assets
+--
+-- `cinchweb/vite` is for scripts that import each other.
+import algebra/semigroup
+import data/bytes as bytes
+import data/hash-map as table
+import data/list (length-nat)
+import data/nat as nat
+import data/string as string
+import text/hex as hex
+import text/scan as scan
+import text/sha256 as sha256
+
+import cinchweb/addresses (is-relative, link-to, parts, resolve)
+import cinchweb/files as files
+import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
+import cinchweb/project (under)
+import cinchweb/site/output (Copy, File, Output)
+import cinchweb/words (split, without-end)
+
+export Assets, none, folder, address, outputs, together
+
+data Assets = {
+  -- | Addresses by the name of the file.
+  known: table/HashMap String String,
+  made: List Output,
+}
+
+none: Assets
+none = Assets { known = table/empty, made = [] }
+
+-- | What a site has to have in it for these addresses.
+outputs: Assets -> List Output
+outputs assets = assets.made
+
+-- | Both of them together. The first one wins if they have a file of the same name.
+together: Assets -> Assets -> Assets
+together first second = Assets
+  { known = foldl (\held (name, place) -> table/insert-str name place held) second.known (table/to-list first.known)
+  , made = append first.made second.made }
+
+-- | Where a file is, for a link to it.
+address: (name: String) -> Assets -> Checked String
+address name assets = case table/lookup-str name assets.known of
+  Some place -> Fine (link-to place)
+  None -> Wrong [problem "" 0 ("there's no " <> name <> " among the assets")]
+
+-- | The files in a folder and below it, at addresses that start with `at`. A style can have
+-- `url(…)` and `@import` with files from the same folder.
+folder: (developing: Bool) -> (at: String) -> (folder: String) -> [IO] Checked Assets
+folder developing at place = do
+  found <- files/below place
+  if developing then
+      Fine (Assets
+        { known = table/from-pairs (map (\file -> (file.name, at <> file.name)) found)
+        , made = map (\file -> Copy (at <> file.name) (under place file.name)) found })
+    else do
+      let is-style = \file -> is-some (without-end ".css" file.name)
+      others <- each-hashed at place (filter (\file -> not (is-style file)) found) none []
+      styles <- sources place (filter is-style found) []
+      case others of
+        Wrong problems -> Wrong problems
+        Fine ready -> styled at place styles ready
+
+-- | Take the files as they are, under their new names.
+each-hashed: String -> String -> List files/File -> Assets -> List Problem -> [IO] Checked Assets
+each-hashed at place found assets problems = case found of
+  [] -> if is-empty problems then Fine assets else Wrong (reverse problems)
+  file : rest -> do
+    content <- files/read (under place file.name)
+    case content of
+      None -> each-hashed at place rest assets (problem (under place file.name) 0 "this can't be read" : problems)
+      Some raw ->
+        if is-script file.name && imports-others (maybe "" identity (string/from-bytes raw))
+          then each-hashed at place rest assets (problem (under place file.name) 0
+            "this script imports others by their names, which change here. Build it with Vite, or put it in public" : problems)
+          else each-hashed at place rest (one-more file.name (at <> hashed file.name raw) (Copy _ (under place file.name)) assets) problems
+
+one-more: (name: String) -> (place: String) -> (String -> Output) -> Assets -> Assets
+one-more name place make assets = Assets { known = table/insert-str name place assets.known, made = make place : assets.made }
+
+is-script: String -> Bool
+is-script name = scan/string-ends-with ".js" name || scan/string-ends-with ".mjs" name
+
+imports-others: String -> Bool
+imports-others source = any (\word -> scan/string-contains word source)
+  ["from \"./", "from './", "from \"../", "from '../", "from\"./", "from'./", "import \"./", "import './", "import(\"./", "import('./"]
+
+-- | `fonts/a.woff2` with eight digits of its hash, as in `fonts/a.3f9a1c2b.woff2`.
+hashed: (name: String) -> Bytes -> String
+hashed name content =
+  let
+    digits = string/slice-bytes (hex/encode (sha256/sum content)) 0 8
+    folders = split "/" name
+    file = maybe name identity (last folders)
+    start = string/slice-bytes name 0 (nat/saturating-sub (string/byte-length name) (string/byte-length file))
+  in case split "." file of
+    first : second : rest -> start <> scan/join "." (first : digits : second : rest)
+    _ -> name <> "." <> digits
+
+-- Styles
+
+-- | A style, with what it refers to.
+data Style = { name: String, source: String, uses: List Use }
+
+-- | A part of the source with an address, and the file of the folder that it means.
+data Use = { from: Nat, to: Nat, file: String, line: Nat }
+
+sources: String -> List files/File -> List Style -> [IO] List Style
+sources place found styles = case found of
+  [] -> reverse styles
+  file : rest -> do
+    text <- files/read-text (under place file.name)
+    let source = maybe "" identity text
+    sources place rest (Style { name = file.name, source, uses = uses-in file.name source } : styles)
+
+-- | Give a style its name once everything that it uses has one, because that changes its
+-- content. `waiting` gets shorter in each round.
+#[diverges]
+styled: String -> String -> List Style -> Assets -> Checked Assets
+styled at place waiting assets =
+  let
+    names = map (\one -> one.name) waiting
+    is-known = \use -> is-some (table/lookup-str use.file assets.known)
+    ready = filter (\one -> all is-known one.uses) waiting
+    left = filter (\one -> not (all is-known one.uses)) waiting
+  in case (ready, left) of
+    ([], []) -> Fine assets
+    ([], _) -> Wrong (concat-map (\one -> filter-map (\use -> case () of
+      _ | is-known use -> None
+      _ | elem use.file names -> Some (problem (under place one.name) use.line ("these styles import each other: " <> use.file))
+      _ -> Some (problem (under place one.name) use.line ("there's no file " <> under place use.file))) one.uses) left)
+    _ -> styled at place left (foldl (\held one ->
+      let content = string/to-bytes (string/concat-all (renamed held one.source 0 one.uses))
+      in one-more one.name (at <> hashed one.name content) (File _ content) held) assets ready)
+
+renamed: Assets -> String -> Nat -> List Use -> List String
+renamed assets source at uses = case uses of
+  [] -> [string/slice-bytes source at (string/byte-length source)]
+  use : rest ->
+    let (_, end) = parts (string/slice-bytes source use.from use.to)
+    in string/slice-bytes source at use.from : link-to (maybe "" identity (table/lookup-str use.file assets.known)) : end : renamed assets source use.to rest
+
+-- | The relative addresses in a style: `url(a.svg)`, `url("a.svg")` and `@import "a.css"`.
+uses-in: (file: String) -> String -> List Use
+uses-in file source = placed file source 0 1 (addresses-in source (string/to-bytes source) 0 [])
+
+placed: String -> String -> (at: Nat) -> (line: Nat) -> List (Nat, Nat) -> List Use
+placed file source at line found = case found of
+  [] -> []
+  (from, to) : rest ->
+    let
+      here = line + nat/saturating-sub (length-nat (split "\n" (string/slice-bytes source at from))) 1
+      written = string/slice-bytes source from to
+      (plain, _) = parts written
+      others = placed file source from here rest
+    in if is-relative written then Use { from, to, file = resolve file plain, line = here } : others else others
+
+#[diverges]
+addresses-in: String -> Bytes -> Nat -> List (Nat, Nat) -> List (Nat, Nat)
+addresses-in source raw at found =
+  if at < bytes/len raw then
+    let one = bytes/get raw at
+    in case () of
+      _ | one == 47 && byte raw (at + 1) == 42 -> addresses-in source raw (comment-end raw (at + 2)) found
+      _ | one == 34 || one == 39 -> addresses-in source raw (until raw (at + 1) one + 1) found
+      _ | starts source at "url(" ->
+        let
+          start = skip-space raw (at + 4)
+          quote = byte raw start
+          is-quoted = quote == 34 || quote == 39
+          from = if is-quoted then start + 1 else start
+          to = if is-quoted then until raw from quote else bare-end raw from
+        in addresses-in source raw (to + 1) ((from, to) : found)
+      _ | starts source at "@import" ->
+        let
+          start = skip-space raw (at + 7)
+          quote = byte raw start
+        in if quote == 34 || quote == 39 then
+            let to = until raw (start + 1) quote
+            in addresses-in source raw (to + 1) ((start + 1, to) : found)
+          else addresses-in source raw (at + 7) found
+      _ -> addresses-in source raw (at + 1) found
+  else reverse found
+
+byte: Bytes -> Nat -> Nat
+byte raw at = if at < bytes/len raw then bytes/get raw at else 0
+
+starts: String -> Nat -> String -> Bool
+starts source at word = string/slice-bytes source at (at + string/byte-length word) == word
+
+until: Bytes -> Nat -> (mark: Nat) -> Nat
+until raw at mark = if at < bytes/len raw then (if bytes/get raw at == mark then at else until raw (at + 1) mark) else at
+
+skip-space: Bytes -> Nat -> Nat
+skip-space raw at = if at < bytes/len raw then (if is-space (bytes/get raw at) then skip-space raw (at + 1) else at) else at
+
+bare-end: Bytes -> Nat -> Nat
+bare-end raw at = if at < bytes/len raw then (if is-space (bytes/get raw at) || bytes/get raw at == 41 then at else bare-end raw (at + 1)) else at
+
+is-space: Nat -> Bool
+is-space one = one == 32 || one >= 9 && one <= 13
+
+comment-end: Bytes -> Nat -> Nat
+comment-end raw at = if at < bytes/len raw then (if bytes/get raw at == 42 && byte raw (at + 1) == 47 then at + 2 else comment-end raw (at + 1)) else at

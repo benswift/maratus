@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are markdown, highlight, live, site, code, data, refuse and schema. Without a name, all
-# of them run. data and schema run PostgreSQL servers of their own.
+# They are markdown, highlight, assets, live, site, code, data, refuse and schema. Without a
+# name, all of them run. data and schema run PostgreSQL servers of their own.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${CINCHWEB_CACHE:-$PWD/build}/tests
@@ -14,6 +14,7 @@ run() {
         command) sh tools/build.sh command/main.cinch bin/cinchweb ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
+        assets) program assets && uv run tests/assets.py "$bin/assets" ;;
         live) program counter && node tests/live.mjs "$bin/counter" ;;
         site) command_built && uv run tests/site.py bin/cinchweb plain ;;
         code) command_built && uv run tests/site.py bin/cinchweb code ;;
@@ -35,7 +36,7 @@ start() {
     { run "$1" >"$bin/$1.log" 2>&1 && echo passed >"$bin/$1.result" || echo failed >"$bin/$1.result"; } &
 }
 
-[ $# -gt 0 ] || set -- markdown highlight live site code data refuse schema
+[ $# -gt 0 ] || set -- markdown highlight assets live site code data refuse schema
 rm -f "$bin/command.result"
 case " $* " in
     *" site "* | *" code "* | *" data "* | *" refuse "*) start command ;;
