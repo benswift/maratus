@@ -21,7 +21,7 @@ export Entry (..), Turn (..), Form (..), Check, opened, as-picked
 export entry-called, text-of, is-changed, changed, theirs-in, conflicts, mistakes, checksum, bases-text, turn-text
 export Sent (..), sent, other, typed-into, left, checked, blamed
 export Press (..), press-of, press-text, pressed
-export merged, ids-in, ids-text
+export merged, same-row, ids-in, ids-text
 
 -- | One field of a form.
 data Entry = {
@@ -56,7 +56,7 @@ data Turn = {
 data Form = {
   -- | The version of the row that the form is about, or 0 for a new row.
   version: I64,
-  -- | How often a button has changed the form.
+  -- | How often the server has changed the entries that only buttons change.
   round: I64,
   entries: List Entry,
 }
@@ -308,11 +308,44 @@ raised id ids = case ids of
 
 -- Changes by others
 
--- | The row has a new version, with these texts.
+-- | Take in the texts that the row has now. If its version is the same, only links can be
+-- different, because a linked row was deleted, or this person can't see it any more or again.
+-- Their order doesn't count then: it changes with a title if the link has no order of its own.
 merged: Check -> (version: I64) -> List (String, String) -> Form -> Form
 merged check version texts form =
-  if version == form.version then form
-    else { ..form, version, entries = map (\one -> maybe one (\text -> rechecked check one (settled (one.typed, one.base) (Entry { ..one, now = scan/string-normalize-newlines text }))) (lookup one.name texts)) form.entries }
+  let
+    is-new = version /= form.version
+    after = each-entry (\one -> case lookup one.name texts of
+      Some text | is-new || (one.is-picked && not (same-ids one.now text)) -> rechecked check one (with-theirs (scan/string-normalize-newlines text) one)
+      _ -> one) form
+    is-moved = any (\one -> one.is-picked && one.typed /= text-of one.name form) after.entries
+  in { ..after, version, round = if is-moved then wrapping-add-i64 form.round 1 else form.round }
+
+-- | Whether two forms have the same version of a row, and the same texts from it.
+same-row: Form -> Form -> Bool
+same-row one another = one.version == another.version && map (\entry -> entry.now) one.entries == map (\entry -> entry.now) another.entries
+
+-- | Whether two texts of a link have the same ids, in any order.
+same-ids: String -> String -> Bool
+same-ids one another =
+  let
+    first = ids-in one
+    second = ids-in another
+  in all (\id -> elem id second) first && all (\id -> elem id first) second
+
+with-theirs: (now: String) -> Entry -> Entry
+with-theirs now one =
+  let mine = if one.is-picked then without-gone (ids-in now) one else one
+  in settled (one.typed, one.base) (Entry { ..mine, now })
+
+-- | A link without the rows that it had and that aren't among these any more. Those that this
+-- person has added stay.
+without-gone: (there: List I64) -> Entry -> Entry
+without-gone there one =
+  let
+    before = ids-in one.now
+    left-in = \text -> ids-text (filter (\id -> elem id there || not (elem id before)) (ids-in text))
+  in Entry { ..one, typed = left-in one.typed, base = if one.base == checksum one.now then checksum (left-in one.now) else one.base }
 
 -- Links as text
 

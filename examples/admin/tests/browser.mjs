@@ -153,6 +153,33 @@ const parts = {
     await ada.close();
   },
 
+  async "an author who's hidden meanwhile"(browser, server, name) {
+    const [[paper, author]] = server.sql("SELECT publication.id AS paper, person.id AS author FROM publication JOIN authorship ON authorship.publication_id = publication.id JOIN person ON person.id = authorship.person_id"
+      + " WHERE publication.owner_id = 2 AND person.owner_id = 3 AND person.state = 'published' ORDER BY publication.id, person.id LIMIT 1");
+    const saved = () => server.sql(`SELECT person.name FROM authorship JOIN person ON person.id = authorship.person_id WHERE authorship.publication_id = ${paper} ORDER BY authorship.position`).map(([one]) => one).join();
+    const [edda, eno] = await Promise.all([person(browser, server, 2), person(browser, server, 3)]);
+    await Promise.all([edda.visit(`/publications/${paper}/edit`), eno.visit(`/people/${author}`)]);
+    const shown = () => edda.run(() => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join());
+    const before = saved(), hidden = await eno.run(() => document.querySelector("h1").textContent);
+    const added = await edda.run(() => [...document.querySelector("#f-authors-add").options].at(-1).label);
+    await edda.choose("#f-authors-add", added);
+    await edda.click('button[value="add:authors"]');
+    await edda.says("#f-authors ol", added);
+    await eno.push("Back to draft");
+    await edda.until((hidden) => !document.querySelector("#f-authors").textContent.includes(hidden), { given: [hidden] });
+    const left = await shown();
+    check(`${name}: an author who's hidden meanwhile goes from an open form, and one that was added stays`, left === [...before.split(",").filter((one) => one !== hidden), added].join(), left);
+    await edda.save();
+    check(`${name}: saving keeps the hidden one in their place`, saved() === `${before},${added}`, saved());
+    await eno.push("Publish");
+    await eno.says(".notices", "Published.");
+    await edda.visit(`/publications/${paper}/edit`);
+    await edda.click("#f-authors li:last-child button[value^='drop:']");
+    await edda.until((before) => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join() === before, { given: [before] });
+    await edda.save();
+    await Promise.all([edda.close(), eno.close()]);
+  },
+
   async "the keyboard"(browser, server, name) {
     const edda = handy(browser, server, await browser.open(server.address + "/sign-in")), hidden = new Set();
     /** Presses Tab until this has the focus, and notes where the focus can't be seen. */

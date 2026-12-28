@@ -27,7 +27,7 @@ import cinchweb/resource/addresses (
 )
 import cinchweb/resource/form (
   Another, Entry, Form, Press, Save, Sent, Show, as-picked, bases-text, blamed, changed, checked, conflicts,
-  entry-called, ids-in, ids-text, left, merged, mistakes, opened, other, press-of, pressed, sent, text-of, theirs-in,
+  entry-called, ids-in, ids-text, left, merged, mistakes, opened, other, press-of, pressed, same-row, sent, text-of, theirs-in,
   typed-into
 )
 import cinchweb/resource/look (
@@ -345,15 +345,18 @@ after-that db about doing actor press ids news state = case (press, doing.does, 
 
 -- News
 
--- | Read the row again if an action has touched it, and the choices that can be different.
+-- | Read the row again if an action has touched it or a resource that it's linked with, and the
+-- choices that can be different.
 heard: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> News -> Editing t -> [IO, STM] Result Failure (Editing t)
 heard db about doing actor news state = do
-  let (is-mine, theirs) = case news of
-        Anything -> (True, offered about doing)
-        Rows messages ->
-          ( maybe False (\seen -> any (\one -> elem (row-topic about seen.row.id) one.also) messages) state.seen
-          , filter (\(_, to) -> any (\one -> one.topic == to.name) messages) (offered about doing))
-  after <- if is-mine then reread db about doing actor state else Ok state
+  let
+    (is-mine, theirs) = case news of
+      Anything -> (True, offered about doing)
+      Rows messages ->
+        ( maybe False (\seen -> any (\one -> elem (row-topic about seen.row.id) one.also) messages) state.seen
+        , filter (\(_, to) -> any (\one -> one.topic == to.name) messages) (offered about doing))
+    is-linked = any (\(name, _) -> elem name doing.links) theirs
+  after <- if is-mine || is-linked then reread db about doing actor state else Ok state
   case after of
     Ok fresh | not (is-empty theirs) -> with-offers db actor theirs fresh
     _ -> after
@@ -376,14 +379,15 @@ reread db about doing actor state = case state.seen of
     case found of
       Err why -> Err why
       Ok None -> Ok ({ ..state, is-gone = True, offers = [], previews = [], notice = Quiet })
-      Ok (Some seen) ->
-        if seen.row.version == state.form.version then Ok ({ ..state, seen = Some seen, is-allowed = elem doing.name seen.may })
+      Ok (Some seen) -> do
+        let
+          form = merged (check-for about doing) seen.row.version (texts-of doing seen) state.form
+          fresh = { ..state, seen = Some seen, is-allowed = elem doing.name seen.may }
+        if same-row form state.form then Ok fresh
           else do
-            let
-              form = merged (check-for about doing) seen.row.version (texts-of doing seen) state.form
-              notice = if is-empty (conflicts form) then Good "Somebody else has just changed this. Their changes are in the form now, and what you've typed is still there."
-                else Bad "Somebody else has just changed a field that you changed too. Choose which text to keep."
-            after <- with-form form ({ ..state, seen = Some seen, notice, is-allowed = elem doing.name seen.may })
+            let notice = if is-empty (conflicts form) then Good "Somebody else has just changed this. Their changes are in the form now, and what you've typed is still there."
+                  else Bad "Somebody else has just changed a field that you changed too. Choose which text to keep."
+            after <- with-form form ({ ..fresh, notice })
             with-offers db actor (offered about doing) after
 
 -- Rendering
