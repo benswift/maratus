@@ -78,16 +78,22 @@ def manifest(home: Path) -> None:
     chunks = {
         "src/main.ts": {"file": "main-1.js", "src": "src/main.ts", "isEntry": True, "imports": ["_a.js"], "dynamicImports": ["x.ts"], "css": ["main-4.css"]},
         "_a.js": {"file": "a-2.js", "imports": ["_b.js", "src/main.ts"]}, "_b.js": {"file": "b-3.js", "css": ["b-5.css"]}, "x.ts": {"file": "x-6.js", "isDynamicEntry": True},
+        "site.css": {"file": "site-7.css", "isEntry": True}, "old/site.css": {"file": "site-8.css", "isEntry": True},
+        "../fonts/a b.woff2": {"file": "a b-9.woff2"}, "../fonts/c/d.css": {"file": "d-10.css"}, "../more/c/d.css": {"file": "d-11.css"},
     }
     write(home / "built/manifest.json", json.dumps(chunks, indent=2))
-    text = "\n".join(run(home, "built", "vite", "src/main.ts"))
+    text = "\n".join(run(home, "built", "script", "src/main.ts"))
     check("what a script needs", text.endswith('<link rel="stylesheet" href="/client/b-5.css">\n<link rel="stylesheet" href="/client/main-4.css">\n<link rel="modulepreload" href="/client/a-2.js">\n<link rel="modulepreload" href="/client/b-3.js">\n<script type="module" src="/client/main-1.js"></script>'), text)
     check("all its files", text.count(" < built/") == 6 and "manifest" not in text, text)
-    check("a script that isn't there", run(home, "built", "vite", "y.ts")[-1] == "Vite built no y.ts")
+    check("a script that isn't there", run(home, "built", "script", "y.ts")[-1] == "Vite built no y.ts")
+    styles = {name: run(home, "built", "style", name)[-1] for name in ("site.css", "fonts/a b.woff2", "c/d.css", "b.woff2")}
+    check("a stylesheet, by the end of its name if that's enough", styles == {
+        "site.css": '<link rel="stylesheet" href="/client/site-7.css">', "fonts/a b.woff2": '<link rel="stylesheet" href="/client/a%20b-9.woff2">',
+        "c/d.css": "Vite built several files that end with c/d.css", "b.woff2": "Vite built no b.woff2"}, styles)
     (home / "built/.vite").mkdir()
     (home / "built/manifest.json").rename(home / "built/.vite/manifest.json")
-    check("the usual place of a manifest", run(home, "built", "vite", "src/main.ts")[-1] == text.split("\n")[-1])
-    check("no manifest", "there's no manifest.json here" in run(home, "scripts", "vite", "x")[0])
+    check("the usual place of a manifest", run(home, "built", "script", "src/main.ts")[-1] == text.split("\n")[-1])
+    check("no manifest", "there's no manifest.json here" in run(home, "scripts", "script", "x")[0])
 
 
 with tempfile.TemporaryDirectory() as folder:
