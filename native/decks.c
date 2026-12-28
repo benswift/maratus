@@ -44,6 +44,30 @@ static const char reveal_license[] = {
 static const char freehand_license[] = {
 #embed "../client/decks/freehand/LICENSE"
 };
+static const char sans[] = {
+#embed "../client/decks/fonts/overpass/latin.woff2"
+};
+static const char sans_italic[] = {
+#embed "../client/decks/fonts/overpass/latin-italic.woff2"
+};
+static const char sans_ext[] = {
+#embed "../client/decks/fonts/overpass/latin-ext.woff2"
+};
+static const char sans_ext_italic[] = {
+#embed "../client/decks/fonts/overpass/latin-ext-italic.woff2"
+};
+static const char mono[] = {
+#embed "../client/decks/fonts/overpass-mono/latin.woff2"
+};
+static const char mono_ext[] = {
+#embed "../client/decks/fonts/overpass-mono/latin-ext.woff2"
+};
+static const char sans_license[] = {
+#embed "../client/decks/fonts/overpass/LICENSE"
+};
+static const char mono_license[] = {
+#embed "../client/decks/fonts/overpass-mono/LICENSE"
+};
 
 // The order is that of the names in player.cinch.
 static const struct { const char *text; int64_t size; } parts[] = {
@@ -51,7 +75,10 @@ static const struct { const char *text; int64_t size; } parts[] = {
     {greeting, sizeof greeting}, {timer, sizeof timer}, {reveal, sizeof reveal},
     {notes, sizeof notes}, {freehand, sizeof freehand}, {reveal_styles, sizeof reveal_styles},
     {styles, sizeof styles}, {look, sizeof look}, {reveal_license, sizeof reveal_license},
-    {freehand_license, sizeof freehand_license},
+    {freehand_license, sizeof freehand_license}, {sans, sizeof sans},
+    {sans_italic, sizeof sans_italic}, {sans_ext, sizeof sans_ext},
+    {sans_ext_italic, sizeof sans_ext_italic}, {mono, sizeof mono}, {mono_ext, sizeof mono_ext},
+    {sans_license, sizeof sans_license}, {mono_license, sizeof mono_license},
 };
 
 int64_t cinchweb_decks_size(int64_t which) { return parts[which].size; }

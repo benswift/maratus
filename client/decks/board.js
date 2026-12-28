@@ -61,7 +61,7 @@ export function board(deck) {
     one.className = fades ? "brush laser" : "brush";
     return one;
   });
-  const keys = document.createElement("span");
+  const keys = document.createElement("p");
   pens.append(keys);
 
   // Showing them
@@ -86,12 +86,20 @@ export function board(deck) {
     });
     colours = inks.map((one) => getComputedStyle(one).backgroundColor);
     brushes.forEach((one, i) => (one.ariaPressed = String(i === drawing.brush)));
+    layer.dataset.scheme = scheme;
     const first = inks.length + 1;
-    keys.textContent = [
-      ...(inks.length > 1 ? [`1–${inks.length} colour`] : []),
-      `${first}–${first + 1} size · ${first + 2} laser · Z undo · C clear · D save`,
-      onSlide ? "W board · Esc close" : "⇧W annotate · W close",
-    ].join(" · ");
+    keys.innerHTML = [
+      ...(inks.length > 1 ? [[`1–${inks.length}`, "colour"]] : []),
+      [`${first}–${first + 1}`, "size"],
+      [first + 2, "laser"],
+      ["Z", "undo"],
+      ["C", "clear"],
+      ["D", "save"],
+      onSlide ? ["W", "board"] : ["⇧W", "annotate"],
+      [onSlide ? "Esc" : "W", "close"],
+    ]
+      .map(([key, what]) => `<span><kbd>${key}</kbd> ${what}</span>`)
+      .join(" ");
     later();
   }
 

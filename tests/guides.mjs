@@ -292,7 +292,7 @@ const checks = {
     await page.until(() => document.querySelector(".reveal.ready .present h1"));
     expect("it has the font of deck.css", await page.run(() => getComputedStyle(document.querySelector(".present h1")).fontFamily.startsWith("Georgia")));
     const count = () => document.querySelectorAll(".slides > section").length;
-    expect("nine slides are there", (await page.run(count)) === 9, await page.run(count));
+    expect("ten slides are there", (await page.run(count)) === 10, await page.run(count));
     const isAt = (number) => location.hash === `#/${number}`;
     for (const number of [2, 3]) {
       await page.press("ArrowRight");
@@ -302,7 +302,7 @@ const checks = {
     await page.until(() => document.querySelector(".present .fragment.visible"));
     expect("the paragraph comes before the next slide", await page.run(isAt, 3));
     const whole = await open(`${server.address}/everything/?long#/start`);
-    expect("the long one has another", (await whole.run(count)) === 10, await whole.run(count));
+    expect("the long one has another", (await whole.run(count)) === 11, await whole.run(count));
     const short = await open(`${server.address}/short/#/2`);
     await short.until(shows, { given: [".present h2", "Thank you"] });
     const front = await open(`${server.address}/`);

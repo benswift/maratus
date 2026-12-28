@@ -60,6 +60,10 @@ What's on a slide decides how it looks:
 | only a picture | the picture has the whole slide |
 | a picture below other things | it has the room that's left |
 
+Headings, pictures, tables and code start at the left margin, and text starts
+further in. The column before it is for the bullets and numbers of a list, and
+for the title of a [callout](markdown.md#callouts).
+
 ## What else a slide can have
 
 This deck has a slide for each of these things. It needs a picture:
@@ -93,6 +97,27 @@ They're in the window that **S** opens.
 This is there at once.
 
 <p class="fragment">This comes with the next key.</p>
+
+---
+
+## Two ways to keep it
+
+<div class="columns">
+<div>
+
+### In the fridge
+
+Feed it once a week.
+
+</div>
+<div>
+
+### On the bench, where it's warm
+
+Feed it every day.
+
+</div>
+</div>
 
 ---
 
@@ -153,6 +178,13 @@ A comment that stands alone says something about its slide:
 Any other comment that starts with `_` is a mistake, so a misspelt one doesn't
 go unnoticed.
 
+### Side by side
+
+`<div class="columns">` has a `<div>` for each column. If all of them have a
+heading and one thing below it, these things start in the same row, even if one
+heading takes two lines. The empty lines are for Markdown, which is only read
+after one.
+
 ### Pictures behind and beside the text
 
 `![bg](jar.svg)` fills the slide with a picture. These words can follow `bg`:
@@ -161,7 +193,10 @@ go unnoticed.
 | --- | --- |
 | `left:40%`, `right:40%` | the picture only takes this much of the slide, on one side |
 | `contain` | all of the picture can be seen, even if some of the slide stays empty |
-| `brightness:0.4`, `saturate:0.5`, `blur:2px` | change the picture, so that text can be read on it |
+| `brightness:0.4`, `saturate:0.5`, `blur:2px` | change the picture |
+
+With `brightness`, the text on a picture is light. Without it, the text has a
+ground of its own, so that it can be read on any picture.
 
 ### Notes, timers and QR codes
 
@@ -247,8 +282,8 @@ cinchweb slides print everything --handout
 ```
 
 ```text
-everything.pdf: 10 pages, … kB
-everything-handout.pdf: 9 slides, … kB
+everything.pdf: 11 pages, … kB
+everything-handout.pdf: 10 slides, … kB
 ```
 
 | Option | What's on the pages |
@@ -275,16 +310,23 @@ runs without one, so only open slides that you trust.
 }
 
 /* For slides with a class of your own */
-.reveal section.menu {
-  background: light-dark(#fdf3e7, #2b1d14);
+.menu {
+  --slide: light-dark(#fdf3e7, #2b1d14);
 }
 ```
 
+The usual look is in [cascade layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer),
+so your rules go before it, however short their selectors are. Its properties
+are at the top of [look.css](../client/decks/look.css), and those of the
+whiteboard in [board.js](../client/decks/board.js).
+
 Slides are light or dark like the computer that shows them. `color-scheme: dark`
-in `:root` makes them always dark. The other properties are at the top of
-[look.css](../client/decks/look.css), and those of the whiteboard in
-[board.js](../client/decks/board.js). A slide is 1280 pixels wide and 720 high,
-and grows and shrinks with the window.
+in `:root` makes them always dark. The usual font is Overpass. It's a part of the
+site, so that every computer breaks the lines in the same places.
+
+A slide is 1280 pixels wide and 720 high, and grows and shrinks with the window.
+In a `style` attribute, `position: absolute` counts from its edges. A rule for
+this in `deck.css` needs `grid-area: auto` too.
 
 ## In a site with a program
 
@@ -309,8 +351,8 @@ for the browser. This is how the site without a program does it:
 
 The files in `loaded.outputs` belong into the site as well. In the place of
 `usual`, a function of your own can show [components](markdown.md#components).
-If the site has a policy for scripts, `speaker-script` is what the notes need in
-it.
+If the site has a content security policy, `speaker-script` is what the notes
+need in its `script-src`, and the fonts need `'self'` in `font-src`.
 
 A deck without `loaded.look` has no colours or fonts, for a look that starts
 from nothing.

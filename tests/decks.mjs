@@ -144,6 +144,17 @@ const colourOf = async (picture, x, y) => {
   return [...sheet.getImageData(x, y, 1, 1).data];
 };
 
+/** Where the words of the first of each of these are on a slide. */
+const boxes = (selectors) =>
+  selectors.map((selector) => {
+    const range = document.createRange();
+    const one = document.querySelector(".present").querySelector(selector);
+    if (one.matches("[style], .deck-timer")) range.selectNode(one);
+    else range.selectNodeContents(one);
+    const { left, top, right, bottom } = range.getBoundingClientRect();
+    return { left, top, right, bottom };
+  });
+
 /** The colour of each text in the window, and a place beside it on the same slide. */
 const texts = (selector) => {
   const dot = new OffscreenCanvas(1, 1).getContext("2d");
@@ -172,7 +183,7 @@ const written = (kind) => {
     if (kind) slide.classList.add(kind);
     const words = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT);
     const found = [];
-    for (let one; (one = words.nextNode()); ) {
+    for (let one; (one = words.nextNode());) {
       if (one.data.trim() === "") continue;
       const grounds = [];
       for (let up = one.parentElement; up; up = up.parentElement)
@@ -274,6 +285,96 @@ const tests = {
     await page.until(loaded);
     const [behind] = await seen(page, [1200, 100]);
     check("a background has the whole slide", behind.join() === "29,111,214,255", behind);
+  },
+
+  async "every slide has the same columns"({ check, open }) {
+    const page = await open("/places/#/1");
+    await page.run(() => document.fonts.ready);
+    const [title, text, label, note, item, cell, line] = await page.run(boxes, [
+      "h2",
+      "section > p",
+      ".callout-title",
+      ".callout p + p",
+      "li",
+      "th",
+      "code",
+    ]);
+    const near = (one, other) => Math.abs(one - other) < 1;
+    check(
+      "headings, code, tables and the titles of callouts start at the margin",
+      [title, label, cell, line].every(({ left }) => near(left, 64)),
+      { title, label, cell, line },
+    );
+    check(
+      "texts start at the same place further in",
+      [note, item].every(({ left }) => near(left, text.left)) && text.left > 200,
+      { text, note, item },
+    );
+    check("the title of a callout is beside its text", near(label.top, note.top), { label, note });
+
+    await press(page, "ArrowRight");
+    await page.until(isAt, { given: [2] });
+    const [short, long, list, sentence, credit] = await page.run(boxes, [
+      ".columns > :first-child h3",
+      ".columns > :last-child h3",
+      ".columns li",
+      ".columns p",
+      "[style*=absolute]",
+    ]);
+    check(
+      "below headings of one line and of two, texts start in the same row",
+      long.bottom - long.top > 1.8 * (short.bottom - short.top) && near(list.top, sentence.top),
+      { short, long, list, sentence },
+    );
+    check(
+      "something with a place of its own has it on the whole slide",
+      near(credit.right, 1270) && near(credit.bottom, 714),
+      credit,
+    );
+
+    await press(page, "ArrowRight");
+    await page.until(isAt, { given: [3] });
+    const [timer, numbers] = await page.run(boxes, [".deck-timer", ".deck-timer span"]);
+    check(
+      "a timer is in the corner, and its numbers end at the margin",
+      near(timer.right, 1280) && near(timer.bottom, 720) && near(numbers.right, 1216),
+      { timer, numbers },
+    );
+  },
+
+  async "the look has its own fonts, and any rule of a site goes before it"({ check, open }) {
+    const page = await open("/places/#/1");
+    const fonts = await page.run(async () => {
+      await document.fonts.ready;
+      const loaded = [...document.fonts].filter(({ status }) => status === "loaded");
+      return [...new Set(loaded.map(({ family }) => family.replaceAll('"', "")))].sort();
+    });
+    check("they're there", fonts.join() === "Overpass,Overpass Mono", fonts);
+    const letters = await page.run(() => {
+      const words = document.querySelector(".present code").firstChild;
+      const range = document.createRange();
+      return ["echo", "flour"].map((word) => {
+        const at = document.querySelector(".present code").textContent.indexOf(word);
+        const inside = words.data ? words : words.firstChild;
+        range.setStart(inside, at);
+        range.setEnd(inside, at + word.length);
+        return range.getBoundingClientRect().width / word.length;
+      });
+    });
+    check("in code, two letters never share a place", Math.abs(letters[0] - letters[1]) < 0.01, {
+      letters,
+    });
+    const colours = await page.run(() => {
+      const style = document.createElement("style");
+      style.textContent = ":root { --quiet: rgb(4, 5, 6) } h2 { color: rgb(1, 2, 3) }";
+      document.head.prepend(style);
+      return ["h2", "th"].map((one) => getComputedStyle(document.querySelector(one)).color);
+    });
+    check(
+      "short selectors and an earlier place don't matter",
+      colours.join() === "rgb(1, 2, 3),rgb(4, 5, 6)",
+      colours,
+    );
   },
 
   async "the speaker has notes in a window of their own"({ check, open }) {
@@ -488,7 +589,7 @@ try {
 }
 tell(
   "the licences go along",
-  ["reveal", "freehand"].every((name) =>
+  ["reveal", "freehand", "fonts/overpass", "fonts/overpass-mono"].every((name) =>
     readdirSync(join(folder, "site/player")).every((hash) =>
       existsSync(join(folder, "site/player", hash, name, "LICENSE")),
     ),

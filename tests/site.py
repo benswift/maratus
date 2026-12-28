@@ -378,7 +378,9 @@ tags: [first]
     check("slides: a page", all(one in page for one in ('<html lang="en-AU">', "<title>Bread &amp; butter · Lectures</title>", '<meta name="description" content="How it rises">', '<link rel="canonical" href="https://example.org/talks/bread/">', 'href="/favicon.svg"', '<section class="impact">')) and page.count("<section") == 3, page)
     check("slides: pictures and links", "url(&#39;/talks/it%27s%20bread.svg&#39;)" in page and 'src="/talks/_parts/loaf.svg"' in page and 'href="/posts/hello/"' in page and {"talks/it's bread.svg", "talks/_parts/loaf.svg"} <= made, page)
     loaded = set(re.findall(r'(?:href|src)="/(player/[^"]+)"', page))
-    check("slides: what shows them", len(loaded) == 12 and loaded <= made, (loaded, made))
+    look = next(name for name in loaded if name.endswith("/look.css"))
+    fonts = {str(Path(look).parent / name) for name in re.findall(r'url\("\./([^"]+)"\)', (dist / look).read_text())}
+    check("slides: what shows them", len(loaded) == 13 and len(fonts) == 6 and loaded | fonts <= made, (loaded, fonts, made))
     check("slides: no page for a part, and no sources", not any(name.endswith(".mdx") or "end" in name for name in made) and "talks/_parts/index.html" not in made, made)
     check("slides: in lists", all("/talks/bread/" in (dist / name).read_text() for name in ("index.html", "talks/index.html", "tags/first/index.html", "sitemap.xml")))
     check("slides: a link to one", 'href="/talks/bread/#/2"' in (dist / "posts/about/index.html").read_text())

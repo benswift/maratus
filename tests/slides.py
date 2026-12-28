@@ -151,9 +151,9 @@ echo {"very-long-argument " * 14}
 
 ---
 
-> {"A quote that somebody should have made shorter, because nobody reads all of it. " * 9}
+Somebody said:
 
-Somebody
+> {"A quote that should have been shorter, because nobody reads all of it. " * 9}
 
 ---
 
@@ -174,7 +174,7 @@ FOUND = """/full/#/2 (A long list): a list ends N px too low
 /full/#/9 (A credit that’s gone): a paragraph goes N px too far to the right
 /full/#/10 (A box of its own): <div> hides the last N px of what's in it
 /full/#/11 (A box that scrolls): <div> has a scrollbar
-/full/#/12: a quote starts N px too high
+/full/#/12: a quote ends N px too low
 /full/: 14 slides, and 11 things don't fit
 """
 STEPS = " ".join(
