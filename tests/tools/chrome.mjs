@@ -1,0 +1,135 @@
+// Drives a Chrome without a window, for tests of pages on this machine. Each page that it
+// opens is like the browser of another person, unless it's told to share one.
+//
+//     const browser = await chrome();
+//     const page = await browser.open("http://127.0.0.1:4000/");
+//     await page.click("button");
+//     await page.until(() => document.querySelector("output").value === "1");
+import { spawn } from "node:child_process";
+import { existsSync, globSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+/** The Chrome in CHROME, one that a tool installed, or the system's. */
+export function whichChrome() {
+  const installed = [
+    ...globSync(join(homedir(), ".agent-browser/browsers/chrome-*/chrome")),
+    ...globSync(join(homedir(), ".cache/ms-playwright/chromium-*/chrome-linux*/chrome")),
+  ].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  const paths = (process.env.PATH ?? "").split(":");
+  const usual = ["google-chrome", "chromium", "chromium-browser"].flatMap((name) => paths.map((path) => join(path, name)));
+  return [
+    process.env.CHROME,
+    installed.at(-1),
+    ...usual,
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  ].find((file) => file && existsSync(file));
+}
+
+const wait = (time) => new Promise((done) => setTimeout(done, time));
+
+export async function chrome() {
+  const program = whichChrome();
+  if (!program) throw new Error("there's no Chrome here. Set CHROME to one");
+  const profile = mkdtempSync(join(tmpdir(), "chrome-"));
+  // Commands go through a pipe, so that nobody else on this machine can send any. Ubuntu
+  // doesn't let Chrome make its sandbox, and these pages are our own.
+  const child = spawn(program, [
+    "--headless=new", "--no-sandbox", "--remote-debugging-pipe", "--no-first-run",
+    "--disable-background-networking", "--disable-component-update", "--disable-sync",
+    `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  const gone = new Promise((done) => child.once("exit", done));
+  process.once("exit", () => child.kill("SIGKILL"));
+
+  const answers = new Map(), pages = new Map();
+  let last = 0, held = "";
+  child.stdio[4].on("data", (data) => {
+    const parts = (held + data).split("\0");
+    held = parts.pop();
+    for (const part of parts) {
+      const message = JSON.parse(part);
+      if (message.id) {
+        const { done, failed, method } = answers.get(message.id);
+        answers.delete(message.id);
+        if (message.error) failed(new Error(`${method}: ${message.error.message}`));
+        else done(message.result);
+      } else pages.get(message.sessionId)?.heard(message);
+    }
+  });
+  const call = (method, params = {}, sessionId) => new Promise((done, failed) => {
+    answers.set(++last, { done, failed, method });
+    child.stdio[3].write(JSON.stringify({ id: last, method, params, sessionId }) + "\0");
+  });
+
+  return {
+    /** Opens a page, in the same browser as `beside` or in a new one. */
+    async open(url, { beside, width = 900, height = 700 } = {}) {
+      const browserContextId = beside?.context ?? (await call("Target.createBrowserContext")).browserContextId;
+      const { targetId } = await call("Target.createTarget", { url: "about:blank", browserContextId, width, height });
+      const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
+      const send = (method, params) => call(method, params, sessionId);
+      const problems = [];
+      pages.set(sessionId, {
+        heard({ method, params }) {
+          if (method === "Runtime.exceptionThrown") problems.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+          if (method === "Runtime.consoleAPICalled" && params.type === "error") problems.push(params.args.map((one) => one.value ?? one.description).join(" "));
+          if (method === "Log.entryAdded" && params.entry.level === "error") problems.push(`${params.entry.text} ${params.entry.url ?? ""}`);
+        },
+      });
+      await Promise.all([send("Runtime.enable"), send("Log.enable"), send("Page.enable")]);
+
+      const page = {
+        context: browserContextId,
+        /** What the page itself complained about. */
+        problems,
+        send,
+        /** Runs a function in the page, with arguments that JSON can hold. */
+        async run(what, ...given) {
+          const { result, exceptionDetails } = await send("Runtime.evaluate", {
+            expression: `(${what})(...${JSON.stringify(given)})`, awaitPromise: true, returnByValue: true, userGesture: true,
+          });
+          if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+          return result.value;
+        },
+        /** Waits until a function in the page says yes, and tells how long that took in ms. */
+        async until(what, { given = [], limit = 10_000 } = {}) {
+          const start = performance.now();
+          for (;;) {
+            // The page can be on its way to another one.
+            if (await page.run(what, ...given).catch(() => false)) return Math.round(performance.now() - start);
+            if (performance.now() - start > limit) throw new Error(`waited ${limit} ms for ${what} ${JSON.stringify(given)}`);
+            await wait(10);
+          }
+        },
+        async go(address) {
+          await send("Page.navigate", { url: address });
+          await page.until((wanted) => document.readyState === "complete" && location.href === wanted, { given: [new URL(address).href] });
+        },
+        /** Clicks in the middle of an element, as a mouse does. */
+        async click(selector) {
+          const { x, y } = await page.run((selector) => {
+            const element = document.querySelector(selector);
+            if (!element) throw new Error(`there's no ${selector} to click`);
+            element.scrollIntoView({ block: "nearest", behavior: "instant" });
+            const { x, y, width, height } = element.getBoundingClientRect();
+            return { x: x + width / 2, y: y + height / 2 };
+          }, selector);
+          for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        },
+        type: (text) => send("Input.insertText", { text }),
+        async press(key) {
+          for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}), windowsVirtualKeyCode: { Enter: 13, Escape: 27, Tab: 9 }[key] });
+        },
+        close: () => call("Target.closeTarget", { targetId }),
+      };
+      if (url) await page.go(url);
+      return page;
+    },
+    async close() {
+      child.kill();
+      await gone;
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    },
+  };
+}
