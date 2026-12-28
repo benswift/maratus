@@ -271,9 +271,10 @@ layout title content = Html/render-html-document (html!{
 | `Reply RESPONSE` | anything else, such as `html-response 200 page` or `redirect "/"` |
 | `Telling MESSAGES RESPONSE` | the same, and open pages get the messages |
 | `News TOPICS` | the messages themselves, for an `EventSource` |
+| `FromFile NAME RESPONSE` | the response with this file as its body, or the part of it that the browser asks for |
 
-`from-folder` gives an `Answer` as well. While `cinchweb dev` runs, a page loads
-again when you change a file in `public`.
+`from-folder` gives an `Answer` as well, and downloads can have any size. While
+`cinchweb dev` runs, a page loads again when you change a file in `public`.
 
 People can read a live page without JavaScript, but its buttons don't work then.
 Links do, and so do forms with an `action`, which arrive at `answer` like every
@@ -355,7 +356,8 @@ server:
   one each time it starts, and then open pages load again. With `secret-in FILE`
   it stays the same, and open pages just connect again
 - `limits` says how much a browser may send. `usual-limits` allows 10 MB in a
-  request and 400 events in ten seconds
+  request and 400 events in ten seconds, and drops a browser that takes nothing
+  of an answer for a minute
 - `origins` names other sites whose pages may send forms or connect
 - `cookie` is the name of the cookie that says who somebody is
 

@@ -16,10 +16,15 @@ import data/hash-map as table
 import data/json
 import data/list as list
 import data/nat as nat
+import data/path as path
 import data/string as string
 import data/unicode as unicode
 import effect/clock as clock
+import effect/file (File)
+import effect/file as file
+import effect/fs as fs
 import effect/stm (STM)
+import effect/stream/section (End)
 import net/http/web-socket/frame as frame
 import text/base64 as base64
 import text/cookie as cookie
@@ -38,6 +43,7 @@ import web/types (
 )
 
 import cinchweb/addresses (encoded)
+import cinchweb/files as files
 import cinchweb/live (
   Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay, message, soon
 )
@@ -45,7 +51,7 @@ import cinchweb/live as live
 import cinchweb/made/client as made
 import cinchweb/serve/arriving (Arriving, Partly, Whole, Wrong, nothing-yet, with-part)
 import cinchweb/serve/arriving as arriving
-import cinchweb/serve/loop (Closed, Connection, Opened, Received, Stopped)
+import cinchweb/serve/loop (Closed, Connection, Loop, Opened, Received, Stopped)
 import cinchweb/serve/loop as loop
 import cinchweb/serve/queue (Queue, and-last, next-of, none-waiting)
 import cinchweb/serve/range (in-range)
@@ -89,6 +95,9 @@ data Answer
   | Reply WireResponse
   -- | A reply to a request that has changed something, and the news of it for open pages.
   | Telling (List Message) WireResponse
+  -- | A reply that has this file as its body. The server reads it as fast as the browser takes
+  -- it, so it can be big.
+  | FromFile String WireResponse
   -- | A live page, and what to put around it.
   | Live Page Around
   -- | The news on these topics, for an `EventSource` in the browser. The name of an event is
@@ -106,7 +115,8 @@ data Limits = {
   body: Nat,
   -- | Bytes in a message from a live page.
   message: Nat,
-  -- | Bytes that wait for a browser that's slow to read, before the server drops it.
+  -- | Bytes that wait for a browser that's slow to read, before the server drops it. A single
+  -- reply may be bigger.
   waiting: I64,
   -- | Bytes that wait for all browsers, and as many again that have arrived of requests and
   -- messages which aren't whole yet. The server turns away whoever needs more, but always takes
@@ -119,7 +129,8 @@ data Limits = {
   news: Nat,
   -- | Fields in an event or in a posted form, with each entry of a list.
   fields: Nat,
-  -- | Seconds without a request before the server hangs up.
+  -- | Seconds without a request, or in which the browser takes nothing of an answer, before the
+  -- server hangs up.
   idle: U64,
   -- | Seconds until a page has to be loaded again before it can connect.
   age: U64,
@@ -203,19 +214,22 @@ data Open = { topic: String, join: Option String, session: live/Session }
 -- the server can't listen.
 run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, MVar, STM] Bool
 run app ready = do
-  port <- loop/start app.port app.everywhere app.limits.waiting app.limits.waiting-for-all
-  case port of
+  started <- loop/start app.port app.everywhere (loop/Bounds
+    { for-one = app.limits.waiting
+    , for-all = app.limits.waiting-for-all
+    , patience = wrapping-u64-to-i64 (wrapping-mul-u64 app.limits.idle 1000)
+    })
+  case started of
     None -> False
-    Some found -> do
-      ready found
-      turn app (Room { peers = table/empty, asking = none-waiting, behind = none-waiting }) 0 0
-      loop/finish
+    Some (connections, port) -> do
+      ready port
+      turn app connections (Room { peers = table/empty, asking = none-waiting, behind = none-waiting }) 0 0
       True
 
 #[diverges]
-turn: App s -> Room -> (swept: U64) -> (called: I64) -> [IO, MVar, STM] Unit
-turn app room swept called = do
-  happened <- loop/next (if not (is-idle room) then 0 else if app.pace < 1000 then app.pace else 1000)
+turn: App s -> Loop -> Room -> (swept: U64) -> (called: I64) -> [IO, MVar, STM] Unit
+turn app before room swept called = do
+  (happened, connections) <- loop/next before (if not (is-idle room) then 0 else if app.pace < 1000 then app.pace else 1000)
   time <- clock/monotonic-ns
   let
     now = div-u64 time 1000000000
@@ -228,7 +242,9 @@ turn app room swept called = do
     next = { ..app, state }
     last = if due then millis else called
   case happened of
-    Stopped -> say-goodbye (table/to-list told.peers)
+    Stopped -> do
+      say-goodbye (table/to-list told.peers)
+      loop/finish connections
     _ -> do
       after <- (case happened of
         Opened connection -> with-peer connection (Some (Asking connection nothing-yet now now)) told
@@ -237,7 +253,7 @@ turn app room swept called = do
         _ -> told)
       begun <- clock/monotonic-ns
       rest <- work next now (wrapping-add-u64 begun slice) after
-      turn next rest now last
+      turn next connections rest now last
 
 is-idle: Room -> Bool
 is-idle room = is-none (next-of room.asking) && is-none (next-of room.behind)
@@ -362,28 +378,73 @@ answered app now connection request more =
           _ <- loop/send connection (string/to-bytes listening-head)
           (Some (Listening connection topics now), [])
         Reply response -> do
-          peer <- send-answer now connection request (in-range request response) more
+          let
+            whole = http/resp-body response
+            part = in-range request response (bytes/len whole)
+          peer <- send-answer now connection request (http/resp-with-body part.response (loop/part whole (as-i64 part.from) (as-i64 part.to))) Inside more
+          (peer, [])
+        FromFile name response -> do
+          peer <- send-file now connection request name response more
           (peer, [])
         Telling news response -> do
-          peer <- send-answer now connection request response more
+          peer <- send-answer now connection request response Inside more
           (peer, news)
         Live _ _ -> refuse connection 500
 
+-- | Where the body of an answer is.
+data Body
+  | Inside
+  -- | These bytes of an open file, from one up to another.
+  | Within File I64 I64
+
 -- | Browsers wait for an answer before they send another request. If one has come already, the
 -- connection ends after this answer, and whoever sent it has to ask again.
-send-answer: U64 -> Connection -> WireRequest -> WireResponse -> (more: Bool) -> [IO] Option Peer
-send-answer now connection request given more = do
+send-answer: U64 -> Connection -> WireRequest -> WireResponse -> Body -> (more: Bool) -> [IO, STM] Option Peer
+send-answer now connection request given body more = do
   let
     last = more || http/req-close request
     broken = broken-headers given
-    response = if is-empty broken then given else http/response-text 500 (http/status-text 500)
+    is-fine = is-empty broken
+    response = if is-fine then given else http/response-text 500 (http/status-text 500)
     marked = if last then http/resp-with-header response "Connection" "close" else response
-  if is-empty broken then () else log (string/concat-all
+  if is-fine then () else log (string/concat-all
     ["The answer to ", http/req-path request, " isn't sent, because of a line break in ", string/join broken ", "])
   sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
-  if sent && not last then Some (Asking connection nothing-yet now now) else do
+  is-sent <- (case body of
+    Inside -> sent
+    Within source from to | sent && is-fine && from < to && http/req-method request /= "HEAD" -> loop/send-file connection source from to
+    Within source _ _ -> do
+      closed <- file/close source
+      ignore closed
+      sent)
+  if is-sent && not last then Some (Asking connection nothing-yet now now) else do
     loop/close connection
     None
+
+-- | Answer with a file, or with the part of it that the browser asks for.
+send-file: U64 -> Connection -> WireRequest -> (name: String) -> WireResponse -> (more: Bool) -> [IO, STM] Option Peer
+send-file now connection request name response more = do
+  about <- files/about name
+  opened <- file/open (path/from-string name)
+  size <- size-of opened
+  case (about, opened) of
+    (Some _, Ok source) ->
+      let
+        part = in-range request response size
+        head = http/resp-with-header part.response "Content-Length" (string/from-nat (nat/saturating-sub part.to part.from))
+      in send-answer now connection request head (Within source (as-i64 part.from) (as-i64 part.to)) more
+    _ -> send-answer now connection request (http/response-text 404 (http/status-text 404)) (maybe Inside (\source -> Within source 0 0) (to-option opened)) more
+
+size-of: Result fs/Error File -> [IO] Nat
+size-of opened = case opened of
+  Err _ -> 0
+  Ok source -> do
+    end <- file/seek source End 0
+    either (\_ -> 0) (\size -> maybe 0 identity (nat/checked-from-i64 (wrapping-u64-to-i64 size))) end
+
+as-i64: Nat -> I64
+as-i64 count = maybe 0 identity (nat/checked-to-i64 count)
+
 
 -- | The headers that wouldn't stay on their own line. Somebody could add headers and a body of
 -- their own with a line break in a text that ends up here, such as an address to go back to.
@@ -394,12 +455,12 @@ broken-headers response = filter-map (\(name, values) -> if any breaks (name : v
 breaks: String -> Bool
 breaks text = any (\c -> c == '\r' || c == '\n' || c == '\u{0}') (string/unpack text)
 
-refuse: Connection -> Nat -> [IO] (Option Peer, List Message)
+refuse: Connection -> Nat -> [IO, STM] (Option Peer, List Message)
 refuse connection status = do
   peer <- turned-away connection status
   (peer, [])
 
-turned-away: Connection -> Nat -> [IO] Option Peer
+turned-away: Connection -> Nat -> [IO, STM] Option Peer
 turned-away connection status = do
   let response = http/resp-with-header (http/response-text status (http/status-text status)) "Connection" "close"
   _ <- loop/send connection (http/render-response response)
@@ -613,7 +674,7 @@ upgrade app now connection request =
         }))
 
 -- | Take in what a live connection has sent. Its messages wait for their turn.
-take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, MVar] Room
+take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, MVar, STM] Room
 take-in app now follower input room = do
   (reader, inputs) <- web-socket/read follower.reader input
   may <- loop/keep follower.connection (web-socket/waiting reader)
@@ -637,7 +698,7 @@ is-message input = case input of
   _ -> False
 
 -- | Answer pings, and keep messages up to the end of the connection, if that has come.
-sorted-in: Follower -> List web-socket/Input -> [IO] Follower
+sorted-in: Follower -> List web-socket/Input -> [IO, STM] Follower
 sorted-in follower inputs = case inputs of
   [] -> follower
   web-socket/Text message : rest -> sorted-in ({ ..follower, asked = and-last follower.asked message }) rest
@@ -648,13 +709,13 @@ sorted-in follower inputs = case inputs of
   web-socket/Leave : _ -> { ..follower, ends = Some frame/close-normal }
   web-socket/Broken code : _ -> { ..follower, ends = Some code }
 
-hang-up: Connection -> U16 -> Room -> [IO] Room
+hang-up: Connection -> U16 -> Room -> [IO, STM] Room
 hang-up connection code room = do
   _ <- loop/send connection (web-socket/close code)
   loop/close connection
   with-peer connection None room
 
-say: Connection -> PhoenixFrame -> [IO] Unit
+say: Connection -> PhoenixFrame -> [IO, STM] Unit
 say connection message = do
   _ <- loop/send connection (web-socket/text (phoenix-encode-frame message))
   ()
@@ -757,7 +818,7 @@ open-page app opened-by address = do
 
 -- | Put news where the pages that follow it get it when it's their turn, and send it to those
 -- who listen to it.
-spread: App s -> U64 -> List Message -> Room -> [IO] Room
+spread: App s -> U64 -> List Message -> Room -> [IO, STM] Room
 spread app now news room = case news of
   [] -> room
   first : rest -> do
@@ -774,7 +835,7 @@ topics-of news = foldl (\known topic -> table/insert-str topic () known) table/e
 shared: Topics -> List String -> Option String
 shared named topics = find (\topic -> is-some (table/lookup-str topic named)) topics
 
-to-each: App s -> U64 -> Message -> Topics -> List (Nat, Peer) -> Room -> [IO] Room
+to-each: App s -> U64 -> Message -> Topics -> List (Nat, Peer) -> Room -> [IO, STM] Room
 to-each app now news named listed room = case listed of
   [] -> room
   (key, Following follower) : rest | maybe False (follows named) follower.page -> do
@@ -839,25 +900,25 @@ quiet = 20
 counting: U64
 counting = 10
 
-each-second: App s -> U64 -> Room -> [IO] Room
+each-second: App s -> U64 -> Room -> [IO, STM] Room
 each-second app now room = do
   tidy <- sweep app now room
   if rem-u64 now 3 == 0 then spread app now [message soon JNull] tidy else tidy
 
 -- | Hang up on those who have been silent for too long, and count events afresh.
-sweep: App s -> U64 -> Room -> [IO] Room
+sweep: App s -> U64 -> Room -> [IO, STM] Room
 sweep app now room =
   let idle = if table/size room.peers > many then 5 else app.limits.idle
   in swept-each idle now (table/to-list room.peers) room
 
-swept-each: (idle: U64) -> U64 -> List (Nat, Peer) -> Room -> [IO] Room
+swept-each: (idle: U64) -> U64 -> List (Nat, Peer) -> Room -> [IO, STM] Room
 swept-each idle now listed room = case listed of
   [] -> room
   (_, peer) : rest -> do
     after <- swept idle now peer room
     swept-each idle now rest after
 
-swept: (idle: U64) -> U64 -> Peer -> Room -> [IO] Room
+swept: (idle: U64) -> U64 -> Peer -> Room -> [IO, STM] Room
 swept idle now peer room = case peer of
   Asking connection so-far since heard -> do
     let
@@ -886,7 +947,7 @@ is-unfinished now follower =
   in size > 0 && gt-u64 (saturating-sub-u64 now follower.begun) (patience-with size)
 
 -- | Tell live pages that the server is going away, so that they connect to the next one.
-say-goodbye: List (Nat, Peer) -> [IO] Unit
+say-goodbye: List (Nat, Peer) -> [IO, STM] Unit
 say-goodbye listed = case listed of
   [] -> ()
   (_, Following follower) : rest -> do

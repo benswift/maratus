@@ -5,6 +5,7 @@
 --       "/" -> Live page layout
 --       _ -> from-folder "public" request
 import algebra/semigroup
+import data/bytes as bytes
 import data/string as string
 import text/http as http
 import text/http (WireRequest, WireResponse)
@@ -16,11 +17,11 @@ import cinchweb/addresses (link-to)
 import cinchweb/files as files
 import cinchweb/media (content-type)
 import cinchweb/project (under)
-import cinchweb/serve (Answer, Reply)
+import cinchweb/serve (Answer, FromFile, Reply)
 import cinchweb/site/output (file-name, is-safe)
 import cinchweb/words (split)
 
-export from-folder, wanted
+export from-folder, with-file, wanted
 
 -- | What a browser gets for a file below a folder. `/notes/` is the file `notes/index.html`,
 -- and an address without a file gets `404.html`, if that's there. Hidden files aren't found,
@@ -40,12 +41,19 @@ from-folder folder request = case wanted request of
           if http/req-header request "If-None-Match" == Some version
             then Reply (kept version (http/response-text 304 ""))
             else do
-              content <- files/read file
-              case content of
-                Some found -> Reply (kept version (http/response-bytes 200 (content-type file) found))
+              found <- with-file known (kept version (http/response-bytes 200 (content-type file) (bytes/new 0)))
+              case found of
+                Some answer -> answer
                 None -> missing folder
         (None, Some _) -> Reply (http/response-redirect 301 (link-to (address <> "/")))
         _ -> missing folder
+
+-- | A response with this file as its body, if it's still there. A small file is read here, and
+-- a big one while the browser takes it.
+with-file: files/File -> WireResponse -> [IO] Option Answer
+with-file known response = if known.size > 262144 then Some (FromFile known.name response) else do
+  content <- files/read known.name
+  map (\found -> Reply (http/resp-with-body response found)) content
 
 kept: (version: String) -> WireResponse -> WireResponse
 kept version response = http/resp-with-header (http/resp-with-header response "ETag" version) "Cache-Control" "no-cache"

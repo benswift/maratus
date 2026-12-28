@@ -1,0 +1,294 @@
+-- What a server asks of the system: sockets, and a wait for something to happen on any of
+-- them. Only `wait` waits.
+import data/bytes as bytes
+import foreign/managed (with-alive)
+import prim/sys/io as sys
+
+import cinchweb/memory (bytes-at, free, int-at, set-int, set-word, shared, word-at, zeroed)
+import cinchweb/signals (on-ending, on-signal)
+
+export Socket, listen, free-port, Arrival (..), arrival, Input (..), receive, push, say-no-more, hang-up, shut
+export Buffer, buffer, let-go, files-allowed, asked-to-stop
+export Table, Wish (..), table, forget, watch, ignore, wait, next-with-signs
+
+data Socket
+  | Socket I64
+
+foreign import ccall "getsockname" name-of: I32 -> I64 -> I64 -> [IO] I32
+foreign import ccall "shutdown" shutdown: I32 -> I32 -> [IO] I32
+foreign import ccall "getrlimit" limit-of: I32 -> I64 -> [IO] I32
+foreign import ccall "setrlimit" set-limit: I32 -> I64 -> [IO] I32
+foreign import ccall "pipe" make-pipe: I64 -> [IO] I32
+foreign import ccall "poll" poll: I64 -> I64 -> I32 -> [IO] I32
+
+-- | Where C keeps the number of its last error.
+#[when(target/os == Linux)]
+foreign import ccall "__errno_location" error-place: [IO] I64
+#[when(target/os == Darwin)]
+foreign import ccall "__error" error-place: [IO] I64
+
+-- | Listen on a port, or on any free one if it's 0, and give its number. Only this computer
+-- can connect unless `everywhere` is set.
+#[inline(never)]
+listen: (port: I64) -> (everywhere: Bool) -> [IO] Option (Socket, I64)
+listen port everywhere = if port < 0 || port > 65535 then None else do
+  made <- sys/socket sys/af-inet sys/sock-stream 0
+  if made < 0 then None else do
+    let address = sys/sockaddr-in-loopback (wrapping-u32-to-u16 (wrapping-i64-to-u32 port))
+    switch-on made sys/sol-socket sys/so-reuseaddr
+    bound <- with-alive address (bind made (bytes-data address) everywhere)
+    listens <- (if bound < 0 then bound else sys/listen made 512)
+    is-ready <- prepare made
+    found <- port-of made
+    if listens < 0 || not is-ready || found == 0 then do
+        shut (Socket made)
+        None
+      else Some (Socket made, found)
+
+-- | A port that nobody uses now.
+free-port: [IO] Option I64
+free-port = do
+  found <- listen 0 False
+  case found of
+    None -> None
+    Some (socket, port) -> do
+      shut socket
+      Some port
+
+-- | The address 0.0.0.0 stands for every one that this computer has.
+bind: (descriptor: I64) -> (address: I64) -> (everywhere: Bool) -> [IO] I64
+bind descriptor address everywhere = do
+  _ <- (if everywhere then set-int address 4 0 else 0)
+  sys/bind descriptor address 16
+
+port-of: (descriptor: I64) -> [IO] I64
+port-of descriptor = do
+  place <- zeroed 24
+  _ <- set-int place 16 16
+  done <- name-of (wrapping-i64-to-i32 descriptor) place (wrapping-add-i64 place 16)
+  found <- bytes-at place 16
+  free place
+  if done == 0 then u32-to-i64 (u16-to-u32 (sys/sockaddr-in-port found)) else 0
+
+-- | Small pieces are sent at once, programs that this one starts don't get the socket, and
+-- nothing waits for it.
+prepare: (descriptor: I64) -> [IO] Bool
+prepare descriptor = do
+  switch-on descriptor sys/ipproto-tcp sys/tcp-nodelay
+  _ <- sys/fcntl descriptor 2 1
+  done <- sys/set-nonblocking descriptor
+  0 <= done
+
+#[inline(never)]
+switch-on: (descriptor: I64) -> (level: I64) -> (option: I64) -> [IO] Unit
+switch-on descriptor level option = do
+  let one = bytes/from-u8s [1, 0, 0, 0]
+  _ <- with-alive one (sys/setsockopt descriptor level option (bytes-data one) 4)
+  ()
+
+data Arrival
+  | Nobody
+  | Somebody Socket
+  -- | The system has no socket for whoever is there.
+  | Full
+
+-- | Somebody who wants to connect.
+arrival: (listener: Socket) -> [IO] Arrival
+arrival (Socket listener) = do
+  came <- accept listener
+  if 0 <= came then do
+      is-ready <- prepare came
+      if is-ready then Somebody (Socket came) else do
+        shut (Socket came)
+        Full
+    else if sys/is-would-block came then Nobody
+    else Full
+
+#[when(target/os == Linux)]
+accept: I64 -> [IO] I64
+#[when(target/os == Linux)]
+accept listener = sys/accept4 listener 0 0 0
+#[when(target/os == Darwin)]
+accept: I64 -> [IO] I64
+#[when(target/os == Darwin)]
+accept listener = sys/accept listener 0 0
+
+-- | Memory for what comes in.
+data Buffer
+  | Buffer I64
+
+buffer: [IO] Buffer
+buffer = do
+  place <- zeroed buffer-size
+  Buffer place
+
+let-go: Buffer -> [IO] Unit
+let-go (Buffer place) = free place
+
+buffer-size: I64
+buffer-size = 65536
+
+data Input
+  | Input Bytes
+  | Silence
+  -- | The peer says nothing more, or is gone.
+  | End
+
+receive: Buffer -> Socket -> [IO] Input
+receive (Buffer place) (Socket descriptor) = do
+  size <- sys/recvfrom descriptor place buffer-size 0 0 0
+  if size > 0 then do
+      said <- bytes-at place size
+      Input said
+    else if sys/is-would-block size || sys/is-interrupted size then Silence
+    else End
+
+-- | Send bytes from this one on, until the socket takes no more, and give the place of the
+-- first one that isn't sent. None means that the peer is gone.
+#[inline(never)]
+#[diverges]
+push: Socket -> Bytes -> (from: I64) -> [IO] Option I64
+push (Socket descriptor) output from = if from >= bytes/len-i64 output then Some from else do
+  let left = wrapping-sub-i64 (bytes/len-i64 output) from
+  sent <- with-alive output (sys/sendto descriptor (wrapping-add-i64 (bytes-data output) from) left 0 0 0)
+  if sent > 0 then push (Socket descriptor) output (wrapping-add-i64 from sent)
+    else if sys/is-interrupted sent then push (Socket descriptor) output from
+    else if sys/is-would-block sent then Some from
+    else None
+
+-- | Tell the peer that nothing more comes.
+say-no-more: Socket -> [IO] Unit
+say-no-more (Socket descriptor) = do
+  _ <- shutdown (wrapping-i64-to-i32 descriptor) 1
+  ()
+
+-- | End what goes on in both directions. The next wait says that something has happened here.
+hang-up: Socket -> [IO] Unit
+hang-up (Socket descriptor) = do
+  _ <- shutdown (wrapping-i64-to-i32 descriptor) 2
+  ()
+
+shut: Socket -> [IO] Unit
+shut (Socket descriptor) = do
+  _ <- sys/close descriptor
+  ()
+
+-- | How many files and sockets the program may have open. If that's fewer than it wants, it asks
+-- for more first: many systems allow 1,024 or 256, unless a program asks.
+files-allowed: (wanted: I64) -> [IO] I64
+files-allowed wanted = do
+  limits <- zeroed 16
+  _ <- limit-of open-files limits
+  now <- word-at limits 0
+  most <- word-at limits 8
+  -- A limit below zero is none at all.
+  let
+    may-have = \limit -> limit < 0 || limit >= wanted
+    better = if may-have most then wanted else most
+  allowed <- (if may-have now then wanted else do
+    _ <- set-word limits 0 better
+    done <- set-limit open-files limits
+    if done == 0 then better else now)
+  free limits
+  allowed
+
+#[when(target/os == Linux)]
+open-files: I32
+#[when(target/os == Linux)]
+open-files = 7
+#[when(target/os == Darwin)]
+open-files: I32
+#[when(target/os == Darwin)]
+open-files = 8
+
+-- | What becomes readable when the system asks the program to stop. The signal can arrive on
+-- another thread than the one that waits, and then doesn't end the wait. A byte in a pipe does.
+-- The byte stays there, so everybody who waits sees it.
+asked-to-stop: [IO] Option Socket
+asked-to-stop = do
+  ends <- shared 16
+  known <- word-at ends 0
+  made <- (if known == 0 then make-pipe ends else 0)
+  if made /= 0 then None else do
+    source <- int-at ends 0
+    target <- int-at ends 4
+    source-ready <- prepare-pipe source
+    target-ready <- prepare-pipe target
+    stop <- stop-address 0
+    on-ending stop
+    -- These would end the program when a browser hangs up, or when a file can't get longer. The
+    -- write fails instead.
+    on-signal 13 1
+    on-signal 25 1
+    if source-ready && target-ready then Some (Socket source) else None
+
+prepare-pipe: (descriptor: I64) -> [IO] Bool
+prepare-pipe descriptor = do
+  _ <- sys/fcntl descriptor 2 1
+  done <- sys/set-nonblocking descriptor
+  0 <= done
+
+stop: I32 -> [IO] Unit
+stop _ = do
+  ends <- shared 16
+  target <- int-at ends 4
+  _ <- sys/write target ends 1
+  ()
+
+foreign export ccall "cinchweb_serve_stop" stop: I32 -> [IO] Unit
+
+prim stop-address: I64 -> [IO] I64
+  unsafe llvm {
+    %address = ptrtoint ptr @cinchweb_serve_stop to i64
+    ret i64 %address
+  } uses (cinchweb_serve_stop: I32 -> Unit)
+
+-- | Sockets that the program waits for, each at a place of its own. The system reads this, and
+-- writes a sign to each place where something has happened.
+data Table
+  | Table I64
+
+-- | What the program wants to do with a socket.
+data Wish
+  | Reading
+  | Writing
+
+table: (places: I64) -> [IO] Table
+table places = do
+  made <- zeroed (wrapping-mul-i64 places 8)
+  Table made
+
+forget: Table -> [IO] Unit
+forget (Table records) = free records
+
+-- | Wait for this socket from now on, at this place.
+watch: Table -> (place: I64) -> Socket -> Wish -> [IO] Unit
+watch (Table records) place (Socket descriptor) wish = do
+  let record = wrapping-add-i64 records (wrapping-mul-i64 place 8)
+  _ <- set-int record 0 descriptor
+  _ <- set-int record 4 (case wish of
+    Reading -> 1
+    Writing -> 4)
+  ()
+
+-- | Wait for nothing at this place.
+ignore: Table -> (place: I64) -> [IO] Unit
+ignore records place = watch records place (Socket (-1)) Reading
+
+-- | Wait until something has happened at one of the first places, or for this long, and give the
+-- number of places with a sign. None means that waiting isn't possible.
+wait: Table -> (places: I64) -> (millis: I64) -> [IO] Option I64
+wait (Table records) places millis = do
+  found <- poll records places (wrapping-i64-to-i32 millis)
+  if 0 <= found then Some (i32-to-i64 found) else do
+    place <- error-place
+    error <- int-at place 0
+    -- A signal has ended the wait early.
+    if error == 4 then Some 0 else None
+
+-- | The first place from this one on with a sign, or `end` if there's none before that.
+next-with-signs: Table -> (from: I64) -> (end: I64) -> [IO] I64
+next-with-signs (Table records) from end = if from >= end then end else do
+  record <- int-at records (wrapping-add-i64 (wrapping-mul-i64 from 8) 4)
+  if wrapping-shr-u32 (wrapping-i64-to-u32 record) 16 /= 0 then from
+    else next-with-signs (Table records) (wrapping-add-i64 from 1) end

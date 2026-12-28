@@ -1,6 +1,5 @@
 -- Parts of an answer, which players of sound and video ask for: `Range: bytes=0-1023`.
 import algebra/semigroup
-import data/bytes as bytes
 import data/nat as nat
 import data/string as string
 import text/http as http
@@ -9,34 +8,33 @@ import text/scan as scan
 import text/show (nat-to-string)
 import text/strconv as strconv
 
-import cinchweb/serve/loop (part)
 import cinchweb/words (split, without-start)
 
-export in-range
+export in-range, Part (..)
 
--- | The part of a response that the request is about. It's the whole one if the request
--- doesn't say, or says something that a server may ignore: several parts at once, or
+-- | A response, and which bytes of the whole body go with it: from one up to another.
+data Part = { response: WireResponse, from: Nat, to: Nat }
+
+-- | The part of a body with this many bytes that a request is about. It's the whole one if the
+-- request doesn't say, or says something that a server may ignore: several parts at once, or
 -- `If-Range`, because nothing here has a version that it could name.
-in-range: WireRequest -> WireResponse -> WireResponse
-in-range request response =
+in-range: WireRequest -> WireResponse -> (size: Nat) -> Part
+in-range request response size =
   let
-    size = bytes/len (http/resp-body response)
     can-be-part = http/resp-status response == 200 && size > 0 && elem (http/req-method request) ["GET", "HEAD"]
-    whole = if can-be-part then http/resp-with-header response "Accept-Ranges" "bytes" else response
+    whole = Part { response = if can-be-part then http/resp-with-header response "Accept-Ranges" "bytes" else response, from = 0, to = size }
     asked = if is-some (http/req-header request "If-Range") then None else http/req-header request "Range"
   in case asked of
     Some words | can-be-part -> case range size words of
       Everything -> whole
-      Nowhere -> http/resp-with-header (http/response-text 416 "There's no such part") "Content-Range" ("bytes */" <> nat-to-string size)
-      Between from to -> between whole from to size
+      Nowhere -> Part { response = http/resp-with-header (http/response-text 416 "") "Content-Range" ("bytes */" <> nat-to-string size), from = 0, to = 0 }
+      Between from to -> Part
+        { response = http/resp-with-header (http/resp-with-status whole.response 206) "Content-Range"
+          (string/concat-all ["bytes ", nat-to-string from, "-", nat-to-string (nat/saturating-sub to 1), "/", nat-to-string size])
+        , from
+        , to
+        }
     _ -> whole
-
-between: WireResponse -> (from: Nat) -> (to: Nat) -> (size: Nat) -> WireResponse
-between whole from to size = case (nat/checked-to-i64 from, nat/checked-to-i64 to) of
-  (Some start, Some end) -> http/resp-with-header
-    (http/resp-with-body (http/resp-with-status whole 206) (part (http/resp-body whole) start end))
-    "Content-Range" (string/concat-all ["bytes ", nat-to-string from, "-", nat-to-string (nat/saturating-sub to 1), "/", nat-to-string size])
-  _ -> whole
 
 data Range
   | Everything

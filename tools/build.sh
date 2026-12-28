@@ -21,7 +21,7 @@ clang=$CINCH_HOME/../llvm/bin/clang
 made="$main $CINCH_HOME $*"
 
 if [ -x "$output" ] && [ "$(cat "$work/made" 2>/dev/null)" = "$made" ] &&
-    [ -z "$(find -L "$main" package.toml src native client tools ../upstream/cinch-web/src -newer "$output" -print | head -1)" ]; then
+    [ -z "$(find -L "$main" package.toml src vendor client tools ../upstream/cinch-web/src -newer "$output" -print | head -1)" ]; then
     exit 0
 fi
 

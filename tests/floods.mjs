@@ -5,7 +5,7 @@
 // others wait for long, or if the server keeps much memory during an attack or after it.
 import crypto from "node:crypto";
 import net from "node:net";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import "./tools/stopped.mjs";
 
 const [program, ...words] = process.argv.slice(2);
@@ -193,6 +193,19 @@ const attacks = {
     await crowd(3000, async () => (await live(server)).socket.destroy());
     return "3,000";
   },
+
+  async "as many connections as possible"(server) {
+    // This program measures how long others wait, so six others do it. With more at once, the
+    // system drops some, and whoever is dropped only tries again after a second.
+    const code = `const net = require("node:net"), until = Date.now() + 3000;
+      let made = 0;
+      const one = () => Date.now() < until && net.connect(${server.port}, "127.0.0.1").on("error", () => {})
+        .on("connect", function () { made++; this.resetAndDestroy(); }).on("close", one);
+      for (let i = 0; i < 60; i++) one();
+      process.once("exit", () => console.log(made));`;
+    const made = await Promise.all(repeat(6, () => new Promise((done) => { execFile(process.execPath, ["-e", code], (_, said) => done(Number(said))); })));
+    return `${Math.round(made.reduce((a, b) => a + b) / 3000)},000 a second`;
+  },
 };
 
 /** Does an attack while somebody else uses a server, and says how that went. */
@@ -218,7 +231,7 @@ async function attacked(attack) {
   const longest = Math.round(Math.max(...waits)), after = server.memory();
   server.stop();
   return {
-    fine: !broken && longest < 400 && peak < 200 && after < 60,
+    fine: !broken && longest < 250 && peak < 200 && after < 60,
     text: `(${said}): others wait ${longest} ms at most, ${peak} MB meanwhile, ${after} MB afterwards`,
   };
 }
