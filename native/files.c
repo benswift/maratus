@@ -223,6 +223,11 @@ int64_t cinchweb_files_start(char *words, const char *folder) {
     return child;
 }
 
+// End this program.
+int64_t cinchweb_files_leave(int64_t status) {
+    exit((int)status);
+}
+
 // Ask a program that was started to end, and make it end if it doesn't.
 int64_t cinchweb_files_stop(int64_t child) {
     kill((pid_t)child, SIGTERM);

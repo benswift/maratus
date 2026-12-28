@@ -5,14 +5,14 @@ import data/string as string
 import effect/process as process
 import foreign/managed (with-alive)
 import text/scan as scan
-import text/strconv as strconv
 
 import cinchweb/problem (Problem, describe)
-import cinchweb/words (split)
+import cinchweb/words (after, before, without-start)
 
-export say, complain, complain-of, arguments, Words (..), sorted, option, has, port-option
+export say, complain, complain-of, arguments, Words (..), Known, sorted, understood, misused, option, has
 
 foreign import ccall "cinchweb_files_say" raw-say: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_files_leave" raw-leave: I64 -> [IO] I64
 
 -- | Write a line.
 say: String -> [IO] Unit
@@ -41,30 +41,56 @@ arguments = do
 -- | What somebody asked for, as in `build pages --port 4000 --drafts`.
 data Words = { plain: List String, options: List (String, String) }
 
--- | Sort out options from other words. `takes` has the names of those with a value.
-sorted: (takes: List String) -> List String -> Words
-sorted takes words = sorted-from takes words [] []
+-- | Options with a word for what comes after them, as in `("port", "NUMBER")`, or with nothing
+-- there if they stand alone.
+type Known = List (String, String)
 
-sorted-from: List String -> List String -> List String -> List (String, String) -> Words
-sorted-from takes words plain options = case words of
-  [] -> Words { plain = reverse plain, options = reverse options }
-  word : rest | not (scan/string-starts-with "--" word) -> sorted-from takes rest (word : plain) options
-  word : rest ->
-    let name = string/slice-bytes word 2 (string/byte-length word)
-    in case split "=" name of
-      before : _ : _ -> sorted-from takes rest plain ((before, string/slice-bytes name (string/byte-length before + 1) (string/byte-length name)) : options)
-      _ -> case rest of
-        value : others | elem name takes -> sorted-from takes others plain ((name, value) : options)
-        _ -> sorted-from takes rest plain ((name, "") : options)
+-- | Sort out options from other words, or say what's wrong with them.
+sorted: Known -> List String -> Result String Words
+sorted known words = sorted-from known words [] []
+
+sorted-from: Known -> List String -> List String -> List (String, String) -> Result String Words
+sorted-from known words plain options = case words of
+  [] -> Ok (Words { plain = reverse plain, options = reverse options })
+  word : rest -> case without-start "--" word of
+    None -> sorted-from known rest (word : plain) options
+    Some text ->
+      let name = before "=" text
+      in case (lookup name known, after "=" text, rest) of
+        (None, _, _) -> Err ("There's no option --" <> name <> " here" <> (if is-empty known then "" else ", only " <> listed known))
+        (Some "", None, _) -> sorted-from known rest plain ((name, "") : options)
+        (Some "", Some _, _) -> Err ("--" <> name <> " stands alone")
+        (Some _, Some value, _) -> sorted-from known rest plain ((name, value) : options)
+        (Some _, None, value : others) | not (scan/string-starts-with "--" value) -> sorted-from known others plain ((name, value) : options)
+        (Some what, None, _) -> Err ("Say more: --" <> name <> " " <> what)
+
+listed: Known -> String
+listed known = scan/join ", " (map (\(name, value) -> if value == "" then "--" <> name else "--" <> name <> " " <> value) known)
+
+-- | The same, but the program ends here if it can't go on: with what's wrong, or with a list
+-- of the options for `--help`.
+understood: Known -> List String -> [IO] Words
+understood known words =
+  if elem "--help" words then do
+      say (if is-empty known then "There are no options here" else "Options: " <> listed known)
+      leave 0
+    else case sorted known words of
+      Ok asked -> asked
+      Err what -> do
+        complain what
+        leave 64
+
+-- | What a program ends with if it can't make sense of what it was asked for.
+misused: Int
+misused = 64
+
+leave: I64 -> [IO] Words
+leave status = do
+  _ <- raw-leave status
+  Words { plain = [], options = [] }
 
 option: (name: String) -> Words -> Option String
 option name words = lookup name words.options
 
 has: (name: String) -> Words -> Bool
 has name words = is-some (option name words)
-
--- | The port that somebody asked for with `--port`, or this one.
-port-option: I64 -> Words -> I64
-port-option usual words = case option "port" words of
-  Some digits -> either (\_ -> usual) identity (strconv/atoi digits)
-  None -> usual

@@ -5,6 +5,7 @@ import data/nat as nat
 import data/string as string
 import data/time/date-time (date-part, from-epoch-seconds-nanos-utc)
 import effect/clock as clock
+import effect/env as env
 import text/scan as scan
 import text/show (nat-to-string)
 import text/time/iso as iso
@@ -13,10 +14,11 @@ import cinchweb/build (Built, Order, build, check)
 import cinchweb/files as files
 import cinchweb/plain (plain)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, describe, problem)
+import cinchweb/program (problems-setting)
 import cinchweb/project (Package, absolute, framework, inputs, manifest-name, packages, under, watched)
 import cinchweb/serve (Program)
 import cinchweb/site (program-with)
-import cinchweb/terminal (Words, arguments, complain, complain-of, has, say, sorted)
+import cinchweb/terminal (arguments, complain, complain-of, has, misused, say, understood)
 import cinchweb/words (replace, split, without-end)
 
 main: Program Int
@@ -24,6 +26,9 @@ main = do
   words <- arguments
   coded <- files/exists "package.toml"
   case words of
+    name : rest | elem "--help" rest && is-some (lookup name helps) -> do
+      say (maybe "" identity (lookup name helps))
+      0
     "new" : rest -> new-project rest
     "dev" : rest -> if coded then with-program (develop rest) else without-code words
     "build" : rest -> if coded then with-program (build-all rest) else without-code words
@@ -56,25 +61,93 @@ usage = """
   Give a command --help for its options.
   """
 
+-- | What each command says for `--help`.
+helps: List (String, String)
+helps =
+  [ ("new", """
+    cinchweb new NAME [--code | --live]
+
+    Makes a folder with a project: Markdown that's a site as it is, unless you want
+
+      --code  a site with a layout and types of its own, in Cinch
+      --live  an application whose pages stay connected to it
+    """)
+  , ("dev", """
+    cinchweb dev [OPTION]...
+
+    Shows the project at http://localhost:4000, and shows it again when a file has changed.
+    What's wrong comes up here and in the page.
+
+      --port NUMBER  another port, or 0 for any free one
+      --everywhere   answer other computers too
+      --no-drafts    leave out what isn't finished
+
+    A program can have options of its own.
+    """)
+  , ("build", """
+    cinchweb build [OPTION]...
+
+    Makes the finished site in dist, or an application in build/dev or build/release.
+
+      --release     take longer to compile a faster program
+      --out FOLDER  put the site there instead
+      --drafts      with what isn't finished
+
+    A program can have options of its own.
+    """)
+  , ("serve", """
+    cinchweb serve [OPTION]...
+
+    Shows the finished site at http://localhost:4000, or runs the application there.
+
+      --port NUMBER  another port, or 0 for any free one
+      --everywhere   answer other computers too
+      --out FOLDER   the folder of the finished site
+      --release      take longer to compile a faster program
+
+    A program can have options of its own.
+    """)
+  , ("check", """
+    cinchweb check
+
+    Compiles the project if it has a program, makes every page with the drafts, and writes
+    none of them.
+    """)
+  , ("test", """
+    cinchweb test [--release] [NAME]...
+
+    Runs tests/NAME.cinch, or all of them. Each one is a program, and passes if it ends
+    with 0.
+
+      --release  compile them as for a release
+    """)
+  ]
+
 -- | Any other command is a program of its own, called `cinchweb-NAME`.
 other: String -> List String -> [IO] Int
 other name words = do
   itself <- files/program
   let beside = maybe "" files/folder-of itself <> "/cinchweb-" <> name
   there <- files/exists beside
-  child <- files/start "" ((if there then beside else "cinchweb-" <> name) : words)
-  case child of
-    None -> 1
-    Some number -> waited number
+  (known, _) <- files/output-of ["sh", "-c", "command -v \"$0\"", if there then beside else "cinchweb-" <> name]
+  if known /= 0 then do
+      complain ("There's no command called " <> name <> ". `cinchweb help` lists them")
+      misused
+    else do
+      child <- files/start "" ((if there then beside else "cinchweb-" <> name) : words)
+      maybe-waited child
+
+-- | Wait for a program, if it started, and end as it does.
+maybe-waited: Option I64 -> [IO] Int
+maybe-waited child = case child of
+  None -> 1
+  Some number -> waited number
 
 #[diverges]
 waited: I64 -> [IO] Int
 waited child = do
   status <- files/ended child
   case status of
-    Some 127 -> do
-      complain "There's no such command. `cinchweb help` lists them"
-      127
     Some code -> maybe 1 to-int (nat/checked-from-i64 code)
     None -> do
       files/pause 20
@@ -93,9 +166,8 @@ without-code words = do
 
 new-project: List String -> [IO] Int
 new-project words = do
-  let
-    asked = sorted [] words
-    kind = if has "live" asked then "live" else if has "code" asked then "pages" else "site"
+  asked <- understood [("code", ""), ("live", "")] words
+  let kind = if has "live" asked then "live" else if has "code" asked then "pages" else "site"
   case asked.plain of
     [name] -> do
       there <- files/exists name
@@ -123,8 +195,8 @@ new-project words = do
               say (name <> " is ready. Next:\n\n  cd " <> name <> "\n  cinchweb dev")
               0
     _ -> do
-      complain "Say what to call it: cinchweb new NAME [--code | --live]\n\nIt's a folder of Markdown, unless you want\n\n  --code  a site with a layout and types of its own, in Cinch\n  --live  an application whose pages stay connected to it"
-      2
+      complain "Say what to call it: cinchweb new NAME [--code | --live]"
+      misused
 
 today: U64 -> String
 today nanos =
@@ -230,11 +302,12 @@ check-only project = do
 -- | Each `tests/NAME.cinch` is a program, and passes if it ends with 0.
 test: List String -> [IO] Int
 test given = do
+  asked <- understood [("release", "")] given
   folder <- absolute "."
   found <- files/below "tests"
   let
-    release = elem "--release" given
-    words = filter (\word -> word /= "--release") given
+    release = has "release" asked
+    words = asked.plain
     all = filter-map (\file -> if scan/string-contains "/" file.name then None else without-end ".cinch" file.name) found
     wanted = if is-empty words then all else words
   case (wanted, filter (\name -> not (elem name all)) words) of
@@ -260,9 +333,7 @@ test-one folder release name = do
     Wrong problems -> failed problems
     Fine _ -> do
       child <- files/start folder [output]
-      case child of
-        None -> 1
-        Some number -> waited number
+      maybe-waited child
 
 -- | A test that runs, and its start.
 data Test = { name: String, child: I64, start: U64 }
@@ -310,9 +381,7 @@ shorter here found =
 run-program: Project -> String -> List String -> [IO] Int
 run-program project kind words = do
   child <- files/start project.folder ((order project kind).output : words)
-  case child of
-    None -> 1
-    Some number -> waited number
+  maybe-waited child
 
 -- Development
 
@@ -322,8 +391,15 @@ develop: List String -> Project -> [IO] Int
 develop words project = do
   let problems-file = under project.folder "build/dev/problems"
   files/remove problems-file
+  _ <- told-by problems-file
   now <- stamp project
-  watch (Running { words = "dev" : "--problems" : problems-file : words, project, problems-file, marks = [], stamp = "", child = None }) now
+  watch (Running { words = "dev" : words, project, problems-file, marks = [], stamp = "", child = None }) now
+
+-- | Tell the program that we start where to look for what's wrong with it.
+told-by: String -> [IO] Bool
+told-by file = do
+  done <- env/set problems-setting file
+  is-some (to-option done)
 
 data Running = {
   words: List String,
@@ -345,6 +421,7 @@ watch running now =
         None -> None)
       case ended of
         Some 98 -> 1
+        Some 64 -> misused
         Some 0 -> 0
         Some status -> do
           complain ("the program ended with " <> string/from-i64 status <> ". Waiting for a change")

@@ -315,6 +315,22 @@ See [the code](hello.md#code)
     check("a command that ends", server.stop() is not None)
     check("no project", "cinchweb new" in run(home, "build")[1])
 
+    helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test")}
+    check("help", all(code == 0 and said.startswith(f"cinchweb {name}") for name, (code, said) in helps.items()), helps)
+    wrong = {
+        ("build", "--nonsense"): "There's no option --nonsense here, only --port NUMBER, ",
+        ("build", "--drafts=3"): "--drafts stands alone",
+        ("build", "--out"): "Say more: --out FOLDER",
+        ("dev", "--port", "--everywhere"): "Say more: --port NUMBER",
+        ("dev", "--port", "x"): "--port takes a number up to 65535",
+        ("serve", "--port=65536"): "--port takes a number up to 65535",
+        ("new",): "Say what to call it: ",
+        ("test", "--fast"): "There's no option --fast here, only --release",
+        ("nothing",): "There's no command called nothing",
+    }
+    found = {words: run(site, *words) for words in wrong}
+    check("words that make no sense", all(found[words][0] == 64 and found[words][1].startswith(said) for words, said in wrong.items()), found)
+
 
 def code(home: Path) -> None:
     run(home, "new", "shelf", "--code")

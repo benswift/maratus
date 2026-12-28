@@ -3,18 +3,26 @@
 -- calls `start`.
 import algebra/semigroup
 import data/string as string
+import effect/env as env
+import text/strconv as strconv
 
 import cinchweb/develop (develop)
 import cinchweb/serve (App, Program, run)
-import cinchweb/terminal (Words, arguments, complain, has, option, port-option, say, sorted)
+import cinchweb/terminal (Known, Words, arguments, complain, has, misused, option, say, understood)
 
-export asked, start
+export asked, problems-setting, serving, start
 
--- | What the program was asked to do. `takes` has the names of its own options with a value.
-asked: (takes: List String) -> [IO] Words
-asked takes = do
+-- | What the program was asked to do. It ends here if somebody asked for `--help`, or for an
+-- option that there isn't. `more` has the program's own options, as in
+-- `[("database", "FILE"), ("quiet", "")]`, where the second one takes no value.
+asked: (more: Known) -> [IO] Words
+asked more = do
   words <- arguments
-  sorted (append ["port", "problems"] takes) words
+  understood (append serving more) words
+
+-- | The options of every program that serves pages.
+serving: Known
+serving = [("port", "NUMBER"), ("everywhere", "")]
 
 -- | Serve until the system stops the program: on port 4000 or the one after `--port`, for
 -- this computer only or also for others with `--everywhere`. As `dev`, pages reload when the
@@ -22,12 +30,30 @@ asked takes = do
 -- to do, unless `main` looks for them first.
 start: Words -> App s -> Program Int
 start words app = do
-  let ready = App { ..app, port = port-option 4000 words, everywhere = has "everywhere" words }
-  case words.plain of
-    "build" : _ -> 0
-    "check" : _ -> 0
-    "dev" : _ -> served ready.port (develop (maybe "" identity (option "problems" words)) ready)
-    _ -> served ready.port ready
+  let everywhere = has "everywhere" words
+  case (words.plain, port-of words) of
+    ("build" : _, _) -> 0
+    ("check" : _, _) -> 0
+    (_, None) -> do
+      complain "--port takes a number up to 65535, or 0 for any free one"
+      misused
+    ("dev" : _, Some port) -> do
+      problems <- env/lookup problems-setting
+      let file = maybe "" (\found -> maybe "" identity found) (to-option problems)
+      served port (develop file (App { ..app, port, everywhere }))
+    (_, Some port) -> served port (App { ..app, port, everywhere })
+
+port-of: Words -> Option I64
+port-of words = case option "port" words of
+  None -> Some 4000
+  Some digits -> case strconv/atoi digits of
+    Ok port | port >= 0 && port < 65536 -> Some port
+    _ -> None
+
+-- | The variable that names the file with what's wrong with the program itself, which
+-- `cinchweb dev` writes.
+problems-setting: String
+problems-setting = "CINCHWEB_PROBLEMS"
 
 served: I64 -> App s -> Program Int
 served port app = do
