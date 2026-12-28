@@ -218,7 +218,7 @@ framed setting known public posts dated here title description content = frame (
   , here
   , feeds = if has-feeds setting known dated then
       [(known.title, "application/atom+xml", "/feed.xml"), (known.title <> " (RSS)", "application/rss+xml", "/rss.xml")] else []
-  , head = [icon public]
+  , head = if elem "/site.css" public then [icon public, html!{<link rel="stylesheet" href="/site.css">}] else [icon public]
   , foot = Html/render-html-safe (html!{<p>{if known.author == "" then known.title else known.author}</p>})
   }) content
 
@@ -262,29 +262,34 @@ first-heading post = find-map (\node -> case node.block of
   Heading _ _ content -> Some (plain-text content)
   _ -> None) post.body.content
 
--- | The text as HTML, after some more changes to it.
-shown: (Document -> Document) -> Post -> Checked SafeHtml
-shown change-it post = in-file post.file (map markdown-html/document (place usual (change-it post.body)))
+-- | A text of this page as HTML.
+shown: Post -> Document -> Checked SafeHtml
+shown post document = in-file post.file (map markdown-html/document (place usual document))
 
-for-page: Document -> Document
-for-page body = with-wide-tables (with-anchors (with-code (with-ids body)))
-
+-- | A heading that the text begins with goes above what's about the page.
 post-page: Layout -> List Post -> List Post -> Post -> Checked Output
-post-page layout posts dated post = map (around-post layout posts dated post) (shown for-page post)
+post-page layout posts dated post =
+  let
+    body = with-wide-tables (with-anchors (with-code (with-ids post.body)))
+    (first, rest) = if is-some (own-heading post) then split-at 1 body.content else ([], body.content)
+  in around-post layout posts dated post
+    <$> shown post (Document { content = first, notes = [] })
+    <*> shown post ({ ..body, content = rest })
 
-around-post: Layout -> List Post -> List Post -> Post -> SafeHtml -> Output
-around-post layout posts dated post content =
+around-post: Layout -> List Post -> List Post -> Post -> (above: SafeHtml) -> SafeHtml -> Output
+around-post layout posts dated post above content =
   let
     title = title-of post
-    heading = if is-some (own-heading post) then Html/HtmlEmpty else html!{<h1>{title}</h1>}
+    heading = if is-some (own-heading post) then above else Html/render-html-safe (html!{<h1>{title}</h1>})
     inside = if post.name == "index" then recent dated else case without-end "/index" post.name of
       Some folder-name -> stories (newest (in-folder folder-name posts))
       None -> Html/HtmlEmpty
   in Page (address-of post.name) (layout (address-of post.name) title post.front.description (Html/render-html-safe (html!{<article>
 {heading}
-{when-written post}
+{about-post post}
+<div class="text">
 {content}
-{tag-links post.front.tags}
+</div>
 </article>
 {inside}})))
 
@@ -301,14 +306,18 @@ deck-page known public loaded post =
       , head = concat-lists [canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
   in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
 
-when-written: Post -> Html/HtmlNode
-when-written post = case post.front.date of
-  None -> Html/HtmlEmpty
-  Some time ->
-    let changed = case post.front.updated of
-          Some later -> html!{<>, changed {shown-date (date-part later)}</>}
-          None -> Html/HtmlEmpty
-    in html!{<p class="about">{shown-date (date-part time)}{changed}{draft-mark post}</p>}
+-- | When a page was written, and its tags.
+about-post: Post -> Html/HtmlNode
+about-post post =
+  let
+    changed = case post.front.updated of
+      Some later -> html!{<>, changed {shown-date (date-part later)}</>}
+      None -> Html/HtmlEmpty
+    written = case post.front.date of
+      Some time -> [html!{<p>{shown-date (date-part time)}{changed}{draft-mark post}</p>}]
+      None -> if post.front.draft then [html!{<p>{draft-mark post}</p>}] else []
+    parts = if is-empty post.front.tags then written else append written [tag-links post.front.tags]
+  in if is-empty parts then Html/HtmlEmpty else html!{<div class="about">{parts}</div>}
 
 draft-mark: Post -> Html/HtmlNode
 draft-mark post = if post.front.draft then html!{<> <span class="draft">draft</span></>} else Html/HtmlEmpty
@@ -325,7 +334,7 @@ in-folder name posts = filter (\post -> scan/string-starts-with (name <> "/") po
 stories: List Post -> Html/HtmlNode
 stories posts = case posts of
   [] -> Html/HtmlEmpty
-  _ -> html!{<ul class="stories">{map story posts}</ul>}
+  _ -> html!{<ul class="stories" role="list">{map story posts}</ul>}
 
 story: Post -> Html/HtmlNode
 story post =
@@ -337,7 +346,7 @@ story post =
 tag-links: List String -> Html/HtmlNode
 tag-links tags = case tags of
   [] -> Html/HtmlEmpty
-  _ -> html!{<ul class="tags" aria-label="Tags">{map (\tag -> html!{<li><a href={link-to (tag-address tag)} rel="tag">{tag}</a></li>}) tags}</ul>}
+  _ -> html!{<ul class="tags" role="list" aria-label="Tags">{map (\tag -> html!{<li><a href={link-to (tag-address tag)} rel="tag">{tag}</a></li>}) tags}</ul>}
 
 tag-address: String -> String
 tag-address tag = "/tags/" <> slug tag <> "/"
@@ -394,7 +403,7 @@ feeds setting known dated pages =
     (\stories -> append
       (if is-empty stories then [] else [File "/feed.xml" (atom (feed stories "/feed.xml")), File "/rss.xml" (rss (feed stories "/rss.xml"))])
       (if known.address /= "" || setting.developing then [File "/sitemap.xml" (sitemap mapped)] else []))
-    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Fine None else map Some (shown identity post))) written))
+    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Fine None else map Some (shown post post.body))) written))
 
 -- | Slides aren't much without what shows them, so a feed only has their description.
 feed-story: About -> (home: String) -> Post -> Option SafeHtml -> Story

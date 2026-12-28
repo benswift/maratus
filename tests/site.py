@@ -170,6 +170,19 @@ See [the code](hello.md#code)
 ## Inside
 :::
 """)
+    write(posts / "own.md", """---
+date: 2025-12-04
+updated: 2025-12-05
+tags: [first]
+---
+
+# Its *own* heading
+
+[Words](#its-own-heading)[^1]
+
+[^1]: A note
+""")
+    write(site / "public/site.css", "a { color: teal; }\n")
     write(site / "public/robots.txt", "User-agent: *\n")
     write(site / "public/.well-known/thing", "yes\n")
     write(site / "public/.env", "SECRET=1\n")
@@ -186,7 +199,12 @@ See [the code](hello.md#code)
     check("what a page says of itself", all(one in page for one in ('lang="en-AU"', '<link rel="canonical" href="https://example.org/posts/links/">', '<meta name="description" content="All kinds of links">')), page)
     check("tags", "tags/c-more/index.html" in made or "tags/c--more/index.html" in made, made)
     check("public files", (dist / "robots.txt").exists() and (dist / ".well-known/thing").exists())
-    everything = "\n".join(one.read_text() for one in dist.rglob("*") if one.is_file())
+    page = (dist / "posts/own/index.html").read_text()
+    order = ['<h1 id="its-own-heading">Its <em>own</em> heading', '<div class="about"><p><time datetime="2025-12-04">', 'changed <time datetime="2025-12-05">', 'rel="tag">first</a>', '<div class="text">', ">Words</a>", "A note", "</article>"]
+    at = [page.find(one) for one in order]
+    check("a heading of its own, then what's about the page, then its text", -1 not in at and at == sorted(at) and page.count("<h1") == 1, page)
+    check("a style sheet of the site's own", 0 < page.find('href="/theme.css"') < page.find('href="/site.css"'), page)
+    everything = "\n".join(one.read_text() for one in dist.rglob("*") if one.is_file() and one.suffix != ".css")
     check("nothing of a draft or a hidden file", "idden" not in everything and "SECRET" not in everything and not any("hidden" in name or ".env" in name for name in made), made)
 
     atom = xml.parse(dist / "feed.xml").getroot()

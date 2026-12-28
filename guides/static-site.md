@@ -129,5 +129,19 @@ aren't part of the site any more. `cinchweb serve` shows `dist` as it is.
 
 ## The look
 
-`public/theme.css` replaces the style sheet. For other HTML, the site needs [a
-program](site-with-a-program.md).
+`public/site.css` comes after the usual look, and can change some of it or all:
+
+```css title="public/site.css"
+:root {
+  --cover: light-dark(#3f2a4d, #2e2038);
+  --accent: light-dark(#6b3f85, #d3abea);
+  --text: Georgia, serif;
+}
+```
+
+The usual look is in [cascade layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer),
+so your rules go before it, however short their selectors are. Its properties are
+at the top of [theme.css](../client/theme.css). To start from nothing, put your
+own `theme.css` in `public`, which replaces it.
+
+For other HTML, the site needs [a program](site-with-a-program.md).

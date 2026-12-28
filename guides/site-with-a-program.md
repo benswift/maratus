@@ -186,7 +186,7 @@ their new links, and the pictures that they use, as outputs for the site. See
 `Document` change it before:
 
 ```cinch
-for-page body = with-wide-tables (with-anchors (with-code (with-ids body)))
+    body = with-wide-tables (with-anchors (with-code (with-ids post.body)))
 ```
 
 `with-ids` gives the headings ids, `with-code` colours the code, `with-anchors`
