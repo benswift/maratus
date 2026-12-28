@@ -44,13 +44,16 @@ export async function chrome() {
 
   const answers = new Map(), pages = new Map();
   let last = 0, held = "";
+  child.stdio[4].setEncoding("utf8");
   child.stdio[4].on("data", (data) => {
     const parts = (held + data).split("\0");
     held = parts.pop();
     for (const part of parts) {
       const message = JSON.parse(part);
       if (message.id) {
-        const { done, failed, method } = answers.get(message.id);
+        if (!answers.has(message.id)) continue;
+        const { done, failed, method, late } = answers.get(message.id);
+        clearTimeout(late);
         answers.delete(message.id);
         if (message.error) failed(new Error(`${method}: ${message.error.message}`));
         else done(message.result);
@@ -58,8 +61,13 @@ export async function chrome() {
     }
   });
   const call = (method, params = {}, sessionId) => new Promise((done, failed) => {
-    answers.set(++last, { done, failed, method });
-    child.stdio[3].write(JSON.stringify({ id: last, method, params, sessionId }) + "\0");
+    const id = ++last;
+    const late = setTimeout(() => {
+      answers.delete(id);
+      failed(new Error(`${method}: no answer from Chrome in 30 s ${JSON.stringify(params).slice(0, 200)}`));
+    }, 30_000).unref();
+    answers.set(id, { done, failed, method, late });
+    child.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
   });
 
   return {
@@ -108,6 +116,8 @@ export async function chrome() {
             await wait(10);
           }
         },
+        /** Goes to an address. Chrome can drop this if the page is just arriving at another
+         *  one, so wait for that first. */
         async go(address) {
           await send("Page.navigate", { url: address });
           await page.until((wanted) => document.readyState === "complete" && location.href === wanted, { given: [new URL(address).href] });
