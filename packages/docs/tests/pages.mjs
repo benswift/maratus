@@ -95,8 +95,10 @@ async function making() {
   same("no link leads nowhere", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
   check("a name says which other modules have it", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
-  const shapes = readFileSync(join(out, "modules/shapes.html"), "utf8"), plain = (html) => html.replace(/<[^>]*>/g, "");
-  same("what's set off in a comment keeps its lines", [...shapes.split('<section class="entry"')[0].matchAll(/<pre.*?<\/pre>/gs)].map(([block]) => plain(block).trim()), ["import shapes (Shape, area)\nimport shapes/round as round", "sides  name\n4      square"]);
+  const shapes = readFileSync(join(out, "modules/shapes.html"), "utf8");
+  const blocks = [...shapes.split('<section class="entry"')[0].matchAll(/<pre.*?<\/pre>/gs)].map(([block]) => block);
+  same("what's set off in a comment keeps its lines", blocks.map((block) => plain(block).trim()), ["import shapes (Shape, area)\nimport shapes/round as round", "sides  name\n4      square"]);
+  same("it has colours if it's Cinch", blocks.map((block) => marks(block).length > 0), [true, false]);
   check("and a list its paragraphs", /<p>a corner<\/p>\s*<p>Nobody can see into it\.<\/p>\s*<ol>/.test(shapes), shapes.slice(shapes.indexOf("Shapes have"), shapes.indexOf("Shapes have") + 400));
   same("no page has an id twice", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
   const report = readFileSync(join(out, "report.html"), "utf8");
@@ -120,6 +122,69 @@ async function making() {
   same("and so does one out of the package, if nobody knows where that is", await leads({ address: `${web}/shapes`, inside: "another" }), [`${web}/shapes/docs/gone.md`]);
   const taken = await docs("pages", data, "--out", source);
   check("a folder with somebody's files stays as it is", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
+}
+
+const entities = { "&lt;": "<", "&gt;": ">", "&#34;": '"', "&#39;": "'", "&amp;": "&" };
+const plain = (html) => html.replace(/<[^>]*>/g, "").replace(/&[^;]*;/g, (entity) => entities[entity] ?? entity);
+/** The parts of a piece of code that have a colour, each with its kind before it. */
+const marks = (html) => [...html.matchAll(/<span class="hl-([a-z]+)">(.*?)<\/span>/gs)].map(([, kind, text]) => `${kind} ${plain(text)}`);
+
+/** The colours of Cinch code. */
+async function colours() {
+  const painted = join(folder, "painted"), there = join(folder, "painted-out");
+  cpSync(data, painted, { recursive: true });
+  writeFileSync(join(painted, "sources/shapes/plain.cinch"), `-- A page
+#[inline(never)]
+title: forall a. Name a -> Html
+title (Name first) = html!{
+  <!-- {no} -->
+  <h1 class="a {b}" id={key One}>{"}" <> first}</h1> or }
+
+rows: List Row -> Live
+rows all = live!{ <ul>@for row in {all} { <li phx-key={row.id}>in #{case row of
+  Row n -> "}"}</li> } @if {any new all} { <b/> } @else { @{none} }</ul> }
+`);
+  writeFileSync(join(painted, "guides/README.md"), `# Shapes
+
+\`\`\`cinch
+import shapes (area)
+
+main = do
+  size <- measured …
+  Ok size
+\`\`\`
+
+\`\`\`cinch
+size <- measured (Square 2)
+"é" <> shown size
+\`\`\`
+
+\`\`\`
+size <- measured (Square 2)
+\`\`\`
+
+\`\`\`cinch
+this isn't Cinch ( at all: "
+\`\`\`
+`);
+  const made = await docs("pages", painted, "--out", there);
+  check("pages with code of all kinds are made", made.status === 0, made.said);
+  const text = (name) => readFileSync(join(there, name), "utf8");
+  const source = (name) => /<pre tabindex="0"><code>(.*)<\/code><\/pre>/s.exec(text(`source/${name}.html`))[1];
+  const sources = globSync("**/*.cinch", { cwd: join(painted, "sources") }).map((name) => name.slice(0, -6));
+  same("a page of a source has its text", sources.filter((name) => plain(source(name)) !== readFileSync(join(painted, `sources/${name}.cinch`), "utf8")), []);
+  same("the parts of a source have colours, also in its HTML", marks(source("shapes/plain")), [
+    "comment -- A page", "meta #[inline(never)]",
+    "function title", "keyword forall", "variable a", "type Name", "variable a", "type Html",
+    "function title", "constant Name", "keyword html!", "comment <!-- {no} -->", "tag <h1", "property class", 'string "a {b}"', "property id", "constant One", "tag >", 'string "}"', "tag </h1>",
+    "function rows", "type List", "type Row", "type Live",
+    "function rows", "keyword live!", "tag <ul>", "keyword @for", "keyword in", "tag <li", "property phx-key", "tag >", "keyword case", "keyword of", "constant Row", 'string "}"', "tag </li>",
+    "keyword @if", "tag <b/>", "keyword @else", "tag </ul>",
+  ]);
+  const blocks = [...text("index.html").matchAll(/<pre[^>]*><code[^>]*>(.*?)<\/code><\/pre>/gs)].map(([, block]) => block);
+  same("an example can be a module, or lines from one", blocks.slice(0, 2).map(marks), [["keyword import", "function main", "keyword do", "constant Ok"], ["constant Square", "number 2", 'string "é"']]);
+  same("a guide has to say that something is Cinch", marks(blocks[2]), []);
+  same("and what isn't keeps its text", plain(blocks[3]), 'this isn\'t Cinch ( at all: "\n');
 }
 
 /** Texts of the data that a page shows, each with HTML in it. */
@@ -377,6 +442,7 @@ async function developing(browser) {
 
 await reading();
 await making();
+await colours();
 await extracted();
 await many();
 if (!whichChrome()) {

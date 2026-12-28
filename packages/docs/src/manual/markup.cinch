@@ -1,0 +1,124 @@
+-- The HTML in `html!{…}` and `live!{…}`, which Cinch's grammar leaves as it is.
+import algebra/semigroup
+import data/bytes as bytes
+import data/char as char
+import data/nat as nat
+import data/string as string
+
+import cinchweb/highlight (Span)
+
+export Part (..), markup
+
+-- | A part of some code: one whose kind is known, or an expression that has to be read by
+-- itself.
+data Part
+  | Known Span
+  | Expression Nat Nat
+
+-- | Where a scan is: between tags, in one, or after `@if` and the like, which have so many
+-- expressions before the braces around their HTML.
+data Mode
+  | Between
+  | InTag
+  | Before Nat
+
+data Token = { end: Nat, parts: List Part, mode: Mode }
+
+-- | The parts between two places, of which the last comes first.
+markup: Bytes -> (start: Nat) -> (stop: Nat) -> List Part
+markup code start stop = scan code start stop Between []
+
+scan: Bytes -> (at: Nat) -> (stop: Nat) -> Mode -> List Part -> List Part
+scan code at stop mode found =
+  if at < stop then
+    let
+      one = token code at mode
+      end = one.end
+      next = later at end
+    in scan code next stop one.mode (one.parts <> found)
+  else found
+
+-- | A scan always goes on, also after something that it doesn't know.
+later: (at: Nat) -> Nat -> { next: Nat | at < next }
+later at end = if at < end then end else at + 1
+
+token: Bytes -> (at: Nat) -> Mode -> Token
+token code at mode = case mode of
+  InTag -> case () of
+    _ | is "{" -> expression code at InTag
+    _ | is "\"" -> known "string" at (after-string code (at + 1)) InTag
+    _ | is "/>" -> known "tag" at (at + 2) Between
+    _ | is ">" -> known "tag" at (at + 1) Between
+    _ -> known "property" at after InTag
+  Between -> case () of
+    _ | is "{" -> expression code at Between
+    _ | is "<!--" -> known "comment" at (after-comment code at) Between
+    _ | is "</" || is "<!" -> known "tag" at (after-name code (at + 2)) InTag
+    _ | is "<" -> known "tag" at (after-name code (at + 1)) InTag
+    _ | is "@for" || is "@if" -> known "keyword" at (after-name code (at + 1)) (Before 1)
+    _ | is "@else" -> known "keyword" at (after-name code (at + 1)) (Before 0)
+    _ -> Token { end = after, parts = [], mode }
+  Before left -> case () of
+    _ | is "{" && left == 0 -> Token { end = at + 1, parts = [], mode = Between }
+    _ | is "{" -> expression code at (Before (nat/saturating-sub left 1))
+    _ | is "in" && after == at + 2 -> known "keyword" at after mode
+    _ -> Token { end = after, parts = [], mode }
+ where
+  is = \text -> has code at (string/to-bytes text) 0
+  after = after-name code at
+
+known: (kind: String) -> (start: Nat) -> (stop: Nat) -> Mode -> Token
+known kind start stop mode =
+  Token { end = stop, parts = if start < stop then [Known (Span { start, stop, kind })] else [], mode }
+
+-- | What's in the braces that open here.
+expression: Bytes -> (at: Nat) -> Mode -> Token
+expression code at mode =
+  let end = after-braces code (at + 1) 1
+  in Token { end, parts = [Expression (at + 1) (nat/saturating-sub end 1)], mode }
+
+-- Bytes. All of these stop at the end of the code.
+
+byte: Bytes -> Nat -> Nat
+byte code at = if at < bytes/len code then bytes/get code at else 0
+
+has: Bytes -> Nat -> (mark: Bytes) -> (from: Nat) -> Bool
+has code at mark from =
+  if from < bytes/len mark then byte code (at + from) == bytes/get mark from && has code at mark (from + 1) else True
+
+after-name: Bytes -> Nat -> Nat
+after-name code at =
+  if at < bytes/len code && is-in-name (bytes/get code at) then after-name code (at + 1) else at
+
+is-in-name: Nat -> Bool
+is-in-name code = any (\one -> char/is-ascii-alpha-numeric one || elem one ['-', '_', ':']) (char/from-code code)
+
+-- | `at` is after the quote.
+after-string: Bytes -> (at: Nat) -> Nat
+after-string code at =
+  if at < bytes/len code then case char/from-code (bytes/get code at) of
+      Some one | one == '"' -> at + 1
+      Some one | one == '\\' -> after-string code (at + 2)
+      _ -> after-string code (at + 1)
+    else bytes/len code
+
+after-comment: Bytes -> Nat -> Nat
+after-comment code at =
+  if at < bytes/len code then (if has code at (string/to-bytes "-->") 0 then at + 3 else after-comment code (at + 1))
+    else bytes/len code
+
+-- | The place after so many closing braces, or one past the end of code that lacks them.
+after-braces: Bytes -> (at: Nat) -> (open: Nat) -> Nat
+after-braces code at open =
+  if at < bytes/len code then case char/from-code (bytes/get code at) of
+      Some one | one == '"' ->
+        let
+          end = after-string code (at + 1)
+          next = later at end
+        in after-braces code next open
+      Some one | one == '\'' && byte code (at + 2) == char/code one -> after-braces code (at + 3) open
+      Some one | one == '{' -> after-braces code (at + 1) (open + 1)
+      Some one | one == '}' && open <= 1 -> at + 1
+      Some one | one == '}' -> after-braces code (at + 1) (nat/saturating-sub open 1)
+      _ -> after-braces code (at + 1) open
+    else bytes/len code + 1

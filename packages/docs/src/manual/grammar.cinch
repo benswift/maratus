@@ -1,0 +1,146 @@
+-- The parser that editors use for Cinch, and what it finds in some code. The parser is in C,
+-- made by tree-sitter from Cinch's grammar, and only this module calls it.
+import data/bytes as bytes
+import data/machine (saturating-i64-to-u32)
+import data/string as string
+import foreign/managed (with-alive)
+
+import cinchweb/memory (text-at)
+
+export Place (..), Event (..), Walked (..), walk
+
+-- | A place in the code: how many bytes and how many lines come before it.
+data Place = { at: Nat, line: Nat }
+
+-- | What a walk through the tree of some code meets. The names are those of the grammar, such
+-- as `type_alias_declaration` and `kw_if`.
+data Event
+  | Enter String
+  | Leave
+  | Token String Place Place
+
+-- | Where a walk ended, and whether the parser could read all of the code.
+data Walked s = { state: s, is-clean: Bool }
+
+-- What the library passes around by value.
+#[repr(C)]
+data Node = { start: U32, row: U32, column: U32, alias: U32, id: I64, tree: I64 }
+
+#[repr(C)]
+data Point = { row: U32, column: U32 }
+
+foreign import ccall "tree_sitter_cinch" cinch: [IO] I64
+foreign import ccall "ts_parser_new" new-parser: [IO] I64
+foreign import ccall "ts_parser_delete" delete-parser: I64 -> [IO] Unit
+foreign import ccall "ts_parser_set_language" set-language: (parser: I64) -> (language: I64) -> [IO] U8
+foreign import ccall "ts_parser_parse_string" parse: (parser: I64) -> (before: I64) -> (words: I64) -> (size: U32) -> [IO] I64
+foreign import ccall "ts_tree_delete" delete-tree: I64 -> [IO] Unit
+
+#[sret]
+foreign import ccall "ts_tree_root_node" root: (tree: I64) -> [IO] Node
+
+#[byval]
+foreign import ccall "ts_node_has_error" has-error: Node -> [IO] U8
+
+#[byval]
+foreign import ccall "ts_node_type" name-of: Node -> [IO] I64
+
+#[byval]
+foreign import ccall "ts_node_child_count" size-of: Node -> [IO] U32
+
+#[byval]
+foreign import ccall "ts_node_start_byte" first-byte: Node -> [IO] U32
+
+#[byval]
+foreign import ccall "ts_node_end_byte" end-byte: Node -> [IO] U32
+
+#[byval]
+#[sret]
+foreign import ccall "ts_node_start_point" first-point: Node -> [IO] Point
+
+#[byval]
+#[sret]
+foreign import ccall "ts_node_end_point" end-point: Node -> [IO] Point
+
+-- A cursor is 32 bytes, and an empty one is all zeros.
+#[byval]
+foreign import ccall "ts_tree_cursor_reset" set-cursor: (cursor: I64) -> Node -> [IO] Unit
+foreign import ccall "ts_tree_cursor_delete" empty-cursor: (cursor: I64) -> [IO] Unit
+foreign import ccall "ts_tree_cursor_goto_first_child" down: (cursor: I64) -> [IO] U8
+foreign import ccall "ts_tree_cursor_goto_next_sibling" along: (cursor: I64) -> [IO] U8
+foreign import ccall "ts_tree_cursor_goto_parent" up: (cursor: I64) -> [IO] U8
+
+#[sret]
+foreign import ccall "ts_tree_cursor_current_node" node-at: (cursor: I64) -> [IO] Node
+
+-- | Read some code, and take a step for each thing in its tree, from the first byte to the
+-- last. The code can be anybody's, and doesn't have to be right.
+walk: forall s. (code: String) -> (step: s -> Event -> s) -> (start: s) -> [IO] Walked s
+walk code step start = do
+  parser <- new-parser
+  language <- cinch
+  _ <- set-language parser language
+  tree <- tree-of parser (string/to-bytes code)
+  -- There's only no tree if the parser was made for another version of the library.
+  walked <- (if tree == 0 then Walked { state = start, is-clean = False } else walk-tree tree step start)
+  delete-tree tree
+  delete-parser parser
+  walked
+
+#[inline(never)]
+tree-of: (parser: I64) -> Bytes -> [IO] I64
+tree-of parser words = with-alive words (parse parser 0 (bytes-data words) (saturating-i64-to-u32 (bytes/len-i64 words)))
+
+#[inline(never)]
+walk-tree: forall s. (tree: I64) -> (step: s -> Event -> s) -> s -> [IO] Walked s
+walk-tree tree step start = do
+  top <- root tree
+  broken <- has-error top
+  let cursor = bytes/new 32
+  state <- with-alive cursor (walk-from (bytes-data cursor) top step start)
+  Walked { state, is-clean = broken == 0 }
+
+walk-from: forall s. (cursor: I64) -> Node -> (step: s -> Event -> s) -> s -> [IO] s
+walk-from cursor top step start = do
+  set-cursor cursor top
+  state <- visit cursor step start
+  empty-cursor cursor
+  state
+
+#[diverges]
+visit: forall s. (cursor: I64) -> (step: s -> Event -> s) -> s -> [IO] s
+visit cursor step state = do
+  node <- node-at cursor
+  address <- name-of node
+  name <- text-at address
+  size <- size-of node
+  if size == 0
+    then do
+      start <- start-of node
+      stop <- end-of node
+      go-on cursor step (step state (Token name start stop))
+    else do
+      _ <- down cursor
+      visit cursor step (step state (Enter name))
+
+-- What comes after a node: the one beside it, or else what comes after the one that it's in.
+#[diverges]
+go-on: forall s. (cursor: I64) -> (step: s -> Event -> s) -> s -> [IO] s
+go-on cursor step state = do
+  is-beside <- along cursor
+  if is-beside /= 0 then visit cursor step state
+    else do
+      is-inside <- up cursor
+      if is-inside == 0 then state else go-on cursor step (step state Leave)
+
+start-of: Node -> [IO] Place
+start-of node = do
+  at <- first-byte node
+  point <- first-point node
+  Place { at = u32-to-nat at, line = u32-to-nat point.row }
+
+end-of: Node -> [IO] Place
+end-of node = do
+  at <- end-byte node
+  point <- end-point node
+  Place { at = u32-to-nat at, line = u32-to-nat point.row }

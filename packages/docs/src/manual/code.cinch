@@ -1,0 +1,230 @@
+-- Cinch code with its names, types and comments marked. The parser that editors use can tell a
+-- type from a constructor, and `cinchweb/highlight` only knows the words.
+import algebra/semigroup
+import data/hash-map as table
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+import web/types (SafeHtml)
+
+import cinchweb/highlight (Span, highlight, marked)
+import cinchweb/markdown/code (code-in, with-code-by)
+import cinchweb/markdown/tree (Document)
+import cinchweb/words (replace)
+import manual/grammar (Enter, Event, Leave, Place, Token, Walked, walk)
+import manual/markup (Expression, Known, Part, markup)
+
+export cinch, with-cinch
+
+-- | The source of a module as HTML.
+cinch: (code: String) -> [IO] SafeHtml
+cinch code = do
+  found <- read-as Declarations code deepest
+  marked code found.spans
+
+-- | Colour the code in a document. In a comment, a block often doesn't say what it is. Then it's
+-- Cinch if all of it can be read as that, and a table or some output stays plain.
+with-cinch: (is-comment: Bool) -> Document -> [IO] Document
+with-cinch is-comment document = do
+  known <- each-block is-comment (code-in document) table/empty
+  with-code-by (\language code -> case table/lookup-str (language <> "\n" <> code) known of
+    Some shown -> Some shown
+    None -> highlight language code) document
+
+each-block: (is-comment: Bool) -> List (String, String) -> table/HashMap String SafeHtml -> [IO] table/HashMap String SafeHtml
+each-block is-comment blocks known = case blocks of
+  [] -> known
+  (language, code) : rest | language == "cinch" || (language == "" && is-comment) -> do
+    spans <- (if language == "" then guess code else example code)
+    each-block is-comment rest (table/insert-str (language <> "\n" <> code) (marked code spans) known)
+  _ : rest -> each-block is-comment rest known
+
+-- | An example is often an expression, or some lines from a `do`. If it isn't right in any way,
+-- it's read as declarations.
+example: (code: String) -> [IO] List Span
+example code = do
+  let whole = without-gaps code
+  found <- first-clean [Declarations, Value, Statements] whole
+  case found of
+    Some (_, spans) -> spans
+    None -> do
+      rough <- read-as Declarations whole deepest
+      rough.spans
+
+-- | Code that nobody has called Cinch. Names and numbers alone can be read as a call, but
+-- they're more likely a table or English.
+guess: (code: String) -> [IO] List Span
+guess code = do
+  let whole = without-gaps code
+  found <- first-clean [Declarations, Value, Statements] whole
+  case found of
+    Some (Declarations, spans) -> spans
+    Some (_, spans) | has-signs whole spans -> spans
+    _ -> []
+
+-- | An example can leave something out. For the parser that's a name with as many bytes.
+without-gaps: String -> String
+without-gaps code = replace "…" "etc" (replace "..." "etc" code)
+
+has-signs: (code: String) -> List Span -> Bool
+has-signs code spans = any (\sign -> scan/string-contains sign (outside code spans (string/byte-length code) "")) ["(", "[", "{", "\\", "<-"]
+
+-- | The code without its comments and texts.
+outside: (code: String) -> List Span -> (stop: Nat) -> String -> String
+outside code spans stop found = case spans of
+  [] -> string/slice-bytes code 0 stop <> found
+  one : rest | one.kind == "comment" || one.kind == "string" ->
+    outside code rest one.start (string/slice-bytes code one.stop stop <> found)
+  _ : rest -> outside code rest stop found
+
+-- Reading
+
+-- | How the parser gets some code. Its grammar starts with declarations, so anything else needs
+-- the start of one before it. In a `do`, all lines need a space as well.
+data Reading
+  | Declarations
+  | Value
+  | Statements
+
+-- | The parts of some code from the last to the first, and whether all of it could be read.
+data Found = { spans: List Span, is-clean: Bool }
+
+given: Reading -> (code: String) -> String
+given reading code = case reading of
+  Declarations -> code
+  Value -> "it = " <> code
+  Statements -> "it = do\n " <> replace "\n" "\n " code
+
+-- | Where a place is in the code itself, if it's there at all.
+original: Reading -> Place -> Option Nat
+original reading place = case reading of
+  Declarations -> Some place.at
+  Value -> nat/checked-sub place.at 5
+  Statements -> nat/checked-sub place.at (8 + place.line)
+
+-- | HTML in Cinch in HTML, and so on. What's deeper stays plain.
+deepest: Nat
+deepest = 12
+
+first-clean: List Reading -> (code: String) -> [IO] Option (Reading, List Span)
+first-clean readings code = case readings of
+  [] -> None
+  reading : rest -> do
+    found <- read-as reading code deepest
+    if found.is-clean then Some (reading, found.spans) else first-clean rest code
+
+read-as: Reading -> (code: String) -> (depth: Nat) -> [IO] Found
+read-as reading code depth = do
+  walked <- walk (given reading code) (step reading code) (State { around = [], last = "", parts = [] })
+  spans <- each-part code (reverse walked.state.parts) [] depth
+  Found { spans, is-clean = walked.is-clean }
+
+each-part: (code: String) -> List Part -> List Span -> (depth: Nat) -> [IO] List Span
+each-part code parts found depth = case parts of
+  [] -> found
+  Known span : rest -> each-part code rest (joined span found) depth
+  Expression start stop : rest ->
+    if depth == 0 then each-part code rest found depth
+      else do
+        inner <- read-as Value (string/slice-bytes code start stop) (depth - 1)
+        each-part code rest (map (\one -> Span { ..one, start = start + one.start, stop = start + one.stop }) inner.spans <> found) depth
+
+-- | Parts of one kind that touch are one part.
+joined: Span -> List Span -> List Span
+joined span found = case found of
+  last : rest | last.kind == span.kind && last.stop == span.start -> Span { ..last, stop = span.stop } : rest
+  _ -> span : found
+
+-- What the grammar says
+
+-- | A node around the current place, and whether one of the names in it has come already.
+data Around = { node: String, has-name: Bool }
+
+data State = { around: List Around, last: String, parts: List Part }
+
+step: Reading -> (code: String) -> State -> Event -> State
+step reading code state event = case event of
+  Enter node -> State { ..state, around = Around { node, has-name = False } : state.around }
+  Leave -> State { ..state, around = drop 1 state.around }
+  Token node from to -> case (original reading from, original reading to) of
+    (Some start, Some stop) | start < stop -> State
+      { around = if node == "identifier" then named state.around else state.around
+      , last = node
+      , parts = token-parts code node state start stop <> state.parts
+      }
+    _ -> state
+
+named: List Around -> List Around
+named around = case around of
+  one : rest -> Around { ..one, has-name = True } : rest
+  [] -> []
+
+token-parts: (code: String) -> (node: String) -> State -> (start: Nat) -> (stop: Nat) -> List Part
+token-parts code node state start stop = case node of
+  "token_tree" -> island code start stop
+  _ -> maybe [] (\kind -> [Known (Span { start, stop, kind })]) (kind-of node state)
+
+-- | What's in the brackets of `name!{…}`.
+island: (code: String) -> (start: Nat) -> (stop: Nat) -> List Part
+island code start stop =
+  let before = string/slice-bytes code (nat/saturating-sub start 5) start
+  in if before == "html!" || before == "live!" then markup (string/to-bytes code) (start + 1) (nat/saturating-sub stop 1) else []
+
+kind-of: (node: String) -> State -> Option String
+kind-of node state = case (node, map (\one -> one.node) (take 2 state.around)) of
+  ("constructor", "constructor_branch" : _) -> Some "constant"
+  ("constructor", "constructor_path" : owner : _) -> Some (capital owner)
+  ("constructor", owner : _) -> Some (capital owner)
+  ("identifier", "variable" : "macro_invocation" : _) -> Some "keyword"
+  ("identifier", owner : _) -> name owner (any (\one -> one.has-name) (take 1 state.around))
+  ("bang", "macro_invocation" : _) -> Some "keyword"
+  ("rbracket", _) | state.last == "attr_name" || state.last == "attr_args" -> Some "meta"
+  _ -> token node
+
+-- | A name with a capital is a value in these nodes, and a type in all others.
+capital: (owner: String) -> String
+capital owner =
+  if elem owner
+      [ "application", "constructor_pattern", "alternative", "record_construction", "record_pattern", "tuple_expression"
+      , "tuple_pattern", "list_pattern", "if_expression", "named_application", "pattern_binding"
+      ]
+    then "constant" else "type"
+
+-- | Another name, by the node that it's in. In some of them only the first is special.
+name: (owner: String) -> (is-later: Bool) -> Option String
+name owner is-later = case owner of
+  "value_signature" -> Some "function"
+  "method_signature" -> Some "function"
+  "type_variable" -> Some "variable"
+  "forall_type" -> Some "variable"
+  "data_declaration" -> Some "variable"
+  "type_alias_declaration" -> Some "variable"
+  "signature_declaration" -> Some "variable"
+  _ | is-later -> None
+  "equation" -> Some "function"
+  "prim_declaration" -> Some "function"
+  "foreign_declaration" -> Some "function"
+  "operation_declaration" -> Some "function"
+  "law_declaration" -> Some "function"
+  "meta_fn_equation" -> Some "function"
+  "field_declaration" -> Some "property"
+  "record_field" -> Some "property"
+  _ -> None
+
+-- | Tokens that look the same everywhere.
+token: (node: String) -> Option String
+token node = case node of
+  "comment" -> Some "comment"
+  "string_literal" -> Some "string"
+  "char_literal" -> Some "string"
+  "symbol_literal" -> Some "string"
+  "prim_fragment" -> Some "string"
+  "int_literal" -> Some "number"
+  "float_literal" -> Some "number"
+  "type_name_literal" -> Some "type"
+  "attr_open" -> Some "meta"
+  "inner_attr_open" -> Some "meta"
+  "attr_name" -> Some "meta"
+  "attr_args" -> Some "meta"
+  _ | scan/string-starts-with "kw_" node || scan/string-starts-with "mult_" node -> Some "keyword"
+  _ -> None

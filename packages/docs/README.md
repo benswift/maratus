@@ -33,8 +33,10 @@ one, and the command ends with 1 if a package has no manual.
   In a module without such comments, any comment above a declaration counts
 
 Comments are Markdown too. Lines that are set off by two spaces after an empty
-line are code, as in Cinch's own library. A table needs `name | sides` without a
-`|` at the start of its lines, because `-- |` begins a new comment.
+line are code, as in Cinch's own library, and have colours if all of them can be
+read as Cinch. In the README and in guides, code only does after ` ```cinch `. A
+table needs `name | sides` without a `|` at the start of its lines, because
+`-- |` begins a new comment.
 
 A block of code that starts with ` ```cinch test ` is an example that runs with
 `--examples`. After `--- expect` comes what it should write, and after
@@ -60,6 +62,11 @@ the manual's own script.
 
 The second step takes the output of the compiler's `cinch doc extract` too. Such
 a manual says that its signatures haven't been checked.
+
+Colours for Cinch come from the parser that editors use, so a type looks
+different from a constructor, and HTML in `html!{…}` has its own.
+[tree-sitter](https://tree-sitter.github.io/tree-sitter/) makes it from Cinch's
+grammar when `mise run setup` runs.
 
 Matching names and types is code from
 [Cinch's website](https://github.com/iand675/cinch/blob/main/website/src/lib/hoogle-search.ts),

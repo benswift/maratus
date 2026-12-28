@@ -3,7 +3,6 @@
 import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat, nub)
-import data/string as string
 import text/html as html
 import text/scan as scan
 import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
@@ -15,28 +14,29 @@ import cinchweb/files as files
 import cinchweb/markdown as markdown
 import cinchweb/markdown/headings (Section, sections, with-ids)
 import cinchweb/markdown/links (targets)
-import cinchweb/markdown/tree (Document, Heading, Inline, Node, Target, plain-text)
+import cinchweb/markdown/tree (Document, Heading, Node, Target, plain-text)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, problem)
 import cinchweb/project (under)
 import cinchweb/theme (with-anchors)
-import cinchweb/words (split, without-end, without-start)
+import cinchweb/words (split, without-end)
 import cinchweb/yaml (Value)
 
-import manual/cinchdoc (Declaration, Doc, Listing, Module, Package, Source, Tag, cinchdoc, from-json, package)
+import manual/code (cinch)
+import manual/cinchdoc (Doc, Listing, Module, Package, Source, Tag, cinchdoc, from-json, package)
 import manual/names (is-file, is-module, is-package, is-version)
 import manual/places (Entry, Part, Places, entries, module-address, place, places, source-address)
 import manual/places as address
 import manual/prose (Said, Scope, all-words, finished, linked, lost-in, nothing, said)
 import manual/scheme (module-of, pieces, variables)
 
-export Manual (..), Chapter (..), Item (..), Guide (..), Passage (..), Remarkable (..), Lost (..), load, own-chapter
+export Manual (..), Text (..), Chapter (..), Item (..), Guide (..), Passage (..), Remarkable (..), Lost (..), load, own-chapter
 
 data Manual = {
   about: Package,
   places: Places,
   chapters: List Chapter,
-  -- | The text of each module, with those that aren't public.
-  sources: List (String, String),
+  -- | Those of all modules, public or not.
+  sources: List Text,
   guides: List Guide,
   -- | Pictures in guides, and where they are on the disk.
   pictures: List (String, String),
@@ -44,11 +44,16 @@ data Manual = {
   remarks: List Remarkable,
 }
 
+-- | The source of a module.
+data Text = { name: String, lines: Nat, html: SafeHtml }
+
 -- | A public module.
 data Chapter = { page: Module, intro: Said, items: List Item }
 
 data Item = {
   entry: Entry,
+  -- | The declaration as its author wrote it, if that's all that's known about it.
+  written: Option SafeHtml,
   text: Said,
   -- | Tags such as `@param`: the kind, the name and the text.
   tags: List (String, String, Said),
@@ -100,9 +105,9 @@ load folder links = do
               pages = in-order found-pages
               leads = target-of one (map (\page -> page.file) pages) pictures
             chapters <- each-chapter places (\name -> leads (file-of one name)) shown []
+            guides <- each-guide places leads pages []
             Fine (Manual
-              { about = one, places, chapters, sources
-              , guides = map (\page -> guide places (leads page.file) page) pages
+              { about = one, places, chapters, sources, guides
               , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
               , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
                   (concat-map lost-of chapters)
@@ -145,12 +150,16 @@ each-module folder whole left found = case left of
       Fine page -> Fine (Module { ..page, name = one.name })
       Wrong problems -> Wrong problems) : found)
 
-each-source: String -> List Listing -> List (String, String) -> [IO] List (String, String)
+each-source: String -> List Listing -> List Text -> [IO] List Text
 each-source folder left found = case left of
   [] -> reverse found
   one : rest -> do
     words <- files/read-text (under folder ("sources/" <> one.name <> ".cinch"))
-    each-source folder rest (maybe found (\source -> (one.name, source) : found) words)
+    case words of
+      None -> each-source folder rest found
+      Some code -> do
+        html <- cinch code
+        each-source folder rest (Text { name = one.name, lines = length-nat (scan/string-lines code), html } : found)
 
 remarks-of: Module -> List Remarkable
 remarks-of page = map (\one -> Remarkable { at = page.name, line = one.line, what = one.what }) page.remarks
@@ -206,10 +215,16 @@ each-item leads scope left found = case left of
       one = entry.declaration
       home = module-of one.id
       inside = Scope { ..scope, leads = leads (if home == "" then scope.home else home), taken = one.name : append (variables (pieces one.scheme)) (map (\member -> member.name) one.members) }
+    written <- (if one.scheme == "" && one.written /= "" then as-written one.written else None)
     text <- comment inside one.doc
     tags <- each-tag inside (maybe [] (\doc -> doc.tags) one.doc) []
     parts <- each-part inside entry.parts []
-    each-item leads scope rest (Item { entry, text, tags, parts } : found)
+    each-item leads scope rest (Item { entry, written, text, tags, parts } : found)
+
+as-written: String -> [IO] Option SafeHtml
+as-written code = do
+  html <- cinch code
+  Some html
 
 each-tag: Scope -> List Tag -> List (String, String, Said) -> [IO] List (String, String, Said)
 each-tag scope left found = case left of
@@ -281,13 +296,19 @@ guide-address: String -> String
 guide-address file = if scan/string-downcase-ascii file == "readme.md" then "/index.html"
   else "/" <> scan/string-downcase-ascii (maybe file identity (without-end ".md" file)) <> ".html"
 
-guide: Places -> (leads: String -> Option String) -> Page -> Guide
-guide known leads page =
+each-guide: Places -> (leads: String -> String -> Option String) -> List Page -> List Guide -> [IO] List Guide
+each-guide known leads pages found = case pages of
+  [] -> reverse found
+  one : rest -> do
+    written <- finished False (with-anchors (linked (outside known (leads one.file)) one.document))
+    each-guide known leads rest (guide one written : found)
+
+guide: Page -> (written: SafeHtml) -> Guide
+guide page written =
   let
     heading = first-title page.document.content
     usual = maybe (plain-name page.file) identity heading
     title = if page.title == "" then usual else page.title
-    written = finished (with-anchors (linked (outside known leads) page.document))
   in Guide
     { file = page.file, address = guide-address page.file, title
     , html = if is-some heading then written
