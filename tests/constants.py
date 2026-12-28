@@ -26,6 +26,7 @@ SLOT = re.compile(r"(%t\d+) = alloca i64")
 LOAD = re.compile(r"(%t\d+) = load i64, ptr (%t\d+)$")
 STORE = re.compile(r"store \w+ (\S+), ptr (%t\d+)")
 CONSTANT = re.compile(r'(%t\d+) = ptrtoint ptr getelementptr inbounds \(i8, ptr @"([^"]*)\.roctor\.[^"]*"')
+GLOBAL = re.compile(r'^@"[^"]*\.roctor\.[^"]*" =', re.M)
 CALL = re.compile(rf"(?:(%t\d+) = )?(?:\w*tail )?call [^@]*{NAME}\((.*)\)")
 ARGUMENT = re.compile(r"(?:i64|ptr) (\S+?)(?:,|$)")
 ALONE = re.compile(r"call i1 @cinch\.rc\.unique\(i64 (%t\d+)\)")
@@ -117,19 +118,21 @@ class Program:
         return before != (len(self.changes[name]), len(self.returns[name]), len(self.found))
 
 
-def wrong(path: str) -> list[str]:
-    """The functions with a constant that something changes."""
-    program = Program(Path(path).read_text())
+def look_through(path: str) -> tuple[int, list[str]]:
+    """How many constants a program has, and the functions with one that something changes."""
+    text = Path(path).read_text()
+    program = Program(text)
     while any([program.look(name) for name in program.functions]):
         pass
     names = {re.sub(r"\$mv_\w+", "", name) for name in program.found}
-    return sorted(names.difference(ELSEWHERE))
+    return len(GLOBAL.findall(text)), sorted(names.difference(ELSEWHERE))
 
 
 if __name__ == "__main__":
     paths = sys.argv[1:]
     with ProcessPoolExecutor(8) as several:
-        results = list(several.map(wrong, paths))
-    for path, names in zip(paths, results):
-        print(f"{'FAIL' if names else 'ok  '} {Path(path).stem}: {', '.join(names) or 'no constant is written to'}")
-    sys.exit(any(results))
+        results = list(several.map(look_through, paths))
+    for path, (constants, names) in zip(paths, results):
+        good, bad = f"nothing writes to its {constants} constants", f"a write to a constant from {', '.join(names)}"
+        print(f"FAIL {Path(path).stem}: {bad}" if names else f"ok   {Path(path).stem}: {good}")
+    sys.exit(any(names for _, names in results))
