@@ -1,7 +1,6 @@
-// The sockets of a server that runs on one thread. Cinch asks for the next event,
-// and handles it before it asks again. Input is handed over as it arrives. Output
-// waits here until the peer takes it, up to a limit, so that a slow peer costs
-// memory rather than time, and only a little.
+// The sockets of a server that runs on one thread. Cinch gets the next event, and
+// handles it before it gets another. Input is passed on as it arrives. Output waits
+// here until the peer takes it, up to a limit, so a slow peer doesn't delay the others.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -35,14 +34,22 @@ struct connection {
 };
 
 static struct connection table[MAX_CONNECTIONS];
-static struct pollfd polled[MAX_CONNECTIONS + 1];
-static int places[MAX_CONNECTIONS + 1];
-static int listener = -1, used, ready, cursor;
+static struct pollfd polled[MAX_CONNECTIONS + 2];
+static int places[MAX_CONNECTIONS + 2];
+static int listener = -1, wake[2] = {-1, -1}, used, ready, cursor;
 static int64_t limit = 1 << 22, event_id, event_size, accept_after;
 static char chunk[CHUNK];
 static volatile sig_atomic_t stopped;
 
-static void stop(int number) { (void)number; stopped = 1; }
+// The signal can arrive on another thread than the one that waits in poll, so it doesn't
+// interrupt that. A byte in a pipe does.
+static void stop(int number) {
+    int error = errno;
+    (void)number;
+    stopped = 1;
+    if (write(wake[1], "", 1) < 0) {} // the pipe is full, so poll ends anyway
+    errno = error;
+}
 
 static int64_t clock_millis(void) {
     struct timespec now;
@@ -91,7 +98,8 @@ int64_t cinchweb_loop_listen(int64_t port, int64_t everywhere, int64_t output_li
     address.sin_addr.s_addr = htonl(everywhere ? INADDR_ANY : INADDR_LOOPBACK);
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, 512) || prepare(fd) ||
-        getsockname(fd, (struct sockaddr *)&address, &size)) {
+        getsockname(fd, (struct sockaddr *)&address, &size) ||
+        (wake[0] < 0 && (pipe(wake) || prepare(wake[0]) || prepare(wake[1])))) {
         int error = errno;
         close(fd);
         return -error;
@@ -156,7 +164,7 @@ int64_t cinchweb_loop_next(int64_t millis) {
             struct pollfd p = polled[cursor];
             int place = places[cursor++];
             if (place < 0) {
-                if (!(p.revents & POLLIN)) continue;
+                if (p.fd != listener || !(p.revents & POLLIN)) continue;
                 int fd = accept(listener, NULL, NULL);
                 if (fd < 0) {
                     // Without this, a program that has run out of files would spin.
@@ -195,6 +203,8 @@ int64_t cinchweb_loop_next(int64_t millis) {
         int64_t now = clock_millis();
         polled[n] = (struct pollfd){now < accept_after ? -1 : listener, POLLIN, 0};
         if (now < accept_after && wait > PAUSE) wait = PAUSE;
+        places[n++] = -1;
+        polled[n] = (struct pollfd){wake[0], POLLIN, 0};
         places[n++] = -1;
         for (int i = 0; i < used; i++) {
             struct connection *c = &table[i];
