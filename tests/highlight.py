@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import random
 import re
+import resource
 import subprocess
 import sys
-import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
@@ -215,15 +215,20 @@ def main() -> int:
     list(pool.map(check_text, texts))
     print(f"round trips: {len(texts)} over {len(languages)} languages and {len(ALIASES)} aliases")
 
+    def spent() -> float:
+        # The clock would also count what else this machine does.
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return used.ru_utime + used.ru_stime
+
     def timed(language: str, unit: str, size: int) -> float:
         code = unit * (size // len(unit.encode()))
-        start = time.perf_counter()
+        start = spent()
         try:
             if problem := fault(program, language, code):
                 failed.append(f"{language} {unit!r} * {size}: {problem}")
         except subprocess.TimeoutExpired:
             failed.append(f"{language} {unit!r} * {size}: more than 60 s")
-        return time.perf_counter() - start
+        return spent() - start
 
     slowest = (0.0, "", "")
     for language, units in STRESS.items():
