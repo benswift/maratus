@@ -15,7 +15,7 @@ import cinchweb/client (script, Dev)
 import cinchweb/files as files
 import cinchweb/live (Message, message)
 import cinchweb/serve (App, Answer, Live, News, Reply, Telling)
-import cinchweb/words (before)
+import cinchweb/words (after, before, replace, split)
 
 export Working, develop, changed, problems
 
@@ -83,7 +83,31 @@ page-with-helper response = case string/from-bytes (http/resp-body response) of
 
 -- | Browsers put what follows the end of a page into its body.
 with-helper: String -> String
-with-helper page = page <> "<script src=\"/_cinchweb/dev.js\"></script>\n"
+with-helper page = with-policy page <> "<script src=\"/_cinchweb/dev.js\"></script>\n"
+
+-- | A page that says which addresses it uses has to let the helper use this server.
+with-policy: String -> String
+with-policy page =
+  let mark = "http-equiv=\"Content-Security-Policy\" content=\""
+  in case after mark page of
+    None -> page
+    Some rest ->
+      let
+        policy = before "\"" rest
+        others = string/slice-bytes rest (string/byte-length policy) (string/byte-length rest)
+        given = filter (_ /= "") (map scan/string-strip (split ";" (replace "&#39;" "'" policy)))
+      in before mark page <> mark <> scan/join "; " (with-self "connect-src" (with-self "script-src" given)) <> others
+
+-- | What a policy doesn't name follows its `default-src`, if it has that.
+with-self: (name: String) -> List String -> List String
+with-self name given =
+  let sources = \kind -> map (\one -> maybe "" identity (after " " one)) (find (\one -> before " " one == kind) given)
+  in case first-of (sources name) (sources "default-src") of
+    None -> given
+    Some allowed -> (name <> " 'self' " <> allowed) : filter (\one -> before " " one /= name) given
+
+first-of: Option a -> Option a -> Option a
+first-of one other = if is-some one then one else other
 
 wrong: Working s -> String
 wrong working = if working.program /= "" then working.program else working.pages

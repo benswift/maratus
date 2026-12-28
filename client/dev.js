@@ -27,12 +27,16 @@
     document.querySelector("cinchweb-problems")?.remove();
     if (!text) return;
     const box = document.createElement("cinchweb-problems");
-    box.attachShadow({ mode: "open" }).innerHTML = `<style>
+    const root = box.attachShadow({ mode: "open" });
+    // A page can forbid styles that are written in it, but not these.
+    const styles = new CSSStyleSheet();
+    styles.replaceSync(`
       :host { position: fixed; inset: auto 0 0 0; z-index: 2147483647; }
       div { max-height: 70vh; overflow: auto; padding: 1rem 1.25rem; color: #fff; background: #3b0d11; border-top: 4px solid #ff6b6b; font: 14px/1.5 ui-monospace, monospace; }
-      pre { margin: 0; white-space: pre-wrap; font: inherit; }
-    </style><div role="alert"><pre></pre></div>`;
-    box.shadowRoot.querySelector("pre").textContent = text;
+      pre { margin: 0; white-space: pre-wrap; font: inherit; }`);
+    root.adoptedStyleSheets = [styles];
+    root.innerHTML = '<div role="alert"><pre></pre></div>';
+    root.querySelector("pre").textContent = text;
     document.documentElement.append(box);
   };
   source.addEventListener("problems", (event) => show(JSON.parse(event.data)));
