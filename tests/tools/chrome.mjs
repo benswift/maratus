@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { existsSync, globSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { withMore } from "./page.mjs";
 
 /** The Chrome in CHROME, one that a tool installed, or the system's. */
 export function whichChrome() {
@@ -24,39 +25,6 @@ export function whichChrome() {
     ...usual,
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ].find((file) => file && existsSync(file));
-}
-
-const wait = (time) => new Promise((done) => setTimeout(done, time));
-
-/** Where a live page isn't what the server has last sent, such as a button that has kept the
- *  value of an earlier one. What people have typed doesn't count. Runs in the page. */
-function differences() {
-  const found = [];
-  const compare = (is, wanted, path) => {
-    const at = `${path} ${wanted.nodeName.toLowerCase()}`.trim();
-    if (is.nodeName !== wanted.nodeName) return found.push(`${at}: there's a ${is.nodeName.toLowerCase()}`);
-    if (is.nodeType !== Node.ELEMENT_NODE) return is.nodeValue === wanted.nodeValue || found.push(`${path}: “${is.nodeValue.trim()}”, not “${wanted.nodeValue.trim()}”`);
-    const isWaiting = is.hasAttribute("data-phx-disabled");
-    if (wanted.getAttribute("phx-update") === "ignore") return;
-    for (const name of new Set([...is.getAttributeNames(), ...wanted.getAttributeNames()])) {
-      if (["data-cinch-dirty", "data-phx-disabled", "data-phx-orig-text"].includes(name) || (isWaiting && name === "disabled")) continue;
-      const [one, other] = [is.getAttribute(name), wanted.getAttribute(name)];
-      if (one !== other && !(is.name === "form.base" && name === "value")) found.push(`${at}: ${name} is ${one}, not ${other}`);
-    }
-    if (is.nodeName !== "TEXTAREA" && !isWaiting) inside(is, wanted, at);
-  };
-  const inside = (is, wanted, path) => {
-    const [some, others] = [is, wanted].map((one) => [...one.childNodes]);
-    if (some.length !== others.length) found.push(`${path}: ${some.length} nodes, not ${others.length}`);
-    else some.forEach((one, at) => compare(one, others[at], path));
-  };
-  for (const view of globalThis.cinchwebSocket?.views.values() ?? []) {
-    if (!view.tree) continue;
-    const template = document.createElement("template");
-    template.innerHTML = CinchLive.renderTree(view.tree, view.components);
-    inside(view.el, template.content, "");
-  }
-  return found;
 }
 
 /** Starts one, with more of its own options in `flags`. */
@@ -123,7 +91,7 @@ export async function chrome({ flags = [] } = {}) {
       });
       await Promise.all([send("Runtime.enable"), send("Log.enable"), send("Page.enable")]);
 
-      const page = {
+      const page = withMore({
         context: browserContextId,
         /** What the page itself complained about. */
         problems,
@@ -138,38 +106,9 @@ export async function chrome({ flags = [] } = {}) {
           if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
           return result.value;
         },
-        /** Waits until a function in the page says yes, and tells how long that took in ms. */
-        async until(what, { given = [], limit = 10_000 } = {}) {
-          const start = performance.now();
-          for (;;) {
-            // The page can be on its way to another one.
-            if (await page.run(what, ...given).catch(() => false)) return Math.round(performance.now() - start);
-            if (performance.now() - start > limit) throw new Error(`waited ${limit} ms for ${what} ${JSON.stringify(given)}`);
-            await wait(10);
-          }
-        },
-        /** Goes to an address. Chrome can drop this if the page is just arriving at another
-         *  one, so wait for that first. */
-        async go(address) {
-          await send("Page.navigate", { url: address });
-          await page.until((wanted) => document.readyState === "complete" && location.href === wanted, { given: [new URL(address).href] });
-        },
-        /** Clicks in the middle of an element, as a mouse does that stays down for `hold` ms. */
-        async click(selector, { hold = 0 } = {}) {
-          const { x, y } = await page.run((selector) => {
-            const element = document.querySelector(selector);
-            if (!element) throw new Error(`there's no ${selector} to click`);
-            element.scrollIntoView({ block: "nearest", behavior: "instant" });
-            const { x, y, width, height } = element.getBoundingClientRect();
-            return { x: x + width / 2, y: y + height / 2 };
-          }, selector);
-          const mouse = (type) => send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-          await mouse("mousePressed");
-          if (hold) await wait(hold);
-          await mouse("mouseReleased");
-        },
+        navigate: (address) => send("Page.navigate", { url: address }),
+        mouse: (kind, x, y) => send("Input.dispatchMouseEvent", { type: kind === "down" ? "mousePressed" : "mouseReleased", x, y, button: "left", clickCount: 1 }),
         type: (text) => send("Input.insertText", { text }),
-        differences: () => page.run(differences),
         /** Chooses a file, by its path on this computer. */
         async attach(selector, file) {
           const { result } = await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
@@ -179,7 +118,7 @@ export async function chrome({ flags = [] } = {}) {
           for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}), windowsVirtualKeyCode: { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 }[key] });
         },
         close: () => call("Target.closeTarget", { targetId }),
-      };
+      });
       if (url) await page.go(url);
       return page;
     },

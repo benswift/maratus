@@ -118,6 +118,11 @@ async function serve(line, folder) {
         if (found) done(found[0]);
       });
     child.once("exit", () => fail(new Error(`${line} ended: ${server.said}`)));
+    // With a mistake in the program, `dev` waits until somebody corrects it.
+    setTimeout(() => {
+      stop();
+      fail(new Error(`${line} had no address after 4 minutes: ${server.said}`));
+    }, 240_000).unref();
   });
   return server;
 }
@@ -342,6 +347,8 @@ const checks = {
     await edda.until(shows, { given: ["li button", "Soup|Salad|Sandwich|Pizza"] });
     expect("the last answer is the one in the guide", (await vera.run(() => globalThis.heard.at(-1))) === wire[0], await vera.run(() => globalThis.heard.at(-1)));
     expect("the pages have nothing to complain about", !vera.problems.length && !edda.problems.length, [...vera.problems, ...edda.problems]);
+    const wrong = [...(await vera.differences()), ...(await edda.differences())];
+    expect("the pages are what the server has sent", !wrong.length, wrong);
   },
   async "site-with-a-program"({ read, expect }) {
     expect(

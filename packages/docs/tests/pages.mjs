@@ -1,5 +1,6 @@
 // The manual of tests/package, which has mistakes, links that lead out of it and scripts in
-// its texts on purpose. It's read with the compiler, made into pages, and used in a Chrome.
+// its texts on purpose. It's read with the compiler, made into pages, and used in Chrome and
+// Firefox.
 //
 //     node tests/pages.mjs PROGRAM
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -9,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../cinchweb/tests/tools/firefox.mjs";
 
 const program = resolve(process.argv[2]);
 const here = import.meta.dirname, home = process.env.CINCH_HOME;
@@ -378,11 +380,19 @@ if (!whichChrome()) {
   console.log("There's no Chrome here, so nobody has looked at the pages. Set CHROME to one");
   process.exit(failed ? 1 : 77);
 }
-const browser = await chrome();
+const browser = await chrome(), other = whichFirefox() && await firefox();
+if (!other) console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");
+// Ubuntu's Firefox is a snap, which can't see the system's folder for temporary files.
+const copy = mkdtempSync(join(process.env.CINCHWEB_CACHE || tmpdir(), "manual-"));
+process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
+cpSync(out, copy, { recursive: true });
 try {
-  await using(browser, pathToFileURL(out).href + "/", "from a disk");
   const server = await serving(out);
-  await using(browser, server.root, "in a folder of a site");
+  for (const [name, one] of [["Chrome", browser], ["Firefox", other]]) {
+    if (!one) continue;
+    await using(one, pathToFileURL(copy).href + "/", `${name}, from a disk`);
+    await using(one, server.root, `${name}, in a folder of a site`);
+  }
   same("in a folder of a site: nothing outside of it is needed", server.strays, []);
   server.stop();
   await withoutScripts(browser);
@@ -390,6 +400,7 @@ try {
   await developing(browser);
 } finally {
   await browser.close();
+  await other?.close();
 }
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);

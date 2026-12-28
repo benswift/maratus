@@ -1,24 +1,25 @@
-// The framework in a real Chrome: pages that load again while somebody works on them, and
-// live pages that two people have open.
+// The framework in a real Chrome, and in a Firefox if there's one: pages that load again while
+// somebody works on them, and live pages that two people have open.
 //
 //     node tests/browser.mjs COMMAND COUNTER
 //
 // COMMAND is cinchweb, and COUNTER is tests/programs/counter.cinch, built.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
+import { firefox, whichFirefox } from "./tools/firefox.mjs";
 
 const [command, counter] = process.argv.slice(2).map((file) => resolve(file));
 if (!whichChrome()) {
   console.log("There's no Chrome here. Set CHROME to one");
   process.exit(77);
 }
-let failed = 0;
+let failed = 0, where = "";
 const check = (name, passed, more = "") => {
   if (!passed) failed++;
-  console.log(passed ? "ok  " : "FAIL", name, more);
+  console.log(passed ? "ok  " : "FAIL", `${where}, ${name}`, more);
 };
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
@@ -125,6 +126,11 @@ async function living(browser) {
   check("live: another person's change arrives", took < 1000, `after ${took} ms`);
   check("live: and leaves text, focus, selection and the browser's own elements", JSON.stringify(await ben.run(kept)) === wanted, JSON.stringify(await ben.run(kept)));
   check("live: each page has its own state", await ben.run(() => document.querySelector("#count").textContent === "0"));
+  const agree = async (when) => {
+    const wrong = (await Promise.all([ada, ben].map((page) => page.differences()))).flat();
+    check(`live: the pages are what the server has sent${when}`, !wrong.length, wrong.join("\n"));
+  };
+  await agree("");
 
   const { port } = new URL(server.address);
   await server.stop();
@@ -140,6 +146,7 @@ async function living(browser) {
   await ada.click("#more");
   await Promise.all([ada.until(() => document.querySelector("#count").textContent === "2"), ben.until(() => document.querySelector("#heard").textContent === "1")]);
   check("live: news arrive again", true);
+  await agree(", also after a restart");
 
   // tests/programs/connection.cinch is a model of these two.
   const before = await ada.run(() => Number(document.querySelector("#count").textContent));
@@ -165,13 +172,20 @@ async function living(browser) {
 }
 
 const folder = mkdtempSync(join(tmpdir(), "cinchweb-"));
-const browser = await chrome();
+const browsers = { Chrome: chrome };
+if (whichFirefox()) browsers.Firefox = firefox;
+else console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");
 try {
-  for (const part of [() => developing(browser, folder), () => living(browser)]) {
-    await part().catch((error) => check(error.message, false, error.stack));
+  for (const [name, open] of Object.entries(browsers)) {
+    where = name;
+    const browser = await open(), own = join(folder, name);
+    mkdirSync(own);
+    for (const part of [() => developing(browser, own), () => living(browser)]) {
+      await part().catch((error) => check(error.message, false, error.stack));
+    }
+    await browser.close();
   }
 } finally {
-  await browser.close();
   rmSync(folder, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} FAILED` : "all passed");

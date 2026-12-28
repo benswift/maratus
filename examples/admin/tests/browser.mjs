@@ -1,19 +1,22 @@
-// Runs the admin in Chrome, on SQLite and on PostgreSQL: people with different rights on the
-// same pages, conflicts, lists and bulk actions, the Markdown editor, and restarts of the
+// Runs the admin in Chrome or Firefox, on SQLite and on PostgreSQL: people with different rights
+// on the same pages, conflicts, lists and bulk actions, the Markdown editor, and restarts of the
 // server.
 //
 //     cinchweb postgres run node tests/browser.mjs [WORD]...
+//     BROWSER=firefox cinchweb postgres run node tests/browser.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../cinchweb/tests/tools/firefox.mjs";
 import { pause } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
 import { picture } from "./tools/picture.mjs";
 
-if (!whichChrome()) {
-  console.log("There's no Chrome here. Set CHROME to one");
+const isFirefox = process.env.BROWSER === "firefox";
+if (!(isFirefox ? whichFirefox : whichChrome)()) {
+  console.log(isFirefox ? "There's no Firefox here. Set FIREFOX to one" : "There's no Chrome here. Set CHROME to one");
   process.exit(77);
 }
 
@@ -538,6 +541,6 @@ const parts = {
   },
 };
 
-const browser = await chrome();
+const browser = await (isFirefox ? firefox : chrome)();
 const status = await onBoth(parts, browser).finally(() => browser.close());
 process.exit(status);

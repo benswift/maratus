@@ -4,7 +4,7 @@
 # live, floods, site, code, browser, data, refuse and schema.
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks and guides need a
-# Chrome, which CHROME can name.
+# Chrome, which CHROME can name, and browser also uses a Firefox if there's one.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${CINCHWEB_CACHE:-$PWD/build}/tests
