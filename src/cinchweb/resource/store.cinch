@@ -666,7 +666,8 @@ referred about row = filter-map (\(column, to) -> (case lookup column.name row.c
   _ -> None)) (references about about.known.table.columns)
 
 -- | Give a row these links in place of those that it has. Links to rows that this person can't
--- see stay, and keep their place in the list. It gives the rows whose links changed.
+-- see stay, and keep their place in the list. To name such a row is an error, whether it's
+-- linked or not, so that nobody finds out by trying. It gives the rows whose links changed.
 link-all: forall (r: Region) actor t. Tx r -> Job actor t -> Id t -> List (String, List I64) -> List (String, I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
 link-all tx job id wanted touched = case wanted of
   [] -> Ok touched
@@ -688,13 +689,12 @@ relink tx job link id chosen = do
     (Ok old, Ok seen) ->
       let
         visible = map (\(one, _) -> one) seen
-        strange = filter (\one -> not (elem one visible) && not (elem one old)) chosen
-        after = with-hidden 0 old (\one -> elem one visible || elem one chosen) chosen
+        after = with-hidden 0 old (\one -> elem one visible) chosen
         is-long = \ids -> not (is-empty (drop 200 ids))
         too-many = string/concat-all ["This can only have ", string/from-i64 most-links, "."]
-      in if is-long after then Err (general (Invalid [(link.name, too-many)]))
+      in if any (\one -> not (elem one visible)) chosen then Err (general (Invalid [(link.name, "Choose from the list.")]))
+        else if is-long after then Err (general (Invalid [(link.name, too-many)]))
         else if is-long (filter (\one -> elem one visible) old) then Err (general (Invalid [(link.name, "These are too many to change here.")]))
-        else if not (is-empty strange) then Err (general (Invalid [(link.name, "Choose from the list.")]))
         else if after == old then Ok []
         else do
           cleared <- change tx [Say (string/concat-all ["DELETE FROM ", quoted link.through, " WHERE ", quoted link.mine, " = "]), Put (Whole (number-of id))]

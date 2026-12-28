@@ -476,6 +476,29 @@ const parts = {
       { "form.do": "save", title: "With nobody", "speakers[]": 9999 },
       "Choose from the list.",
     );
+
+    // Edda can't see 13 and 14. Only 13 is an author of her publication, and nobody is 9999.
+    server.sql("INSERT INTO authorship (publication_id, person_id, position) VALUES (4, 13, 9)");
+    const [[version]] = server.sql("SELECT version FROM publication WHERE id = 4");
+    const answers = await Promise.all(
+      [13, 14, 9999].map(async (id) => {
+        const { status, text } = await people.Edda.request("POST", "/publications/4/edit", {
+          form: { "form.do": "save", "form.version": version, "authors[]": id },
+        });
+        return `${status} ${text.replace(new RegExp(`\\b${id}\\b`, "g"), "ID")}`;
+      }),
+    );
+    server.sql("DELETE FROM authorship WHERE publication_id = 4 AND person_id = 13");
+    const [linked, ...others] = answers;
+    let at = 0;
+    while (at < linked.length && others.every((one) => one[at] === linked[at])) at++;
+    check(
+      `${name}: the page for a hidden author is the same whether they're linked or not, and for one that isn't there`,
+      linked.startsWith("422") &&
+        linked.includes("Choose from the list.") &&
+        new Set(answers).size === 1,
+      answers.map((one) => one.slice(Math.max(at - 60, 0), at + 60)).join("\n"),
+    );
     await unsaved(
       "a form without the version of its row saves nothing",
       "Edda",
