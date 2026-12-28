@@ -4,6 +4,7 @@
 --     data-tests sqlite FOLDER
 --     data-tests postgres SOCKET DATA
 import algebra/semigroup
+import data/list as list
 import data/string as string
 import data/time/date (Date, date)
 import effect/stm (STM)
@@ -20,6 +21,7 @@ import cinchweb/data/postgres (Server, with-server)
 import cinchweb/data/postgres as postgres
 import cinchweb/data/sqlite (with-file)
 import cinchweb/data/sqlite as on-file
+import cinchweb/data/table (Migrations, Step)
 import cinchweb/files as files
 import cinchweb/terminal (arguments, complain, say)
 
@@ -294,6 +296,24 @@ following name words = case words of
   first : second : rest -> if first == name then Some second else following name (second : rest)
   _ -> None
 
+-- | The program after somebody has changed its first migration, which the database ran before.
+rewritten: Migrations
+rewritten =
+  let changed = \steps -> map (\step -> if step.number == 1 then Step { ..step, sql = step.sql <> "CREATE TABLE more (id bigint);", checksum = "changed", fingerprint = "changed" } else step) steps
+  in Migrations { ..migrations, sqlite = changed migrations.sqlite, postgres = changed migrations.postgres }
+
+-- | An older version of the program, without the last migration.
+older: Migrations
+older =
+  let fewer = \steps -> maybe [] identity (list/init steps)
+  in Migrations { ..migrations, sqlite = fewer migrations.sqlite, postgres = fewer migrations.postgres }
+
+-- | The name of a check whose outcome isn't a failure with this in its text.
+says: forall a. (name: String) -> (wanted: String) -> Result Failure a -> List String
+says name wanted outcome = case outcome of
+  Ok _ -> [name <> ": it worked"]
+  Err why -> if string/has-substring wanted (explain why) then [] else [name <> ": " <> explain why]
+
 -- SQLite
 
 on-sqlite: String -> [IO, MVar, STM] List String
@@ -310,6 +330,9 @@ on-sqlite folder = do
     case made of
       Err why -> Err why
       Ok _ -> sqlite/pragma conn "max_page_count = 12") (\db -> full-disk db)
+  again <- with-file path (\conn -> on-file/migrate migrations conn) (\_ -> ())
+  after-change <- with-file path (\conn -> on-file/migrate rewritten conn) (\_ -> ())
+  after-newer <- with-file path (\conn -> on-file/migrate older conn) (\_ -> ())
   folder-missing <- with-file (folder <> "/nowhere/test.db") (\_ -> Ok ()) (\_ -> ())
   wrote <- files/write (folder <> "/text.db") (string/to-bytes "This is a text, and not a database. It's long enough to have a header of a hundred bytes, which it needs.")
   ignore wrote
@@ -317,6 +340,9 @@ on-sqlite folder = do
   concat-map identity
     [either (\why -> ["the file: " <> explain why]) identity outcome
     , either (\why -> ["the full disk: " <> explain why]) identity full
+    , gives "migrations that have run before" (Ok ()) again
+    , says "a migration that has changed" "the database has run a migration 0001-things with other SQL than this program's" after-change
+    , says "a program that's older than the database" "a newer version of this program has used the database, and it has run the migration 0003-names" after-newer
     , expect "a folder that isn't there" (is-away folder-missing)
     , expect "a file that's no database" (is-away not-one)
     ]
@@ -351,10 +377,16 @@ on-postgres socket data-folder = do
     case nested of
       Ok wrong -> concat-map identity [wrong, soaked, broken]
       Err why -> ["a second connection: " <> explain why])
+  again <- with-server server (\conn -> postgres/migrate migrations conn) (\_ -> ())
+  after-change <- with-server server (\conn -> postgres/migrate rewritten conn) (\_ -> ())
+  after-newer <- with-server server (\conn -> postgres/migrate older conn) (\_ -> ())
   nowhere <- with-server (Server { ..server, socket = socket <> "x" }) (\_ -> Ok ()) (\_ -> ())
   stranger <- with-server (Server { ..server, user = "nobody" }) (\_ -> Ok ()) (\_ -> ())
   concat-map identity
     [either (\why -> ["the server: " <> explain why]) identity outcome
+    , gives "migrations that have run before" (Ok ()) again
+    , says "a migration that has changed" "the database has run a migration 0001-things with other SQL than this program's" after-change
+    , says "a program that's older than the database" "a newer version of this program has used the database, and it has run the migration 0003-names" after-newer
     , expect "a server that isn't there" (is-away nowhere)
     , expect "a user that it doesn't know" (is-fault stranger)
     ]

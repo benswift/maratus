@@ -9,6 +9,7 @@
 import algebra/semigroup ((<>))
 import category/applicative ((<*>))
 import category/functor ((<$>))
+import data/list as list
 import data/string as string
 import data/time/date as date
 import effect/clock as clock
@@ -38,6 +39,7 @@ import cinchweb/data (
 )
 
 import cinchweb/data/table (Migrations)
+import cinchweb/words (before, without-start)
 
 export Server (..), with-server, migrate
 
@@ -117,13 +119,23 @@ migrate wanted conn = do
   let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
   report <- run-pg-migrations "cinchweb" conn steps
   case report of
-    Err why -> Err why
+    Err why -> Err (as-on-sqlite why)
     Ok _ -> do
-      known <- query conn "SELECT count(*) FROM _cinch_schema_migrations" [] (row-of [Wholes])
+      known <- query conn "SELECT name FROM _cinch_schema_migrations ORDER BY version" [] (row-of [Texts])
       case known of
         Err why -> Err why
-        Ok [[Whole count]] | le-i64 count (foldl (\so-far _ -> wrapping-add-i64 so-far 1) 0 steps) -> Ok ()
-        Ok _ -> Err (ProtocolError "a newer version of the program has changed the tables")
+        Ok names -> case drop (list/length-nat steps) names of
+          [Words newer] : _ -> Err (ProtocolError ("a newer version of this program has used the database, and it has run the migration " <> newer))
+          _ -> Ok ()
+
+-- | The package only gives the two checksums of a migration that has changed. This is the
+-- sentence of cinch-sqlite.
+as-on-sqlite: Error PgError -> Error PgError
+as-on-sqlite why = case why of
+  ProtocolError text -> case without-start "pg migration checksum mismatch on version " text of
+    Some rest -> ProtocolError (string/concat-all ["the database has run a migration ", before ":" rest, " with other SQL than this program's"])
+    None -> why
+  _ -> why
 
 get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
 get-ready server prepare = do
