@@ -154,7 +154,7 @@ show-poll: Poll -> Live/LiveNode
 show-poll now = live!{
   <main>
     <h1>What's for lunch?</h1>
-    <ul>
+    <ul role="list">
       @for one in {now.choices} {
         <li phx-key={number one.id}>
           <button phx-click="vote" phx-value-choice={number one.id}>#{one.name}</button>

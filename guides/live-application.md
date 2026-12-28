@@ -92,7 +92,7 @@ show-poll: Poll -> Live/LiveNode
 show-poll now = live!{
   <main>
     <h1>What's for lunch?</h1>
-    <ul>
+    <ul role="list">
       @for one in {now.choices} {
         <li phx-key={one.name}>
           <button phx-click="vote" phx-value-name={one.name}>#{one.name}</button>
@@ -251,6 +251,7 @@ layout title content = Html/render-html-document (html!{
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>{title}</title>
       <link rel="icon" href="data:,">
+      <link rel="stylesheet" href="/_cinchweb/theme.css">
       <link rel="stylesheet" href="/app.css">
       <script defer src="/app.js"></script>
       <script defer src="/_cinchweb/live.js"></script>
