@@ -34,6 +34,13 @@ a.send(event(2, "more")); const more = await a.next(), news = await a.next();
 check("one click", more.text.includes('"diff"'), `${more.size} bytes: ${more.text}`); check("the news of it", news.text.includes('"diff"'), `${news.size} bytes: ${news.text}`);
 a.send(event(3, "rename", { name: "x".repeat(10) })); const named = await a.next(); check("one field", true, `${named.size} bytes: ${named.text}`);
 a.send(event(4, "nothing")); const none = await a.next(); check("no change", true, `${none.size} bytes: ${none.text}`);
+{ const calls = async () => Number(await (await fetch(origin + "/calls")).text()), first = await calls(), t = Date.now();
+  const abort = new AbortController(), r = await fetch(origin + "/news", { signal: abort.signal }); let got = "";
+  setTimeout(() => a.send(event(9, "more")), 250);
+  try { for await (const d of r.body) { got += Buffer.from(d); if (/event: counter\n/.test(got) && got.split("event: calls").length > 6) break; } } catch {}
+  abort.abort(); const passed = Date.now() - t, more = await calls() - first;
+  check("a stream of events", r.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
+  check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`); await a.next(); await a.next(); }
 check("another site's page", (await connect({ Origin: "http://evil.example" })).status === 403);
 check("no origin", (await connect({})).status === 403);
 check("origin that only starts like ours", (await connect({ Origin: origin + ".evil.example" })).status === 403);

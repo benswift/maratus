@@ -15,7 +15,7 @@ import syntax web/html as html
 import syntax web/live/template as live
 
 import cinchweb/live (Event, Message, View, Page, stay, tell, message, field, page)
-import cinchweb/serve (App, Answer, Reply, Live as LivePage, usual-limits, run)
+import cinchweb/serve (App, Answer, News, Reply, Live as LivePage, usual-limits, run)
 
 data Counter = { count: Nat, name: String, heard: Nat }
 
@@ -60,9 +60,16 @@ layout inner = Html/render-html-document (html!{
   </html>
 })
 
-answer: WireRequest -> [IO] Answer
-answer request = if http/req-path request == "/" then LivePage counter layout
-  else Reply (http/response-text 404 "Not found")
+-- | The state is how often `every` was called, which `/calls` shows and `/news` tells.
+answer: Nat -> WireRequest -> [IO] Answer
+answer calls request = case http/req-path request of
+  "/" -> LivePage counter layout
+  "/news" -> News ["calls", "counter"]
+  "/calls" -> Reply (http/response-text 200 (nat-to-string calls))
+  _ -> Reply (http/response-text 404 "Not found")
+
+every: Nat -> [IO] (Nat, List Message)
+every calls = (calls + 1, [message "calls" (JStr (nat-to-string (calls + 1)))])
 
 main: [IO, MVar] Int
 main = do
@@ -71,7 +78,9 @@ main = do
     port = case given of
       Ok (first : _) -> either (\_ -> 0) identity (strconv/atoi first)
       _ -> 0
-    app = App { port, everywhere = False, secret = string/to-bytes "not a secret", cookie = "session", origins = [], limits = usual-limits, answer }
+    app = App
+      { port, everywhere = False, secret = string/to-bytes "not a secret", cookie = "session"
+      , origins = [], limits = usual-limits, state = 0, answer, pace = 100, every }
   ok <- run app (\port -> do
     _ <- ioWrite (string/to-bytes ("http://127.0.0.1:" <> string/from-i64 port <> "\n"))
     ())

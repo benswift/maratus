@@ -22,6 +22,7 @@ import text/html as html
 import text/http as http
 import text/http (ProtoError, ProtoIncomplete, ProtoTooLarge, WireRequest, WireResponse)
 import text/json as json
+import text/scan as scan
 import web/channel/runtime (PhoenixFrame, phoenix-decode-frame, phoenix-encode-frame, phoenix-push-frame, phoenix-reply-error, phoenix-reply-ok)
 import web/types (MkSignedToken, SafeHtml, safe-html-raw, sign-token, signed-token-raw, unsafe-raw-html, verify-token)
 
@@ -31,9 +32,10 @@ import cinchweb/serve/loop (Connection, Closed, Opened, Received, Stopped, Tick)
 import cinchweb/serve/loop as loop
 import cinchweb/serve/web-socket as web-socket
 
-export App (..), Answer (..), Limits (..), usual-limits, run
+export App (..), Answer (..), Limits (..), usual-limits, app, run
 
-data App = {
+-- | A program that serves, with the state that it keeps between requests.
+data App s = {
   -- | Zero takes any free port.
   port: I64,
   -- | Whether other computers can connect.
@@ -45,15 +47,24 @@ data App = {
   -- | Addresses such as `https://example.org` whose pages may connect, besides the server's own.
   origins: List String,
   limits: Limits,
+  state: s,
   -- | What to do with a request. The server also asks this when a live page connects, with the
   -- address of the page and the cookies that came with the connection.
-  answer: WireRequest -> [IO] Answer,
+  answer: s -> WireRequest -> [IO] Answer,
+  -- | How often to call `every`, in milliseconds.
+  pace: I64,
+  -- | What to do from time to time, whether or not there are requests: the state from then on,
+  -- and news for open pages.
+  every: s -> [IO] (s, List Message),
 }
 
 data Answer
   | Reply WireResponse
   -- | A live page, and what to put around it.
   | Live Page (SafeHtml -> SafeHtml)
+  -- | The news on these topics, for an `EventSource` in the browser. A message's topic is the
+  -- name of the event.
+  | News (List String)
 
 data Limits = {
   -- | Bytes in the headers of a request.
@@ -83,6 +94,21 @@ usual-limits = Limits
   , age = 604800
   }
 
+-- | A program for this computer only, on any free port, that keeps no state.
+app: (secret: Bytes) -> (answer: WireRequest -> [IO] Answer) -> App Unit
+app secret answer = App
+  { port = 0
+  , everywhere = False
+  , secret
+  , cookie = "session"
+  , origins = []
+  , limits = usual-limits
+  , state = ()
+  , answer = \_ request -> answer request
+  , pace = 1000
+  , every = \state -> (state, [])
+  }
+
 -- | Who is connected, and what each is doing.
 type Peers = table/HashMap Nat Peer
 
@@ -90,6 +116,8 @@ data Peer
   -- | What has arrived of a request, and since when the server has waited.
   | Asking Connection Bytes U64
   | Following Follower
+  -- | Topics that a browser listens to, and the second in which the server last wrote.
+  | Listening Connection (List String) U64
 
 data Follower = {
   connection: Connection,
@@ -109,46 +137,51 @@ data Open = { topic: String, join: Option String, session: live/Session }
 
 -- | Answer requests until the system stops the program. `ready` gets the port. It's False if
 -- the server can't listen.
-run: App -> (ready: I64 -> [IO] Unit) -> [IO, MVar] Bool
+run: App s -> (ready: I64 -> [IO] Unit) -> [IO, MVar] Bool
 run app ready = do
   port <- loop/start app.port app.everywhere app.limits.waiting
   case port of
     None -> False
     Some found -> do
       ready found
-      turn app table/empty 0
+      turn app table/empty 0 0
       loop/finish
       True
 
 #[diverges]
-turn: App -> Peers -> (swept: U64) -> [IO, MVar] Unit
-turn app peers swept = do
-  happened <- loop/next 1000
-  now <- seconds
+turn: App s -> Peers -> (swept: U64) -> (called: I64) -> [IO, MVar] Unit
+turn app peers swept called = do
+  happened <- loop/next app.pace
+  time <- clock/monotonic-ns
+  let
+    now = div-u64 time 1000000000
+    millis = maybe 0 identity (checked-u64-to-i64 (div-u64 time 1000000))
   tidy <- if now == swept then peers else sweep app now peers
+  let due = wrapping-sub-i64 millis called >= app.pace
+  (state, news) <- if due then app.every app.state else (app.state, [])
+  told <- spread now news tidy
+  let
+    next = { ..app, state }
+    last = if due then millis else called
   case happened of
-    Stopped -> say-goodbye (table/to-list tidy)
-    Tick -> turn app tidy now
-    Opened connection -> turn app (table/insert-nat (loop/number connection) (Asking connection (bytes/new 0) now) tidy) now
-    Closed connection -> turn app (table/delete-nat (loop/number connection) tidy) now
+    Stopped -> say-goodbye (table/to-list told)
+    Tick -> turn next told now last
+    Opened connection -> turn next (table/insert-nat (loop/number connection) (Asking connection (bytes/new 0) now) told) now last
+    Closed connection -> turn next (table/delete-nat (loop/number connection) told) now last
     Received connection input -> do
-      after <- receive app now connection input tidy
-      turn app after now
+      after <- receive next now connection input told
+      turn next after now last
 
-seconds: [IO] U64
-seconds = do
-  now <- clock/monotonic-ns
-  div-u64 now 1000000000
-
-receive: App -> U64 -> Connection -> Bytes -> Peers -> [IO, MVar] Peers
+receive: App s -> U64 -> Connection -> Bytes -> Peers -> [IO, MVar] Peers
 receive app now connection input peers = case table/lookup-nat (loop/number connection) peers of
   None -> peers
   Some (Asking _ held since) -> do
     after <- requests app now connection (build/concat [held, input]) since
     put connection after peers
+  Some (Listening _ _ _) -> peers
   Some (Following follower) -> do
     (reader, inputs) <- web-socket/read follower.reader input
-    follow app connection { ..follower, reader, heard = now } inputs peers
+    follow app now connection { ..follower, reader, heard = now } inputs peers
 
 put: Connection -> Option Peer -> Peers -> Peers
 put connection found peers = case found of
@@ -159,7 +192,7 @@ put connection found peers = case found of
 
 -- | Answer the requests that have arrived whole. None means that the connection ends.
 #[diverges]
-requests: App -> U64 -> Connection -> Bytes -> (since: U64) -> [IO] Option Peer
+requests: App s -> U64 -> Connection -> Bytes -> (since: U64) -> [IO] Option Peer
 requests app now connection input since =
   case http/parse-request-limit app.limits.headers app.limits.body input of
     Err ProtoIncomplete -> Some (Asking connection input (if bytes/len input == 0 then now else since))
@@ -168,17 +201,27 @@ requests app now connection input since =
     Ok (request, size) ->
       if http/req-path request == socket-path then upgrade app now connection request
       else do
-        response <- respond app request
-        let last = http/req-close request
-        let marked = if last then http/resp-with-header response "Connection" "close" else response
-        sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
-        if last || not sent then do
-            loop/close connection
-            None
-          else do
-            let rest = after-bytes size input
-            if bytes/len rest == 0 then Some (Asking connection rest now)
-              else requests app now connection rest now
+        reply <- respond app request
+        case reply of
+          News topics -> do
+            _ <- loop/send connection (string/to-bytes listening-head)
+            Some (Listening connection topics now)
+          Reply response -> after-reply app now connection request response size input
+          Live _ _ -> refuse connection 500
+
+after-reply: App s -> U64 -> Connection -> WireRequest -> WireResponse -> Nat -> Bytes -> [IO] Option Peer
+after-reply app now connection request response size input = do
+  let
+    last = http/req-close request
+    marked = if last then http/resp-with-header response "Connection" "close" else response
+  sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
+  if last || not sent then do
+      loop/close connection
+      None
+    else do
+      let rest = after-bytes size input
+      if bytes/len rest == 0 then Some (Asking connection rest now)
+        else requests app now connection rest now
 
 after-bytes: Nat -> Bytes -> Bytes
 after-bytes count input = case nat/checked-to-i64 count of
@@ -198,20 +241,30 @@ socket-path = "/_cinchweb/live"
 script-path: String
 script-path = "/_cinchweb/live.js"
 
-respond: App -> WireRequest -> [IO] WireResponse
+-- | What starts a stream of events. It ends when either side hangs up.
+listening-head: String
+listening-head = string/concat-all
+  [ "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+  , "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n:\n\n"
+  ]
+
+-- | The program's answer, with a live page made into a reply.
+respond: App s -> WireRequest -> [IO] Answer
 respond app request =
-  if http/req-path request == script-path then client-script
+  if http/req-path request == script-path then do
+      script <- client-script
+      Reply script
   else do
-    answer <- app.answer request
+    answer <- app.answer app.state request
     case answer of
-      Reply response -> response
       Live page around -> do
         opened <- live/begin page
         case opened of
-          Err refusal -> refusal-response refusal
+          Err refusal -> Reply (refusal-response refusal)
           Ok session -> do
             token <- ticket app request
-            html-response 200 (around (container token session))
+            Reply (html-response 200 (around (container token session)))
+      _ -> answer
 
 refusal-response: Refusal -> WireResponse
 refusal-response refusal = case refusal of
@@ -245,7 +298,7 @@ client-script = do
 
 -- | A signed note of the page's address, the reader's cookie and the time. The cookie is
 -- there as a digest, because scripts on the page can read the note.
-ticket: App -> WireRequest -> [IO] String
+ticket: App s -> WireRequest -> [IO] String
 ticket app request = do
   now <- wall-seconds
   signed-token-raw (sign-token app.secret (json/ordered-bytes
@@ -253,7 +306,7 @@ ticket app request = do
       (JObj "reader" (JStr (reader-digest app request))
         (JObj "time" (JStr (string/from-u64 now)) JObjEnd)))))
 
-reader-digest: App -> WireRequest -> String
+reader-digest: App s -> WireRequest -> String
 reader-digest app request =
   let who = maybe "" cookie/value (http/req-cookie request app.cookie)
   in base64/url-encode (hmac/tag (hmac/key hmac/Sha256 app.secret) (string/to-bytes (string/concat "reader:" who)))
@@ -265,7 +318,7 @@ wall-seconds = do
 
 -- | What a note says, if it's one of ours, its reader has the same cookie now, and it isn't
 -- too old: the address of the page.
-admitted: App -> (opened-by: WireRequest) -> (now: U64) -> Json -> Option String
+admitted: App s -> (opened-by: WireRequest) -> (now: U64) -> Json -> Option String
 admitted app opened-by now payload = do
   note <-? text-in "session" payload
   content <-? verify-token app.secret (MkSignedToken note)
@@ -297,14 +350,14 @@ text-in name value = case inside name value of
 
 -- | A browser says which site a page is from. Only our own may connect, or another site could
 -- use the reader's cookie.
-from-our-site: App -> WireRequest -> Bool
+from-our-site: App s -> WireRequest -> Bool
 from-our-site app request = case http/req-header request "Origin" of
   None -> False
   Some origin ->
     let host = http/req-host request
     in origin == string/concat "https://" host || origin == string/concat "http://" host || elem origin app.origins
 
-upgrade: App -> U64 -> Connection -> WireRequest -> [IO] Option Peer
+upgrade: App s -> U64 -> Connection -> WireRequest -> [IO] Option Peer
 upgrade app now connection request =
   if not (from-our-site app request) then refuse connection 403
   else case web-socket/accept request of
@@ -323,13 +376,13 @@ upgrade app now connection request =
 
 -- | Go through what a live connection has sent.
 #[diverges]
-follow: App -> Connection -> Follower -> List web-socket/Input -> Peers -> [IO] Peers
-follow app connection follower inputs peers = case inputs of
+follow: App s -> U64 -> Connection -> Follower -> List web-socket/Input -> Peers -> [IO] Peers
+follow app now connection follower inputs peers = case inputs of
   [] -> put connection (Some (Following follower)) peers
-  web-socket/Pong : rest -> follow app connection follower rest peers
+  web-socket/Pong : rest -> follow app now connection follower rest peers
   web-socket/Ping payload : rest -> do
     _ <- loop/send connection (web-socket/pong payload)
-    follow app connection follower rest peers
+    follow app now connection follower rest peers
   web-socket/Leave : _ -> hang-up connection frame/close-normal peers
   web-socket/Broken code : _ -> hang-up connection code peers
   web-socket/Text payload : rest -> case phoenix-decode-frame payload of
@@ -338,9 +391,9 @@ follow app connection follower inputs peers = case inputs of
       if follower.events > app.limits.events then hang-up connection frame/close-policy-violation peers
       else do
         (after, told) <- obey app connection { ..follower, events = follower.events + 1 } message
-        reached <- spread told (put connection (Some (Following after)) peers)
+        reached <- spread now told (put connection (Some (Following after)) peers)
         case table/lookup-nat (loop/number connection) reached of
-          Some (Following current) -> follow app connection current rest reached
+          Some (Following current) -> follow app now connection current rest reached
           _ -> reached
 
 hang-up: Connection -> U16 -> Peers -> [IO] Peers
@@ -355,7 +408,7 @@ say connection message = do
   ()
 
 -- | Do what one message asks, and give the news that it leads to.
-obey: App -> Connection -> Follower -> PhoenixFrame -> [IO] (Follower, List Message)
+obey: App s -> Connection -> Follower -> PhoenixFrame -> [IO] (Follower, List Message)
 obey app connection follower message = case message.pf-event of
   "heartbeat" -> do
     say connection (accepted message JObjEnd)
@@ -409,7 +462,7 @@ replaced changed pages = map (\open -> if open.topic == changed.topic then chang
 
 -- | Open the page that a browser shows, as if it had asked for it again with its cookies. If
 -- that doesn't give a live page now, the browser reloads, and gets what there is instead.
-join: App -> Connection -> Follower -> PhoenixFrame -> [IO] Follower
+join: App s -> Connection -> Follower -> PhoenixFrame -> [IO] Follower
 join app connection follower message = do
   now <- wall-seconds
   opened <- (case admitted app follower.opened-by now message.pf-payload of
@@ -424,35 +477,49 @@ join app connection follower message = do
       let open = Open { topic = message.pf-topic, join = message.pf-join-ref, session }
       { ..follower, pages = open : without open.topic follower.pages }
 
-open-page: App -> WireRequest -> (address: String) -> [IO] Option live/Session
+open-page: App s -> WireRequest -> (address: String) -> [IO] Option live/Session
 open-page app opened-by address = do
   let request = http/req-with-host
         (http/req-with-headers (http/new-request "GET" address (bytes/new 0)) (http/req-headers opened-by))
         (http/req-host opened-by)
-  answer <- app.answer request
+  answer <- app.answer app.state request
   case answer of
-    Reply _ -> None
     Live page _ -> do
       opened <- live/begin page
       to-option opened
+    _ -> None
 
 -- News
 
 -- | Tell every open page about the news that it follows.
-spread: List Message -> Peers -> [IO] Peers
-spread news peers = case news of
+spread: U64 -> List Message -> Peers -> [IO] Peers
+spread now news peers = case news of
   [] -> peers
   first : rest -> do
-    after <- to-each first (table/to-list peers) peers
-    spread rest after
+    after <- to-each now first (table/to-list peers) peers
+    spread now rest after
 
-to-each: Message -> List (Nat, Peer) -> Peers -> [IO] Peers
-to-each news listed peers = case listed of
+to-each: U64 -> Message -> List (Nat, Peer) -> Peers -> [IO] Peers
+to-each now news listed peers = case listed of
   [] -> peers
   (key, Following follower) : rest | any (follows news) follower.pages -> do
     pages <- told follower.connection news follower.pages
-    to-each news rest (table/insert-nat key (Following ({ ..follower, pages })) peers)
-  _ : rest -> to-each news rest peers
+    to-each now news rest (table/insert-nat key (Following ({ ..follower, pages })) peers)
+  (key, Listening connection topics _) : rest | elem news.topic topics -> do
+    _ <- loop/send connection (sent-event news)
+    to-each now news rest (table/insert-nat key (Listening connection topics now) peers)
+  _ : rest -> to-each now news rest peers
+
+-- | JSON has no line breaks, which would end the event.
+sent-event: Message -> Bytes
+sent-event news = build/concat
+  [ string/to-bytes (string/concat-all ["event: ", one-line news.topic, "\ndata: "])
+  , json/ordered-bytes news.body
+  , string/to-bytes "\n\n"
+  ]
+
+one-line: String -> String
+one-line words = scan/join " " (concat-map (scan/string-split-on "\r") (scan/string-split-on "\n" words))
 
 follows: Message -> Open -> Bool
 follows news open = elem news.topic (live/topics open.session)
@@ -484,15 +551,20 @@ request-patience = 15
 live-patience: U64
 live-patience = 75
 
+-- | How long to say nothing to a browser that listens, in seconds. Writing shows whether it's
+-- still there.
+quiet: U64
+quiet = 20
+
 -- | How long the events of a page are counted together, in seconds.
 counting: U64
 counting = 10
 
 -- | Hang up on those who have been silent for too long, and count events afresh.
-sweep: App -> U64 -> Peers -> [IO] Peers
+sweep: App s -> U64 -> Peers -> [IO] Peers
 sweep app now peers = swept-each app now (table/to-list peers) peers
 
-swept-each: App -> U64 -> List (Nat, Peer) -> Peers -> [IO] Peers
+swept-each: App s -> U64 -> List (Nat, Peer) -> Peers -> [IO] Peers
 swept-each app now listed peers = case listed of
   [] -> peers
   (key, Asking connection held since) : rest -> do
@@ -501,6 +573,11 @@ swept-each app now listed peers = case listed of
         loop/close connection
         swept-each app now rest (table/delete-nat key peers)
       else swept-each app now rest peers
+  (key, Listening connection topics wrote) : rest ->
+    if le-u64 (saturating-sub-u64 now wrote) quiet then swept-each app now rest peers
+      else do
+        _ <- loop/send connection (string/to-bytes ":\n\n")
+        swept-each app now rest (table/insert-nat key (Listening connection topics now) peers)
   (key, Following follower) : rest ->
     if gt-u64 (saturating-sub-u64 now follower.heard) live-patience then do
         after <- hang-up follower.connection frame/close-going-away peers
