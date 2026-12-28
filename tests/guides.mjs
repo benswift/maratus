@@ -1,0 +1,324 @@
+// Does what the guides say, from top to bottom, each guide in a new folder:
+//
+//     node tests/guides.mjs COMMAND FOLDER [GUIDE]...
+//
+// COMMAND is cinchweb. The blocks of code in a guide are taken like this:
+//
+// - `sh` runs line by line. `cinchweb dev` and `cinchweb serve` keep running until the next
+//   one, or until the guide ends. With `fails` after `sh`, the last line has to, and `skip`
+//   leaves the block out
+// - `text` is a part of what the commands before it wrote, with … for anything
+// - a block with title="FILE" is a whole file, which is written there
+// - `json` is what goes over the wire, for the checks to compare
+// - any other block has to be in a file of the project, the framework or a pilot, apart from
+//   the white space. A line with only … leaves something out
+//
+// Then come the checks below, which use what the guide has made. A guide can go on with the
+// project of another one.
+import { spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { chrome, whichChrome } from "./tools/chrome.mjs";
+
+const [command, out, ...wanted] = process.argv.slice(2);
+if (!whichChrome()) {
+  console.log("There's no Chrome here. Set CHROME to one");
+  process.exit(77);
+}
+const framework = resolve(import.meta.dirname, ".."),
+  workspace = resolve(framework, "..");
+const env = { ...process.env, PATH: `${dirname(resolve(command))}:${process.env.PATH}` };
+
+/** The blocks of code in a guide, with the line that each starts on. */
+function blocks(source) {
+  const found = [];
+  let open;
+  for (const [at, line] of source.split("\n").entries()) {
+    const fence = /^(`{3,})(.*)$/.exec(line);
+    if (open && fence && fence[1].length >= open.fence.length && !fence[2]) {
+      found.push(open);
+      open = undefined;
+    } else if (open) open.lines.push(line);
+    else if (fence) {
+      const [language = ""] = fence[2].split(" ");
+      open = {
+        fence: fence[1],
+        language,
+        title: /title="(.*?)"/.exec(fence[2])?.[1],
+        fails: / fails\b/.test(fence[2]),
+        skip: / skip\b/.test(fence[2]),
+        line: at + 1,
+        lines: [],
+      };
+    }
+  }
+  if (open) throw new Error(`the block in line ${open.line} doesn't end`);
+  return found;
+}
+
+/** Runs a line in a folder, and gives its status and what it said. */
+const run = (line, folder) =>
+  new Promise((done) => {
+    const child = spawn("sh", ["-c", line], {
+      cwd: folder,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let said = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.setEncoding("utf8").on("data", (data) => {
+        said += data;
+      });
+    child.once("close", (status) => done({ status, said }));
+  });
+
+/** Starts a server on a free port, and waits until it says where it is. */
+async function serve(line, folder) {
+  const child = spawn("sh", ["-c", `exec ${line.replace(/ --port \d+|$/, " --port 0")}`], {
+    cwd: folder,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  const stop = () => {
+    try {
+      process.kill(-child.pid);
+    } catch {
+      /* it has ended */
+    }
+  };
+  process.once("exit", stop);
+  const gone = new Promise((done) => child.once("exit", done));
+  const server = { said: "", stop: () => (stop(), gone) };
+  server.address = await new Promise((done, fail) => {
+    for (const stream of [child.stdout, child.stderr])
+      stream.setEncoding("utf8").on("data", (data) => {
+        server.said += data;
+        const found = /http:\/\/localhost:\d+/.exec(server.said);
+        if (found) done(found[0]);
+      });
+    child.once("exit", () => fail(new Error(`${line} ended: ${server.said}`)));
+  });
+  return server;
+}
+
+const squeezed = (text) => text.replace(/\s+/g, " ").trim();
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The text files below a folder that somebody wrote. */
+function* files(folder) {
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (/^(build|dist|made|node_modules|vendor|guides|\..*)$/.test(entry.name)) continue;
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) yield* files(path);
+    else if (/\.(cinch|sql|toml|md|mdx|html|css|js|mjs|ts|vue|svelte|json)$/.test(entry.name))
+      yield path;
+  }
+}
+const places = [
+  "cinchweb/src",
+  "cinchweb/templates",
+  "cinchweb/tests/programs",
+  "pilots/admin",
+  "pilots/benswift.me",
+  "pilots/package-docs",
+  "tools/vite-plugin-cinch",
+];
+const known = places
+  .flatMap((place) => [...files(join(workspace, place))])
+  .map((file) => squeezed(readFileSync(file, "utf8")));
+
+/** Whether a file has all of this, in its order. */
+const isIn = (parts) => (text) => {
+  let from = 0;
+  return parts.every((part) => (from = text.indexOf(part, from)) >= 0);
+};
+
+/** Does what a guide says, and gives what went wrong. */
+async function follow(name, home) {
+  const file = join(framework, "guides", `${name}.md`);
+  const wrong = [];
+  let folder = home,
+    said = "",
+    server;
+  const wire = [];
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home, { recursive: true });
+  try {
+    if (goesOn[name]) {
+      const [guide, project] = goesOn[name].split("/");
+      folder = join(home, project);
+      cpSync(join(home, "..", guide, project), folder, {
+        recursive: true,
+        filter: (from) => !/\/(build|dist)$/.test(from),
+      });
+    }
+    for (const block of blocks(readFileSync(file, "utf8"))) {
+      const text = block.lines.join("\n");
+      const problem = (what) => wrong.push(`${basename(file)}:${block.line}: ${what}`);
+      if (block.title) {
+        mkdirSync(dirname(join(folder, block.title)), { recursive: true });
+        writeFileSync(join(folder, block.title), `${text}\n`);
+      } else if (block.language === "sh") {
+        said = "";
+        if (block.skip) continue;
+        for (const line of block.lines) {
+          const to = /^cd (\S+)$/.exec(line);
+          if (to) folder = join(folder, to[1]);
+          else if (/^cinchweb (dev|serve)\b/.test(line)) {
+            await server?.stop();
+            server = await serve(line, folder);
+          } else if (line) {
+            const { status, said: more } = await run(line, folder);
+            said += more;
+            const last = line === block.lines.at(-1);
+            if ((status === 0) === Boolean(block.fails && last))
+              problem(`\`${line}\` ended with ${status}:\n${more}`);
+          }
+        }
+      } else if (block.language === "text") {
+        const pattern = new RegExp(escaped(text).replaceAll("…", "[^\\n]*"));
+        if (!pattern.test(said)) problem(`the output isn't this, but\n${said}`);
+      } else if (block.language === "json") wire.push(text);
+      else {
+        const parts = text
+          .split(/^\s*…$/m)
+          .map(squeezed)
+          .filter(Boolean);
+        const own = existsSync(folder)
+          ? [...files(folder)].map((one) => squeezed(readFileSync(one, "utf8")))
+          : [];
+        if (![...own, ...known].some(isIn(parts))) problem(`this isn't in any file:\n${text}`);
+      }
+    }
+    await checks[name]?.({
+      home,
+      folder,
+      server,
+      wire,
+      read: (name) => readFileSync(join(folder, name), "utf8"),
+      expect: (what, right, more = "") => {
+        if (!right) wrong.push(`${basename(file)}: ${what} ${more}`);
+      },
+    });
+  } catch (error) {
+    wrong.push(`${basename(file)}: ${error.stack}`);
+  }
+  await server?.stop();
+  return wrong;
+}
+
+/** Which project a guide goes on with. */
+const goesOn = { testing: "live-application/lunch" };
+
+let browser;
+const open = async (address) => (await (browser ??= chrome())).open(address);
+const shows = (selector, text) =>
+  [...document.querySelectorAll(selector)].map((one) => one.textContent.trim()).join("|") === text;
+
+/** What a reader should have in the end. */
+const checks = {
+  async install({ home, expect }) {
+    expect(
+      "there are four projects",
+      readdirSync(home).join() === "garden,kitchen,lunch,votes",
+      readdirSync(home),
+    );
+  },
+  async "static-site"({ folder, read, server, expect }) {
+    expect(
+      "the tip is shown as one",
+      read("dist/posts/compost/index.html").includes("Worms don’t like onions."),
+    );
+    expect(
+      "the link leads to a page",
+      read("dist/posts/compost/index.html").includes('<a href="/posts/hello/">first post</a>'),
+    );
+    expect(
+      "there are feeds",
+      ["feed.xml", "rss.xml", "sitemap.xml"].every((name) =>
+        existsSync(join(folder, "dist", name)),
+      ),
+    );
+    const page = await open(`${server.address}/posts/compost/`);
+    // The server looks for changes a few times a second, and then the page loads again.
+    await page.until(shows, { given: ["h1", "Compost"] });
+  },
+  async markdown({ read, expect }) {
+    const page = read("dist/index.html");
+    const parts = ["“Quotes” become curly, and – as well as — dashes", 'href="#code-with-a-title"', '<h2 id="code-with-a-title">', '<p class="callout-title">Worms</p>', "<summary>What do they like?</summary>", "<figcaption>worms.py</figcaption>", "<table>", 'type="checkbox"', "<kbd>Ctrl</kbd>", "Any old wood will do."];
+    const missing = parts.filter((one) => !page.includes(one));
+    expect("everything shows", !missing.length, missing);
+  },
+  async "live-application"({ server, wire, expect }) {
+    const [vera, edda] = await Promise.all([open(server.address), open(server.address)]);
+    const connected = () => document.documentElement.dataset.live === "connected";
+    // The server has compiled what the guide wrote, and the pages have come back.
+    for (const page of [vera, edda])
+      await page.until(() => document.querySelector("form") && globalThis.cinchwebHooks?.count, { limit: 90_000 });
+    await vera.until(connected);
+    await vera.run(() => {
+      globalThis.heard = [];
+      const { conn } = cinchwebSocket, hear = conn.onmessage;
+      conn.onmessage = (event) => (globalThis.heard.push(event.data), hear(event));
+    });
+    await vera.click("li button");
+    await edda.until(shows, { given: ["output", "1|0|0"] });
+    expect("a number is marked when it changes", await edda.run(() => document.querySelector("output").getAnimations().length === 1));
+    await vera.click("input");
+    for (const more of [() => document.querySelectorAll("li").length === 4, () => document.querySelector("[role=status]").textContent !== ""]) {
+      await vera.type("Pizza");
+      await vera.press("Enter");
+      await vera.until(more);
+      expect("the cursor stays in the field", await vera.run(() => document.activeElement.name === "name"));
+    }
+    await edda.until(shows, { given: ["li button", "Soup|Salad|Sandwich|Pizza"] });
+    expect("the last answer is the one in the guide", (await vera.run(() => globalThis.heard.at(-1))) === wire[0], await vera.run(() => globalThis.heard.at(-1)));
+    expect("the pages have nothing to complain about", !vera.problems.length && !edda.problems.length, [...vera.problems, ...edda.problems]);
+  },
+  async "site-with-a-program"({ read, expect }) {
+    expect(
+      "a recipe has a page",
+      read("dist/recipes/pancakes/index.html").includes("It takes 20 minutes."),
+    );
+    expect(
+      "and is in the list",
+      read("dist/recipes/index.html").includes('<a href="/recipes/pancakes/">Pancakes</a>'),
+    );
+  },
+};
+
+const names = wanted.length
+  ? wanted
+  : readdirSync(join(framework, "guides")).map((name) => name.replace(/\.md$/, ""));
+const waiting = new Set(names);
+for (const name of names) if (goesOn[name]) waiting.add(goesOn[name].split("/")[0]);
+const finished = new Set();
+let failed = 0;
+// Compiling takes a processor for each guide.
+await Promise.all(
+  Array.from({ length: Math.min(8, Math.ceil(availableParallelism() / 4)) }, async () => {
+    while (waiting.size) {
+      const name = [...waiting].find((one) => !goesOn[one] || finished.has(goesOn[one].split("/")[0]));
+      if (!name) {
+        await new Promise((done) => setTimeout(done, 200));
+        continue;
+      }
+      waiting.delete(name);
+      const start = performance.now();
+      const wrong = await follow(name, join(resolve(out), name));
+      finished.add(name);
+      console.log(
+        wrong.length ? "FAIL" : "ok  ",
+        name,
+        `(${Math.round((performance.now() - start) / 1000)} s)`,
+      );
+      for (const one of wrong) console.log(one.replace(/^/gm, "     "));
+      if (wrong.length) failed++;
+    }
+  }),
+);
+await (await browser)?.close();
+console.log(failed ? `${failed} FAILED` : "all passed");
+process.exit(failed ? 1 : 0);

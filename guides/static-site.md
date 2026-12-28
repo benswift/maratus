@@ -1,0 +1,130 @@
+# A site from a folder of Markdown
+
+A folder with a folder `content` in it is a site.
+
+```sh
+cinchweb new garden
+cd garden
+cinchweb dev
+```
+
+This writes three files and shows them at `http://localhost:4000`. The page
+loads again when you save a file.
+
+## Pages
+
+Each Markdown file in `content` is a page:
+
+| File | Address |
+| --- | --- |
+| `content/index.md` | `/` |
+| `content/about.md` | `/about/` |
+| `content/posts/hello.md` | `/posts/hello/` |
+| `content/posts/index.md` | `/posts/` |
+
+Here's one more:
+
+```markdown title="content/posts/compost.md"
+---
+title: Compost
+date: 2026-03-14
+tags: [soil, worms]
+description: What goes in, and what doesn't
+---
+
+It takes three months in summer. The [first post](hello.md) says where to put it.
+
+:::tip
+Worms don't like onions.
+:::
+```
+
+The lines at the top are YAML, and all of them are optional:
+
+| Line | What it's for |
+| --- | --- |
+| `title` | the title. Without it, it's the first heading, or else the name of the file |
+| `description` | shows up in lists, in feeds and for search engines |
+| `date` and `updated` | pages with a date are listed on the front page and in the feeds, newest first |
+| `tags` | each tag has a page with a list, at `/tags/soil/` |
+| `draft: true` | shows the page in `cinchweb dev` and nowhere else |
+| `menu: false` | leaves the page out of the menu |
+
+The menu has the pages and folders at the top of `content`. A folder without an
+`index.md` gets a list of its pages. [What Markdown can do](markdown.md) lists
+what the text can have in it.
+
+## Links and pictures
+
+A link leads to another file, as it does in an editor or on GitHub, and becomes
+the address of its page. Pictures and other files can be anywhere in `content`,
+next to the page that uses them. Those that no page uses stay out of the site.
+
+`public` is for files that go into the site as they are, such as `robots.txt`.
+A `favicon.svg`, `favicon.png` or `favicon.ico` there is the site's icon.
+
+## The site's name
+
+```toml title="site.toml"
+title = "The garden"
+description = "What grows here, and why"
+author = "Vera"
+language = "en"
+address = "https://garden.example.org"
+```
+
+With an `address`, `cinchweb build` also makes feeds at `/feed.xml` (Atom) and
+`/rss.xml`, and a `/sitemap.xml`. `zone` is the time zone of the dates in them,
+such as `"+11:00"`.
+
+## Mistakes
+
+A link that leads nowhere, a wrong date or a misspelt line at the top stops the
+build. `cinchweb check` finds the same without writing anything:
+
+```markdown title="content/posts/roses.md"
+---
+title: Roses
+date: 2026-02-30
+---
+
+Like [compost](compots.md).
+```
+
+```sh fails
+cinchweb check
+```
+
+```text
+content/posts/roses.md:3: "date" should be a date such as 2024-03-12, or …
+```
+
+With the date right, the next one is `there's no file content/posts/compots.md for
+this link: compots.md`. While `cinchweb dev` runs, the page in the browser shows
+these too.
+
+```sh
+rm content/posts/roses.md
+```
+
+## Build it
+
+```sh
+cinchweb build
+```
+
+```text
+dist: … pages and … other files, … changed, … removed, in … ms
+```
+
+`dist` is the finished site. Any web server can send it, and it should use
+`404.html` for addresses that don't exist. The links start with `/`, so the site
+has to be at the top of its address, not in a folder below it.
+
+`cinchweb build` only writes files that have changed, and removes those that
+aren't part of the site any more. `cinchweb serve` shows `dist` as it is.
+
+## The look
+
+`public/theme.css` replaces the style sheet. For other HTML, the site needs [a
+program](site-with-a-program.md).

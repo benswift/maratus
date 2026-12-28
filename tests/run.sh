@@ -2,8 +2,9 @@
 # Build and run the framework's tests: tests/run.sh [NAME]...
 # They are parts, arriving, markdown, highlight, form, uploads, story, connection, assets, live,
 # floods, site, code, browser, data, refuse and schema.
-# Without a name, all of them run. data and schema run PostgreSQL servers of their own, and
-# browser needs a Chrome, which CHROME can name.
+# Without a name, all of them run. guides does what the guides say, and only runs by its name.
+# data, schema and guides run PostgreSQL servers of their own. browser and guides need a
+# Chrome, which CHROME can name.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${CINCHWEB_CACHE:-$PWD/build}/tests
@@ -32,6 +33,7 @@ run() {
         data) built command && sh tests/data/run.sh ;;
         refuse) built command && (cd tests/refuse && cinchweb build) ;;
         schema) node tests/schema.mjs ;;
+        guides) built command && node tests/guides.mjs bin/cinchweb "$bin/guides" ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
@@ -53,7 +55,7 @@ start() {
 
 [ $# -gt 0 ] || set -- parts arriving markdown highlight form uploads story connection assets live floods site code browser data refuse schema
 rm -f "$bin/command.result" "$bin/counter.result"
-case " $* " in *" site "* | *" code "* | *" browser "* | *" data "* | *" refuse "*) start command ;; esac
+case " $* " in *" site "* | *" code "* | *" browser "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they build at the same time.
 for name in "$@"; do start "$name"; done

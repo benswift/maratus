@@ -1,0 +1,170 @@
+# Testing
+
+Each file in `tests` is a program, and `cinchweb test` compiles and runs all of
+them. `cinchweb test poll` only runs `tests/poll.cinch`.
+
+This guide goes on with the poll from [A live application](live-application.md).
+
+## Stories
+
+A story says what people do on a site, and what they see there:
+
+```cinch title="tests/poll.cinch"
+-- Run this with `cinchweb test`.
+import effect/stm (STM, tvar-new-io)
+
+import cinchweb/testing (suite)
+import cinchweb/testing/explore (Exploration, explore, usual)
+import cinchweb/testing/story (
+  answers, click, disconnect, enter, fill, person, reads, reconnect, sees, story, up-to-date, visit, within
+)
+
+import poll (choices)
+import site (answer)
+
+main: [IO, MVar, STM] Int
+main = do
+  votes <- tvar-new-io choices
+  lunch <- story "everybody sees a vote" (answer votes)
+    [ person "Vera" [visit "/"]
+    , person "Edda" [visit "/", click "Salad"]
+    , person "Vera" [reads "output" ["0", "1", "0"]]
+    ]
+  others <- tvar-new-io choices
+  pizza <- story "everybody can add something, but only once" (answer others)
+    [ person "Vera" [visit "/"]
+    , person "Edda" [visit "/", fill "Something else" "Pizza", enter]
+    , person "Vera" [click "Pizza", fill "Something else" "Pizza", enter, sees "This is there already."]
+    , person "Edda" [reads "output" ["0", "0", "0", "1"]]
+    ]
+  let plan = Exploration { ..usual
+        , steps = [fill "Something else" "Pizza", disconnect, reconnect]
+        , always = [answers 200, within "ul" [up-to-date]]
+        , longest = 3 }
+  anything <- explore "every list is up to date" plan (\run -> do
+    new <- tvar-new-io choices
+    run (answer new))
+  suite [lunch, pizza, anything]
+```
+
+```sh
+cinchweb test
+```
+
+```text
+ok      everybody sees a vote
+ok      everybody can add something, but only once
+ok      every list is up to date (all 304 states up to 3 steps)
+3 passed
+```
+
+Each person has one page and cookies of their own. Links, buttons and fields go
+by the names that people see. A live page stays connected, so it changes when
+somebody else does something. All this happens inside the test, without a server
+or a browser, so a story only takes a few milliseconds.
+
+| Step | What it does |
+| --- | --- |
+| `visit "/"` | goes to an address |
+| `click "Add"` | clicks on a link or a button |
+| `fill "Name" "Ada"`, `choose "Role" "Editor"`, `tick "Draft"`, `untick "Draft"` | changes the field with this label |
+| `enter` | presses Enter in the last field |
+| `reload`, `disconnect`, `reconnect` | loads the page again, or loses its connection for a while |
+| `sees "words"`, `sees-no "words"` | the page has these words, or doesn't |
+| `reads "li" ["Soup", "Salad"]` | the elements for a CSS selector have exactly these texts |
+| `at "/people/"`, `titled "People"`, `answers 404` | the page has this address, title or status |
+| `within "nav" [STEPS]`, `beside "Ada" [STEPS]` | does the steps in one part of the page, or in the row with this text |
+
+A story takes the function that answers the requests of a site. `only` makes one
+from a single page.
+
+## Every order
+
+Somebody has to think of a story first. `explore` does what people can do in
+every order, and looks at the pages after each step. With `usual`, two people
+open the page at `/`, click on anything that's there, lose their connection and
+get it back.
+
+`up-to-date` compares an open page with the one that people get who come now. In
+this poll it only looks at the list, because the text in the form is different on
+each page.
+
+To see it find something, forget to tell the other pages about a vote:
+
+```sh fails
+sed -i 's/tell \[message "votes" JNull\] after/stay after/' src/poll.cinch
+cinchweb test
+```
+
+```text
+FAILED  every list is up to date
+
+  Vera  visit "/"
+  Edda  visit "/"
+  Vera  click "Soup"
+  Edda  within "ul" up-to-date   <- a new page has "- [Soup] 1" where this one has "- [Soup] 0"
+```
+
+It tries the shortest ways first, so every step that it shows is needed.
+
+```sh
+sed -i 's/    stay after/    tell [message "votes" JNull] after/' src/poll.cinch
+```
+
+An `Exploration` says who's there, what they can do besides clicking, and what
+has to be so all the time. `longest` is the number of steps in a row, and `most`
+the number of states to look at. If there are more, the result says so, as in
+`the first 1000 states up to 4 steps`. Two orders lead to the same state if the
+pages look the same afterwards, and also after loading them again.
+
+## Functions
+
+`suite` takes any list of tests. A test is a name with a list of checks, which
+come from Cinch's `effect/test`:
+
+```cinch
+  suite
+    [ ("the posts have the lines that they need", case read of
+        Fine _ -> []
+        Wrong problems -> map (\one -> assert (describe one) False) problems)
+```
+
+## Databases
+
+`on-both` does the same tests on SQLite and on PostgreSQL, each with a new
+database, and `explore-data` explores with one that's in memory:
+
+```cinch
+  stories <- on-both migrations (\db -> do
+    lunch <- story "everybody sees a vote" (answer db)
+```
+
+```sh skip
+cinchweb postgres run cinchweb test
+```
+
+`cinchweb postgres run` starts a PostgreSQL server for one command. See
+[Databases](databases.md).
+
+## In a browser
+
+No script runs in a story, and styles don't count. A story also leaves out what
+the server checks before it asks `answer`, such as the size of a request, or
+which site a form comes from. For these, a test needs a server and a browser. `cinchweb serve
+--port 0` takes a free port, and writes the address when it's ready.
+
+## Before a release
+
+Cinch is young, and some of its mistakes only show in optimised programs.
+`cinchweb test --release` compiles the tests like `cinchweb build --release`
+does, which takes twice as long.
+
+## Models
+
+`explore` uses the real program, up to a number of steps. Cinch also has
+`machine`, which goes through every state of a model while it compiles. A model
+suits rules with many cases and no pages, such as what happens to messages when
+connections come and go.
+[connection.cinch](../tests/programs/connection.cinch) is the model of how a page
+and the server of CinchWeb talk to each other. It found two mistakes in the
+script for the browser, which are corrected now.
