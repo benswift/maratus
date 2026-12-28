@@ -8,7 +8,7 @@ import foreign/managed (with-alive)
 
 export byte-at, int-at, word-at, bytes-at, text-at
 export set-int, set-word
-export zeroed, free, with-text
+export zeroed, free, shared, with-text
 
 foreign import ccall "memmove" move: (to: I64) -> (from: I64) -> (size: I64) -> [IO] I64
 foreign import ccall "strlen" length-at: I64 -> [IO] I64
@@ -20,6 +20,26 @@ foreign import ccall "free" free: (address: I64) -> [IO] Unit
 -- | As much memory as this, with zeros in it. It's there until somebody frees it.
 zeroed: (size: I64) -> [IO] I64
 zeroed size = allocate 1 size
+
+-- | The address of a word that's 0 when the program starts, and that all of it shares. A function
+-- that C calls for a signal can't find anything else. The one at offset 0 is for
+-- `cinchweb/files`, 8 is for `cinchweb/terminal`, and 16 for `cinchweb/serve/loop`.
+prim shared: (offset: I64) -> [IO] I64
+  unsafe llvm {
+    %a = call i64 asm ".pushsection .bss.cinchweb_shared,\22aw\22,\40nobits\0A.balign 8\0A.ifndef cinchweb_shared\0Acinchweb_shared: .zero 64\0A.endif\0A.popsection\0Aleaq cinchweb_shared(%rip), $0", "=r"()
+    %b = add i64 %a, %0
+    ret i64 %b
+  } when arch x86_64
+  unsafe llvm {
+    %a = call i64 asm ".pushsection .bss.cinchweb_shared,\22aw\22,\40nobits\0A.balign 8\0A.ifndef cinchweb_shared\0Acinchweb_shared: .zero 64\0A.endif\0A.popsection\0Aadrp $0, cinchweb_shared\0Aadd $0, $0, :lo12:cinchweb_shared", "=r"()
+    %b = add i64 %a, %0
+    ret i64 %b
+  } when os linux when arch aarch64
+  unsafe llvm {
+    %a = call i64 asm ".pushsection __DATA,__data\0A.balign 8\0A.ifndef cinchweb_shared\0Acinchweb_shared: .zero 64\0A.endif\0A.popsection\0Aadrp $0, cinchweb_shared\40PAGE\0Aadd $0, $0, cinchweb_shared\40PAGEOFF", "=r"()
+    %b = add i64 %a, %0
+    ret i64 %b
+  } when os darwin when arch aarch64
 
 prim byte-at: (address: I64) -> (offset: I64) -> [IO] I64
   unsafe llvm {
