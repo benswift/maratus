@@ -3,10 +3,10 @@
 //
 //     node tests/pages.mjs PROGRAM
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, globSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
 
@@ -23,7 +23,8 @@ const check = (name, passed, more = "") => {
 const same = (name, found, wanted) => check(name, JSON.stringify(found) === JSON.stringify(wanted), `is ${JSON.stringify(found)} and should be ${JSON.stringify(wanted)}`);
 
 /** Runs the program to its end. */
-const docs = (...words) => new Promise((done) => execFile(program, words, { maxBuffer: 2 ** 26 },
+const docs = (...words) => docsIn(here, ...words);
+const docsIn = (cwd, ...words) => new Promise((done) => execFile(program, words, { cwd, maxBuffer: 2 ** 26 },
   (error, stdout, stderr) => done({ status: error?.code ?? 0, said: stdout + stderr })));
 
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -130,7 +131,7 @@ async function hostile(browser) {
     const page = json(join(bad, name));
     // Twice the same, too.
     const declarations = poisoned(page.declarations);
-    writeFileSync(join(bad, name), JSON.stringify({ ...poisoned(page), name: page.name, declarations: [...declarations, ...declarations] }));
+    writeFileSync(join(bad, name), JSON.stringify({ ...poisoned(page), declarations: [...declarations, ...declarations] }));
   }
   for (const name of globSync("sources/**/*.cinch", { cwd: bad })) writeFileSync(join(bad, name), `${attack}\n${readFileSync(join(bad, name))}`);
   writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n`);
@@ -256,6 +257,48 @@ async function extracted() {
   check("which says that its signatures aren't checked", page.includes("The compiler hasn") && page.includes("undocumented"));
 }
 
+/** Several packages in one folder. Two of them have something wrong. */
+async function many() {
+  const tree = join(folder, "tree"), result = join(folder, "tree-out");
+  const put = (name, words) => {
+    mkdirSync(dirname(join(tree, name)), { recursive: true });
+    writeFileSync(join(tree, name), words);
+  };
+  const manifest = (name, modules) => `schema = 2\nname = "${name}"\nversion = "0.1.0"\n\nmodules = [\n${modules.map((one) => `  { path = "src/${one}.cinch" },\n`).join("")}]\n`;
+  put("plain/package.toml", manifest("test/plain", ["other", "plain"]));
+  put("plain/src/other.cinch", "-- | Something else.\nexport other\n\nother: Int\nother = 1\n");
+  put("plain/src/plain.cinch", "-- | Says one number.\nexport one\n\none: Int\none = 1\n");
+  put("plain/examples/inner/package.toml", manifest("test/inner", ["inner"]));
+  // The compiler doesn't say which module has two imports that clash.
+  put("clash/package.toml", manifest("test/clash", ["fine", "clashes", "uses"]));
+  put("clash/src/fine.cinch", "export two\n\ntwo: Int\ntwo = 2\n");
+  put("clash/src/clashes.cinch", "import data/result\nimport prim/sys/io/linux\n\nexport three\n\nthree: Bool\nthree = is-err 3\n");
+  put("clash/src/uses.cinch", "import clashes as clashes\n\nexport four\n\nfour: Bool\nfour = clashes/three\n");
+  put("torn/package.toml", "name = \n");
+
+  const made = await docs("all", tree, "--source", "https://example.org/blob/main/", "--out", result);
+  check("some of many packages can't be read", made.status === 1, `${made.status} ${made.said}`);
+  const { packages, failed: without } = json(join(result, "results.json"));
+  same("the others have manuals", packages.map(({ name, version, at }) => [name, version, at]),
+    [["test/clash", "0.1.0", "/test/clash/0.1.0/index.html"], ["test/plain", "0.1.0", "/test/plain/0.1.0/index.html"]]);
+  same("each failure is told", without.map(({ folder }) => folder), ["torn"]);
+  const texts = files(result).map((name) => readFileSync(join(result, name), "utf8"));
+  check("no page knows where the packages were", !texts.some((text) => text.includes(folder)));
+  const [clash, plain] = packages.map(({ manual }) => manual);
+  same("a module is found that the compiler didn't name, and what uses it", clash.refused.map(({ module }) => module), ["clashes", "uses"]);
+  check("with the compiler's reason", clash.refused[0]?.why.includes("is-err"), clash.refused[0]?.why);
+  same("a package without a README has the words of its own module", plain.brief, "Says one number.");
+  const page = readFileSync(join(result, "test/plain/0.1.0/source/plain.html"), "utf8");
+  check("the address of a tree leads to each package's files", page.includes('href="https://example.org/blob/main/plain/src/plain.cinch"'), /href="https:[^"]*"/.exec(page)?.[0]);
+  const index = readFileSync(join(result, "index.html"), "utf8");
+  check("the first page has them all", ["test/clash", "test/plain", "torn"].every((name) => index.includes(name)));
+  await docsIn(tree, "all", "--out", "manuals");
+  const again = await docsIn(tree, "all", "--out", "manuals");
+  check("what's made in the tree isn't a package of it", again.said.startsWith("Reading 3 packages"), again.said);
+  const twice = await docs("all", tree, join(tree, "plain"), "--source", "https://example.org/", "--out", join(folder, "never"));
+  check("one address can't be for two trees", twice.status !== 0 && !existsSync(join(folder, "never")), twice.said);
+}
+
 /** A manual that shows itself again after a change. */
 async function developing(browser) {
   const child = spawn(program, ["dev", source, "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
@@ -282,6 +325,7 @@ async function developing(browser) {
 await reading();
 await making();
 await extracted();
+await many();
 if (!whichChrome()) {
   console.log("There's no Chrome here, so nobody has looked at the pages. Set CHROME to one");
   process.exit(failed ? 1 : 77);

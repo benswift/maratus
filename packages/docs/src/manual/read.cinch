@@ -14,7 +14,7 @@ import text/scan as scan
 import text/show (nat-to-string)
 
 import cinchweb/addresses (is-relative, parts, resolve)
-import cinchweb/build (Order, check, check-alone, checked-types, compiler)
+import cinchweb/build (Order, check, check-each, checked-types, compiler)
 import cinchweb/decode (Decoder, list, optional, or-else, required, text, whole)
 import cinchweb/files as files
 import cinchweb/markdown as markdown
@@ -139,11 +139,33 @@ check-all order folder given so-far = do
     Wrong problems -> case (culprit problems left, mentioned (scan/join "\n" (map describe problems)) left) of
       (Some (name, what), _) -> check-all order folder given (without given name what so-far)
       (None, Some name) -> do
-        by-itself <- check-alone (to-check order folder) name
-        check-all order folder given (case by-itself of
-          Fine place -> Checks { ..so-far, alone = (name, place) : so-far.alone }
-          Wrong others -> without given name (scan/join "\n" (map describe others)) so-far)
-      (None, None) -> Wrong problems
+        by-itself <- check-each 1 True (to-check order folder) [name]
+        let (fine, failing) = parted by-itself
+        check-all order folder given (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
+      (None, None) -> do
+        -- It can be any of them.
+        let names = map (\one -> one.name) left
+        by-themselves <- check-each 6 False (to-check order folder) names
+        case parted by-themselves of
+          (_, []) -> do
+            -- Together they fail, and each one alone doesn't.
+            kept <- check-each 6 True (to-check order folder) names
+            let (fine, failing) = parted kept
+            Fine (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
+          (_, failing) -> check-all order folder given (with-failing given failing so-far)
+
+parted: List (String, Checked String) -> (List (String, String), List (String, String))
+parted results =
+  ( filter-map (\(name, one) -> case one of
+      Fine place -> Some (name, place)
+      Wrong _ -> None) results
+  , filter-map (\(name, one) -> case one of
+      Fine _ -> None
+      Wrong problems -> Some (name, scan/join "\n" (map describe problems))) results )
+
+with-failing: List Given -> List (String, String) -> Checks -> Checks
+with-failing given failing so-far = foldl (\held (name, what) ->
+  if is-some (lookup name held.refused) then held else without given name what held) so-far failing
 
 without: List Given -> (name: String) -> (what: String) -> Checks -> Checks
 without given name what so-far =
@@ -198,30 +220,32 @@ types-of order checkout folder checks given = do
     together = filter (\one -> is-none (lookup one.name checks.alone) && is-none (lookup one.name checks.refused)) given
     out = under order.work "types"
   files/remove out
-  opened <- open-each checkout out checks.alone []
-  most <- (if is-empty together then Fine () else open-types checkout (checked-types (to-check order folder)) (out <> "/all"))
+  opened <- open-each order checkout out checks.alone []
+  most <- (if is-empty together then Fine () else open-types order checkout (checked-types (to-check order folder)) (out <> "/all"))
   case (opened, most) of
     (Wrong problems, _) -> Wrong problems
     (_, Wrong problems) -> Wrong problems
     (Fine others, Fine _) -> Fine (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
 
-open-each: (checkout: String) -> (out: String) -> List (String, String) -> List (String, String) -> [IO] Checked (List (String, String))
-open-each checkout out alone found = case alone of
+open-each: Reading -> (checkout: String) -> (out: String) -> List (String, String) -> List (String, String) -> [IO] Checked (List (String, String))
+open-each order checkout out alone found = case alone of
   [] -> Fine (reverse found)
   (name, place) : rest -> do
     let into = out <> "/alone/" <> name
-    done <- open-types checkout place into
+    done <- open-types order checkout place into
     case done of
       Wrong problems -> Wrong problems
-      Fine _ -> open-each checkout out rest ((name, into <> "/" <> name <> ".cinchif") : found)
+      Fine _ -> open-each order checkout out rest ((name, into <> "/" <> name <> ".cinchif") : found)
 
-open-types: (checkout: String) -> (package: String) -> (into: String) -> [IO] Checked Unit
-open-types checkout package into = do
+open-types: Reading -> (checkout: String) -> (package: String) -> (into: String) -> [IO] Checked Unit
+open-types order checkout package into = do
   files/make-folder into
   (status, said) <- files/output-of ["env", "CINCH_ROOT=" <> checkout, checkout <> "/tools/cinch-bootstrap/target/release/cinch-bootstrap"
     , "inspect-package", package, "editable", into]
-  if status == 0 then Fine ()
-    else Wrong [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\n`mise run setup` builds what this needs")]
+  if status /= 0 then Wrong [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\n`mise run setup` builds what this needs")]
+    else do
+      (kept, why) <- files/output-of ["node", under order.tools "types.mjs", into]
+      if kept == 0 then Fine () else Wrong [problem "" 0 ("the types can't be read, which takes Node: " <> scan/string-strip why)]
 
 -- Comments
 

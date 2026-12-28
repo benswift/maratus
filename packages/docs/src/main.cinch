@@ -2,7 +2,7 @@
 -- with checked types, their sources, and a search. `cinchweb docs` runs this.
 import algebra/semigroup
 import data/json (Json)
-import data/list (concat, length-nat)
+import data/list (concat, length-nat, zip)
 import data/string as string
 import text/json as json
 import text/scan as scan
@@ -16,7 +16,7 @@ import cinchweb/serve (Program)
 import cinchweb/site (Setting, Site, program-with)
 import cinchweb/site/output (Output, write-all)
 import cinchweb/terminal (Words, arguments, complain, complain-of, has, misused, option, say, understood)
-import cinchweb/words (after, before, replace, split)
+import cinchweb/words (after, before, replace, split, without-end, without-start)
 
 import manual/cinchdoc (Package, from-json, package)
 import manual/manual (load)
@@ -129,16 +129,31 @@ only-pages words = do
     (first : rest, Some out) -> together asked out (first : rest) []
     _ -> misused
 
--- | Read every package in some folders, and go on if there's something wrong with one.
+-- | Read every package in some folders. Each one is read by a program of its own, so that
+-- nothing that goes wrong with one stops the others.
 all-in: List String -> [IO] Int
 all-in words = do
   asked <- understood known words
   out <- absolute (maybe (under (first-of asked) "build/docs") identity (option "out" asked))
-  found <- each-tree (if is-empty asked.plain then ["."] else asked.plain) []
+  itself <- files/program
+  let
+    trees = if is-empty asked.plain then ["."] else asked.plain
+    work = out <> ".work"
+  found <- each-tree trees []
   case map concat found of
+    _ | is-some (option "source" asked) && length-nat trees /= 1 -> do
+      complain "With --source, name one folder"
+      misused
     Wrong problems -> failed problems
-    Fine folders -> do
-      (read-ones, lost) <- each-read asked (out <> ".work") folders 1 [] []
+    Fine all-folders -> do
+      folders <- outside [out <> "/", work <> "/"] all-folders []
+      let
+        places = map (\at -> under work (nat-to-string at <> "/data")) (upto 1 (length-nat folders))
+        program = \folder place -> append [maybe "" identity itself, "read", folder, "--out", place]
+          (append (if has "examples" asked then ["--examples"] else []) (source-in asked (top-of (first-of asked)) folder))
+      say ("Reading " <> counted (length-nat folders) "package")
+      results <- files/outputs-of 4 (under work "logs") (map (\(folder, place) -> program folder place) (zip folders places))
+      (read-ones, lost) <- each-read work (zip folders (zip places results)) [] []
       together asked out read-ones lost
 
 each-tree: List String -> List (Checked (List String)) -> [IO] Checked (List (List String))
@@ -148,24 +163,37 @@ each-tree trees found = case trees of
     folders <- folders-in one
     each-tree rest (folders : found)
 
-each-read: Words -> (work: String) -> List String -> Nat -> List String -> List Lost -> [IO] (List String, List Lost)
-each-read asked work folders at found lost = case folders of
+-- | Those that aren't in a folder that this program writes itself.
+outside: (written: List String) -> (folders: List String) -> List String -> [IO] List String
+outside written folders found = case folders of
+  [] -> reverse found
+  one : rest -> do
+    whole <- absolute one
+    outside written rest (if any (\place -> scan/string-starts-with place whole) written then found else one : found)
+
+-- | The option for a package whose tree has an address.
+source-in: Words -> (top: String) -> (folder: String) -> List String
+source-in asked top folder = case option "source" asked of
+  Some address -> ["--source", maybe address identity (without-end "/" address) <> maybe "" ("/" <> _) (without-start (top <> "/") folder)]
+  None -> []
+
+top-of: (tree: String) -> String
+top-of tree = if scan/string-ends-with ".toml" tree then files/folder-of tree else tree
+
+upto: (from: Nat) -> (count: Nat) -> List Nat
+upto from count = if count == 0 then [] else from : upto (from + 1) (count - 1)
+
+each-read: (work: String) -> List (String, (String, (Nat, String))) -> List String -> List Lost -> [IO] (List String, List Lost)
+each-read work results found lost = case results of
   [] -> (reverse found, reverse lost)
-  folder : rest -> do
-    let
-      mine = under work (nat-to-string at)
-      into = under mine "data"
-    result <- reading asked folder into mine
-    case result of
-      Fine _ -> do
-        say (folder <> ": read")
-        each-read asked work rest (at + 1) (into : found) lost
-      Wrong problems -> do
-        let why = scan/join "\n" (map describe problems)
-        whole <- files/target folder
-        complain (folder <> ": " <> why)
-        -- A page for others doesn't say where the package is on this computer.
-        each-read asked work rest (at + 1) found (Lost { folder = last-name folder, why = replace (folder <> "/") "" (replace (whole <> "/") "" why) } : lost)
+  (folder, (place, (status, said))) : rest ->
+    if status == 0 then each-read work rest (place : found) lost
+      else do
+        whole <- absolute folder
+        complain (folder <> ": " <> scan/string-strip said)
+        -- A page for others doesn't say where anything is on this computer.
+        let why = foldl (\words place -> replace (place <> "/") "" words) (scan/string-strip said) [whole, folder, work]
+        each-read work rest found (Lost { folder = last-name folder, why } : lost)
 
 last-name: (folder: String) -> String
 last-name folder = maybe folder identity (last (split "/" folder))
