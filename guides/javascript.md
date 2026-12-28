@@ -22,9 +22,10 @@ element comes and goes.
 ## A folder for Vite
 
 [Vite](https://vite.dev/) makes files for browsers from TypeScript, Svelte, Vue
-and packages from npm, and with a plugin from Cinch too. It needs Node, so keep
-it in a folder of its own. Then the rest of the project still doesn't. The
-plugin also needs `wasm-ld`, which Ubuntu has in the package `lld`.
+and packages from npm, and with a plugin from Cinch too. It needs Node, and pnpm
+or another package manager, so keep it in a folder of its own. Then the rest of
+the project still needs neither. The plugin also needs `wasm-ld`, which Ubuntu
+has in the package `lld`.
 
 ```sh
 cinchweb new garden
