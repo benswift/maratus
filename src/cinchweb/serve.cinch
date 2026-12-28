@@ -14,28 +14,34 @@ import data/nat as nat
 import data/string as string
 import effect/clock as clock
 import effect/stm (STM)
-import text/cookie as cookie
-import text/strconv as strconv
 import net/http/web-socket/frame as frame
 import text/base64 as base64
+import text/cookie as cookie
 import text/html as html
-import text/http as http
 import text/http (ProtoError, ProtoIncomplete, ProtoTooLarge, WireRequest, WireResponse)
+import text/http as http
 import text/json as json
-import web/channel/runtime (PhoenixFrame, phoenix-decode-frame, phoenix-encode-frame, phoenix-push-frame, phoenix-reply-error, phoenix-reply-ok)
-import web/types (MkSignedToken, SafeHtml, safe-html-raw, sign-token, signed-token-raw, unsafe-raw-html, verify-token)
+import text/strconv as strconv
+import web/channel/runtime (
+  PhoenixFrame, phoenix-decode-frame, phoenix-encode-frame, phoenix-push-frame, phoenix-reply-error,
+  phoenix-reply-ok
+)
+import web/types (
+  MkSignedToken, SafeHtml, safe-html-raw, sign-token, signed-token-raw, unsafe-raw-html,
+  verify-token
+)
 
 import cinchweb/addresses (encoded)
 import cinchweb/client as client
-import cinchweb/live (Event, Message, Page, Refusal, NotFound, Forbidden, Elsewhere, Go, Stay)
+import cinchweb/live (Elsewhere, Event, Forbidden, Go, Message, NotFound, Page, Refusal, Stay)
 import cinchweb/live as live
-import cinchweb/serve/loop (Connection, Closed, Opened, Received, Stopped, Tick)
+import cinchweb/serve/loop (Closed, Connection, Opened, Received, Stopped, Tick)
 import cinchweb/serve/range (in-range)
 import cinchweb/serve/loop as loop
 import cinchweb/serve/web-socket as web-socket
 import cinchweb/words (replace)
 
-export App (..), Answer (..), Limits (..), Program, usual-limits, app, run
+export App (..), Answer (..), Limits (..), Program, usual-limits, app, run, html-response
 
 -- | What a program that serves can do: `main: Program Int`.
 effects Program = [IO, MVar, STM]
@@ -50,7 +56,8 @@ data App s = {
   secret: Bytes,
   -- | The cookie that says who somebody is. A live page only connects with the same one.
   cookie: String,
-  -- | Addresses such as `https://example.org` whose pages may connect, besides the server's own.
+  -- | Addresses such as `https://example.org` whose pages may connect and send forms, besides
+  -- the server's own.
   origins: List String,
   limits: Limits,
   state: s,
@@ -66,6 +73,8 @@ data App s = {
 
 data Answer
   | Reply WireResponse
+  -- | A reply to a request that has changed something, and the news of it for open pages.
+  | Telling (List Message) WireResponse
   -- | A live page, and what to put around it.
   | Live Page (SafeHtml -> SafeHtml)
   -- | The news on these topics, for an `EventSource` in the browser. A message's topic is the
@@ -182,8 +191,8 @@ receive: App s -> U64 -> Connection -> Bytes -> Peers -> [IO, MVar, STM] Peers
 receive app now connection input peers = case table/lookup-nat (loop/number connection) peers of
   None -> peers
   Some (Asking _ held since) -> do
-    after <- requests app now connection (build/concat [held, input]) since
-    put connection after peers
+    (after, news) <- requests app now connection (build/concat [held, input]) since []
+    spread now news (put connection after peers)
   Some (Listening _ _ _) -> peers
   Some (Following follower) -> do
     (reader, inputs) <- web-socket/read follower.reader input
@@ -196,46 +205,56 @@ put connection found peers = case found of
 
 -- Requests
 
--- | Answer the requests that have arrived whole. None means that the connection ends.
+-- | Answer the requests that have arrived whole. None means that the connection ends. The
+-- news that they lead to comes with it.
 #[diverges]
-requests: App s -> U64 -> Connection -> Bytes -> (since: U64) -> [IO, STM] Option Peer
-requests app now connection input since =
+requests: App s -> U64 -> Connection -> Bytes -> (since: U64) -> List Message -> [IO, STM] (Option Peer, List Message)
+requests app now connection input since news =
   case http/parse-request-limit app.limits.headers app.limits.body input of
-    Err ProtoIncomplete -> Some (Asking connection input (if bytes/len input == 0 then now else since))
-    Err (ProtoTooLarge _) -> refuse connection 413
-    Err _ -> refuse connection 400
+    Err ProtoIncomplete -> (Some (Asking connection input (if bytes/len input == 0 then now else since)), news)
+    Err (ProtoTooLarge _) -> refuse connection 413 news
+    Err _ -> refuse connection 400 news
     Ok (request, size) ->
-      if http/req-path request == socket-path then upgrade app now connection request
-      else do
-        reply <- respond app request
-        case reply of
-          News topics -> do
-            _ <- loop/send connection (string/to-bytes listening-head)
-            Some (Listening connection topics now)
-          Reply response -> after-reply app now connection request (in-range request response) size input
-          Live _ _ -> refuse connection 500
+      if http/req-path request == socket-path then do
+          peer <- upgrade app now connection request
+          (peer, news)
+        else if is-forged app request then refuse connection 403 news
+        else do
+          reply <- respond app request
+          case reply of
+            News topics -> do
+              _ <- loop/send connection (string/to-bytes listening-head)
+              (Some (Listening connection topics now), news)
+            Reply response -> after-reply app now connection request (in-range request response) size input news
+            Telling more response -> after-reply app now connection request response size input (append news more)
+            Live _ _ -> refuse connection 500 news
 
-after-reply: App s -> U64 -> Connection -> WireRequest -> WireResponse -> Nat -> Bytes -> [IO, STM] Option Peer
-after-reply app now connection request response size input = do
+after-reply: App s -> U64 -> Connection -> WireRequest -> WireResponse -> Nat -> Bytes -> List Message -> [IO, STM] (Option Peer, List Message)
+after-reply app now connection request response size input news = do
   let
     last = http/req-close request
     marked = if last then http/resp-with-header response "Connection" "close" else response
   sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
   if last || not sent then do
       loop/close connection
-      None
+      (None, news)
     else do
       let rest = after-bytes size input
-      if bytes/len rest == 0 then Some (Asking connection rest now)
-        else requests app now connection rest now
+      if bytes/len rest == 0 then (Some (Asking connection rest now), news)
+        else requests app now connection rest now news
 
 after-bytes: Nat -> Bytes -> Bytes
 after-bytes count input = case nat/checked-to-i64 count of
   Some from -> loop/part input from (bytes/len-i64 input)
   None -> bytes/new 0
 
-refuse: Connection -> Nat -> [IO] Option Peer
-refuse connection status = do
+refuse: Connection -> Nat -> List Message -> [IO] (Option Peer, List Message)
+refuse connection status news = do
+  peer <- turned-away connection status
+  (peer, news)
+
+turned-away: Connection -> Nat -> [IO] Option Peer
+turned-away connection status = do
   let response = http/resp-with-header (http/response-text status (http/status-text status)) "Connection" "close"
   _ <- loop/send connection (http/render-response response)
   loop/close connection
@@ -250,7 +269,7 @@ script-path = "/_cinchweb/live.js"
 -- | What starts a stream of events. It ends when either side hangs up.
 listening-head: String
 listening-head = string/concat-all
-  [ "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+  ["HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
   , "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n:\n\n"
   ]
 
@@ -278,11 +297,15 @@ refusal-response refusal = case refusal of
   Forbidden -> http/response-text 403 "Forbidden"
   Elsewhere address -> http/response-redirect 303 (encoded address)
 
-html-response: Nat -> SafeHtml -> WireResponse
-html-response status content =
-  http/resp-with-header
-    (http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content)))
-    "Cache-Control" "no-store"
+-- | A page of HTML that depends on who asks. Other sites can't show it in a frame.
+html-response: (status: Nat) -> SafeHtml -> WireResponse
+html-response status content = foldl (\response header -> case header of
+  (name, words) -> http/resp-with-header response name words)
+  (http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content)))
+  [("Cache-Control", "no-store")
+  , ("X-Content-Type-Options", "nosniff")
+  , ("Content-Security-Policy", "frame-ancestors 'self'")
+  ]
 
 container: (token: String) -> live/Session -> SafeHtml
 container token session = unsafe-raw-html (string/concat-all [
@@ -347,10 +370,28 @@ text-in name value = case inside name value of
   Some (JStr text) -> Some text
   _ -> None
 
--- Live connections
+-- Other sites
 
--- | A browser says which site a page is from. Only our own may connect, or another site could
--- use the reader's cookie.
+-- | Whether another site's page may have sent a request that changes something. The browser
+-- would add the reader's cookie to it. Browsers say where a request comes from in
+-- `Sec-Fetch-Site`, and older ones in `Origin`. A program that isn't a browser has no
+-- reader's cookie, and says neither.
+is-forged: App s -> WireRequest -> Bool
+is-forged app request =
+  let
+    only-reads = elem (http/req-method request) ["GET", "HEAD", "OPTIONS"]
+    may = from-our-site app request
+  in case (http/req-header request "Sec-Fetch-Site", http/req-header request "Origin") of
+    _ | only-reads -> False
+    (Some "same-origin", _) -> False
+    (Some "none", _) -> False
+    (None, None) -> False
+    (Some _, Some origin) -> not (elem origin app.origins)
+    (Some _, None) -> True
+    (None, Some _) -> not may
+
+-- | Whether a page of ours sent this, going by `Origin`, which scripts can't change. It's also
+-- the only thing that keeps other sites from opening a WebSocket with the reader's cookie.
 from-our-site: App s -> WireRequest -> Bool
 from-our-site app request = case http/req-header request "Origin" of
   None -> False
@@ -358,11 +399,13 @@ from-our-site app request = case http/req-header request "Origin" of
     let host = http/req-host request
     in origin == string/concat "https://" host || origin == string/concat "http://" host || elem origin app.origins
 
+-- Live connections
+
 upgrade: App s -> U64 -> Connection -> WireRequest -> [IO, STM] Option Peer
 upgrade app now connection request =
-  if not (from-our-site app request) then refuse connection 403
+  if not (from-our-site app request) then turned-away connection 403
   else case web-socket/accept request of
-    None -> refuse connection 400
+    None -> turned-away connection 400
     Some response -> do
       _ <- loop/send connection response
       Some (Following (Follower
@@ -514,7 +557,7 @@ to-each now news listed peers = case listed of
 -- | JSON has no line breaks, which would end the event.
 sent-event: Message -> Bytes
 sent-event news = build/concat
-  [ string/to-bytes (string/concat-all ["event: ", one-line news.topic, "\ndata: "])
+  [string/to-bytes (string/concat-all ["event: ", one-line news.topic, "\ndata: "])
   , json/ordered-bytes news.body
   , string/to-bytes "\n\n"
   ]

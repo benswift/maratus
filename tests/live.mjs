@@ -26,6 +26,7 @@ const connect = (headers = { Origin: origin }, path = "/_cinchweb/live") => new 
 });
 const join = async (c, session) => { c.send(JSON.stringify(["1", "1", "lv:live", "phx_join", { url: origin, session, params: {} }])); return c.next(); };
 const event = (ref, name, value = {}) => JSON.stringify(["1", String(ref), "lv:live", "event", { type: "click", event: name, value }]);
+const raw = (text) => new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = ""; s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("\r\n")[0])); s.on("error", () => done("reset")); s.write(text); setTimeout(() => s.destroy(), 1500); });
 let failed = 0; const check = (name, ok, more = "") => { if (!ok) failed++; console.log(ok ? "ok  " : "FAIL", name, more); };
 
 const note = await page(), a = await connect();
@@ -41,6 +42,15 @@ a.send(event(4, "nothing")); const none = await a.next(); check("no change", tru
   abort.abort(); const passed = Date.now() - t, more = await calls() - first;
   check("a stream of events", r.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
   check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`); await a.next(); await a.next(); }
+{ const post = (headers, path = "/add") => raw(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\nConnection: close\r\n${headers.map((h) => h + "\r\n").join("")}\r\n`);
+  check("news from a request", (await post([])).includes("303") && (await a.next()).text.includes('"diff"'));
+  const s = net.connect(port, "127.0.0.1"); s.on("error", () => {}); s.write("POST /add HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n".repeat(2)); await a.next(); check("news from two at once", (await a.next()).text.includes('"diff"')); s.destroy();
+  const passes = async (name, headers) => { const said = await post(headers); check("a change " + name, said.includes("303") && (await a.next()).text.includes('"diff"'), said); };
+  const fails = async (name, headers) => { const said = await post(headers); check("no change " + name, said.includes("403"), said); };
+  await passes("from our own page", ["Sec-Fetch-Site: same-origin", `Origin: ${origin}`]); await passes("from the reader's own hand", ["Sec-Fetch-Site: none"]); await passes("from our page in an old browser", [`Origin: ${origin}`]);
+  await fails("from another site", ["Sec-Fetch-Site: cross-site", "Origin: http://evil.example"]); await fails("from a neighbour", ["Sec-Fetch-Site: same-site", "Origin: http://other.example"]); await fails("from another site that hides its name", ["Sec-Fetch-Site: cross-site"]);
+  await fails("from another site in an old browser", ["Origin: http://evil.example"]); await fails("from nowhere in an old browser", ["Origin: null"]); await fails("from an origin that only starts like ours", [`Origin: ${origin}.evil.example`]);
+  const seen = await fetch(origin + "/", { headers: { "Sec-Fetch-Site": "cross-site" } }); check("another site can link to us", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'"); }
 check("another site's page", (await connect({ Origin: "http://evil.example" })).status === 403);
 check("no origin", (await connect({})).status === 403);
 check("origin that only starts like ours", (await connect({ Origin: origin + ".evil.example" })).status === 403);
@@ -55,7 +65,6 @@ check("origin that only starts like ours", (await connect({ Origin: origin + ".e
 { const c = await connect(); const text = JSON.stringify(["1", "1", "lv:live", "phx_join", { session: note }]); c.send(text.slice(0, 20), { fin: false }); c.send("p", { op: 9 }); c.send(text.slice(20), { op: 0 }); const pong = await c.next(), r = await c.next(); check("fragments with a ping between", pong.op === 10 && pong.text === "p" && r.text.includes("rendered")); c.end(); }
 { const c = await connect(); await join(c, note); for (let i = 0; i < 450; i++) c.send(event(i + 5, "nothing")); let f; do f = await c.next(); while (f && f.op !== 8); check("too many events", f?.op === 8, `close ${c.code()}`); }
 { const c = await connect(); await join(c, note); c.send("", { op: 8 }); const f = await c.next(); check("close is answered", f?.op === 8, `close ${c.code()}`); }
-const raw = (text) => new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = ""; s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("\r\n")[0])); s.on("error", () => done("reset")); s.write(text); setTimeout(() => s.destroy(), 1500); });
 check("not HTTP", (await raw("hello\r\n\r\n")).includes("400")); check("headers too long", /4(13|31|00)/.test(await raw("GET / HTTP/1.1\r\nHost: x\r\nA: " + "b".repeat(40000) + "\r\n\r\n")));
 check("body too long", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999\r\n\r\n")).includes("413"));
 check("two lengths", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello")).includes("400"));
