@@ -44,6 +44,8 @@ export async function chrome({ flags = [] } = {}) {
 
   const answers = new Map(), pages = new Map();
   let last = 0, held = "";
+  // These break when Chrome ends. Whatever waits for an answer then fails by itself.
+  for (const end of [3, 4]) child.stdio[end].on("error", () => {});
   child.stdio[4].setEncoding("utf8");
   child.stdio[4].on("data", (data) => {
     const parts = (held + data).split("\0");

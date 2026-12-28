@@ -56,7 +56,9 @@ export const withMore = (page) => Object.assign(page, {
   },
   /** Clicks in the middle of an element, as a mouse does that stays down for `hold` ms. */
   async click(selector, { hold = 0 } = {}) {
-    const [x, y] = await page.run((selector) => {
+    const [x, y] = await page.run(async (selector) => {
+      // Firefox scrolls to a text that was just typed when it draws the next frame.
+      if (document.activeElement?.matches("input, textarea")) await new Promise(requestAnimationFrame);
       const element = document.querySelector(selector);
       if (!element) throw new Error(`there's no ${selector} to click`);
       element.scrollIntoView({ block: "nearest", behavior: "instant" });

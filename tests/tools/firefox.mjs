@@ -19,6 +19,8 @@ export const whichFirefox = () => [
 const settings = {
   "app.normandy.enabled": false,
   "browser.aboutwelcome.enabled": false,
+  // Suggestions from forms sent earlier open a moment after typing, and scroll to the field.
+  "browser.formfill.enable": false,
   "browser.shell.checkDefaultBrowser": false,
   "datareporting.policy.dataSubmissionEnabled": false,
   // Its window is in front, whatever other programs do.
