@@ -5,7 +5,7 @@
 -- has what theirs say about plugins and libraries.
 import algebra/semigroup
 import data/hash-map as table
-import data/list (concat, nub)
+import data/list (concat, nub, zip)
 import data/nat as nat
 import data/string as string
 import effect/env as env
@@ -19,7 +19,7 @@ import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
 import cinchweb/project (Package, Plugin, absolute, inputs, packages-with, under)
 import cinchweb/words (after, before, split, without-start)
 
-export Order (..), Built (..), build, check, check-alone, checked-types, compiler
+export Order (..), Built (..), build, check, check-each, checked-types, compiler
 
 data Order = {
   -- | The folder of the project, with its manifest.
@@ -55,25 +55,55 @@ check order = make "check" order
 checked-types: Order -> String
 checked-types order = under order.work "root/build/main.cpk"
 
--- | Look for mistakes in one module after a `check`, whether that found some or not, and say
--- where its types are. Nothing imports the module then, so its rules about modules that do
--- stay quiet.
-check-alone: Order -> (name: String) -> [IO] Checked String
-check-alone order name = do
+-- | Look for mistakes in modules after a `check`, whether that found some or not: in each one
+-- by itself, `most` of them at a time. Nothing imports a module then, so its rules about
+-- modules that do stay quiet. The result says where the types of each are if you `keep` them,
+-- which takes about 15 MB for each.
+check-each: (most: Nat) -> (keep: Bool) -> Order -> (names: List String) -> [IO] List (String, Checked String)
+check-each most keep order names = do
   home <- compiler
   case home of
-    None -> Wrong []
+    None -> []
     Some checkout -> do
-      let
-        root = under order.work "root"
-        file = name <> ".cinch"
-      (status, said) <- files/output-of ["sh", "-c", "cd \"$0\" && exec \"$@\"", root
-        , checkout <> "/seed/target/release/cinch", "check", file, "--no-specialise-arguments"]
-      if status == 0 then Fine (files/folder-of (under root file) <> "/build/" <> last-part name <> ".cpk")
-        else do
-          links <- files/read-text (root <> ".links")
-          found <- explained root (filter-map link-in (maybe [] scan/string-lines links)) said
-          Wrong found
+      programs <- each-program checkout order names []
+      outputs <- files/outputs-of most (under order.work "logs") (map (\(words, place) ->
+        if keep then words else append ["sh", "-c", "\"$@\" && rm -f \"$0\"", place] words) programs)
+      links <- files/read-text (under order.work "root.links")
+      each-result (under order.work "root") (filter-map link-in (maybe [] scan/string-lines links)) (zip names (zip programs outputs)) []
+
+-- | What checks each module, and the file that it leaves.
+each-program: (checkout: String) -> Order -> List String -> List (List String, String) -> [IO] List (List String, String)
+each-program checkout order names found = case names of
+  [] -> reverse found
+  name : rest -> do
+    let
+      file = under order.work ("root/" <> name <> ".cinch")
+      alone = under order.work ("alone/" <> name)
+    there <- files/exists file
+    if there then each-program checkout order rest ((cinch-in (under order.work "root") checkout [] ["check", name <> ".cinch"]
+        , files/folder-of file <> "/build/" <> last-part name <> ".cpk") : found)
+      else do
+        -- The compiler's own library isn't among the links. A program can import its modules.
+        written <- files/write (under alone "main.cinch") (string/to-bytes ("import " <> name <> " as it\n\nmain: Int\nmain = 0\n"))
+        ignore written
+        each-program checkout order rest ((cinch-in alone checkout [] ["check", "main.cinch"], under alone "build/main.cpk") : found)
+
+each-result: (root: String) -> Links -> List (String, ((List String, String), (Nat, String))) -> List (String, Checked String) -> [IO] List (String, Checked String)
+each-result root links given found = case given of
+  [] -> reverse found
+  (name, ((_, place), (status, said))) : rest ->
+    if status == 0 then each-result root links rest ((name, Fine place) : found)
+      else do
+        problems <- explained root links said
+        each-result root links rest ((name, Wrong problems) : found)
+
+-- | How to run the compiler in a folder. Some code makes it take all the memory that it can
+-- get, and then the whole computer stands still, so it gets 16 GB. An ordinary program needs
+-- one or two. macOS doesn't know this limit.
+cinch-in: (folder: String) -> (checkout: String) -> (settings: List String) -> List String -> List String
+cinch-in folder checkout settings words = concat
+  [ ["sh", "-c", "cd \"$0\" || exit; ulimit -v 16777216 2>/dev/null; exec env \"$@\"", folder], settings
+  , [checkout <> "/seed/target/release/cinch"], words, ["--no-specialise-arguments"] ]
 
 last-part: String -> String
 last-part name = maybe name identity (last (split "/" name))
@@ -267,10 +297,7 @@ compile verb checkout root links made order = do
     part = under order.work "program"
     objects = concat-map (\archive -> ["--native-object", archive]) made.archives
     link-options = if verb == "build" then append objects ["-o", part] else []
-  (status, said) <- files/output-of (concat
-    [ ["sh", "-c", "cd \"$0\" && exec env \"$@\"", root], settings
-    , [checkout <> "/seed/target/release/cinch", verb, "main.cinch", "--no-specialise-arguments"], link-options, options
-    ])
+  (status, said) <- files/output-of (cinch-in root checkout settings (concat [[verb, "main.cinch"], link-options, options]))
   if status /= 0 then do
       found <- explained root links said
       Wrong found
@@ -301,6 +328,7 @@ explained root links said = do
       case found of
         Some place -> [place]
         None -> [problem "" 0 ("there's no module called " <> name)]
+    _ | scan/string-starts-with "memory allocation of" text -> [problem "" 0 "the compiler ran out of memory here. It gets 16 GB"]
     _ -> [problem "" 0 text]
 
 -- | Where the compiler says that the mistake is: `3:15: what's wrong (in shapes.cinch)`, or

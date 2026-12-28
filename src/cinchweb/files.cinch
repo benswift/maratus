@@ -2,6 +2,7 @@
 import algebra/semigroup
 import data/bytes as bytes
 import data/bytes/build as build
+import data/list (length-nat, sort-by)
 import data/nat as nat
 import data/option as option
 import data/path (Path)
@@ -12,12 +13,13 @@ import effect/file-utils as file-utils
 import effect/fs as fs
 import effect/process as process
 import foreign/managed (with-alive)
+import text/show (nat-to-string)
 
 import cinchweb/stream (Read, byte, number, text)
 
 export File (..), below, marks, about, exists, read, read-text, write, copy, remove, remove-empty, make-folder, link, target
 export folder-of, beside
-export start, stop, ended, pause, program, output-of
+export start, stop, ended, pause, program, output-of, outputs-of
 
 -- | A file, by its name below the folder that was asked for.
 data File = {
@@ -252,6 +254,37 @@ output-of words = do
   case ran of
     Ok (status, said) -> (u64-to-count status, maybe "" identity (string/from-bytes said))
     Err _ -> (127, "can't start " <> maybe "" identity (head words))
+
+-- | A program that runs: its place in a list, and the file with what it says.
+data Running = { place: Nat, child: I64, log: String }
+
+-- | Run programs to their end, at most `most` of them at a time, and give the status of each
+-- and all that it said, in the same order. `logs` is a folder that they need meanwhile.
+outputs-of: (most: Nat) -> (logs: String) -> List (List String) -> [IO] List (Nat, String)
+outputs-of most logs programs = do
+  make-folder logs
+  found <- outputs-after most logs programs 0 [] []
+  map (\(_, output) -> output) (sort-by (\(a, _) (b, _) -> if a < b then LT else if b < a then GT else EQ) found)
+
+#[diverges]
+outputs-after: (most: Nat) -> (logs: String) -> List (List String) -> (at: Nat) -> List Running -> List (Nat, (Nat, String)) -> [IO] List (Nat, (Nat, String))
+outputs-after most logs waiting at running found = case (waiting, running) of
+  (words : rest, _) | length-nat running < most -> do
+    let log = logs <> "/" <> nat-to-string at
+    child <- start "" (append ["sh", "-c", "exec \"$@\" >\"$0\" 2>&1", log] words)
+    case child of
+      Some number -> outputs-after most logs rest (at + 1) (append running [Running { place = at, child = number, log }]) found
+      None -> outputs-after most logs rest (at + 1) running ((at, (127, "can't start " <> maybe "" identity (head words))) : found)
+  (_, first : rest) -> do
+    outcome <- ended first.child
+    case outcome of
+      None -> do
+        pause 10
+        outputs-after most logs waiting at (append rest [first]) found
+      Some status -> do
+        said <- read-text first.log
+        outputs-after most logs waiting at rest ((first.place, (maybe 1 identity (nat/checked-from-i64 status), maybe "" identity said)) : found)
+  _ -> found
 
 u64-to-count: U64 -> Nat
 u64-to-count number = case checked-u64-to-i64 number of
