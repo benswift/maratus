@@ -11,6 +11,7 @@ import text/time/iso as iso
 
 import cinchweb/build (Built, Meanwhile, Order, build-unless)
 import cinchweb/files as files
+import cinchweb/memory (free, set-word, word-at, zeroed)
 import cinchweb/plain (plain)
 import cinchweb/problem (Checked, Fine, Problem, Wrong, describe, problem)
 import cinchweb/process as process
@@ -238,11 +239,11 @@ new-project words = do
           complain "The templates are in the folder of CinchWeb, and this command isn't. Set CINCHWEB_HOME to that folder"
           1
         Some (home, version) -> do
-          now <- clock/wall-ns
+          date <- today ()
           let
             template = under home ("templates/" <> kind)
             told =
-              [("@NAME@", last-part name), ("@VERSION@", version), ("@DATE@", today now)]
+              [("@NAME@", last-part name), ("@VERSION@", version), ("@DATE@", date)]
           listed <- files/below template
           made <- fill template name told listed
           case made of
@@ -256,12 +257,21 @@ new-project words = do
       complain "Say what to call it: cinchweb new NAME [--code | --live | --data]"
       misused
 
-today: U64 -> String
-today nanos =
-  let
-    seconds = maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000000000))
-    now = from-epoch-seconds-nanos-utc seconds 0
-  in maybe "2000-01-01" (\time -> iso/date-to-string (date-part time)) now
+foreign import ccall "localtime_r" local-time: (seconds: I64) -> (parts: I64) -> [IO] I64
+
+-- | The date where this computer is. C's `struct tm` takes 56 bytes, and at 40 it has how many
+-- seconds the clocks there are ahead of UTC.
+today: Unit -> [IO] String
+today _ = do
+  nanos <- clock/wall-ns
+  let seconds = maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000000000))
+  memory <- zeroed 64
+  let parts = wrapping-add-i64 memory 8
+  set-word memory 0 seconds
+  _ <- local-time memory parts
+  ahead <- word-at parts 40
+  free memory
+  maybe "2000-01-01" (\now -> iso/date-to-string (date-part now)) (from-epoch-seconds-nanos-utc (wrapping-add-i64 seconds ahead) 0)
 
 fill: (template: String) -> (target: String) -> List (String, String) -> List files/File -> [IO] Result String Unit
 fill template target told listed = case listed of

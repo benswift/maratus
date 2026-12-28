@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ import threading
 import time
 import xml.etree.ElementTree as xml
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 COMMAND = str(Path(sys.argv[1]).resolve())
@@ -36,8 +38,8 @@ def check(name: str, ok: object, more: object = "") -> None:
     print(("ok   " if ok else "FAIL ") + name, "" if ok else more, flush=True)
 
 
-def run(folder: Path, *words: str) -> tuple[int, str]:
-    done = subprocess.run([COMMAND, *words], cwd=folder, capture_output=True, text=True, timeout=300)
+def run(folder: Path, *words: str, **settings: str) -> tuple[int, str]:
+    done = subprocess.run([COMMAND, *words], cwd=folder, env=os.environ | settings, capture_output=True, text=True, timeout=300)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -115,6 +117,13 @@ def plain(home: Path) -> None:
     code, said = run(home, "new", "garden")
     check("new", code == 0 and "cinchweb dev" in said, said)
     check("new doesn't replace a project", run(home, "new", "garden")[0] == 1)
+    # The clocks of these two places never show the same date
+    for zone, ahead in (("EAST-14", 14), ("WEST12", -12)):
+        dates = [f"{datetime.now(UTC) + timedelta(hours=ahead):%Y-%m-%d}"]
+        run(home, "new", f"garden{zone}", TZ=zone)
+        dates.append(f"{datetime.now(UTC) + timedelta(hours=ahead):%Y-%m-%d}")
+        said = (home / f"garden{zone}/content/posts/hello.md").read_text()
+        check(f"the first post has the date there, {zone}", any(f"date: {date}" in said for date in dates), (dates, said[:60]))
     site = home / "garden"
     posts = site / "content/posts"
     check("a build", run(site, "build")[0] == 0)
