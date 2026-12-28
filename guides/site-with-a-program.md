@@ -79,7 +79,8 @@ list-page style recipes = layout style "Recipes" (html!{
 
 `html!` turns markup into a value. What's in braces is a Cinch expression, and a
 text in it is escaped. A file that uses `html!` needs the two imports that name
-`web/html`.
+`web/html`. Spaces on a line stay, as in HTML. A line break between two tags, or
+between a brace and a tag, leaves no space, so write `{" "}` where one belongs.
 
 The program reads the files, and makes a list of everything that belongs to the
 site:
