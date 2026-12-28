@@ -71,6 +71,11 @@ const handy = (browser, server, page) => Object.assign(page, {
     button.click();
   }, label),
   says: (selector, text) => page.until(shows, { given: [selector, text] }),
+  /** Saves a form, and waits for the page that comes next. */
+  async save() {
+    await page.push("Save");
+    await page.says(".notices", "Saved.");
+  },
 });
 
 const parts = {
@@ -104,8 +109,7 @@ const parts = {
     await Promise.all([edda.visit("/people/3/edit"), ada.visit("/people/3/edit")]);
     await edda.fill("#f-job", "Principal Fellow");
     await ada.fill("#f-name", "Ines M. Duarte");
-    await ada.push("Save");
-    const took = await edda.until((wanted) => document.querySelector("#f-name").value === wanted, { given: ["Ines M. Duarte"] });
+    const [took] = await Promise.all([edda.until((wanted) => document.querySelector("#f-name").value === wanted, { given: ["Ines M. Duarte"] }), ada.save()]);
     check(`${name}: an untouched field shows the other person's change`, took < 1000, took);
     check(`${name}: a changed field keeps its text and the focus`, await edda.run(() => document.activeElement.id === "f-job" && document.activeElement.value === "Principal Fellow"));
     await edda.says(".notices", "Somebody else has just changed this");
@@ -117,7 +121,7 @@ const parts = {
     await Promise.all([edda.visit("/people/3/edit"), ada.visit("/people/3/edit")]);
     await edda.fill("#f-job", "What Edda wants");
     await ada.fill("#f-job", "What Ada wants");
-    await ada.push("Save");
+    await ada.save();
     await edda.says(".theirs", "What Ada wants");
     check(`${name}: two changes to one field: both texts are shown`, await edda.run(value, "#f-job") === "What Edda wants");
     await edda.push("Save");
@@ -146,9 +150,10 @@ const parts = {
       await edda.visit("/people/9/edit");
       await ready(9, field, `Ada's ${field}`);
       await edda.fill(field, "Edda's");
-      await ada.push("Save");
+      const saved = ada.save();
       await edda.until(turned, { given: [field], limit: 240 });
       const text = await edda.run(value, field);
+      await saved;
       await edda.says(".theirs", `Ada's ${field}`);
       check(`${name}: a text that isn't sent yet stays when somebody else saves the field (${field})`, text === "Edda's" && await edda.run(value, field) === "Edda's");
       await edda.push("Save");
@@ -164,7 +169,7 @@ const parts = {
     await edda.fill("#f-job", before);
     await pause(400);
     await ready(10, "#f-job", "Ada's");
-    await ada.push("Save");
+    await ada.save();
     await edda.until((wanted) => document.querySelector("#f-job").value === wanted, { given: ["Ada's"] });
     check(`${name}: a text that was typed and undone doesn't replace somebody else's`, await edda.run(() => document.activeElement.id === "f-job" && !document.querySelector(".theirs")));
 
@@ -202,8 +207,7 @@ const parts = {
       await page.choose(`#f-${link}-add`, id);
       await page.click(`button[value="add:${link}"]`);
       await page.until((selector) => document.querySelector(selector), { given: [`#f-${link}-${id}`] });
-      await page.push("Save");
-      await page.says(".notices", "Saved.");
+      await page.save();
     };
     await vera.visit("/tags");
     check(`${name}: a tag doesn't have the publication yet`, !await vera.run(shows, "#row-8", "Requisite variety"));
@@ -259,8 +263,7 @@ const parts = {
     const become = async (role) => {
       await ada.visit("/accounts/3/edit");
       await ada.choose("#f-role", role);
-      await ada.push("Save");
-      await ada.says(".notices", "Saved.");
+      await ada.save();
     };
     await become("viewer");
     await eno.says("main", "You can't do this any more");
@@ -300,14 +303,14 @@ const parts = {
     await edda.run(() => inside.setSelectionRange(3, 7));
     await ada.visit("/people/6/edit");
     await ada.fill("#f-name", "Kofi B. Asante");
-    await ada.push("Save");
+    await ada.save();
     await edda.until(() => document.querySelector("#f-name").value === "Kofi B. Asante");
     const kept = await edda.run(() => ({ same: document.querySelector("#f-biography") === inside, focus: document.activeElement === inside, from: inside.selectionStart, to: inside.selectionEnd, text: inside.value.slice(0, 8), bar: document.querySelectorAll("markdown-editor [role=toolbar] button").length }));
     check(`${name}: an update keeps the editor's elements, focus and selection`, JSON.stringify(kept) === JSON.stringify({ same: true, focus: true, from: 3, to: 7, text: "**Kofi**", bar: 5 }), JSON.stringify(kept));
     check(`${name}: only the events in data-sends leave the editor`, await edda.run(() => heard.includes("input") && !heard.includes("click") && !heard.includes("keydown") && !heard.includes("focusin")));
     await ada.visit("/people/6/edit");
     await ada.fill("#f-biography", "Ada's text");
-    await ada.push("Save");
+    await ada.save();
     await edda.says(".theirs", "Ada's text");
     check(`${name}: a conflict leaves the text as it is`, (await edda.run(() => inside.value)).startsWith("**Kofi**"));
     await edda.push("Use theirs");
@@ -355,8 +358,7 @@ const parts = {
       await ada.fill("#f-job", "Theirs");
       await ada.fill("#f-name", "Their name");
       await ada.fill("#f-biography", "Their text");
-      await ada.push("Save");
-      await ada.says(".notices", "Saved.");
+      await ada.save();
     });
     await edda.until(connected, { limit: 20_000 });
     await edda.says(".theirs", "Theirs");
