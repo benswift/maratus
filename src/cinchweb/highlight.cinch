@@ -1,0 +1,1556 @@
+-- Syntax highlighting for code in posts and API documentation. One scanner over the bytes,
+-- driven by a record for each language, and small scanners for markup, diffs, Markdown,
+-- YAML, INI and shell sessions. What the scanners aren't sure of stays plain.
+--
+-- A scanner only says where the spans are. `render` cuts the source at them, so taking the
+-- tags away always gives the source back.
+import data/bytes as bytes
+import data/set as set
+import data/string as string
+import text/html as html
+import text/scan as scan
+import web/types (SafeHtml, unsafe-raw-html)
+
+export highlight, languages
+
+-- The kind is the `KIND` of `hl-KIND`.
+data Span = { start: Nat, stop: Nat, kind: String }
+
+data Block = { start: Bytes, finish: Bytes, nests: Bool }
+
+-- A kind of `""` is skipped without a colour, so that nothing inside it is read.
+data Quote = { start: Bytes, finish: Bytes, escapes: Bool, lines: Bool, kind: String }
+
+data Language =
+  { family: String
+  , comments: List Bytes
+  , blocks: List Block
+  , quotes: List Quote
+  , keywords: set/Set String
+  , constants: set/Set String
+  , types: set/Set String
+  , definers: set/Set String
+  , typers: set/Set String
+  , extras: Bytes
+  , metas: List Bytes
+  , prefixes: List Bytes
+  , keys: String
+  , signature: String
+  , traits: set/Set String
+  }
+
+-- | The part of the source that a scanner reads ends at `limit`.
+data Src = { raw: Bytes, limit: Nat }
+
+data State =
+  { at: Nat
+  , found: List Span
+  , last: Nat
+  , word: String
+  , first: Bool
+  , depth: Nat
+  , quiet: Bool
+  , binding: Nat
+  , heredoc: String
+  }
+
+-- | The known names, without their aliases.
+languages: List String
+languages =
+  [ "cinch", "c", "cpp", "rust", "go", "java", "javascript", "typescript", "json", "python", "ruby", "elixir"
+  , "erlang", "haskell", "ocaml", "scheme", "lisp", "clojure", "racket", "xtlang", "css", "scss", "html", "xml"
+  , "svg", "vue", "svelte", "astro", "markdown", "yaml", "toml", "ini", "sh", "sql", "lua", "swift", "kotlin"
+  , "zig", "julia", "r", "diff", "make", "dockerfile", "nix", "typst", "latex", "glsl", "wgsl", "llvm"
+  ]
+
+canonical: String -> String
+canonical name = case name of
+  "js" -> "javascript"
+  "jsx" -> "javascript"
+  "mjs" -> "javascript"
+  "ts" -> "typescript"
+  "tsx" -> "typescript"
+  "jsonc" -> "json"
+  "ex" -> "elixir"
+  "exs" -> "elixir"
+  "md" -> "markdown"
+  "mdx" -> "markdown"
+  "bash" -> "sh"
+  "zsh" -> "sh"
+  "shell" -> "console"
+  "tex" -> "latex"
+  _ -> name
+
+-- | The code as HTML, or `None` if the language isn't known. Case doesn't matter in a name.
+highlight: (language: String) -> (code: String) -> Option SafeHtml
+highlight language code = case definition (canonical (scan/string-downcase-ascii language)) of
+  None -> None
+  Some lang ->
+    let
+      raw = string/to-bytes code
+      src = Src { raw, limit = bytes/len raw }
+      found = spans lang src
+      pieces = render src code found (bytes/len raw) []
+    in Some (unsafe-raw-html (string/concat-all pieces))
+
+spans: Language -> Src -> List Span
+spans lang src = case lang.family of
+  "markup" -> markup lang src
+  "diff" -> diff-lines src.limit src 0 False []
+  "markdown" -> markdown src
+  "yaml" -> data-lines src.limit src True 0 []
+  "ini" -> data-lines src.limit src False 0 []
+  "session" ->
+    if has-prompt src.limit src 0 then session src.limit lang src 0 []
+    else code-spans lang src 0 []
+  _ -> code-spans lang src 0 []
+
+-- Output
+
+-- The spans come last first, so the pieces are built from the end of the code.
+render: Src -> String -> List Span -> (end: Nat) -> List String -> List String
+render src code found end pieces = case found of
+  [] -> html/escape (string/slice-bytes code 0 end) : pieces
+  span : rest ->
+    let
+      start = whole src.limit src.raw span.start
+      stop = whole src.limit src.raw span.stop
+    in if start < stop && stop <= end then
+        render src code rest start
+          ("<span class=\"hl-" : span.kind : "\">" : html/escape (string/slice-bytes code start stop) : "</span>"
+            : html/escape (string/slice-bytes code stop end) : pieces)
+      else render src code rest end pieces
+
+-- Forward to the start of a character, so that no span cuts one in two.
+whole: Nat -> Bytes -> Nat -> Nat
+whole limit raw i =
+  if i < limit then
+    let byte = peek raw limit i
+    in if byte >= 128 && byte < 192 then whole limit raw (i + 1) else i
+  else i
+
+-- Bytes
+
+peek: Bytes -> (limit: Nat) -> (i: Nat) -> Nat
+peek raw limit i = if i < limit && i < bytes/len raw then bytes/get raw i else 0
+
+look: Src -> Nat -> Nat
+look src i = peek src.raw src.limit i
+
+behind: Src -> Nat -> (back: Nat) -> Nat
+behind src i back = if back <= i then look src (i - back) else 0
+
+one-of: (set: String) -> Nat -> Bool
+one-of chars byte = byte /= 0 && in-bytes (string/to-bytes chars) byte 0
+
+in-bytes: Bytes -> Nat -> Nat -> Bool
+in-bytes chars byte i =
+  if i < bytes/len chars then bytes/get chars i == byte || in-bytes chars byte (i + 1) else False
+
+is-digit: Nat -> Bool
+is-digit byte = byte >= 48 && byte <= 57
+
+is-upper: Nat -> Bool
+is-upper byte = byte >= 65 && byte <= 90
+
+is-lower: Nat -> Bool
+is-lower byte = byte >= 97 && byte <= 122
+
+is-letter: Nat -> Bool
+is-letter byte = is-upper byte || is-lower byte
+
+-- Letters, digits, `_` and every byte of a character that isn't ASCII.
+is-alnum: Nat -> Bool
+is-alnum byte = is-letter byte || is-digit byte || byte == 95 || byte >= 128
+
+is-blank: Nat -> Bool
+is-blank byte = byte == 32 || byte == 9 || byte == 13
+
+is-space: Nat -> Bool
+is-space byte = is-blank byte || byte == 10
+
+lower: Nat -> Nat
+lower byte = if is-upper byte then byte + 32 else byte
+
+starts: Src -> Nat -> Bytes -> Bool
+starts src i mark = starts-from src i mark 0
+
+starts-from: Src -> Nat -> Bytes -> Nat -> Bool
+starts-from src i mark j =
+  if j < bytes/len mark then look src (i + j) == bytes/get mark j && starts-from src i mark (j + 1) else True
+
+has: Src -> Nat -> String -> Bool
+has src i mark = starts src i (string/to-bytes mark)
+
+-- ASCII case doesn't matter. The mark is in lower case.
+has-caseless: Src -> Nat -> Bytes -> Nat -> Bool
+has-caseless src i mark j =
+  if j < bytes/len mark then lower (look src (i + j)) == bytes/get mark j && has-caseless src i mark (j + 1) else True
+
+-- The first place from `i` where `found` holds, or the limit
+skip-until: Src -> (found: Nat -> Bool) -> Nat -> Nat
+skip-until src found i = until-limit found src.limit i
+
+until-limit: (Nat -> Bool) -> (limit: Nat) -> Nat -> Nat
+until-limit found limit i =
+  if i < limit then
+    if found i then i else until-limit found limit (i + 1)
+  else i
+
+-- The end of the line, before its `\n` or `\r\n`.
+line-end: Src -> Nat -> Nat
+line-end src i = skip-until src (\j -> look src j == 10 || look src j == 13 && look src (j + 1) == 10) i
+
+next-line: Src -> Nat -> Nat
+next-line src i =
+  let
+    end = skip-until src (\j -> look src j == 10) i
+    limit = src.limit
+  in if end < limit then end + 1 else end
+
+skip-blanks: Src -> Nat -> Nat
+skip-blanks src i = skip-until src (\j -> not (is-blank (look src j))) i
+
+skip-spaces: Src -> Nat -> Nat
+skip-spaces src i = skip-until src (\j -> not (is-space (look src j))) i
+
+skip-alnum: Src -> Nat -> Nat
+skip-alnum src i = skip-until src (\j -> not (is-alnum (look src j))) i
+
+skip-over: Src -> (chars: String) -> Nat -> Nat
+skip-over src chars i = skip-until src (\j -> not (is-alnum (look src j) || one-of chars (look src j))) i
+
+-- Where the mark next starts, or the limit.
+seek: Src -> Bytes -> Nat -> Nat
+seek src mark i = skip-until src (starts src _ mark) i
+
+-- Just after the next mark, or the limit.
+past: Src -> String -> Nat -> Nat
+past src mark i =
+  let
+    bytes-of = string/to-bytes mark
+    at = seek src bytes-of i
+    limit = src.limit
+  in if at < limit then at + bytes/len bytes-of else at
+
+text-of: Src -> Nat -> Nat -> String
+text-of src start stop = slice-of src.raw start stop
+
+slice-of: Bytes -> Nat -> Nat -> String
+slice-of raw start stop =
+  if start <= stop && stop <= bytes/len raw then maybe "" identity (string/from-bytes-range raw start stop) else ""
+
+add: Nat -> Nat -> String -> List Span -> List Span
+add start stop kind found =
+  if kind /= "" && start < stop then Span { start, stop, kind } : found else found
+
+-- Quoted text and comments
+
+-- `stop` is after the closing mark, or where the search gave up.
+data Closing = { stop: Nat, closed: Bool }
+
+close: Src -> (limit: Nat) -> Quote -> Nat -> Closing
+close src limit quote i =
+  if i < limit then
+      if starts src i quote.finish then Closing { stop = i + bytes/len quote.finish, closed = True }
+      else if quote.escapes && look src i == 92 then close src limit quote (i + 2)
+      else if not quote.lines && look src i == 10 then Closing { stop = i, closed = False }
+      else close src limit quote (i + 1)
+    else Closing { stop = limit, closed = False }
+
+-- Every mark of a block comment has two bytes or more.
+close-block: Src -> (limit: Nat) -> Block -> Nat -> Nat -> Nat
+close-block src limit block depth i =
+  if i < limit then
+      if starts src i block.finish then
+        if depth <= 1 then i + bytes/len block.finish
+        else close-block src limit block (depth - 1) (i + 2)
+      else if block.nests && starts src i block.start then close-block src limit block (depth + 1) (i + 2)
+      else close-block src limit block depth (i + 1)
+    else limit
+
+block-at: Src -> Nat -> List Block -> Option Block
+block-at src i blocks = case blocks of
+  [] -> None
+  block : rest -> if starts src i block.start then Some block else block-at src i rest
+
+quote-at: Src -> Nat -> List Quote -> Option Quote
+quote-at src i quotes = case quotes of
+  [] -> None
+  quote : rest -> if starts src i quote.start then Some quote else quote-at src i rest
+
+mark-at: Src -> Nat -> List Bytes -> Option Nat
+mark-at src i marks = case marks of
+  [] -> None
+  mark : rest -> if starts src i mark then Some (bytes/len mark) else mark-at src i rest
+
+-- The end of `'x'` or `'\n'`, if that's what starts here. A lone `'` is a lifetime or a prime.
+char-literal: Src -> Nat -> Option Nat
+char-literal src i =
+  if look src (i + 1) == 92 then char-close src (i + 3) 10
+  else
+    let
+      byte = look src (i + 1)
+      width = if byte >= 240 then 4 else if byte >= 224 then 3 else if byte >= 192 then 2 else 1
+    in if byte /= 39 && byte /= 10 && look src (i + 1 + width) == 39 then Some (i + 2 + width) else None
+
+char-close: Src -> Nat -> (fuel: Nat) -> Option Nat
+char-close src i fuel =
+  if fuel > 0 then
+    if look src i == 39 then Some (i + 1)
+    else if look src i == 10 then None
+    else char-close src (i + 1) (fuel - 1)
+  else None
+
+-- The scanner for code
+
+has-trait: Language -> String -> Bool
+has-trait lang name = set/member name lang.traits
+
+is-word: Language -> Nat -> Bool
+is-word lang byte = is-alnum byte || byte /= 0 && in-bytes lang.extras byte 0
+
+starts-word: Language -> Nat -> Bool
+starts-word lang byte =
+  is-alnum byte || has-trait lang "free" && byte /= 0 && in-bytes lang.extras byte 0
+
+word-end: Language -> Src -> Nat -> Nat
+word-end lang src i = skip-until src (word-stops lang src _) i
+
+word-stops: Language -> Src -> Nat -> Bool
+word-stops lang src i =
+  let byte = look src i
+  in not (is-word lang byte)
+    || byte == 58 && has-trait lang "annotations" && is-some-nat (type-end src (i + 1))
+    || byte == 45 && look src (i + 1) == 62 && not (has-trait lang "free")
+
+is-some-nat: Option Nat -> Bool
+is-some-nat found = case found of
+  Some _ -> True
+  None -> False
+
+-- The end of an xtlang type, if one starts here.
+type-end: Src -> Nat -> Option Nat
+type-end src i =
+  if one-of "[<|/!" (look src i) && not (is-space (look src (i + 1))) then Some (bracketed src src.limit i 0)
+  else
+    let
+      stop = skip-over src "*-" i
+      name = text-of src i stop
+      primitive = one-of "idfv" (look src i) && primitive-type name
+    in if stop > i && (primitive || is-upper (look src i) || behind src stop 1 == 42) then Some stop else None
+
+primitive-type: String -> Bool
+primitive-type name =
+  any (\known -> name == known || name == string/concat known "*")
+    ["i1", "i8", "i32", "i64", "float", "double", "void"]
+
+-- Up to a space or a bracket that was never opened.
+bracketed: Src -> (limit: Nat) -> Nat -> Nat -> Nat
+bracketed src limit i depth =
+  if i < limit then
+      let byte = look src i
+      in if is-space byte || byte == 40 then i
+        else if one-of "[<" byte then bracketed src limit (i + 1) (depth + 1)
+        else if one-of "]>)" byte then
+          if depth > 0 then bracketed src limit (i + 1) (depth - 1) else i
+        else bracketed src limit (i + 1) depth
+    else i
+
+#[inline(never)]
+initial: (at: Nat) -> (found: List Span) -> State
+initial at found =
+  State { at, found, last = 0, word = "", first = True, depth = 0, quiet = False, binding = 0, heredoc = "" }
+
+code-spans: Language -> Src -> Nat -> List Span -> List Span
+code-spans lang src start found =
+  let done = code-loop src.limit lang src (initial start found)
+  in done.found
+
+-- Each step takes at least one byte, so as many steps as there are bytes is enough.
+code-loop: (fuel: Nat) -> Language -> Src -> State -> State
+code-loop fuel lang src state =
+  let
+    at = state.at
+    limit = src.limit
+  in if fuel > 0 then
+      if at < limit then code-loop (fuel - 1) lang src (step lang src state) else state
+    else state
+
+-- A span from where we are, after which a word or a value can't be told from what was there.
+token: State -> Nat -> String -> State
+token state stop kind =
+  { ..state, at = stop, found = add state.at stop kind state.found, last = 97, word = "", first = False }
+
+comment: State -> Nat -> String -> State
+comment state stop kind = { ..state, at = stop, found = add state.at stop kind state.found, first = False }
+
+step: Language -> Src -> State -> State
+step lang src state =
+  let
+    at = state.at
+    byte = look src at
+  in if byte == 10 then
+      if state.heredoc == "" then { ..state, at = at + 1, first = True }
+      else heredoc-body src state
+    else if is-blank byte then { ..state, at = at + 1 }
+    else if byte == 35 && state.first && has-trait lang "preprocessor" then
+      comment state (directive-end src at) "meta"
+    else if at == 0 && has src 0 "#!" then comment state (line-end src at) "meta"
+    else case block-at src at lang.blocks of
+      Some block -> comment state (close-block src src.limit block 1 (at + bytes/len block.start)) "comment"
+      None ->
+        if line-comment lang src at then comment state (line-end src at) "comment"
+        else case literal lang src state of
+          Some next -> next
+          None -> other lang src state
+
+line-comment: Language -> Src -> Nat -> Bool
+line-comment lang src at = case mark-at src at lang.comments of
+  None -> False
+  Some _ ->
+    let before = behind src at 1
+    in not (has-trait lang "spaced") || at == 0 || is-space before || one-of ";(" before
+
+-- Strings and character literals
+literal: Language -> Src -> State -> Option State
+literal lang src state =
+  let
+    at = state.at
+    before = behind src at 1
+    byte = look src at
+  in case mark-at src at lang.prefixes of
+    Some width | not (is-word lang before) && not (is-space (look src (at + width))) ->
+      let
+        first = at + width + 1
+        stop = if is-alnum (look src (at + width)) then skip-alnum src first else first
+      in Some (token state stop "string")
+    _ ->
+      if byte == 39 && has-trait lang "char-literals" then
+        case char-literal src at of
+          Some stop -> Some (token state stop "string")
+          None -> None
+      else if byte == 39 && is-alnum before && has-trait lang "apostrophes" then None
+      else case quote-at src at lang.quotes of
+        None -> None
+        Some quote -> Some (quoted lang src state quote at)
+
+-- An unclosed string that can't span lines stays plain, and the search isn't repeated.
+quoted: Language -> Src -> State -> Quote -> Nat -> State
+quoted lang src state quote body =
+  let
+    found = close src src.limit quote (body + bytes/len quote.start)
+    stop = found.stop
+  in if not found.closed && not quote.lines then token state stop ""
+    else
+      let kind = if quote.kind /= "" && is-key lang src state stop then "property" else quote.kind
+      in token state stop kind
+
+is-key: Language -> Src -> State -> Nat -> Bool
+is-key lang src state stop = case lang.keys of
+  "json" -> look src (skip-spaces src stop) == 58
+  "toml" ->
+    (state.first || one-of "{,." state.last) && one-of "=." (look src (skip-blanks src stop))
+  "css" ->
+    state.depth > 0 && one-of "{;" state.last && look src (skip-blanks src stop) == 58
+      && not (opens-block src src.limit (skip-blanks src stop + 1))
+  _ -> False
+
+-- In CSS, `a:hover {` is a selector and `color: red;` is a declaration.
+opens-block: Src -> (limit: Nat) -> Nat -> Bool
+opens-block src limit i =
+  if i < limit then
+      let byte = look src i
+      in if byte == 123 then True
+        else if byte == 59 || byte == 125 then False
+        else opens-block src limit (i + 1)
+    else False
+
+directive-end: Src -> Nat -> Nat
+directive-end src i = skip-until src (directive-stops src _) i
+
+-- A comment, or the end of a line that no `\` continues
+directive-stops: Src -> Nat -> Bool
+directive-stops src i =
+  has src i "//" || has src i "/*"
+    || look src i == 10 && behind src i 1 /= 92 && not (behind src i 1 == 13 && behind src i 2 == 92)
+    || look src i == 13 && behind src i 1 /= 92
+
+other: Language -> Src -> State -> State
+other lang src state =
+  let
+    at = state.at
+    byte = look src at
+    next = look src (at + 1)
+    before = behind src at 1
+  in case mark-at src at lang.metas of
+    Some width -> attribute src state (at + width)
+    None ->
+      if byte == 47 && has-trait lang "regex" && regex-may-start state then regex src state
+      else if byte == 45 && has-trait lang "css-numbers" && (is-digit next || next == 46) && not (is-word lang before)
+        then number lang src state
+      else if has-trait lang "numbers"
+        && (is-digit byte || byte == 46 && is-digit next && not (is-word lang before) && before /= 46)
+        then number lang src state
+      else if byte == 92 && has-trait lang "backslash" then escaped lang src state
+      else if byte == 58 && has-trait lang "symbols" && is-letter next && before /= 58 && not (is-alnum before)
+        then token state (skip-over src "?!" (at + 1)) "constant"
+      else if byte == 58 && has-trait lang "annotations" && is-word lang before then annotation src state
+      else if byte == 35 && has-trait lang "hex-colours" && is-alnum next && state.depth > 0
+        && not (one-of "{;}" state.last)
+        then token state (skip-alnum src (at + 1)) "number"
+      else if byte == 64 && has-trait lang "at-rules" && is-letter next then
+        token state (skip-over src "-" (at + 1)) "keyword"
+      else if byte == 60 && next == 60 && has-trait lang "heredocs" then heredoc-start src state
+      else if starts-word lang byte then word lang src state
+      else punctuation lang state byte before
+
+punctuation: Language -> State -> Nat -> Nat -> State
+punctuation lang state byte before =
+  let next = { ..state, at = state.at + 1, last = byte, word = "", first = False }
+  in if byte == 40 && has-trait lang "heads" then open-paren next before
+    else if byte == 41 && has-trait lang "heads" then close-paren next
+    else if byte == 123 then { ..next, depth = next.depth + 1 }
+    else if byte == 125 then
+      let depth = next.depth
+      in if depth > 0 then { ..next, depth = depth - 1 } else next
+    else next
+
+-- In a Lisp, the word after `(` is usually a call. It isn't in a quoted list, in the
+-- arguments of `lambda` or in the bindings of `let`.
+open-paren: State -> Nat -> State
+open-paren state before =
+  let
+    depth = state.depth + 1
+    opened = { ..state, depth }
+  in if state.quiet then
+      { ..opened, quiet = False, last = 0, binding = depth }
+    else if before == 39 || before == 96 || state.binding > 0 && depth == state.binding + 1 then
+      { ..opened, last = 0 }
+    else opened
+
+close-paren: State -> State
+close-paren state =
+  let depth = state.depth
+  in if depth > 0 then
+      let less = depth - 1
+      in { ..state, depth = less, binding = if less < state.binding then 0 else state.binding }
+    else state
+
+annotation: Src -> State -> State
+annotation src state = case type-end src (state.at + 1) of
+  Some stop ->
+    let start = state.at + 1
+    in { ..state, at = stop, found = add start stop "type" state.found, last = 97, word = "" }
+  None -> { ..state, at = state.at + 1 }
+
+-- `@name` or `#[...]`
+attribute: Src -> State -> Nat -> State
+attribute src state start =
+  if behind src start 1 == 91 then
+    let found = square src src.limit start 1
+    in token state found.stop (if found.closed then "meta" else "")
+  else
+    let stop = skip-over src "." start
+    in token state stop (if stop > start then "meta" else "")
+
+square: Src -> (limit: Nat) -> Nat -> Nat -> Closing
+square src limit i depth =
+  if i < limit then
+      let byte = look src i
+      in if byte == 10 then Closing { stop = i, closed = False }
+        else if byte == 91 then square src limit (i + 1) (depth + 1)
+        else if byte == 93 then
+          if depth <= 1 then Closing { stop = i + 1, closed = True } else square src limit (i + 1) (depth - 1)
+        else square src limit (i + 1) depth
+    else Closing { stop = limit, closed = False }
+
+regex-may-start: State -> Bool
+regex-may-start state =
+  state.last == 0 || one-of "(=,:[!&|?{;~" state.last || state.word == "return" || state.word == "typeof"
+
+regex: Src -> State -> State
+regex src state =
+  let
+    at = state.at
+    found = regex-end src src.limit (at + 1) False
+  in if found.closed then token state (skip-alnum src found.stop) "string"
+    else token state found.stop ""
+
+regex-end: Src -> (limit: Nat) -> Nat -> Bool -> Closing
+regex-end src limit i class =
+  if i < limit then
+      let byte = look src i
+      in if byte == 10 then Closing { stop = i, closed = False }
+        else if byte == 92 then regex-end src limit (i + 2) class
+        else if byte == 47 && not class then Closing { stop = i + 1, closed = True }
+        else regex-end src limit (i + 1) (byte == 91 || class && byte /= 93)
+    else Closing { stop = limit, closed = False }
+
+number: Language -> Src -> State -> State
+number lang src state =
+  let
+    at = state.at
+    hex = look src at == 48 && lower (look src (at + 1)) == 120
+    stop = number-end src hex (at + 1)
+  in if has-trait lang "free" && is-word lang (look src stop) && has-trait lang "heads" then
+      token state (word-end lang src stop) ""
+    else token state (if look src stop == 37 && has-trait lang "hex-colours" then stop + 1 else stop) "number"
+
+number-end: Src -> Bool -> Nat -> Nat
+number-end src hex i = skip-until src (\j -> not (in-number src hex j)) i
+
+in-number: Src -> Bool -> Nat -> Bool
+in-number src hex i =
+  let byte = look src i
+  in is-alnum byte || byte == 46 && is-digit (look src (i + 1))
+    || (byte == 43 || byte == 45) && not hex && lower (behind src i 1) == 101 && is-digit (look src (i + 1))
+
+-- `\x` outside a string, which is a command in LaTeX
+escaped: Language -> Src -> State -> State
+escaped lang src state =
+  let
+    at = state.at
+    stop = if has-trait lang "commands" then skip-over src "@" (at + 1) else at + 1
+  in if stop > at + 1 && has-trait lang "commands" then token state stop "function"
+    else if look src (at + 1) == 10 then { ..state, at = at + 1 }
+    else token state (at + 2) ""
+
+heredoc-start: Src -> State -> State
+heredoc-start src state =
+  let
+    at = state.at
+    third = look src (at + 2)
+    flagged = if third == 45 || third == 126 then at + 3 else at + 2
+    start = skip-blanks src flagged
+    quote = look src start
+    name-at = if quote == 34 || quote == 39 || quote == 92 then start + 1 else start
+    stop = skip-alnum src name-at
+    marker = third == 45 || third == 126 || quote == 34 || quote == 39 || is-upper quote
+  in if third == 60 then token state (at + 3) ""
+    else if marker && stop > name-at && not (is-digit (look src name-at)) then
+      { ..state, at = stop, heredoc = text-of src name-at stop, last = 97, word = "", first = False }
+    else token state (at + 2) ""
+
+heredoc-body: Src -> State -> State
+heredoc-body src state =
+  let
+    start = state.at + 1
+    stop = heredoc-end src.limit src (string/to-bytes state.heredoc) start
+  in { ..state, at = stop, found = add start stop "string" state.found, heredoc = "", first = True }
+
+-- The start of the line that has only the name.
+heredoc-end: (fuel: Nat) -> Src -> Bytes -> Nat -> Nat
+heredoc-end fuel src name line =
+  let
+    limit = src.limit
+    start = skip-blanks src line
+    after = skip-blanks src (start + bytes/len name)
+  in if line >= limit then limit
+    else if starts src start name && (after >= limit || look src after == 10) then line
+    else if fuel > 0 then heredoc-end (fuel - 1) src name (next-line src line)
+    else limit
+
+word: Language -> Src -> State -> State
+word lang src state =
+  let
+    at = state.at
+    stop = word-end lang src (at + 1)
+    text = text-of src at stop
+    quote = look src stop
+  in if (quote == 34 || quote == 39) && has-trait lang "string-prefixes" && string-prefix text then
+      case quote-at src stop lang.quotes of
+        Some found -> quoted lang src state found stop
+        None -> named lang src state stop text
+    else named lang src state stop text
+
+string-prefix: String -> Bool
+string-prefix text =
+  any (_ == scan/string-downcase-ascii text) ["f", "r", "b", "u", "rb", "br", "fr", "rf"]
+
+named: Language -> Src -> State -> Nat -> String -> State
+named lang src state stop text =
+  let
+    kind = word-kind lang src state stop text
+    quiet =
+      if has-trait lang "heads" then
+        if kind == "keyword" then
+          any (_ == text) ["let", "let*", "letrec", "lambda", "λ", "fn", "do"]
+        else state.quiet
+      else False
+    next = token state stop kind
+  in { ..next, word = text, quiet }
+
+word-kind: Language -> Src -> State -> Nat -> String -> String
+word-kind lang src state stop text =
+  let
+    at = state.at
+    first = look src at
+    second = look src (at + 1)
+    key = if has-trait lang "caseless" then scan/string-downcase-ascii text else text
+  in if has-trait lang "numbers" && (first == 45 || first == 43) && is-digit second then "number"
+    else if is-key lang src state stop then "property"
+    else if set/member state.word lang.definers then "function"
+    else if set/member state.word lang.typers then "type"
+    else if set/member key lang.keywords && keyword-here lang src state key then "keyword"
+    else if set/member key lang.constants then "constant"
+    else if set/member key lang.types then "type"
+    else if has-trait lang "symbols" && (first == 58 && is-letter second || first == 35 && second == 58) then "constant"
+    else if has-trait lang "capitals" && is-upper first && capitalised src at stop then "type"
+    else if has-trait lang "calls" && look src stop == 40 then "function"
+    else if is-signature lang src at stop then "function"
+    else if has-trait lang "heads" && state.last == 40 && is-letter first then "function"
+    else ""
+
+keyword-here: Language -> Src -> State -> String -> Bool
+keyword-here lang src state key =
+  if has-trait lang "commands-only" then
+    state.first || one-of ";|&(!{" state.last || key == "in"
+      || any (_ == state.word) ["then", "do", "else", "elif", "if", "while", "until", "time"]
+  else if has-trait lang "at-start" then state.first || key == "as"
+  else if has-trait lang "hashed" then behind src state.at 1 == 35
+  else True
+
+-- `String` and `T`, but not `MAX`.
+capitalised: Src -> Nat -> Nat -> Bool
+capitalised src start stop =
+  (stop == start + 1 || any-lower src (start + 1) stop) && not (look src stop == 39 && is-letter (look src (stop + 1)))
+
+any-lower: Src -> Nat -> Nat -> Bool
+any-lower src i stop =
+  if i < stop then is-lower (look src i) || any-lower src (i + 1) stop else False
+
+-- `name:` in the first column
+is-signature: Language -> Src -> Nat -> Nat -> Bool
+is-signature lang src start stop =
+  lang.signature /= "" && (start == 0 || behind src start 1 == 10)
+    && has src (skip-blanks src stop) lang.signature
+
+-- Markup
+
+-- `inside` is the name of the tag whose attributes we're reading, or "".
+data Markup = { at: Nat, found: List Span, inside: String }
+
+markup: Language -> Src -> List Span
+markup lang src =
+  let
+    start =
+      if has-trait lang "frontmatter" && has src 0 "---" then frontmatter src
+      else Markup { at = 0, found = [], inside = "" }
+    done = markup-loop src.limit lang src start
+  in done.found
+
+-- The TypeScript at the top of an Astro file
+frontmatter: Src -> Markup
+frontmatter src =
+  let
+    body = next-line src 0
+    stop = seek src (string/to-bytes "\n---") body
+    limit = src.limit
+    inner = embedded "typescript" src body stop (add 0 3 "meta" [])
+  in if stop < limit then Markup { at = stop + 4, found = add (stop + 1) (stop + 4) "meta" inner, inside = "" }
+    else Markup { at = limit, found = inner, inside = "" }
+
+embedded: String -> Src -> Nat -> Nat -> List Span -> List Span
+embedded name src start stop found = case definition name of
+  Some lang -> code-spans lang (Src { raw = src.raw, limit = stop }) start found
+  None -> found
+
+markup-loop: (fuel: Nat) -> Language -> Src -> Markup -> Markup
+markup-loop fuel lang src state =
+  let
+    at = state.at
+    limit = src.limit
+  in if fuel > 0 then
+      if at < limit then
+        markup-loop (fuel - 1) lang src
+          (if state.inside == "" then in-text lang src state else in-tag src state)
+      else state
+    else state
+
+past-markup: Markup -> Nat -> String -> Markup
+past-markup state stop kind = { ..state, at = stop, found = add state.at stop kind state.found }
+
+in-text: Language -> Src -> Markup -> Markup
+in-text lang src state =
+  let
+    at = state.at
+    next = look src (at + 1)
+  in if look src at /= 60 then { ..state, at = at + 1 }
+    else if has src at "<!--" then past-markup state (past src "-->" (at + 4)) "comment"
+    else if has src at "<![CDATA[" then past-markup state (past src "]]>" (at + 9)) ""
+    else if has src at "<%!--" then past-markup state (past src "--%>" (at + 5)) "comment"
+    else if has src at "<%#" then past-markup state (past src "%>" (at + 3)) "comment"
+    else if next == 37 then past-markup state (past src "%>" (at + 2)) ""
+    else if next == 33 || next == 63 then past-markup state (past src ">" (at + 2)) "meta"
+    else if next == 47 && is-letter (look src (at + 2)) then
+      let
+        stop = skip-over src "-.:" (at + 2)
+        closing = skip-spaces src stop
+      in { ..state, at = if look src closing == 62 then closing + 1 else stop, found = add (at + 2) stop "tag" state.found }
+    else if is-letter next || next == 58 || next == 46 then
+      let stop = skip-over src "-.:" (at + 1)
+      in Markup { at = stop, found = add (at + 1) stop "tag" state.found, inside = text-of src (at + 1) stop }
+    else { ..state, at = at + 1 }
+
+in-tag: Src -> Markup -> Markup
+in-tag src state =
+  let
+    at = state.at
+    byte = look src at
+  in if byte == 62 then content src state
+    else if byte == 47 && look src (at + 1) == 62 then { ..state, at = at + 2, inside = "" }
+    else if byte == 60 then { ..state, inside = "" }
+    else if byte == 123 then { ..state, at = braces src src.limit (at + 1) 1 }
+    else if byte == 61 then value src (skip-spaces src (at + 1)) state
+    else if byte == 34 || byte == 39 then past-markup state (past src (if byte == 34 then "\"" else "'") (at + 1)) "string"
+    else if is-space byte || byte == 47 then { ..state, at = at + 1 }
+    else past-markup state (attribute-end src (at + 1)) "property"
+
+attribute-end: Src -> Nat -> Nat
+attribute-end src i = skip-until src (\j -> is-space (look src j) || one-of "=></\"'{" (look src j)) i
+
+value: Src -> Nat -> Markup -> Markup
+value src start state =
+  let byte = look src start
+  in if byte == 34 || byte == 39 then
+      let stop = past src (if byte == 34 then "\"" else "'") (start + 1)
+      in { ..state, at = stop, found = add start stop "string" state.found }
+    else if byte == 123 || byte == 62 || byte == 0 then { ..state, at = start }
+    else
+      let stop = unquoted-end src start
+      in { ..state, at = stop, found = add start stop "string" state.found }
+
+unquoted-end: Src -> Nat -> Nat
+unquoted-end src i = skip-until src (\j -> is-space (look src j) || look src j == 62) i
+
+braces: Src -> (limit: Nat) -> Nat -> Nat -> Nat
+braces src limit i depth =
+  if i < limit then
+      let byte = look src i
+      in if byte == 123 then braces src limit (i + 1) (depth + 1)
+        else if byte == 125 then
+          if depth <= 1 then i + 1 else braces src limit (i + 1) (depth - 1)
+        else braces src limit (i + 1) depth
+    else i
+
+-- After the `>` of a tag, which for `script` and `style` starts another language
+content: Src -> Markup -> Markup
+content src state =
+  let
+    body = state.at + 1
+    name = scan/string-downcase-ascii state.inside
+  in if name == "script" || name == "style" then
+      let
+        stop = closing-tag src (string/to-bytes (string/concat "</" name)) body
+        inner = embedded (if name == "script" then "typescript" else "scss") src body stop state.found
+      in Markup { at = stop, found = inner, inside = "" }
+    else { ..state, at = body, inside = "" }
+
+closing-tag: Src -> Bytes -> Nat -> Nat
+closing-tag src mark i = skip-until src (has-caseless src _ mark 0) i
+
+-- Diffs
+
+diff-lines: (fuel: Nat) -> Src -> Nat -> (hunk: Bool) -> List Span -> List Span
+diff-lines fuel src at hunk found =
+  let
+    limit = src.limit
+    stop = line-end src at
+    next = next-line src at
+    header = has src at "diff " || has src at "index " || has src at "--- " && has src next "+++ "
+      || not hunk && (has src at "+++ " || has src at "--- ")
+    kind =
+      if has src at "@@" || header then "meta"
+      else if look src at == 43 then "inserted"
+      else if look src at == 45 then "deleted"
+      else ""
+    inside = has src at "@@" || hunk && not (has src at "diff ")
+  in if fuel > 0 then
+      if at < limit then diff-lines (fuel - 1) src next inside (add at stop kind found) else found
+    else found
+
+-- Markdown
+
+markdown: Src -> List Span
+markdown src =
+  if has src 0 "---\n" || has src 0 "---\r\n" then
+    let
+      body = next-line src 0
+      stop = seek src (string/to-bytes "\n---") body
+      limit = src.limit
+      inner = data-lines limit (Src { raw = src.raw, limit = stop }) True body (add 0 3 "meta" [])
+    in if stop < limit then markdown-lines limit src (next-line src (stop + 1)) "" (add (stop + 1) (stop + 4) "meta" inner)
+      else inner
+  else markdown-lines src.limit src 0 "" []
+
+-- `fence` is what closes the code block that we're in.
+markdown-lines: (fuel: Nat) -> Src -> Nat -> (fence: String) -> List Span -> List Span
+markdown-lines fuel src at fence found =
+  let
+    limit = src.limit
+    stop = line-end src at
+    next = next-line src at
+    start = skip-blanks src at
+  in if fuel > 0 then
+      if at >= limit then found
+      else if fence /= "" then
+        if has src start fence && skip-blanks src (skip-over-byte src (look src start) start) >= stop then
+          markdown-lines (fuel - 1) src next "" (add start stop "meta" found)
+        else markdown-lines (fuel - 1) src next fence found
+      else if has src start "<!--" then
+        let over = past src "-->" (start + 4)
+        in markdown-lines (fuel - 1) src (next-line src over) "" (add start over "comment" found)
+      else if has src start "```" || has src start "~~~" then
+        let marks = text-of src start (skip-over-byte src (look src start) start)
+        in markdown-lines (fuel - 1) src next marks (add start stop "meta" found)
+      else if look src at == 35 && is-space (look src (skip-over-byte src 35 at)) then
+        markdown-lines (fuel - 1) src next "" (add at stop "keyword" found)
+      else
+        let
+          inline = inline-spans stop (Src { raw = src.raw, limit = stop }) at found
+          over = inline.at
+        in markdown-lines (fuel - 1) src (if over > next then next-line src over else next) "" inline.found
+    else found
+
+skip-over-byte: Src -> Nat -> Nat -> Nat
+skip-over-byte src byte i = skip-until src (\j -> look src j /= byte) i
+
+data Inline = { at: Nat, found: List Span }
+
+-- Code, comments and the addresses of links in one line
+inline-spans: (fuel: Nat) -> Src -> Nat -> List Span -> Inline
+inline-spans fuel src at found =
+  let
+    limit = src.limit
+    byte = look src at
+  in if fuel > 0 then
+      if at >= limit then Inline { at, found }
+      else if byte == 96 then
+        let
+          open = skip-over-byte src 96 at
+          short = open <= at + 8
+          mark = string/to-bytes (text-of src at open)
+          stop = seek src mark open
+        in if short && stop < limit then
+            let after = stop + bytes/len mark
+            in inline-spans (fuel - 1) src after (add at after "string" found)
+          else inline-spans (fuel - 1) src open found
+      else if byte == 92 then inline-spans (fuel - 1) src (at + 2) found
+      else if has src at "<!--" then
+        let after = past src "-->" (at + 4)
+        in inline-spans (fuel - 1) src after (add at after "comment" found)
+      else if has src at "](" then
+        let stop = address-end src src.limit (at + 2) 0
+        in inline-spans (fuel - 1) src stop (add (at + 2) stop "string" found)
+      else inline-spans (fuel - 1) src (at + 1) found
+    else Inline { at, found }
+
+address-end: Src -> (limit: Nat) -> Nat -> Nat -> Nat
+address-end src limit i depth =
+  if i < limit then
+      let byte = look src i
+      in if byte == 40 then address-end src limit (i + 1) (depth + 1)
+        else if byte == 41 then
+          if depth > 0 then address-end src limit (i + 1) (depth - 1) else i
+        else if is-space byte then i
+        else address-end src limit (i + 1) depth
+    else i
+
+-- YAML and INI, a line at a time. Their plain values have quotes and `#` that mean nothing.
+
+data-lines: (fuel: Nat) -> Src -> (yaml: Bool) -> Nat -> List Span -> List Span
+data-lines fuel src yaml at found =
+  let
+    limit = src.limit
+    start = skip-dashes limit src yaml at
+    byte = look src start
+  in if fuel > 0 then
+      if at >= limit then found
+      else if byte == 35 || byte == 59 && not yaml then
+        data-lines (fuel - 1) src yaml (next-line src start) (add start (line-end src start) "comment" found)
+      else if byte == 91 && not yaml then data-lines (fuel - 1) src yaml (next-line src start) found
+      else
+        let
+          colon = separator src yaml start
+          keyed = colon < line-end src start
+          keys = if keyed then add start (trim-back src start colon) "property" found else found
+          from = if keyed then colon + 1 else start
+          indent = if at <= start then start - at else 0
+          read = data-value src yaml indent (skip-blanks src from) keys
+          over = read.at
+        in data-lines (fuel - 1) src yaml (next-line src over) read.found
+    else found
+
+skip-dashes: (fuel: Nat) -> Src -> Bool -> Nat -> Nat
+skip-dashes fuel src yaml at =
+  let start = skip-blanks src at
+  in if fuel > 0 then
+      if yaml && look src start == 45 && is-space (look src (start + 1)) && look src (start + 1) /= 10 then
+        skip-dashes (fuel - 1) src yaml (start + 1)
+      else start
+    else start
+
+-- Where the `:` or `=` after a key is, or the end of the line.
+separator: Src -> Bool -> Nat -> Nat
+separator src yaml start =
+  let
+    byte = look src start
+    stop = line-end src start
+  in if byte == 34 || byte == 39 then
+      let
+        after = past src (if byte == 34 then "\"" else "'") (start + 1)
+        colon = skip-blanks src after
+      in if after <= stop && (look src colon == 58 || not yaml && look src colon == 61) then colon else stop
+    else if one-of "{[&*!|>" byte then stop
+    else find-separator src yaml start stop
+
+find-separator: Src -> Bool -> Nat -> Nat -> Nat
+find-separator src yaml i stop =
+  if i < stop then
+    let
+      byte = look src i
+      next = look src (i + 1)
+    in if byte == 58 && (not yaml || is-space next || next == 0) then i
+      else if byte == 61 && not yaml then i
+      else if byte == 35 && is-space (behind src i 1) then stop
+      else find-separator src yaml (i + 1) stop
+  else i
+
+trim-back: Src -> Nat -> Nat -> Nat
+trim-back src start stop =
+  if start < stop then
+    if is-space (behind src stop 1) && stop > 0 then trim-back src start (stop - 1) else stop
+  else stop
+
+-- Anchors, aliases and tags come before a value in YAML.
+data-value: Src -> Bool -> (indent: Nat) -> Nat -> List Span -> Inline
+data-value src yaml indent start found =
+  if yaml then
+    let marked = anchors src.limit src (line-end src start) start found
+    in plain-value src yaml indent marked.at marked.found
+  else plain-value src yaml indent start found
+
+anchors: (fuel: Nat) -> Src -> (end: Nat) -> Nat -> List Span -> Inline
+anchors fuel src end start found =
+  let
+    after = word-to-space src start
+    rest = skip-blanks src after
+  in if fuel > 0 then
+      if start < end && one-of "&*!" (look src start) then
+        anchors (fuel - 1) src end rest (add start after "meta" found)
+      else Inline { at = start, found }
+    else Inline { at = start, found }
+
+-- A value. `at` of the result is on the last line that it takes.
+plain-value: Src -> Bool -> (indent: Nat) -> Nat -> List Span -> Inline
+plain-value src yaml indent start found =
+  let
+    byte = look src start
+    stop = line-end src start
+  in if start >= stop then Inline { at = start, found }
+    else if byte == 34 || byte == 39 then
+      let
+        mark = string/to-bytes (if byte == 34 then "\"" else "'")
+        quote = Quote { start = mark, finish = mark, escapes = byte == 34, lines = yaml, kind = "string" }
+        closing = close src src.limit quote (start + 1)
+        after = closing.stop
+      in if closing.closed then trailing src after (add start after "string" found)
+        else Inline { at = stop, found }
+    else if yaml && (byte == 124 || byte == 62) then block-scalar src indent stop found
+    else if yaml && (byte == 91 || byte == 123) then flow stop src stop start found
+    else if byte == 35 then Inline { at = stop, found = add start stop "comment" found }
+    else
+      let
+        hash = if yaml then comment-start src start stop else stop
+        end = trim-back src start hash
+        text = text-of src start end
+        kind =
+          if any (_ == scan/string-downcase-ascii text) ["true", "false", "null", "~", "yes", "no", "on", "off"] then "constant"
+          else if numeric src start end then "number"
+          else ""
+        valued = add start end kind found
+      in Inline { at = stop, found = if hash < stop then add hash stop "comment" valued else valued }
+
+word-to-space: Src -> Nat -> Nat
+word-to-space src i = skip-until src (\j -> is-space (look src j)) i
+
+trailing: Src -> Nat -> List Span -> Inline
+trailing src at found =
+  let
+    start = skip-blanks src at
+    stop = line-end src at
+  in Inline { at = stop, found = if look src start == 35 then add start stop "comment" found else found }
+
+comment-start: Src -> Nat -> Nat -> Nat
+comment-start src i stop =
+  if i < stop then
+    if look src i == 35 && is-blank (behind src i 1) then i else comment-start src (i + 1) stop
+  else i
+
+numeric: Src -> Nat -> Nat -> Bool
+numeric src start stop =
+  let
+    signed = if one-of "+-" (look src start) then start + 1 else start
+    hex = look src signed == 48 && lower (look src (signed + 1)) == 120
+  in stop > signed && is-digit (look src signed) && number-end (Src { raw = src.raw, limit = stop }) hex signed == stop
+
+-- The lines that are indented further than the key belong to the value.
+block-scalar: Src -> Nat -> Nat -> List Span -> Inline
+block-scalar src indent header found =
+  let
+    body = next-line src header
+    last = block-end src.limit src indent body header
+  in Inline { at = last, found = add (skip-spaces (Src { raw = src.raw, limit = last }) body) last "string" found }
+
+-- The end of the last line of the block.
+block-end: (fuel: Nat) -> Src -> Nat -> Nat -> Nat -> Nat
+block-end fuel src indent line last =
+  let
+    limit = src.limit
+    start = skip-blanks src line
+    stop = line-end src line
+  in if fuel > 0 then
+      if line >= limit then last
+      else if start >= stop then block-end (fuel - 1) src indent (next-line src line) last
+      else if start > line + indent then block-end (fuel - 1) src indent (next-line src line) stop
+      else last
+    else last
+
+-- `[a, "b"]` and `{a: 1}`: only the strings and comments
+flow: (fuel: Nat) -> Src -> (stop: Nat) -> Nat -> List Span -> Inline
+flow fuel src stop at found =
+  let
+    limit = src.limit
+    byte = look src at
+  in if fuel > 0 then
+      if at >= stop then Inline { at, found }
+      else if byte == 34 || byte == 39 then
+        let
+          after = past src (if byte == 34 then "\"" else "'") (at + 1)
+        in if after <= stop then flow (fuel - 1) src stop after (add at after "string" found)
+          else Inline { at = stop, found }
+      else if byte == 35 && is-blank (behind src at 1) then Inline { at = stop, found = add at stop "comment" found }
+      else flow (fuel - 1) src stop (at + 1) found
+    else Inline { at, found }
+
+-- Shell sessions: commands follow `$ `, and the rest is output.
+
+has-prompt: (fuel: Nat) -> Src -> Nat -> Bool
+has-prompt fuel src at =
+  let limit = src.limit
+  in if fuel > 0 then
+      if at >= limit then False
+      else has src at "$ " || has-prompt (fuel - 1) src (next-line src at)
+    else False
+
+session: (fuel: Nat) -> Language -> Src -> Nat -> List Span -> List Span
+session fuel lang src at found =
+  let
+    limit = src.limit
+    next = next-line src at
+  in if fuel > 0 then
+      if at >= limit then found
+      else if has src at "$ " then
+        let
+          over = command-end src.limit src at
+          inner = code-spans lang (Src { raw = src.raw, limit = over }) (at + 2) found
+        in session (fuel - 1) lang src (next-line src over) inner
+      else session (fuel - 1) lang src next found
+    else found
+
+-- A `\` at the end of a line continues the command.
+command-end: (fuel: Nat) -> Src -> Nat -> Nat
+command-end fuel src at =
+  let stop = line-end src at
+  in if fuel > 0 then
+      if behind src stop 1 == 92 then command-end (fuel - 1) src (next-line src at) else stop
+    else stop
+
+-- The languages
+
+words: String -> set/Set String
+words text = set/from-list (scan/string-words text)
+
+marks: List String -> List Bytes
+marks = map string/to-bytes
+
+quoting: (start: String) -> (finish: String) -> (escapes: Bool) -> (lines: Bool) -> Quote
+quoting start finish escapes lines =
+  Quote { start = string/to-bytes start, finish = string/to-bytes finish, escapes, lines, kind = "string" }
+
+-- One line, with escapes
+plain: String -> Quote
+plain mark = quoting mark mark True False
+
+-- Any number of lines, with escapes
+long: String -> Quote
+long mark = quoting mark mark True True
+
+-- Any number of lines, without escapes
+raw-quote: (start: String) -> (finish: String) -> Quote
+raw-quote start finish = quoting start finish False True
+
+block: (start: String) -> (finish: String) -> (nests: Bool) -> Block
+block start finish nests = Block { start = string/to-bytes start, finish = string/to-bytes finish, nests }
+
+-- workaround: constant-record-updated
+#[inline(never)]
+base: (traits: String) -> Language
+base traits =
+  Language
+    { family = "code", comments = [], blocks = [], quotes = [], keywords = words "", constants = words ""
+    , types = words "", definers = words "", typers = words "", extras = string/to-bytes "", metas = []
+    , prefixes = [], keys = "", signature = "", traits = words traits
+    }
+
+family: String -> Language
+family name = { ..base "", family = name }
+
+c-like: (traits: String) -> Language
+c-like traits =
+  { ..base traits, comments = marks ["//"], blocks = [block "/*" "*/" False], quotes = [plain "\""] }
+
+lisp: (traits: String) -> Language
+lisp traits =
+  { ..base traits
+  , comments = marks [";"]
+  , blocks = [block "#|" "|#" True]
+  , quotes = [long "\""]
+  , prefixes = marks ["#\\"]
+  , extras = string/to-bytes "-!?*+/<>=._&%$#^~:|@"
+  , definers = words "define defun defn defn- defmacro defsubst bind-func bind-val bind-alias defmethod defgeneric define-syntax define-values"
+  , typers = words "bind-type defstruct defrecord defprotocol deftype struct"
+  , keywords = words "define define-syntax define-values syntax-rules lambda λ let let* letrec letrec* if cond case else when unless and or not begin do set! quote quasiquote unquote defun defn defn- defmacro defvar defvar-local defcustom defconst fn def loop recur require provide module ns import export progn setq setf let-values dotimes dolist while bind-func bind-val bind-type bind-alias bind-lib memzone callback defmethod defgeneric defstruct defrecord defprotocol deftype struct try catch throw finally values with-current-buffer"
+  }
+
+definition: String -> Option Language
+definition name = case name of
+  "cinch" -> Some
+    ({ ..base "capitals numbers char-literals"
+    , comments = marks ["--"]
+    , blocks = [block "{-" "-}" True]
+    , quotes = [long "\"\"\"", plain "\""]
+    , keywords = words "as codata data effect export import infix infixl infixr instance module opaque signature type case do else handle if in let letrec of resume return then where with corec erased forall law own proof Sigma spec to ccall component fact foreign meta prim target deriving"
+    , constants = words "True False"
+    , definers = words "law proof"
+    , extras = string/to-bytes "-'!?"
+    , metas = marks ["#![", "#["]
+    , signature = ":"
+    })
+  "c" -> Some
+    ({ ..c-like "numbers calls preprocessor char-literals"
+    , keywords = words "auto break case const continue default do else enum extern for goto if inline register restrict return sizeof static struct switch typedef union volatile while _Atomic _Generic _Noreturn _Static_assert static_assert alignas alignof constexpr typeof"
+    , constants = words "true false NULL nullptr"
+    , types = words "void char short int long float double signed unsigned bool _Bool size_t ssize_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t FILE"
+    , typers = words "struct enum union"
+    })
+  "cpp" -> Some
+    ({ ..c-like "numbers calls preprocessor char-literals capitals"
+    , quotes = [raw-quote "R\"(" ")\"", plain "\""]
+    , keywords = words "alignas alignof auto break case catch class co_await co_return co_yield concept const consteval constexpr constinit const_cast continue decltype default delete do dynamic_cast else enum explicit export extern final for friend goto if inline mutable namespace new noexcept operator override private protected public register reinterpret_cast requires return sizeof static static_assert static_cast struct switch template this thread_local throw try typedef typeid typename union using virtual volatile while"
+    , constants = words "true false NULL nullptr"
+    , types = words "void char short int long float double signed unsigned bool size_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t wchar_t char8_t char16_t char32_t"
+    , typers = words "class struct enum union concept"
+    })
+  "rust" -> Some
+    ({ ..c-like "numbers calls capitals char-literals"
+    , blocks = [block "/*" "*/" True]
+    , quotes =
+        [ raw-quote "br##\"" "\"##", raw-quote "br#\"" "\"#", raw-quote "br\"" "\"", raw-quote "r##\"" "\"##"
+        , raw-quote "r#\"" "\"#", raw-quote "r\"" "\"", long "\""
+        ]
+    , keywords = words "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self static struct super trait type unsafe use where while union macro_rules"
+    , constants = words "true false"
+    , types = words "bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 Self"
+    , definers = words "fn"
+    , typers = words "struct enum trait type union"
+    , metas = marks ["#![", "#["]
+    })
+  "go" -> Some
+    ({ ..c-like "numbers calls char-literals"
+    , quotes = [plain "\"", raw-quote "`" "`"]
+    , keywords = words "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"
+    , constants = words "true false nil iota"
+    , types = words "bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any comparable"
+    , definers = words "func"
+    , typers = words "type"
+    })
+  "java" -> Some
+    ({ ..c-like "numbers calls capitals char-literals"
+    , quotes = [long "\"\"\"", plain "\""]
+    , keywords = words "abstract assert break case catch class const continue default do else enum extends final finally for goto if implements import instanceof interface native new package permits private protected public record return sealed static strictfp super switch synchronized this throw throws transient try var volatile while yield"
+    , constants = words "true false null"
+    , types = words "void boolean byte char short int long float double"
+    , typers = words "class interface enum record"
+    , metas = marks ["@"]
+    })
+  "javascript" -> Some (ecmascript (words ""))
+  "typescript" -> Some (ecmascript (words "string number boolean any unknown never void object symbol bigint"))
+  "json" -> Some
+    ({ ..c-like "numbers"
+    , constants = words "true false null"
+    , keys = "json"
+    })
+  "python" -> Some
+    ({ ..base "numbers calls capitals string-prefixes"
+    , comments = marks ["#"]
+    , quotes = [long "\"\"\"", long "'''", plain "\"", plain "'"]
+    , keywords = words "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case"
+    , constants = words "True False None"
+    , types = words "int float str bool bytes list dict set tuple object"
+    , definers = words "def"
+    , typers = words "class"
+    , metas = marks ["@"]
+    })
+  "ruby" -> Some
+    ({ ..base "numbers calls capitals symbols regex spaced heredocs"
+    , comments = marks ["#"]
+    , blocks = [block "=begin" "=end" False]
+    , quotes = [long "\"", long "'"]
+    , keywords = words "alias and begin break case class def do else elsif end ensure for if in module next not or redo rescue retry return self super then undef unless until when while yield require require_relative attr_reader attr_writer attr_accessor"
+    , constants = words "true false nil"
+    , definers = words "def"
+    , typers = words "class module"
+    , extras = string/to-bytes "?!"
+    })
+  "elixir" -> Some
+    ({ ..base "numbers calls capitals symbols"
+    , comments = marks ["#"]
+    , quotes =
+        [ long "\"\"\"", long "'''", quoting "~r/" "/" True False, quoting "~s/" "/" True False, long "\""
+        , plain "'"
+        ]
+    , prefixes = marks ["?"]
+    , keywords = words "after alias and case catch cond def defdelegate defexception defguard defimpl defmacro defmodule defoverridable defp defprotocol defstruct do else end fn for if import in not or quote raise receive require rescue super throw try unless unquote use when with"
+    , constants = words "true false nil"
+    , definers = words "def defp defmacro defguard"
+    , extras = string/to-bytes "?!"
+    , metas = marks ["@"]
+    })
+  "erlang" -> Some
+    ({ ..base "numbers calls"
+    , comments = marks ["%"]
+    , quotes = [long "\"", quoting "'" "'" True False]
+    , prefixes = marks ["$"]
+    , keywords = words "after and andalso band begin bnot bor bsl bsr bxor case catch cond div end fun if let maybe not of or orelse receive rem try when xor"
+    , constants = words "true false undefined"
+    })
+  "haskell" -> Some
+    ({ ..base "numbers capitals char-literals"
+    , comments = marks ["-- ", "--\n", "--\r", "---"]
+    , blocks = [block "{-" "-}" True]
+    , quotes = [plain "\""]
+    , keywords = words "case class data default deriving do else family forall foreign if import in infix infixl infixr instance let module newtype of pattern qualified then type where"
+    , extras = string/to-bytes "'"
+    , signature = "::"
+    })
+  "ocaml" -> Some
+    ({ ..base "numbers capitals char-literals"
+    , blocks = [block "(*" "*)" True]
+    , quotes = [long "\""]
+    , keywords = words "and as assert begin class constraint do done downto else end exception external for fun function functor if in include inherit initializer lazy let match method module mutable new nonrec object of open or private rec sig struct then to try type val virtual when while with"
+    , constants = words "true false"
+    , types = words "int float bool char string unit list array option"
+    , extras = string/to-bytes "'"
+    })
+  "scheme" -> Some ({ ..lisp "numbers free heads", constants = words "#t #f #true #false" })
+  "racket" -> Some ({ ..lisp "numbers free heads symbols", constants = words "#t #f #true #false" })
+  "lisp" -> Some ({ ..lisp "numbers free heads symbols", constants = words "t nil", prefixes = marks ["#\\", "?\\"] })
+  "clojure" -> Some
+    ({ ..lisp "numbers free heads symbols"
+    , blocks = []
+    , constants = words "true false nil"
+    , prefixes = marks ["\\"]
+    })
+  "xtlang" -> Some ({ ..lisp "numbers free heads annotations", constants = words "#t #f" })
+  "css" -> Some (stylesheet [] "")
+  "scss" -> Some (stylesheet (marks ["//"]) "spaced")
+  "html" -> Some (family "markup")
+  "xml" -> Some (family "markup")
+  "svg" -> Some (family "markup")
+  "vue" -> Some (family "markup")
+  "svelte" -> Some (family "markup")
+  "heex" -> Some (family "markup")
+  "astro" -> Some ({ ..base "frontmatter", family = "markup" })
+  "markdown" -> Some (family "markdown")
+  "diff" -> Some (family "diff")
+  "yaml" -> Some (family "yaml")
+  "ini" -> Some (family "ini")
+  "toml" -> Some
+    ({ ..base "numbers"
+    , comments = marks ["#"]
+    , quotes = [long "\"\"\"", raw-quote "'''" "'''", plain "\"", quoting "'" "'" False False]
+    , constants = words "true false inf nan"
+    , extras = string/to-bytes "-"
+    , keys = "toml"
+    })
+  "sh" -> Some (shell "code")
+  "console" -> Some (shell "session")
+  "sql" -> Some
+    ({ ..base "numbers calls caseless"
+    , comments = marks ["--"]
+    , blocks = [block "/*" "*/" False]
+    , quotes =
+        [ raw-quote "'" "'", raw-quote "$$" "$$"
+        , Quote { start = string/to-bytes "\"", finish = string/to-bytes "\"", escapes = False, lines = False, kind = "" }
+        ]
+    , keywords = words "add all alter analyze and any as asc begin between by cascade case cast check column commit conflict constraint create cross default delete desc distinct do drop else end except exists explain for foreign from full function grant group having if ilike in index inner insert intersect into is join key left like limit natural not nothing offset on or order outer over partition primary references returning returns revoke right rollback select set table then to transaction trigger truncate union unique update using values view when where window with language replace schema database"
+    , constants = words "true false null"
+    , types = words "int integer smallint bigint serial bigserial text varchar char character boolean bool date time timestamp timestamptz interval numeric decimal real float double uuid json jsonb bytea blob"
+    })
+  "lua" -> Some
+    ({ ..base "numbers calls"
+    , comments = marks ["--"]
+    , blocks = [block "--[==[" "]==]" False, block "--[=[" "]=]" False, block "--[[" "]]" False]
+    , quotes = [raw-quote "[[" "]]", raw-quote "[=[" "]=]", plain "\"", plain "'"]
+    , keywords = words "and break do else elseif end for function goto if in local not or repeat return then until while"
+    , constants = words "true false nil"
+    , definers = words "function"
+    })
+  "swift" -> Some
+    ({ ..c-like "numbers calls capitals"
+    , blocks = [block "/*" "*/" True]
+    , quotes = [long "\"\"\"", plain "\""]
+    , keywords = words "actor as associatedtype async await break case catch class continue default defer deinit do else enum extension fallthrough fileprivate final for func guard if import in init inout internal is lazy let mutating open operator override private protocol public repeat rethrows return self some static struct subscript super switch throw throws try typealias var weak where while"
+    , constants = words "true false nil"
+    , definers = words "func"
+    , typers = words "class struct enum protocol actor extension typealias"
+    , metas = marks ["@"]
+    })
+  "kotlin" -> Some
+    ({ ..c-like "numbers calls capitals char-literals"
+    , blocks = [block "/*" "*/" True]
+    , quotes = [raw-quote "\"\"\"" "\"\"\"", plain "\""]
+    , keywords = words "abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external final finally for fun get if import in infix init inline inner interface internal is lateinit noinline object open operator out override package private protected public reified return sealed set super suspend tailrec this throw try typealias val var vararg when where while"
+    , constants = words "true false null"
+    , definers = words "fun"
+    , typers = words "class interface object typealias"
+    , metas = marks ["@"]
+    })
+  "zig" -> Some
+    ({ ..base "numbers calls capitals char-literals"
+    , comments = marks ["//"]
+    , quotes = [plain "\"", raw-quote "\\\\" "\n"]
+    , keywords = words "addrspace align allowzero and anyframe anytype asm break callconv catch comptime const continue defer else enum errdefer error export extern fn for if inline linksection noalias noinline nosuspend opaque or orelse packed pub resume return struct suspend switch test threadlocal try union unreachable usingnamespace var volatile while"
+    , constants = words "true false null undefined"
+    , types = words "bool void noreturn type anyerror u1 u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f16 f32 f64 f128 c_int c_char"
+    , definers = words "fn"
+    })
+  "julia" -> Some
+    ({ ..base "numbers calls capitals char-literals symbols spaced"
+    , comments = marks ["#"]
+    , blocks = [block "#=" "=#" True]
+    , quotes = [long "\"\"\"", long "\"", raw-quote "`" "`"]
+    , keywords = words "abstract baremodule begin break catch const continue do else elseif end export finally for function global if import in isa let local macro module mutable primitive quote return struct try type using where while"
+    , constants = words "true false nothing missing Inf NaN"
+    , definers = words "function macro"
+    , typers = words "struct type"
+    , extras = string/to-bytes "!"
+    , metas = marks ["@"]
+    })
+  "r" -> Some
+    ({ ..base "numbers calls"
+    , comments = marks ["#"]
+    , quotes = [long "\"", long "'", Quote { start = string/to-bytes "`", finish = string/to-bytes "`", escapes = False, lines = False, kind = "" }]
+    , keywords = words "break else for function if in next repeat while return library require"
+    , constants = words "TRUE FALSE NULL NA NaN Inf T F"
+    , extras = string/to-bytes "."
+    })
+  "make" -> Some
+    ({ ..base "spaced backslash"
+    , comments = marks ["#"]
+    , quotes = [plain "\"", quoting "'" "'" False False]
+    , keywords = words "ifeq ifneq ifdef ifndef else endif include define endef export unexport override vpath"
+    , extras = string/to-bytes "-./%"
+    , signature = ":"
+    })
+  "dockerfile" -> Some
+    ({ ..base "spaced caseless at-start heredocs backslash"
+    , comments = marks ["#"]
+    , quotes = [plain "\"", quoting "'" "'" False False]
+    , keywords = words "from as run cmd label expose env add copy entrypoint volume user workdir arg onbuild stopsignal healthcheck shell maintainer"
+    , extras = string/to-bytes "-./$"
+    })
+  "nix" -> Some
+    ({ ..base "numbers spaced"
+    , comments = marks ["#"]
+    , blocks = [block "/*" "*/" False]
+    , quotes = [raw-quote "''" "''", long "\""]
+    , keywords = words "assert else if in inherit let or rec then with import"
+    , constants = words "true false null"
+    , extras = string/to-bytes "-'"
+    })
+  "typst" -> Some
+    ({ ..c-like "numbers calls hashed spaced"
+    , keywords = words "let set show import include if else for while return context break continue"
+    , constants = words "true false none auto"
+    , extras = string/to-bytes "-"
+    })
+  "latex" -> Some
+    ({ ..base "backslash commands"
+    , comments = marks ["%"]
+    })
+  "glsl" -> Some
+    ({ ..c-like "numbers calls preprocessor"
+    , keywords = words "attribute break buffer case const continue default discard do else flat for highp if in inout invariant layout lowp mediump out precision return shared smooth struct switch uniform varying while"
+    , constants = words "true false"
+    , types = words "void bool int uint float double vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4 mat2 mat3 mat4 sampler2D sampler3D samplerCube image2D"
+    , typers = words "struct"
+    })
+  "wgsl" -> Some
+    ({ ..c-like "numbers calls"
+    , blocks = [block "/*" "*/" True]
+    , keywords = words "alias break case const const_assert continue continuing default diagnostic discard else enable fn for if let loop override requires return struct switch var while"
+    , constants = words "true false"
+    , types = words "bool i32 u32 f32 f16 vec2 vec3 vec4 vec2f vec3f vec4f vec2i vec3i vec4i vec2u vec3u vec4u mat2x2f mat3x3f mat4x4f array atomic ptr sampler texture_2d"
+    , definers = words "fn"
+    , typers = words "struct"
+    , metas = marks ["@"]
+    })
+  "llvm" -> Some
+    ({ ..base "numbers calls"
+    , comments = marks [";"]
+    , quotes = [plain "\""]
+    , keywords = words "add alloca and ashr attributes bitcast br call constant declare define extractvalue fadd fcmp fdiv fmul fsub getelementptr global icmp inbounds insertvalue inttoptr load lshr mul or phi private ptrtoint ret sdiv select sext shl store sub switch target to trunc udiv unreachable xor zext internal external datalayout triple align nsw nuw eq ne sgt slt sge sle ugt ult"
+    , constants = words "true false null undef poison zeroinitializer"
+    , types = words "void i1 i8 i16 i32 i64 i128 float double half ptr label"
+    , extras = string/to-bytes "."
+    })
+  _ -> None
+
+ecmascript: set/Set String -> Language
+ecmascript types =
+  { ..c-like "numbers calls capitals regex apostrophes"
+  , quotes = [plain "\"", plain "'", long "`"]
+  , keywords = words "abstract as async await break case catch class const continue debugger declare default delete do else enum export extends finally for from function if implements import in instanceof interface keyof let namespace new of private protected public readonly return satisfies static super switch this throw try type typeof var void while with yield"
+  , constants = words "true false null undefined NaN Infinity"
+  , types
+  , definers = words "function"
+  , typers = words "class interface enum"
+  , extras = string/to-bytes "$"
+  , metas = marks ["@"]
+  }
+
+stylesheet: List Bytes -> (traits: String) -> Language
+stylesheet comments traits =
+  { ..base (string/concat "numbers calls free hex-colours at-rules css-numbers " traits)
+  , comments
+  , blocks = [block "/*" "*/" False]
+  , quotes = [plain "\"", plain "'"]
+  , keywords = words "important"
+  , extras = string/to-bytes "-"
+  , keys = "css"
+  }
+
+shell: (scanner: String) -> Language
+shell scanner =
+  { ..base "spaced commands-only heredocs backslash numbers"
+  , family = scanner
+  , comments = marks ["#"]
+  , quotes = [long "\"", quoting "$'" "'" True True, raw-quote "'" "'", long "`"]
+  , keywords = words "if then else elif fi for while until do done case esac in function return local export declare readonly unset shift break continue exit source set trap"
+  , constants = words "true false"
+  , definers = words "function"
+  , extras = string/to-bytes "-./$"
+  }
