@@ -7,7 +7,7 @@
 // in FOLDER, and serves it.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
 import { firefox, whichFirefox } from "./tools/firefox.mjs";
 
@@ -647,13 +647,21 @@ try {
   await Promise.all(Object.values(browsers).map((one) => one.close()));
   server.kill();
 }
+const filesIn = (place) =>
+  readdirSync(place, { recursive: true, withFileTypes: true })
+    .filter((one) => one.isFile() && !/\.(md|d\.ts)$/.test(one.name))
+    .map((one) => join(one.parentPath, one.name));
+const [version] = readdirSync(join(folder, "site/player"));
+const [source, inSite] = [join(cwd, "client/decks"), join(folder, "site/player", version)];
+const wanted = filesIn(source).map((file) => relative(source, file));
+const different = wanted.filter((name) => {
+  const file = join(inSite, name);
+  return !existsSync(file) || !readFileSync(file).equals(readFileSync(join(source, name)));
+});
 tell(
-  "the licences go along",
-  ["reveal", "freehand", "fonts/overpass", "fonts/overpass-mono"].every((name) =>
-    readdirSync(join(folder, "site/player")).every((hash) =>
-      existsSync(join(folder, "site/player", hash, name, "LICENSE")),
-    ),
-  ),
+  "the site has every file of client/decks as it is, fonts and licences too",
+  wanted.length > 20 && filesIn(inSite).length === wanted.length && different.length === 0,
+  different,
 );
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);

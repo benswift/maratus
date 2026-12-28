@@ -249,6 +249,7 @@ See [the code](hello.md#code)
     server.listen()
     status, headers, body = server.get("/posts/hello/")
     check("dev: a page", status == 200 and "/_cinchweb/dev.js" in body and headers["content-type"].startswith("text/html"), headers)
+    check("dev: the script for changes", server.get("/_cinchweb/dev.js")[2] == (Path(__file__).parent.parent / "client/dev.js").read_text())
     check("dev: drafts", server.get("/posts/draft/")[0] == 200 and "Hidden words" in server.get("/")[2])
     check("dev: names with accents and spaces", server.get("/posts/for%20you/")[0] == 200)
     names_of = {host: server.get("/", Host=host)[0] for host in ("localhost:1", "127.0.0.1", "[::1]:80", "a.localhost", "evil.example", "localhost.evil.example", "[::1].evil.example", "")}

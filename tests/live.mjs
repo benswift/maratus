@@ -5,6 +5,7 @@
 import net from "node:net";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import "./tools/stopped.mjs";
 
 const server = spawn(process.argv[2], ["0"], { stdio: ["ignore", "pipe", "inherit"] });
@@ -101,7 +102,10 @@ check("origin that only starts like ours", (await connect({ Origin: origin + ".e
 { const get = (headers) => fetch(origin + "/_cinchweb/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
   const again = await get({ "If-None-Match": tag }), other = await get({ "If-None-Match": '"1"' });
   check("a script that hasn't changed isn't sent again", first.status === 200 && text.length > 50000 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
-  check("the look of the pages of resources", (await (await fetch(origin + "/_cinchweb/resources.css")).text()).includes(".scroll") && (await fetch(origin + "/_cinchweb/none.css")).status === 404); }
+  const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8"), wanted = { "live.js": file("../upstream/cinch-web/client/cinch-live.js") + "\n" + file("client/live.js") };
+  for (const name of ["resources.js", "resources.css", "theme.css"]) wanted[name] = file(`client/${name}`);
+  const given = await Promise.all(Object.entries(wanted).map(async ([name, text]) => [name, (await (await fetch(`${origin}/_cinchweb/${name}`)).text()) === text]));
+  check("the server has its files as they are", given.every(([, same]) => same) && (await fetch(origin + "/_cinchweb/none.css")).status === 404, given.filter(([, same]) => !same).join()); }
 { const c = await connect(); c.send(event(1, "more")); check("event before joining", (await c.next()).text.includes("not_joined")); c.end(); }
 { const c = await connect(); c.send("hello", { mask: false }); const f = await c.next(); check("unmasked frame", f?.op === 8, `close ${c.code()}`); }
 { const c = await connect(); c.send("not json"); const f = await c.next(); check("not JSON", f?.op === 8, `close ${c.code()}`); }
