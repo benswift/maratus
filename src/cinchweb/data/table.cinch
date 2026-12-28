@@ -17,11 +17,13 @@
 -- So a column that the databases don't have doesn't compile, nor does one that's compared with
 -- a value of another type, or an id that belongs to another table. A condition is SQL, and only
 -- the database evaluates it. Lists, counts and changes use the same one.
+import data/list (nub)
 import data/string as string
 import data/time/date (Date)
 import data/time/date as date
 import data/time/timestamp (Timestamp)
 import data/time/timestamp as timestamp
+import data/unicode as unicode
 import effect/stm (STM)
 
 import cinchweb/data (
@@ -219,17 +221,30 @@ compared sign column cell = Condition (\row -> case cell of
 among: forall r a. Field r a -> List a -> Condition r
 among field values = any-of (map (\value -> is field value) values)
 
--- | Whether each word of a search is somewhere in these columns. Only the letters from A to Z
--- also match in the other case, because SQLite's LIKE only folds those. The first 10 words
--- count, with 100 characters each, because databases limit the size of a statement and of a
--- pattern. Control characters separate words as spaces do.
+-- | Whether each word of a search is somewhere in these columns, in upper or lower case. The
+-- first 10 words count, with 100 characters each, because databases limit the size of a
+-- statement and of a pattern. Control characters separate words as spaces do.
 has-words: forall r. List (Column r) -> (search: String) -> Condition r
-has-words columns search = all-of (map (\word -> any-of (map (\column -> has-word column word) columns)) (words-of search))
+has-words columns search =
+  let in-any = \word -> any-of (concat-map (\form -> map (\column -> has-word column form) columns) (forms-of word))
+  in all-of (map in-any (words-of search))
 
 words-of: String -> List String
 words-of search =
   let spaced = string/pack (map (\letter -> if letter < ' ' then ' ' else letter) (string/unpack search))
   in map (\word -> string/slice word 0 100) (take 10 (filter (\word -> word /= "") (split " " spaced)))
+
+-- | The ways to look for a word. SQLite's `lower` only changes the letters from A to Z, and so
+-- does PostgreSQL's in a database without a locale. So a word with other letters is also looked
+-- for in lower case, in upper case and with capitals, as in `Zoë-Élise`.
+forms-of: String -> List String
+forms-of word =
+  let
+    letters = string/unpack word
+    capital = \(is-inside, letter) -> if is-inside then unicode/to-lower letter else unicode/to-upper letter
+    capitals = map capital (zip (False : map unicode/is-letter letters) letters)
+    others = [map unicode/to-lower letters, map unicode/to-upper letters, capitals]
+  in if all (\letter -> letter < '\u{80}') letters then [word] else nub (word : map string/pack others)
 
 has-word: forall r. Column r -> String -> Condition r
 has-word column word = Condition (\row ->
