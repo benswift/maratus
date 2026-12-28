@@ -1,0 +1,340 @@
+# Databases
+
+An application with a database runs on SQLite and on PostgreSQL. You write the
+SQL: migrations make the tables, and statements read and change them.
+`cinchweb schema` tries all of it on both databases, and writes a Cinch module
+with a type for each table and statement.
+
+```sh
+cinchweb new votes --data
+cd votes
+cinchweb dev
+```
+
+This is the poll from [A live application](live-application.md), but it keeps
+its votes in `build/data.db`.
+
+| File | What's in it |
+| --- | --- |
+| `migrations/sqlite`, `migrations/postgres` | the steps that make the tables, in the order of their numbers |
+| `statements.sql` | the statements of the application, each with a name |
+| `src/schema.cinch` | what `cinchweb schema` makes of them. Keep it in git, and don't edit it |
+
+## Another column
+
+Say that people should be able to add something to the list, with a note. The
+table needs a new column, so there's a new migration for each database:
+
+```sql title="migrations/sqlite/0002-notes.sql"
+ALTER TABLE choice ADD COLUMN note TEXT NOT NULL DEFAULT '';
+```
+
+```sql title="migrations/postgres/0002-notes.sql"
+ALTER TABLE choice ADD COLUMN note text NOT NULL DEFAULT '';
+```
+
+The statements are written once, for both. A name after a colon is a parameter:
+
+```sql title="statements.sql"
+-- `cinchweb schema` runs these on both databases, and gives each one a type.
+
+-- name: all-choices
+-- open: choice
+SELECT id, name, note, votes FROM choice ORDER BY id;
+
+-- name: vote-for
+-- open: choice
+UPDATE choice SET votes = votes + 1 WHERE id = :choice;
+
+-- name: add-choice
+-- open: choice
+INSERT INTO choice (name, note) VALUES (:name, :note);
+```
+
+```sh
+cinchweb schema
+```
+
+```text
+src/schema.cinch: 1 table and 3 statements, the same on SQLite and PostgreSQL
+```
+
+It uses new databases for this and never touches yours. The program runs the
+migrations that its own database lacks when it starts, and stops if one has
+changed since it ran there. So a change to a table is always another migration.
+
+## In the program
+
+`look-up` reads rows, and `carry-out` changes them, which needs a transaction:
+
+```cinch title="src/poll.cinch"
+-- A poll that keeps its votes, and that everybody can add to.
+import data/json
+import data/string as string
+import effect/stm (STM)
+import text/scan as scan
+import text/show (nat-to-string)
+import text/strconv as strconv
+import web/live/template as Live
+import syntax web/live/template as live
+
+import cinchweb/data (Db, Failure, Taken, explain, reading, transaction, within)
+import cinchweb/data/table (Id, carry-out, look-up, no-policy)
+import cinchweb/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
+import cinchweb/terminal (log)
+
+import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, vote-for)
+
+export poll
+
+data Poll = {
+  choices: List AllChoicesRow,
+  -- | What's wrong with a new choice.
+  problem: String,
+  -- | How many choices this page has added.
+  added: Nat,
+}
+
+poll: forall (r: Region). Db r -> Page
+poll db = page (View
+  { start = \_ -> do
+      found <- choices db
+      case found of
+        Ok now -> Ok (Poll { choices = now, problem = "", added = 0 })
+        Err why -> do
+          log (explain why)
+          Err Later
+  , event = on-event db
+  , news = \_ now -> again db now
+  , topics = \_ -> ["votes"]
+  , title = \_ -> "What's for lunch?"
+  , show = show-poll
+  })
+
+choices: forall (r: Region). Db r -> [IO, STM] Result Failure (List AllChoicesRow)
+choices db = look-up (reading db) no-policy all-choices ()
+
+-- | The page with what the database has now. If it doesn't answer, the page stays as it is.
+again: forall (r: Region). Db r -> Poll -> [IO, STM] Poll
+again db now = do
+  found <- choices db
+  case found of
+    Ok after -> Poll { ..now, choices = after }
+    Err why -> do
+      log (explain why)
+      now
+
+on-event: forall (r: Region). Db r -> Event -> Poll -> [IO, STM] Step Poll
+on-event db event now = case (event.name, field "choice" event, field "name" event) of
+  ("vote", Some choice, _) -> case strconv/atoi choice of
+    Ok number -> do
+      done <- transaction identity db (\tx -> carry-out (within tx) no-policy vote-for (Id number))
+      after-change db now now done
+    Err _ -> stay now
+  ("add", _, Some name) -> if scan/string-strip name == "" then stay ({ ..now, problem = "Say what it's called." }) else do
+    let
+      new = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
+      next = Poll { ..now, problem = "", added = now.added + 1 }
+    done <- transaction identity db (\tx -> carry-out (within tx) no-policy add-choice new)
+    after-change db now next done
+  _ -> stay now
+
+-- | The next state if a change has worked, and the same one with a problem if it hasn't.
+after-change: forall (r: Region) a. Db r -> (now: Poll) -> (next: Poll) -> Result Failure a -> [IO, STM] Step Poll
+after-change db now next outcome = case outcome of
+  Ok _ -> do
+    after <- again db next
+    tell [message "votes" JNull] after
+  Err (Taken _) -> stay (Poll { ..now, problem = "This is there already." })
+  Err why -> do
+    log (explain why)
+    stay (Poll { ..now, problem = "This didn't work. Try again in a while." })
+
+show-poll: Poll -> Live/LiveNode
+show-poll now = live!{
+  <main>
+    <h1>What's for lunch?</h1>
+    <ul>
+      @for one in {now.choices} {
+        <li phx-key={number one.id}>
+          <button phx-click="vote" phx-value-choice={number one.id}>#{one.name}</button>
+          <output>#{string/from-i64 one.votes}</output>
+          <small>#{one.note}</small>
+        </li>
+      }
+    </ul>
+    <form phx-submit="add">
+      <label>Something else <input name="name" phx-key={nat-to-string now.added}></label>
+      <label>A note <input name="note" phx-key={nat-to-string now.added}></label>
+      <button>Add</button>
+      <p role="status">#{now.problem}</p>
+    </form>
+  </main>
+}
+
+number: Id Choice -> String
+number (Id one) = string/from-i64 one
+```
+
+`all-choices`, `AllChoicesRow` and `AddChoiceParams` come from the names in
+`statements.sql`. A column that can be `NULL` is an `Option`, and an `Id Choice`
+can't be taken for the id of another table. If a statement changes and the
+program doesn't, it no longer compiles. A comment in the SQL above a table, a
+column or a statement is also in the module.
+
+`transaction` keeps everything that happens in its function, or nothing if one
+step fails or the function gives an `Err`. Its first parameter turns a `Failure`
+into the errors of the function, and `identity` leaves it as it is. Reads inside
+use `within tx`, and reads outside `reading db`. News for other pages goes out
+after the transaction, so nobody hears of a change that didn't happen.
+
+A change can fail for these reasons:
+
+| Failure | What has happened |
+| --- | --- |
+| `Taken` | another row has this value, which a `UNIQUE` or the primary key doesn't allow |
+| `Dangling` | there's no row that it refers to, or others still refer to this one |
+| `Unfit` | a `CHECK` or `NOT NULL` doesn't allow a value |
+| `Busy` | others are changing the same, or it took more than a second or two. Trying again can work |
+| `Away` | the database can't be reached, or its disk is full |
+| `Unsure` | the connection broke at the very end, so the change is there or it isn't |
+| `Fault` | a mistake in the program |
+
+The first three have the name of the constraint. `explain` is for the log: its
+text can have values from the statement in it, so don't show it on a page.
+
+## Mistakes
+
+Columns that aren't there, tables that differ between the two databases and SQL
+that only one of them knows are found before the program is compiled:
+
+```sh fails
+sed -i 's/SET votes = votes + 1/SET vote = votes + 1/' statements.sql
+cinchweb schema
+```
+
+```text
+statements.sql:9: vote-for: no such column: vote
+```
+
+```sh
+sed -i 's/SET vote = votes + 1/SET votes = votes + 1/' statements.sql
+cinchweb schema --check
+```
+
+`--check` writes nothing, and fails if `src/schema.cinch` isn't what the SQL
+makes. That's for CI.
+
+## Who may see a row
+
+Each statement says for every table that it reads whether everybody may see all
+of its rows. `-- open: choice` means they may. For the others, the condition has
+`may_see` with the id of the row:
+
+```sql
+SELECT talk.id, talk.version, talk.title, talk.given_on, talk.state, person.id AS speaker_id, person.name AS speaker
+FROM talk
+LEFT JOIN speaker ON speaker.talk_id = talk.id
+LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
+WHERE talk.event_id = :event AND may_see(talk.id)
+```
+
+The program then passes a function in place of `no-policy`, which gives the
+condition for each table. With [resources](resources.md), `policies` makes that
+function from the rules that they have anyway. A statement with neither is an
+error in `cinchweb schema`.
+
+## Without a statement
+
+Simple changes don't need SQL of their own. The module has every table and
+column as values too, and functions in
+[cinchweb/data/table](../src/cinchweb/data/table.cinch) add, change, remove and
+count rows:
+
+```cinch
+    vera <- add-row tx account-table [give account.name "Vera Viewer", give account.role account-role.viewer]
+```
+
+`account-role.viewer` is one of the texts that a `CHECK` allows in that column,
+so a text that the database would reject doesn't compile.
+
+## Columns
+
+| In Cinch | SQLite | PostgreSQL |
+| --- | --- | --- |
+| `I64` | `INTEGER` | `bigint` |
+| `String` | `TEXT` | `text` |
+| `Bool` | `INTEGER CHECK (active IN (0, 1))` | `boolean` |
+| `Date` | `TEXT CHECK (starts_on IS date(starts_on))` | `date` |
+| `Timestamp` | `INTEGER`, in microseconds since 1970 | `timestamptz` |
+| `Id Choice` | `INTEGER PRIMARY KEY AUTOINCREMENT`, or a reference to one | `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, or a reference to one |
+| a type of its own | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
+
+Make SQLite's tables `STRICT`, or it takes a text for a number. Constraints need
+the same names on both, and PostgreSQL's own names work, such as
+`choice_name_key` for the `UNIQUE` above.
+
+## PostgreSQL
+
+`cinchweb postgres` runs a server for development. It only listens on a socket
+in the file system, and its user `admin` has no password:
+
+```sh skip
+cinchweb postgres start build/postgres
+cinchweb dev --database "postgres:$PWD/build/postgres/.s.PGSQL.5432"
+cinchweb postgres stop build/postgres
+```
+
+`with-database` in `src/main.cinch` opens the one that the option names. For
+another server, the setting can be
+`postgres:/run/postgresql/.s.PGSQL.5432?user=votes&database=votes`. A program
+reaches PostgreSQL through a socket on the same machine, and not over a network.
+
+The program uses one connection and does one thing after the other. For SQLite
+that's how it writes anyway. To copy an SQLite database while the program runs,
+use `VACUUM INTO` or the `.backup` of `sqlite3`, because the newest changes can
+be in a second file beside it.
+
+## Tests
+
+`on-both` runs stories on SQLite and on PostgreSQL, and `explore-data` tries
+every order with a database in memory. [Testing](testing.md) has more about
+both:
+
+```cinch title="tests/poll.cinch"
+-- Run this with `cinchweb postgres run cinchweb test`.
+import effect/stm (STM)
+
+import cinchweb/data/testing (explore-data, on-both)
+import cinchweb/testing (suite)
+import cinchweb/testing/explore (Exploration, usual)
+import cinchweb/testing/story (click, enter, fill, person, reads, sees, story, up-to-date, visit, within)
+
+import schema (migrations)
+import site (answer)
+
+main: [IO, MVar, STM] Int
+main = do
+  stories <- on-both migrations (\db -> do
+    lunch <- story "everybody can vote and add something" (answer db)
+      [ person "Vera" [visit "/"]
+      , person "Edda" [visit "/", click "Salad", fill "Something else" "Pizza", fill "A note" "with olives", enter]
+      , person "Vera" [reads "output" ["0", "1", "0", "0"], reads "small" ["", "", "", "with olives"]]
+      , person "Vera" [fill "Something else" "Pizza", enter, sees "This is there already."]
+      ]
+    [lunch])
+  let plan = Exploration { ..usual, always = [within "ul" [up-to-date]], longest = 3 }
+  anything <- explore-data "every list is up to date" plan migrations (\db -> answer db)
+  suite (append stories [anything])
+```
+
+```sh
+cinchweb postgres run cinchweb test
+```
+
+```text
+ok      SQLite: everybody can vote and add something
+ok      PostgreSQL: everybody can vote and add something
+ok      every list is up to date (all … states up to 3 steps)
+3 passed
+```

@@ -150,8 +150,9 @@ cinchweb postgres run cinchweb test
 
 No script runs in a story, and styles don't count. A story also leaves out what
 the server checks before it asks `answer`, such as the size of a request, or
-which site a form comes from. For these, a test needs a server and a browser. `cinchweb serve
---port 0` takes a free port, and writes the address when it's ready.
+which site a form comes from. For these, a test needs a server and a browser.
+`cinchweb serve --port 0` takes a free port, and writes the address when it's
+ready.
 
 ## Before a release
 
@@ -166,5 +167,4 @@ does, which takes twice as long.
 suits rules with many cases and no pages, such as what happens to messages when
 connections come and go.
 [connection.cinch](../tests/programs/connection.cinch) is the model of how a page
-and the server of CinchWeb talk to each other. It found two mistakes in the
-script for the browser, which are corrected now.
+and the server of CinchWeb talk to each other.

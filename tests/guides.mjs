@@ -5,13 +5,14 @@
 // COMMAND is cinchweb. The blocks of code in a guide are taken like this:
 //
 // - `sh` runs line by line. `cinchweb dev` and `cinchweb serve` keep running until the next
-//   one, or until the guide ends. With `fails` after `sh`, the last line has to, and `skip`
-//   leaves the block out
+//   one, or until the guide ends. With `fails` after `sh`, the last line has to
 // - `text` is a part of what the commands before it wrote, with … for anything
 // - a block with title="FILE" is a whole file, which is written there
 // - `json` is what goes over the wire, for the checks to compare
 // - any other block has to be in a file of the project, the framework or a pilot, apart from
 //   the white space. A line with only … leaves something out
+//
+// `skip` after the language leaves a block out. Links to files have to lead somewhere.
 //
 // Then come the checks below, which use what the guide has made. A guide can go on with the
 // project of another one.
@@ -55,6 +56,24 @@ function blocks(source) {
   }
   if (open) throw new Error(`the block in line ${open.line} doesn't end`);
   return found;
+}
+
+/** What's wrong with the links to files in one of them, and to their headings. */
+function deadLinks(file) {
+  const wrong = [];
+  const without = (source) => source.replace(/^(`{3,}).*?^\1$/gms, "").replace(/`[^`]*`/g, "");
+  for (const [, to] of without(readFileSync(file, "utf8")).matchAll(/\]\(([^)\s]+)\)/g)) {
+    if (/^[a-z]+:/.test(to)) continue;
+    const [path, part] = to.split("#");
+    const target = path ? join(dirname(file), path) : file;
+    const names = () =>
+      [...without(readFileSync(target, "utf8")).matchAll(/^#+ (.*)$/gm)].map(([, heading]) =>
+        heading.toLowerCase().replace(/[^\w\s-]/g, "").replaceAll(" ", "-"),
+      );
+    if (!existsSync(target) || (part && !names().includes(part)))
+      wrong.push(`${basename(file)}: the link to ${to} leads nowhere`);
+  }
+  return wrong;
 }
 
 /** Runs a line in a folder, and gives its status and what it said. */
@@ -138,7 +157,7 @@ const isIn = (parts) => (text) => {
 /** Does what a guide says, and gives what went wrong. */
 async function follow(name, home) {
   const file = join(framework, "guides", `${name}.md`);
-  const wrong = [];
+  const wrong = deadLinks(file);
   let folder = home,
     said = "",
     server;
@@ -157,12 +176,12 @@ async function follow(name, home) {
     for (const block of blocks(readFileSync(file, "utf8"))) {
       const text = block.lines.join("\n");
       const problem = (what) => wrong.push(`${basename(file)}:${block.line}: ${what}`);
-      if (block.title) {
+      if (block.skip) said = "";
+      else if (block.title) {
         mkdirSync(dirname(join(folder, block.title)), { recursive: true });
         writeFileSync(join(folder, block.title), `${text}\n`);
       } else if (block.language === "sh") {
         said = "";
-        if (block.skip) continue;
         for (const line of block.lines) {
           const to = /^cd (\S+)$/.exec(line);
           if (to) folder = join(folder, to[1]);
@@ -251,6 +270,18 @@ const checks = {
     const missing = parts.filter((one) => !page.includes(one));
     expect("everything shows", !missing.length, missing);
   },
+  async javascript({ server, expect }) {
+    const page = await open(`${server.address}/posts/frost/`);
+    await page.until(shows, { given: ["output", "After 14 days, the frost is 60 cm deep."] });
+    const after = await page.run(() => {
+      const slider = document.querySelector("frozen-ground input");
+      slider.value = 0;
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      return document.querySelector("frozen-ground output").value;
+    });
+    expect("the slider works it out again", after === "After 0 days, the frost is 0 cm deep.", after);
+    expect("the page has nothing to complain about", !page.problems.length, page.problems);
+  },
   async "live-application"({ server, wire, expect }) {
     const [vera, edda] = await Promise.all([open(server.address), open(server.address)]);
     const connected = () => document.documentElement.dataset.live === "connected";
@@ -296,6 +327,10 @@ const waiting = new Set(names);
 for (const name of names) if (goesOn[name]) waiting.add(goesOn[name].split("/")[0]);
 const finished = new Set();
 let failed = 0;
+for (const one of deadLinks(join(framework, "README.md"))) {
+  console.log(one);
+  failed++;
+}
 // Compiling takes a processor for each guide.
 await Promise.all(
   Array.from({ length: Math.min(8, Math.ceil(availableParallelism() / 4)) }, async () => {
