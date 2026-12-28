@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build and run the framework's tests: tests/run.sh [NAME]...
+# Build and run the framework's tests: tests/run.sh [NAME]... With RELEASE=1, their programs are
+# built as for a release.
 # They are parts, system, arriving, markdown, decks, highlight, form, uploads, story, fields,
 # connection, assets, live, floods, downloads, site, code, browser, slides, data, refuse and schema.
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
@@ -75,4 +76,14 @@ for name in "$@"; do
     [ "$result" = passed ] || tail -40 "$bin/$name.log"
     [ "$result" != failed ] || failed=1
 done
+if [ "${RELEASE:-}" = 1 ]; then
+    # A write to a constant ends a program, and the tests only see that if they get there.
+    set -- "$@" counter cinchweb cinchweb-slides
+    for name; do
+        shift
+        program=${CINCHWEB_CACHE:-build}/$name/$name.ll
+        [ ! -f "$program" ] || set -- "$@" "$program"
+    done
+    uv run tests/constants.py "$@" || failed=1
+fi
 exit $failed
