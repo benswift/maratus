@@ -34,6 +34,9 @@ function differences() {
   return found;
 }
 
+/** The page of a driver, with everything that's built from it.
+ * @template {object} Page
+ * @param {Page} page */
 export const withMore = (page) => Object.assign(page, {
   /** Waits until a function in the page says yes, and tells how long that took in ms. */
   async until(what, { given = [], limit = 10_000 } = {}) {
