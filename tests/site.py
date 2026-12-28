@@ -286,6 +286,16 @@ See [the code](hello.md#code)
     check("the last build", run(site, "build")[0] == 0)
     server = Server(site, "serve")
     check("serve: the finished files", server.get("/posts/hello/")[2] == (dist / "posts/hello/index.html").read_text())
+    robots = (dist / "robots.txt").read_text()
+    asked = {words: (status, headers.get("content-range"), body) for words in ("bytes=0-3", "bytes=5-", "bytes=-3", "bytes=2-999", "bytes=14-", "bytes=-0", "bytes=3-2", "bytes=0-1,3-4", "lines=1-2", "bytes=a-b", "bytes=-99")
+             for status, headers, body in [server.get("/robots.txt", Range=words)]}
+    whole = (200, None, robots)
+    check("serve: parts of a file", asked == {
+        "bytes=0-3": (206, "bytes 0-3/14", "User"), "bytes=5-": (206, "bytes 5-13/14", robots[5:]), "bytes=-3": (206, "bytes 11-13/14", robots[-3:]),
+        "bytes=2-999": (206, "bytes 2-13/14", robots[2:]), "bytes=-99": (206, "bytes 0-13/14", robots),
+        "bytes=14-": (416, "bytes */14", asked["bytes=14-"][2]), "bytes=-0": (416, "bytes */14", asked["bytes=-0"][2]),
+        "bytes=3-2": whole, "bytes=0-1,3-4": whole, "lines=1-2": whole, "bytes=a-b": whole}, asked)
+    check("serve: a file that has changed since", server.get("/robots.txt", **{"Range": "bytes=0-3", "If-Range": '"x"'})[0] == 200)
     check("serve: a folder without its slash", server.get("/posts/hello")[1].get("location") == "/posts/hello/", server.get("/posts/hello"))
     check("serve: kinds of files", server.get("/theme.css")[1]["content-type"].startswith("text/css") and server.get("/posts/my%20picture.svg")[1]["content-type"].startswith("image/svg+xml"))
     check("serve: HEAD", server.get("/", "HEAD")[0] == 200 and server.get("/", "HEAD")[2] == "")
