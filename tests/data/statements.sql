@@ -13,3 +13,19 @@ UPDATE loan SET state = 'back' WHERE may_see(loan.id) AND id = :loan RETURNING i
 -- name: forget-loans
 -- open: loan
 DELETE FROM loan WHERE due_on < :before;
+
+-- Statements for the tables with odd names, and with values that can be NULL
+-- name: options-of
+SELECT * FROM option WHERE may_see(option.id) AND type = :type ORDER BY id;
+
+-- name: add-option
+-- open: option
+INSERT INTO option (type, field_id) VALUES (:type, :field) RETURNING *;
+
+-- name: joined
+-- open: field
+SELECT count(*) FROM field;
+
+-- name: add-date
+-- open: date
+INSERT INTO date (date) VALUES (:date) RETURNING date;

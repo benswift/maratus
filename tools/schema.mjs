@@ -1,17 +1,19 @@
-// What the compiler has to know of a project's databases, from its migrations. schema.sh calls
-// this with a new PostgreSQL server at hand:
+// Write a Cinch module from a project's migrations and statements. schema.sh calls this with a
+// new PostgreSQL server at hand:
 //
-//     node schema.mjs CHECKER OUTPUT [--check]
+//     node schema.mjs CHECKER [--check]
 //
 // It runs the migrations of both databases, compares what they make, and checks the project's
-// own statements on both. OUTPUT is a file of facts for the rules in `cinchweb/data/reflect`.
-// With --check it writes nothing, and fails if the file isn't what it would write.
+// own statements on both. The module is src/schema.cinch, or another schema.cinch below src if
+// this has written it before. With --check it writes nothing, and fails if the module isn't what
+// it would write.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { moduleOf, pascal } from './schema-module.mjs'
 
-const [checker, output, mode] = process.argv.slice(2)
+const [checker, mode] = process.argv.slice(2)
 const problems = []
 const wrong = (what) => problems.push(what)
 
@@ -45,6 +47,13 @@ if (files.sqlite.length === 0 || files.postgres.length === 0) {
   console.error('There have to be migrations in migrations/sqlite and in migrations/postgres.')
   process.exit(1)
 }
+
+const modules = (existsSync('src') ? readdirSync('src', { recursive: true }) : []).map((name) => join('src', name)).filter((name) => basename(name) === 'schema.cinch')
+const written = modules.filter((name) => readFileSync(name, 'utf8').split('\n', 2).join('').includes('`cinchweb schema`'))
+const output = written[0] ?? 'src/schema.cinch'
+if (written.length > 1) wrong(`${written.join(' and ')} are both from this command. Delete one of them`)
+if (written.length === 0 && modules.includes(output)) wrong(`${output} isn't from this command, which would replace it. Give it another name`)
+finish()
 
 // PostgreSQL says what each column is
 
@@ -89,6 +98,26 @@ for (const check of catalog.constraints.filter((one) => one.kind === 'c' && one.
 }
 finish()
 
+// The comments above the tables and columns in a file of migrations, by their names.
+function commentsIn(sql) {
+  const found = new Map()
+  let above = []
+  let table
+  for (const line of sql.split('\n')) {
+    const comment = /^\s*-- ?(.*)$/.exec(line)
+    if (comment) { above.push(comment[1].trimEnd()); continue }
+    const made = /^\s*CREATE TABLE (?:IF NOT EXISTS )?"?(\w+)/i.exec(line)
+    const added = /^\s*ALTER TABLE "?(\w+)"? ADD (?:COLUMN )?"?(\w+)/i.exec(line)
+    if (made) table = made[1]
+    const column = !made && table && /^\s+"?(\w+)/.exec(line)
+    const name = made ? table : added ? `${added[1]}.${added[2]}` : column && `${table}.${column[1]}`
+    if (name && above.length) found.set(name, above)
+    if (/^\s*\)|;\s*$/.test(line)) table = undefined
+    above = []
+  }
+  return found
+}
+
 // Which table the number in a column is an id of
 const parentOf = new Map()
 for (const key of catalog.constraints.filter((one) => one.columns.length === 1)) {
@@ -99,7 +128,23 @@ for (const key of catalog.constraints.filter((one) => one.columns.length === 1))
 
 // SQLite, whose checker also looks at the statements
 
-const pascal = (name) => name.split(/[_-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join('')
+// Names in the module. A type can't have one of Cinch's own, or hide one that most modules use.
+const taken = new Set(['Array', 'Bool', 'Bytes', 'Char', 'Code', 'F32', 'F64', 'I8', 'I16', 'I32', 'I64', 'Int', 'Later', 'Lazy', 'List', 'Managed', 'Mut', 'Name'
+  , 'Nat', 'Option', 'Owned', 'Query', 'Ref', 'Result', 'Rule', 'Secret', 'Sigma', 'String', 'Symbol', 'Syntax', 'Tensor', 'Thunk', 'U8', 'U16', 'U32', 'U64', 'Unit'])
+const tagOf = (name) => taken.has(name) ? `${name}Table` : name
+// The checker puts `-col` after a word of Cinch, as in `type-col`.
+const valueOf = (table) => /col$/i.test(table.table_name) ? table.value_name : table.value_name.replace(/-col$/, '-columns')
+const keywords = new Set(['as', 'case', 'catch', 'class', 'component', 'contract', 'data', 'do', 'effect', 'else', 'export', 'extend', 'fact', 'foreign', 'forget'
+  , 'generate', 'handle', 'handler', 'if', 'import', 'in', 'instance', 'law', 'let', 'macro', 'meta', 'module', 'of', 'opaque', 'own', 'prim', 'proof', 'record'
+  , 'refine', 'resolve', 'resume', 'return', 'rewrite', 'signature', 'snapshot', 'spec', 'stage', 'target', 'then', 'to', 'try', 'type', 'upgrade', 'using', 'when'
+  , 'where', 'with'])
+// 'not found' is `not-found`. What can't be a name has that of its column in front, as in
+// `year2026` or `kind-case`, and a text without a letter or a digit has its place in the list.
+const nameOf = (label, at, field) => {
+  const name = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-(?=\d|$)/g, '')
+  if (/^\d|^$/.test(name)) return field + (name || at + 1)
+  return keywords.has(name) ? `${field}-${name}` : name
+}
 const tables = [...new Set(catalog.columns.map((column) => column.table_name))]
 const scratch = mkdtempSync(join(tmpdir(), 'cinchweb-schema.'))
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true }))
@@ -135,9 +180,9 @@ const kindOf = (fact) => ({ Bool: 'flag', Date: 'day', Moment: 'moment' })[fact.
 // What the compiler makes of it: the kind, or an id of a table, or one of the options of a column
 const madeOf = (fact) => {
   const parent = /^IdOf(.*)$/.exec(fact.type_name)
-  if (parent) return { kind: 'id', of_type: parent[1] }
-  if (fact.type_name && kindOf(fact) === 'words') return { kind: 'choice', of_type: fact.type_name }
-  return { kind: kindOf(fact) ?? '', of_type: '' }
+  if (parent) return { kind: 'id', of: tagOf(parent[1]) }
+  if (fact.type_name && kindOf(fact) === 'words') return { kind: 'choice', of: fact.type_name }
+  return { kind: kindOf(fact) }
 }
 const theirs = new Map(catalog.columns.map((column) => [named(column), column]))
 const ours = sqlite.SqliteColumnFact.filter((column) => !column.table_name.startsWith('sqlite_'))
@@ -214,9 +259,12 @@ function reads(sql) {
   return [...sql.matchAll(words)].map(([, table, alias]) => ({ table, alias: alias ?? table })).filter((one) => tables.includes(one.table))
 }
 
-// `-- open: account` above a statement says that anybody may see all of a table there.
+// `-- open: account` above a statement says that anybody may see all of a table there. The other
+// comments there are for the module.
 const open = new Map()
+const above = new Map()
 for (const [, before, name] of own.matchAll(/((?:^--.*\n)*)^-- name: (\S+)/gm)) {
+  above.set(name, before.split('\n').filter((line) => line && !line.startsWith('-- open:')).map((line) => line.replace(/^-- ?/, '').trimEnd()))
   open.set(name, [...before.matchAll(/^-- open: (.*)$/gm)].flatMap((one) => one[1].split(',').map((table) => table.trim())))
 }
 for (const [, name, after] of own.matchAll(/^-- name: (\S+)\n((?:--.*\n)*)/gm)) {
@@ -270,37 +318,49 @@ if (statements.length > 0) {
 }
 finish()
 
-// The facts, a line for each so that changes are easy to read
+// The module
 
-const kebab = (label) => label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-const facts = {
-  TableFact: sqlite.SqliteTableFact.filter((table) => tables.includes(table.table_name))
-    .map((table) => ({ table_name: table.table_name, type_name: table.types_name, value_name: table.value_name })),
-  ColumnFact: ours.map((column) => ({
-    table_name: column.table_name, ordinal: column.ordinal, column_name: column.column_name, field_name: column.field_name,
-    ...madeOf(column), is_nullable: column.is_nullable, has_default: column.has_default || column.numbers_rows,
-  })),
-  ChoiceFact: [...options.keys()].map((name) => ({ table_name: name.split('.')[0], column_name: name.split('.')[1], type_name: pascal(name.replace('.', '_')), value_name: kebab(name) })),
-  OptionFact: [...options].flatMap(([name, labels]) => labels.map((label, ordinal) => ({ type_name: pascal(name.replace('.', '_')), ordinal, field_name: kebab(label), label }))),
-  RuleFact: [
-    ...uniques.map((index) => ({ rule_name: index.name, table_name: index.table_name, column_name: index.columns.at(-1) ?? '' })),
-    ...checks.map((check) => ({ rule_name: check.name, table_name: check.table_name, column_name: check.columns[0] ?? '' })),
-  ],
-  StatementFact: statements.map((one) => ({ statement_name: one.statement_name, reads_only: one.reads_only, params_type: one.params_type, row_type: one.row_type, makes_row: one.makes_row })),
-  PartFact: statements.flatMap((one) => one.pieces.map((piece, ordinal) => ({ statement_name: one.statement_name, ordinal, ...piece }))),
-  ParameterFact: statements.flatMap((one) => one.parameters.map((p) => ({ statement_name: one.statement_name, ordinal: p.ordinal, field_name: p.field_name, ...madeOf(p), is_nullable: p.is_nullable }))),
-  ResultFact: statements.flatMap((one) => one.results.map((r) => ({ statement_name: one.statement_name, ordinal: r.ordinal, field_name: r.field_name, ...madeOf(r), is_nullable: r.is_nullable }))),
-  SqliteStepFact: sqlite.SqliteMigrationFact.map(({ number, migration_name, checksum, fingerprint, sql }) => ({ number, migration_name, checksum, fingerprint, sql })),
-  SqliteEndFact: sqlite.SqliteShapeFact,
-  PostgresStepFact: files.postgres.map((file, at) => ({ number: at + 1, migration_name: file.replace(/^.*\/|\.sql$/g, ''), sql: readFileSync(file, 'utf8') })),
+const optionsOf = (column) => {
+  const name = `${column.table_name}.${column.column_name}`
+  const field = column.field_name.replace(/-col$/, '')
+  const all = options.get(name).map((label, at) => ({ label, field: nameOf(label, at, field) }))
+  for (const one of all) if (all.find((other) => other.field === one.field) !== one) wrong(`${name}: two of its texts would be called ${one.field} in the module`)
+  return { type: pascal(name.replace('.', '_')), value: `${valueOf(sqlite.SqliteTableFact.find((table) => table.table_name === column.table_name))}-${field}`, options: all }
 }
-const text = '{\n' + Object.entries(facts).map(([name, rows]) => `  ${JSON.stringify(name)}: [${rows.map((row) => `\n    ${JSON.stringify(row)}`).join(',')}${rows.length ? '\n  ' : ''}]`).join(',\n') + '\n}\n'
+const valued = (values) => values.map((value) => ({ field: value.field_name, ...madeOf(value), nullable: value.is_nullable }))
+const comments = new Map([...files.postgres, ...files.sqlite].flatMap((file) => [...commentsIn(readFileSync(file, 'utf8'))]))
+const { text, twice } = moduleOf({
+  tables: sqlite.SqliteTableFact.filter((table) => tables.includes(table.table_name)).map((table) => ({
+    name: table.table_name,
+    type: tagOf(pascal(table.table_name)),
+    value: valueOf(table),
+    comment: comments.get(table.table_name),
+    columns: ours.filter((column) => column.table_name === table.table_name).map((column) => ({
+      name: column.column_name, field: column.field_name, ...madeOf(column), nullable: column.is_nullable,
+      hasDefault: column.has_default || column.numbers_rows, comment: comments.get(named(column)),
+      choices: options.has(named(column)) ? optionsOf(column) : undefined,
+    })),
+    rules: [...uniques.map((index) => ({ ...index, column: index.columns.at(-1) })), ...checks.map((check) => ({ ...check, column: check.columns[0] }))]
+      .filter((rule) => rule.table_name === table.table_name).sort((a, b) => (a.name < b.name ? -1 : 1)).map((rule) => [rule.name, rule.column ?? '']),
+  })),
+  statements: statements.map((one) => ({
+    name: one.statement_name, comment: above.get(one.statement_name), readsOnly: one.reads_only, paramsType: one.params_type, rowType: one.row_type,
+    takes: valued(one.parameters), gives: valued(one.results), pieces: one.pieces,
+  })),
+  migrations: {
+    sqlite: sqlite.SqliteMigrationFact.map(({ migration_name, checksum, fingerprint, sql }) => ({ name: migration_name, checksum, fingerprint, sql })),
+    shape: sqlite.SqliteShapeFact[0].shape,
+    postgres: files.postgres.map((file) => ({ name: basename(file, '.sql'), sql: readFileSync(file, 'utf8') })),
+  },
+})
+for (const name of new Set(twice)) wrong(`${output} would have two things called ${name}. Rename a table, a column or a statement`)
+finish()
 
-const before = existsSync(output) ? readFileSync(output, 'utf8') : ''
 if (mode === '--check') {
-  if (before !== text) {
+  if (!existsSync(output) || readFileSync(output, 'utf8') !== text) {
     console.error(`${output} doesn't fit the migrations and statements any more. Run \`cinchweb schema\``)
     process.exit(1)
   }
-} else if (before !== text) writeFileSync(output, text)
-console.log(`${output}: ${tables.length} tables and ${statements.length} statements, the same on SQLite and PostgreSQL`)
+} else if (!existsSync(output) || readFileSync(output, 'utf8') !== text) writeFileSync(output, text)
+const count = (all, what) => `${all.length} ${what}${all.length === 1 ? '' : 's'}`
+console.log(`${output}: ${count(tables, 'table')} and ${count(statements, 'statement')}, the same on SQLite and PostgreSQL`)

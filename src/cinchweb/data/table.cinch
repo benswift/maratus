@@ -1,11 +1,22 @@
 -- Columns with types, conditions on them, and statements that were checked beforehand.
 --
--- `cinchweb/data/reflect` makes the columns and statements from a project's migrations. So a
--- column that the databases don't have doesn't compile, nor does one that's compared with a
--- value of another type, or an id that belongs to another table.
+-- `cinchweb schema` writes a module `schema` from a project's migrations and statements.sql. For
+-- a table `person` it has
 --
--- A condition is SQL, and only the database evaluates it. Lists, counts and changes use the
--- same one.
+-- - the type `Person`, which only tells tables apart, as in `Id Person` and `Table Person`. One
+--   that Cinch has already gets another name: that of a table `option` is `OptionTable`
+-- - `person`, whose fields are the columns, as in `person.joined-on: Field Person (Option Date)`
+-- - `person-table`
+-- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type
+--   `PersonState` and the record `person-state`, as in `person-state.draft: Choice PersonState`
+--
+-- and `migrations`. A statement `people-of` is a `Lookup`, or a `Command` if it changes
+-- something. If it takes or gives several values, they're the records `PeopleOfParams` and
+-- `PeopleOfRow`.
+--
+-- So a column that the databases don't have doesn't compile, nor does one that's compared with
+-- a value of another type, or an id that belongs to another table. A condition is SQL, and only
+-- the database evaluates it. Lists, counts and changes use the same one.
 import data/string as string
 import data/time/date (Date)
 import data/time/date as date
@@ -21,12 +32,12 @@ import cinchweb/words (split)
 
 export Id (..), Choice (..), same-id, same-choice
 export Held (..), whole, text, flag, day, moment, id, choice, optional
-export Table (..), Column (..), Field (..), field, not-null, place
+export Table (..), Column (..), Field (..), field, with-default, one-of, not-null, place
 export Condition (..), is, equals, among, less, more, at-least, at-most, has-words
 export both, either-of, all-of, any-of, not-so, its, has, written
 export Reach (..), scoped, narrowed
 export Given (..), give, add-row, change-rows, remove-rows, count-rows, listed
-export Sees, no-policy, Lookup (..), look-up, Command (..), carry-out, cell-at, joined
+export Sees, no-policy, Lookup (..), look-up, Command (..), carry-out, put, cell-at, joined
 export Step (..), Migrations (..)
 
 -- Values
@@ -144,11 +155,19 @@ data Column r = {
 
 data Field r a = { column: Column r, held: Held a }
 
-field: forall r a. (table: String) -> (name: String) -> (has-default: Bool) -> (options: List String) -> Held a -> Field r a
-field table name has-default options held = Field
-  { column = Column { table, name, kind = held.kind, is-optional = held.is-optional, has-default, options }
+field: forall r a. (table: String) -> (name: String) -> Held a -> Field r a
+field table name held = Field
+  { column = Column { table, name, kind = held.kind, is-optional = held.is-optional, has-default = False, options = [] }
   , held
   }
+
+-- | The same for a column that a new row can leave out.
+with-default: forall r a. Field r a -> Field r a
+with-default field = Field { ..field, column = Column { ..field.column, has-default = True } }
+
+-- | The same for a column that can only hold these texts.
+one-of: forall r a. List String -> Field r a -> Field r a
+one-of options field = Field { ..field, column = Column { ..field.column, options } }
 
 -- | A reference that can be NULL as one that can't, for conditions and links that only look at
 -- the rows where there is one, such as `its event-table (not-null talk.event-id) …`.
@@ -368,7 +387,12 @@ look-up reads sees statement given = do
 carry-out: forall (r: Region) p a. Reads r -> Sees -> Command p a -> p -> [IO, STM] Result Failure (List a)
 carry-out reads sees statement given = look-up reads sees (Lookup { kinds = statement.returns, sql = statement.does, read = statement.gives }) given
 
--- | For what `reflect` makes. `rows` has checked that there are as many cells as kinds.
+-- | A value in a statement.
+put: forall a. Held a -> a -> Sql
+put held value = [Put (held.put value)]
+
+-- | A value in a row that a statement gives. `rows` has checked that there are as many cells as
+-- kinds.
 cell-at: forall a. Held a -> (at: Nat) -> List Cell -> a
 cell-at held at cells = held.get (maybe (Empty held.kind) identity (nth at cells))
 
@@ -381,5 +405,6 @@ joined all = concat-map identity all
 -- empty for PostgreSQL.
 data Step = { number: I64, name: String, checksum: String, fingerprint: String, sql: String }
 
--- | `shape` is SQLite's schema after the last step.
+-- | `shape` is SQLite's schema after the last step, as cinch-sqlite describes it, with a line
+-- for each part.
 data Migrations = { sqlite: List Step, shape: String, postgres: List Step }

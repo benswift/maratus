@@ -1,0 +1,23 @@
+-- Tables with names that Cinch or cinchweb/data/table use for something else.
+
+CREATE TABLE field (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    flags INTEGER NOT NULL DEFAULT 0 CONSTRAINT field_flags_check CHECK (flags IN (0, 1))
+) STRICT;
+
+CREATE TABLE option (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Texts that can't be names as they are
+    type TEXT NOT NULL CONSTRAINT option_type_check CHECK (type IN ('', '2026', 'case', 'Not yet!')),
+    field_id INTEGER REFERENCES field (id)
+) STRICT;
+
+CREATE TABLE module (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    line_2 TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE date (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT CONSTRAINT date_date_check CHECK (date IS date(date))
+) STRICT;

@@ -1,5 +1,5 @@
--- What `cinchweb/data/table` and `cinchweb/data/reflect` promise. Both databases have to agree
--- about each condition, also where a column is NULL.
+-- What `cinchweb/data/table` promises, with the columns and statements that `cinchweb schema`
+-- makes. Both databases have to agree about each condition, also where a column is NULL.
 import algebra/semigroup
 import data/string as string
 import data/time/date (Date, date, min)
@@ -13,11 +13,13 @@ import cinchweb/data (
 import cinchweb/data/table (
   Choice, Condition, Everything, Id, Nothing, Only, Reach, Sees, add-row, all-of, among, any-of,
   at-least, at-most, both, carry-out, change-rows, count-rows, either-of, give, has, has-words, is,
-  its, less, look-up, more, narrowed, not-so, remove-rows, same-choice, same-id, scoped, written
+  its, less, look-up, more, narrowed, no-policy, not-so, remove-rows, same-choice, same-id, scoped,
+  written
 )
 import schema (
-  Loan, LoansOfParams, Thing, bring-back, forget-loans, latest-loan, loan, loan-state, loan-table,
-  loans-of, thing, thing-table
+  AddOptionParams, Loan, LoansOfParams, OptionTable, Thing, add-date, add-option, bring-back, field,
+  field-table, forget-loans, joined, latest-loan, loan, loan-state, loan-table, loans-of, option,
+  option-table, option-type, options-of, thing, thing-table
 )
 
 export typed
@@ -31,7 +33,8 @@ typed db = do
       a <- conditions db made
       b <- statements db made
       c <- writes db
-      concat-map identity [a, b, c]
+      d <- odd-names db
+      concat-map identity [a, b, c, d]
 
 data Made = { ladder: Id Thing, late: Id Loan, early: Id Loan }
 
@@ -148,6 +151,32 @@ statements db made = do
         Ok [] -> True
         _ -> False)
     , gives "one was forgotten" (Ok 2) left
+    ]
+
+-- | Tables, columns and texts whose names are something else in Cinch.
+odd-names: forall (r: Region). Db r -> [IO, STM] List String
+odd-names db = do
+  added <- transaction identity db (\tx -> do
+    parent <-? add-row tx field-table [give field.flags True]
+    one <-? carry-out (within tx) no-policy add-option (AddOptionParams { type-col = option-type.type2026, field = Some parent })
+    other <-? carry-out (within tx) no-policy add-option (AddOptionParams { type-col = option-type.type1, field = None })
+    Ok (map (\row -> (row.type-col, is-some row.field-id)) (append one other)))
+  undated <- transaction identity db (\tx -> carry-out (within tx) no-policy add-date None)
+  found <- look-up (reading db) sees-all options-of option-type.type2026
+  cases <- count-rows (reading db) option-table (either-of (is option.type-col option-type.type-case) (is option.type-col option-type.not-yet))
+  fields <- look-up (reading db) no-policy joined ()
+  concat-map identity
+    [expect "texts that can't be names" (case added of
+        Ok [(one, True), (other, False)] -> same-choice one (Choice "2026") && same-choice other (Choice "")
+        _ -> False)
+    , expect "a parameter that can be NULL" (case undated of
+        Ok [None] -> True
+        _ -> False)
+    , expect "a table that's called option" (case found of
+        Ok [row] -> same-choice row.type-col option-type.type2026
+        _ -> False)
+    , gives "none of the others" (Ok 0) cases
+    , gives "a statement that's called joined" (Ok [1]) fields
     ]
 
 writes: forall (r: Region). Db r -> [IO, STM] List String

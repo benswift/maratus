@@ -1,8 +1,8 @@
 #!/bin/sh
-# Write the facts about a project's databases that the compiler needs: schema.sh [--check]
+# Write a Cinch module with the tables and statements of a project: schema.sh [--check]
 #
 # In the project's folder it reads migrations/sqlite, migrations/postgres and statements.sql,
-# and writes src/schema.json. schema.mjs says how. `cinchweb schema` runs this.
+# and writes src/schema.cinch. schema.mjs says how. `cinchweb schema` runs this.
 set -eu
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 cache=${CINCHWEB_CACHE:-$here/../build}
@@ -17,4 +17,4 @@ if [ ! -x "$checker" ]; then
     mkdir -p "$cache/checker"
     SQLITE=$cache/sqlite3/libsqlite3.a sh "$upstream/tools/module.sh" build checker/main.cinch "$checker"
 fi
-sh "$here/postgres.sh" run node "$here/schema.mjs" "$checker" src/schema.json "$@"
+sh "$here/postgres.sh" run node "$here/schema.mjs" "$checker" "$@"
