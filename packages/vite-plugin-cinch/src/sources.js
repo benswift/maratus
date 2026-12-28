@@ -1,6 +1,6 @@
 // Finds the files that make up a Cinch program, by following its imports.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,7 +61,8 @@ export function readProgram({ file, folders, library, browser }) {
   /** @param {string} name @param {string} path @returns {Source} */
   const add = (name, path) => {
     const text = readFileSync(path, "utf8");
-    const source = { name, file: path, text, module: readModule(text) };
+    // Vite knows files by their real paths, also those in a package that a workspace links.
+    const source = { name, file: realpathSync(path), text, module: readModule(text) };
     sources.set(name, source);
     return source;
   };

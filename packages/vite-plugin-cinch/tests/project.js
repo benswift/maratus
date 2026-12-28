@@ -1,6 +1,6 @@
 // Makes small projects outside this repository, to test the plugin as a stranger would use it.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after } from "node:test";
@@ -17,7 +17,8 @@ const plugin = fileURLToPath(new URL("..", import.meta.url));
  * @param {{ folders?: string[] }} [options] for the plugin
  */
 export function project(files, options) {
-  const root = mkdtempSync(join(tmpdir(), "vite-plugin-cinch-"));
+  // On macOS the temporary folder is behind a link, and Vite knows files by their real paths.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vite-plugin-cinch-")));
   after(() => rmSync(root, { recursive: true, force: true }));
   const write = (/** @type {Record<string, string>} */ files) => {
     for (const [path, text] of Object.entries(files)) {

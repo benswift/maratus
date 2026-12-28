@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 
 import { counter, project, size } from "./project.js";
 
 test("the dev server serves the module, and compiles it again after an edit to an import", async () => {
-  // An import can be outside the project, where Vite doesn't watch by itself.
+  // An import can be in another package, which a workspace links into `node_modules`. Vite doesn't
+  // watch files there or outside the project by itself.
   const shared = project({ "steps/size.cinch": size("0.5") });
   const site = project(
     {
@@ -13,10 +16,11 @@ test("the dev server serves the module, and compiles it again after an edit to a
       "main.js": 'import { load } from "./counter.cinch?wasm";\nload();\n',
       "counter.cinch": counter,
     },
-    { folders: [shared.root] },
+    { folders: ["node_modules/shared"] },
   );
+  symlinkSync(shared.root, join(site.root, "node_modules/shared"));
   const server = await site.serve();
-  if (!server.watcher.getWatched()[site.root]) await once(server.watcher, "ready");
+  while (!server.watcher.getWatched()[site.root]) await setTimeout(10);
   const { port } = /** @type {import("node:net").AddressInfo} */ (server.httpServer?.address());
   const get = async (/** @type {string} */ path) => {
     const response = await fetch(new URL(path, `http://127.0.0.1:${port}`));
