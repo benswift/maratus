@@ -10,7 +10,7 @@ import data/list (length-nat)
 import data/string as string
 import text/scan as scan
 
-export Piece (..), pieces, pieces-in-full, shown, variables, short, module-of, heads
+export Piece (..), pieces, in-lines, pieces-in-full, shown, variables, short, module-of, heads
 
 -- | A part of a type on a page.
 data Piece
@@ -31,6 +31,27 @@ pieces: (scheme: String) -> List Piece
 pieces scheme = joined (case parsed scheme of
   Some found -> with-parameters (written Top (without-needless found))
   None -> [Plain scheme])
+
+-- | The same in one line if it isn't longer than `most`, or else with a line for each parameter
+-- and one for the result.
+in-lines: (most: Nat) -> (scheme: String) -> List (List Piece)
+in-lines most scheme =
+  let whole-one = pieces scheme
+  in if string/length (shown whole-one) <= most then [whole-one] else case parsed scheme of
+    Some found ->
+      let
+        lines = steps (without-needless found)
+        named = parameters (concat-pieces lines)
+      in map (\line -> joined (map (as-parameter named) line)) lines
+    None -> [whole-one]
+
+-- | The parts of a type that an arrow ends, and what's behind the last arrow.
+steps: Tree -> List (List Piece)
+steps found = case found of
+  Quantified keyword binders body -> quantifier keyword binders "." : steps body
+  Given left right -> append (written Constraint left) [Plain " =>"] : steps right
+  Arrow count left right -> before-arrow count left " ->" : steps right
+  _ -> [written Result found]
 
 -- | The same with every `forall`.
 pieces-in-full: (scheme: String) -> List Piece
@@ -57,12 +78,18 @@ variables found = filter-map (\one -> case one of
 -- | A refinement such as `{ end: Nat | at < end }` names values again.
 with-parameters: List Piece -> List Piece
 with-parameters found =
-  let named = filter-map (\one -> case one of
-        Parameter name -> Some name
-        _ -> None) found
-  in map (\one -> case one of
-    Variable name | elem name named -> Parameter name
-    _ -> one) found
+  let named = parameters found
+  in map (as-parameter named) found
+
+parameters: List Piece -> List String
+parameters found = filter-map (\one -> case one of
+  Parameter name -> Some name
+  _ -> None) found
+
+as-parameter: (named: List String) -> Piece -> Piece
+as-parameter named one = case one of
+  Variable name | elem name named -> Parameter name
+  _ -> one
 
 -- | The last part of a whole name: `List` for `data/core.List`.
 short: String -> String
@@ -492,11 +519,9 @@ is-compound found = case found of
 #[diverges]
 inside: Tree -> List Piece
 inside found = case found of
-  Quantified keyword binders body -> concat-pieces
-    [[Keyword keyword], concat-map (\one -> Plain " " : binder one) binders, [Plain ". "], written Top body]
+  Quantified keyword binders body -> append (quantifier keyword binders ". ") (written Top body)
   Given left right -> concat-pieces [written Constraint left, [Plain " => "], written Top right]
-  Arrow count left right -> concat-pieces
-    [written Left left, maybe [] (\one -> [Plain (" " <> one)]) count, [Plain " -> "], written Result right]
+  Arrow count left right -> append (before-arrow count left " -> ") (written Result right)
   Effectful row one -> concat-pieces [written Top row, [Plain " "], written (case one of
     Applied _ -> Top
     _ -> Argument) one]
@@ -512,6 +537,14 @@ inside found = case found of
   Constant name -> [Name name]
   Free name -> [if scan/string-contains "/" name then Name name else Variable name]
   Other words -> [Plain words]
+
+#[diverges]
+quantifier: String -> List Binder -> (end: String) -> List Piece
+quantifier keyword binders end = Keyword keyword : append (concat-map (\one -> Plain " " : binder one) binders) [Plain end]
+
+#[diverges]
+before-arrow: (count: Option String) -> Tree -> (arrow: String) -> List Piece
+before-arrow count left arrow = append (written Left left) [Plain (maybe "" (\one -> " " <> one) count <> arrow)]
 
 #[diverges]
 binder: Binder -> List Piece

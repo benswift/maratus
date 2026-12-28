@@ -156,7 +156,7 @@ if (asked) {
     document.querySelector("h1").textContent = `Results for “${asked}”`;
     found.replaceChildren(...groups.flatMap(([title, results]) => [
       made("h2", {}, title),
-      made("ul", { class: "results" }, ...results.map((one) => made("li", {}, made("a", { href: new URL(one.address, root) }, one.main), ...inside(one).slice(1)))),
+      made("ul", { class: "results", role: "list" }, ...results.map((one) => made("li", {}, made("a", { href: new URL(one.address, root) }, one.main), ...inside(one).slice(1)))),
     ]));
     if (!groups.length) found.append(made("p", {}, "Nothing here has to do with that. All names are below."));
     else document.querySelector(".summary.all").hidden = true;
