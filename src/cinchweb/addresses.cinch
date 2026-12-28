@@ -3,7 +3,6 @@ import algebra/semigroup
 import data/bytes as bytes
 import data/list (length-nat)
 import data/nat as nat
-import data/path as path
 import data/string as string
 import text/html as html
 import text/scan as scan
@@ -45,9 +44,26 @@ parts address =
 
 -- | The file that a relative address in another file stands for.
 resolve: (file: String) -> (address: String) -> String
-resolve file address =
-  let plain = maybe address identity (to-option (uri/decode address))
-  in path/to-string (path/normalize (path/join (path/from-string (path/dirname (path/from-string file))) (path/from-string plain)))
+resolve file address = joined file (maybe address identity (to-option (uri/decode address)))
+
+-- | A relative address together with the file or the page that it's in, without `.` and `..`.
+joined: (from: String) -> (address: String) -> String
+joined from address =
+  let
+    is-whole = scan/string-starts-with "/" from
+    folder = reverse (drop 1 (reverse (split "/" from)))
+    there = scan/join "/" (reverse (foldl (step is-whole) [] (append folder (split "/" address))))
+  in if is-whole then "/" <> there else if there == "" then "." else there
+
+-- The parts so far have the last one first.
+step: (is-whole: Bool) -> List String -> String -> List String
+step is-whole known part = case (part, known) of
+  ("", _) -> known
+  (".", _) -> known
+  ("..", []) -> if is-whole then [] else [".."]
+  ("..", ".." : _) -> ".." : known
+  ("..", _ : above) -> above
+  _ -> part : known
 
 -- | An address with everything in it: `../b/` on the page `/a/` of `https://x.org` is
 -- `https://x.org/b/`.
@@ -63,8 +79,7 @@ from-page: (page: String) -> (address: String) -> String
 from-page page address =
   let
     (plain, end) = parts address
-    folder = if scan/string-ends-with "/" page then page else path/to-string (path/join (path/from-string (path/dirname (path/from-string page))) (path/from-string ""))
-    whole = path/to-string (path/normalize (path/join (path/from-string folder) (path/from-string plain)))
+    whole = joined page plain
     slash = if scan/string-ends-with "/" plain && not (scan/string-ends-with "/" whole) then "/" else ""
   in whole <> slash <> end
 
