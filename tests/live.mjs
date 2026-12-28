@@ -1,0 +1,57 @@
+// Runs tests/programs/counter.cinch, and talks to it without a browser: the size of patches,
+// then clients that misbehave.
+//
+//     node tests/live.mjs PROGRAM
+import net from "node:net";
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+
+const server = spawn(process.argv[2], ["0"], { stdio: ["ignore", "pipe", "inherit"] });
+process.on("exit", () => server.kill());
+const port = Number((await new Promise((ready) => server.stdout.once("data", (d) => ready(String(d))))).trim().split(":").pop());
+const origin = `http://127.0.0.1:${port}`;
+const page = async () => (await (await fetch(origin + "/")).text()).match(/data-phx-session="([^"]+)"/)[1];
+const connect = (headers = { Origin: origin }, path = "/_cinchweb/live") => new Promise((done) => {
+  const s = net.connect(port, "127.0.0.1"); let held = Buffer.alloc(0), open = false; const frames = []; const waits = []; let status = null, code = null;
+  const wake = () => { while (waits.length && (frames.length || s.closedByPeer)) waits.shift()(frames.shift() ?? null); };
+  s.on("error", () => {}); s.on("close", () => { s.closedByPeer = true; wake(); if (!open) done({ status, closed: true }); });
+  s.on("data", (d) => { held = Buffer.concat([held, d]);
+    if (!open) { const i = held.indexOf("\r\n\r\n"); if (i < 0) return; status = Number(held.subarray(9, 12)); if (status !== 101) { s.destroy(); return done({ status }); }
+      open = true; held = held.subarray(i + 4); done({ status, send, raw: (b) => s.write(b), next: () => new Promise((r) => { waits.push(r); wake(); }), end: () => s.destroy(), code: () => code, socket: s }); }
+    for (;;) { if (held.length < 2) return; let n = held[1] & 127, o = 2; if (n === 126) { n = held.readUInt16BE(2); o = 4; } else if (n === 127) { n = Number(held.readBigUInt64BE(2)); o = 10; }
+      if (held.length < o + n) return; const op = held[0] & 15, body = held.subarray(o, o + n); held = held.subarray(o + n); if (op === 8) code = body.readUInt16BE(0); frames.push({ op, text: body.toString(), size: o + n }); wake(); } });
+  const send = (text, { op = 1, fin = true, mask = true } = {}) => { const b = Buffer.from(text), m = crypto.randomBytes(4); let h = b.length < 126 ? Buffer.from([0, b.length]) : b.length < 65536 ? Buffer.from([0, 126, b.length >> 8, b.length & 255]) : (() => { const x = Buffer.alloc(10); x[1] = 127; x.writeBigUInt64BE(BigInt(b.length), 2); return x; })();
+    h[0] = (fin ? 128 : 0) | op; if (mask) { h[1] |= 128; s.write(Buffer.concat([h, m, Buffer.from(b.map((c, i) => c ^ m[i & 3]))])); } else s.write(Buffer.concat([h, b])); };
+  s.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("")}\r\n`);
+});
+const join = async (c, session) => { c.send(JSON.stringify(["1", "1", "lv:live", "phx_join", { url: origin, session, params: {} }])); return c.next(); };
+const event = (ref, name, value = {}) => JSON.stringify(["1", String(ref), "lv:live", "event", { type: "click", event: name, value }]);
+let failed = 0; const check = (name, ok, more = "") => { if (!ok) failed++; console.log(ok ? "ok  " : "FAIL", name, more); };
+
+const note = await page(), a = await connect();
+const joined = await join(a, note); check("join", joined.text.includes('"rendered"'), `${joined.size} bytes`);
+a.send(event(2, "more")); const more = await a.next(), news = await a.next();
+check("one click", more.text.includes('"diff"'), `${more.size} bytes: ${more.text}`); check("the news of it", news.text.includes('"diff"'), `${news.size} bytes: ${news.text}`);
+a.send(event(3, "rename", { name: "x".repeat(10) })); const named = await a.next(); check("one field", true, `${named.size} bytes: ${named.text}`);
+a.send(event(4, "nothing")); const none = await a.next(); check("no change", true, `${none.size} bytes: ${none.text}`);
+check("another site's page", (await connect({ Origin: "http://evil.example" })).status === 403);
+check("no origin", (await connect({})).status === 403);
+check("origin that only starts like ours", (await connect({ Origin: origin + ".evil.example" })).status === 403);
+{ const c = await connect(); const r = await join(c, note.slice(0, -3) + "AA="); check("changed signature", r.text.includes("reload")); const again = await join(c, note); check("a good note after a bad one", again.text.includes("rendered")); c.end(); }
+{ const c = await connect({ Origin: origin, Cookie: "session=somebody-else" }); check("another reader's note", (await join(c, note)).text.includes("reload")); c.end(); }
+{ const c = await connect(); c.send(event(1, "more")); check("event before joining", (await c.next()).text.includes("not_joined")); c.end(); }
+{ const c = await connect(); c.send("hello", { mask: false }); const f = await c.next(); check("unmasked frame", f?.op === 8, `close ${c.code()}`); }
+{ const c = await connect(); c.send("not json"); const f = await c.next(); check("not JSON", f?.op === 8, `close ${c.code()}`); }
+{ const c = await connect(); c.send(Buffer.from([0xff, 0xfe])); const f = await c.next(); check("not UTF-8", f?.op === 8, `close ${c.code()}`); }
+{ const c = await connect(); c.send("[".repeat(100000)); const f = await c.next(); check("deeply nested JSON", f?.op === 8, `close ${c.code()}`); }
+{ const c = await connect(); c.raw(Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 1, 2, 3, 4])); const f = await c.next(); check("huge frame announced", f?.op === 8, `close ${c.code()}`); }
+{ const c = await connect(); const text = JSON.stringify(["1", "1", "lv:live", "phx_join", { session: note }]); c.send(text.slice(0, 20), { fin: false }); c.send("p", { op: 9 }); c.send(text.slice(20), { op: 0 }); const pong = await c.next(), r = await c.next(); check("fragments with a ping between", pong.op === 10 && pong.text === "p" && r.text.includes("rendered")); c.end(); }
+{ const c = await connect(); await join(c, note); for (let i = 0; i < 450; i++) c.send(event(i + 5, "nothing")); let f; do f = await c.next(); while (f && f.op !== 8); check("too many events", f?.op === 8, `close ${c.code()}`); }
+{ const c = await connect(); await join(c, note); c.send("", { op: 8 }); const f = await c.next(); check("close is answered", f?.op === 8, `close ${c.code()}`); }
+const raw = (text) => new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = ""; s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("\r\n")[0])); s.on("error", () => done("reset")); s.write(text); setTimeout(() => s.destroy(), 1500); });
+check("not HTTP", (await raw("hello\r\n\r\n")).includes("400")); check("headers too long", /4(13|31|00)/.test(await raw("GET / HTTP/1.1\r\nHost: x\r\nA: " + "b".repeat(40000) + "\r\n\r\n")));
+check("body too long", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999\r\n\r\n")).includes("413"));
+check("two lengths", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello")).includes("400"));
+check("length and chunks", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")).includes("400"));
+check("two requests at once", await new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = ""; s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("HTTP/1.1 404").length === 3)); s.write("GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); }));
+check("still serving", (await fetch(origin + "/")).status === 200); a.end(); console.log(failed ? `${failed} FAILED` : "all passed"); process.exit(failed ? 1 : 0);

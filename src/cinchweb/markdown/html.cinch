@@ -1,0 +1,212 @@
+-- The HTML of a Markdown document. HTML in the source comes out as it is, so pass a document
+-- from somebody else through `cinchweb/markdown/untrusted` first.
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import text/html as html
+import text/scan (string-words)
+import text/show (nat-to-string)
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+
+import cinchweb/markdown/tree (Alignment, AlignCentre, AlignLeft, AlignRight, Block, Code, CodeText, Document, Emphasis, Heading, Html, HtmlText, Image, Inline, Item, Items, LineBreak, LineEnd, Link, Made, MadeText, Mark, Node, Note, NoteMark, Paragraph, Quote, Rule, Strong, Struck, Table, Target, Text, Unaligned, plain-text)
+
+export document, blocks, inlines, footnotes, address
+
+-- | The text, and its footnotes at the end.
+document: Document -> SafeHtml
+document whole = unsafe-raw-html (string/concat
+  (safe-html-raw (blocks whole.content))
+  (safe-html-raw (footnotes whole.notes)))
+
+blocks: List Node -> SafeHtml
+blocks nodes = unsafe-raw-html (string/concat-all (block-list False True nodes))
+
+inlines: List Inline -> SafeHtml
+inlines content = unsafe-raw-html (inline-html content)
+
+-- | One block after another. Each starts on a line of its own, apart from a paragraph of a
+-- tight list, which is only text. `fresh` says whether the output is at the start of a line.
+#[diverges]
+block-list: (tight: Bool) -> (fresh: Bool) -> List Node -> List String
+block-list tight fresh nodes = case nodes of
+  [] -> []
+  node : rest -> case node.block of
+    Paragraph content | tight -> inline-html content : block-list tight False rest
+    _ ->
+      let shown = block-html node.block
+      in if fresh then shown : block-list tight True rest
+        else "\n" : shown : block-list tight True rest
+
+#[diverges]
+block-html: Block -> String
+block-html block = case block of
+  Paragraph content -> string/concat-all ["<p>", inline-html content, "</p>\n"]
+  Heading level id content ->
+    let
+      tag = string/concat "h" (nat-to-string level)
+      name = case id of
+        Some text -> string/concat-all [" id=\"", html/escape text, "\""]
+        None -> ""
+    in string/concat-all ["<", tag, name, ">", inline-html content, "</", tag, ">\n"]
+  Code info code ->
+    let class = case first-word info of
+          "" -> ""
+          language -> string/concat-all [" class=\"language-", html/escape language, "\""]
+    in string/concat-all ["<pre><code", class, ">", html/escape code, "</code></pre>\n"]
+  Quote content -> string/concat-all ["<blockquote>\n", string/concat-all (block-list False True content), "</blockquote>\n"]
+  Items first tight items ->
+    let
+      shown = string/concat-all (map (item-html tight) items)
+      start = case first of
+        Some number | number /= 1 -> string/concat-all [" start=\"", nat-to-string number, "\""]
+        _ -> ""
+    in case first of
+      None -> string/concat-all ["<ul>\n", shown, "</ul>\n"]
+      Some _ -> string/concat-all ["<ol", start, ">\n", shown, "</ol>\n"]
+  Rule -> "<hr>\n"
+  Html source -> if string-ends-line source then source else string/concat source "\n"
+  Table alignments rows -> table-html alignments rows
+  Made content -> safe-html-raw content
+
+string-ends-line: String -> Bool
+string-ends-line text =
+  let
+    raw = string/to-bytes text
+    size = bytes/len raw
+  in if size > 0 then bytes/get raw (size - 1) == 10 else True
+
+first-word: String -> String
+first-word info = case string-words info of
+    word : _ -> word
+    [] -> ""
+
+#[diverges]
+item-html: Bool -> Item -> String
+item-html tight item =
+  let box = case item.task of
+        None -> ""
+        Some True -> "<input type=\"checkbox\" checked=\"\" disabled=\"\"> "
+        Some False -> "<input type=\"checkbox\" disabled=\"\"> "
+  in string/concat-all ["<li>", box, string/concat-all (block-list tight False item.content), "</li>\n"]
+
+table-html: List Alignment -> List (List (List Inline)) -> String
+table-html alignments rows = case rows of
+  [] -> ""
+  headings : rest ->
+    let body = case rest of
+          [] -> ""
+          _ -> string/concat-all ["<tbody>\n", string/concat-all (map (row-html "td" alignments) rest), "</tbody>\n"]
+    in string/concat-all ["<table>\n<thead>\n", row-html "th" alignments headings, "</thead>\n", body, "</table>\n"]
+
+row-html: (tag: String) -> List Alignment -> List (List Inline) -> String
+row-html tag alignments cells =
+  string/concat-all ["<tr>\n", string/concat-all (cells-html tag alignments cells), "</tr>\n"]
+
+cells-html: String -> List Alignment -> List (List Inline) -> List String
+cells-html tag alignments cells = case cells of
+  [] -> []
+  cell : rest ->
+    let
+      (align, others) = case alignments of
+        [] -> ("", [])
+        one : more -> (align-attribute one, more)
+      shown = string/concat-all ["<", tag, align, ">", inline-html cell, "</", tag, ">\n"]
+    in shown : cells-html tag others rest
+
+align-attribute: Alignment -> String
+align-attribute alignment = case alignment of
+  Unaligned -> ""
+  AlignLeft -> " align=\"left\""
+  AlignCentre -> " align=\"center\""
+  AlignRight -> " align=\"right\""
+
+#[diverges]
+inline-html: List Inline -> String
+inline-html content = string/concat-all (map one-inline content)
+
+#[diverges]
+one-inline: Inline -> String
+one-inline inline = case inline of
+  Text text -> html/escape text
+  LineEnd -> "\n"
+  LineBreak -> "<br>\n"
+  CodeText code -> string/concat-all ["<code>", html/escape code, "</code>"]
+  HtmlText source -> source
+  Emphasis content -> string/concat-all ["<em>", inline-html content, "</em>"]
+  Strong content -> string/concat-all ["<strong>", inline-html content, "</strong>"]
+  Struck content -> string/concat-all ["<del>", inline-html content, "</del>"]
+  Link target content ->
+    string/concat-all ["<a href=\"", address target.address, "\"", title-attribute target, ">", inline-html content, "</a>"]
+  Image target content ->
+    string/concat-all ["<img src=\"", address target.address, "\" alt=\"", html/escape (plain-text content), "\"", title-attribute target, ">"]
+  NoteMark mark -> mark-html mark
+  MadeText made -> safe-html-raw made
+
+title-attribute: Target -> String
+title-attribute target = case target.title of
+  "" -> ""
+  title -> string/concat-all [" title=\"", html/escape title, "\""]
+
+mark-html: Mark -> String
+mark-html mark =
+  string/concat-all ["<sup><a href=\"#fn-", address mark.name, "\" id=\"", mark-id mark.name mark.turn, "\" class=\"note-mark\">", nat-to-string mark.number, "</a></sup>"]
+
+mark-id: (name: String) -> (turn: Nat) -> String
+mark-id name turn =
+  string/concat-all ["fnref-", address name, if turn <= 1 then "" else string/concat "-" (nat-to-string turn)]
+
+-- | A section with the notes, or nothing if there are none.
+footnotes: List Note -> SafeHtml
+footnotes notes = case notes of
+  [] -> unsafe-raw-html ""
+  _ -> unsafe-raw-html (string/concat-all
+    ["<section class=\"footnotes\" aria-label=\"Footnotes\">\n<ol>\n", string/concat-all (map note-html notes), "</ol>\n</section>\n"])
+
+note-html: Note -> String
+note-html note =
+  let back = string/concat-all (map (back-link note.name) (count-from 1 note.marks))
+  in string/concat-all ["<li id=\"fn-", address note.name, "\">\n", with-last back note.content, "</li>\n"]
+
+count-from: Nat -> Nat -> List Nat
+count-from first count = if count == 0 then [] else first : count-from (first + 1) (count - 1)
+
+back-link: String -> Nat -> String
+back-link name turn =
+  string/concat-all [" <a href=\"#", mark-id name turn, "\" class=\"note-back\" aria-label=\"Back to the text\">↩</a>"]
+
+-- The links back go at the end of the last paragraph, if there is one.
+with-last: (back: String) -> List Node -> String
+with-last back content = case reverse content of
+  (Node line (Paragraph text)) : before ->
+    string/concat-all (block-list False True (reverse (Node line (Paragraph (append text [MadeText (unsafe-raw-html back)])) : before)))
+  _ -> string/concat (string/concat-all (block-list False True content)) back
+
+-- | An address as it goes into an attribute. Whatever can't be in an address is escaped, and
+-- what's escaped already stays as it is.
+address: String -> String
+address text =
+  let raw = string/to-bytes text
+  in if safe-from raw 0 then html/escape text
+    else html/escape (string/concat-all (escaped-from text raw 0 0))
+
+safe-from: Bytes -> Nat -> Bool
+safe-from raw at = if at < bytes/len raw then is-safe (bytes/get raw at) && safe-from raw (at + 1) else True
+
+-- The runs of safe bytes, and what stands for the others
+escaped-from: String -> Bytes -> (start: Nat) -> (at: Nat) -> List String
+escaped-from text raw start at =
+  if at < bytes/len raw then
+    if is-safe (bytes/get raw at) then escaped-from text raw start (at + 1)
+    else string/slice-bytes text start at : percent (bytes/get raw at) : escaped-from text raw (at + 1) (at + 1)
+  else [string/slice-bytes text start at]
+
+percent: Nat -> String
+percent byte = string/concat-all ["%", hex-digit (nat/div byte 16), hex-digit (nat/rem byte 16)]
+
+hex-digit: Nat -> String
+hex-digit digit = string/slice "0123456789ABCDEF" digit (digit + 1)
+
+is-safe: Nat -> Bool
+is-safe byte =
+  byte >= 97 && byte <= 122 || byte >= 64 && byte <= 90 || byte >= 35 && byte <= 59 || byte == 33
+    || byte == 61 || byte == 63 || byte == 95 || byte == 126

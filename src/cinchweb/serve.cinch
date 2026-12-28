@@ -1,0 +1,520 @@
+-- A web server on one thread. It answers requests, and keeps the pages that `cinchweb/live`
+-- describes up to date over a WebSocket.
+--
+-- An event and all that it leads to are over before the next one begins, so two events never
+-- see a change half done. It also means that a slow one makes everyone wait: give the
+-- statements of a database a time limit.
+import crypto/hmac as hmac
+import data/bytes as bytes
+import data/bytes/build as build
+import data/hash-map as table
+import data/json
+import data/list as list
+import data/nat as nat
+import data/string as string
+import effect/clock as clock
+import foreign/managed (with-alive)
+import text/cookie as cookie
+import text/strconv as strconv
+import net/http/web-socket/frame as frame
+import text/base64 as base64
+import text/html as html
+import text/http as http
+import text/http (ProtoError, ProtoIncomplete, ProtoTooLarge, WireRequest, WireResponse)
+import text/json as json
+import web/channel/runtime (PhoenixFrame, phoenix-decode-frame, phoenix-encode-frame, phoenix-push-frame, phoenix-reply-error, phoenix-reply-ok)
+import web/types (MkSignedToken, SafeHtml, safe-html-raw, sign-token, signed-token-raw, unsafe-raw-html, verify-token)
+
+import cinchweb/live (Event, Message, Page, Refusal, NotFound, Forbidden, Elsewhere, Go, Stay)
+import cinchweb/live as live
+import cinchweb/serve/loop (Connection, Closed, Opened, Received, Stopped, Tick)
+import cinchweb/serve/loop as loop
+import cinchweb/serve/web-socket as web-socket
+
+export App (..), Answer (..), Limits (..), usual-limits, run
+
+data App = {
+  -- | Zero takes any free port.
+  port: I64,
+  -- | Whether other computers can connect.
+  everywhere: Bool,
+  -- | Signs what the server gives to browsers and gets back. If it changes, open pages reload.
+  secret: Bytes,
+  -- | The cookie that says who somebody is. A live page only connects with the same one.
+  cookie: String,
+  -- | Addresses such as `https://example.org` whose pages may connect, besides the server's own.
+  origins: List String,
+  limits: Limits,
+  -- | What to do with a request. The server also asks this when a live page connects, with the
+  -- address of the page and the cookies that came with the connection.
+  answer: WireRequest -> [IO] Answer,
+}
+
+data Answer
+  | Reply WireResponse
+  -- | A live page, and what to put around it.
+  | Live Page (SafeHtml -> SafeHtml)
+
+data Limits = {
+  -- | Bytes in the headers of a request.
+  headers: Nat,
+  -- | Bytes in the body of a request.
+  body: Nat,
+  -- | Bytes in a message from a live page.
+  message: U64,
+  -- | Bytes that wait for a browser that's slow to read, before the server drops it.
+  waiting: I64,
+  -- | Events from one page in ten seconds.
+  events: Nat,
+  -- | Seconds without a request before the server hangs up.
+  idle: U64,
+  -- | Seconds until a page has to be loaded again before it can connect.
+  age: U64,
+}
+
+usual-limits: Limits
+usual-limits = Limits
+  { headers = 16384
+  , body = 10485760
+  , message = 1048576
+  , waiting = 4194304
+  , events = 400
+  , idle = 60
+  , age = 604800
+  }
+
+-- | Who is connected, and what each is doing.
+type Peers = table/HashMap Nat Peer
+
+data Peer
+  -- | What has arrived of a request, and since when the server has waited.
+  | Asking Connection Bytes U64
+  | Following Follower
+
+data Follower = {
+  connection: Connection,
+  reader: web-socket/Reader,
+  -- | The request that opened the connection.
+  opened-by: WireRequest,
+  pages: List Open,
+  -- | The second in which something last arrived.
+  heard: U64,
+  -- | Events since the second `counted-from`.
+  events: Nat,
+  counted-from: U64,
+}
+
+-- | A page on a connection, under the browser's name for it.
+data Open = { topic: String, join: Option String, session: live/Session }
+
+-- | Answer requests until the system stops the program. `ready` gets the port. It's False if
+-- the server can't listen.
+run: App -> (ready: I64 -> [IO] Unit) -> [IO, MVar] Bool
+run app ready = do
+  port <- loop/start app.port app.everywhere app.limits.waiting
+  case port of
+    None -> False
+    Some found -> do
+      ready found
+      turn app table/empty 0
+      loop/finish
+      True
+
+#[diverges]
+turn: App -> Peers -> (swept: U64) -> [IO, MVar] Unit
+turn app peers swept = do
+  happened <- loop/next 1000
+  now <- seconds
+  tidy <- if now == swept then peers else sweep app now peers
+  case happened of
+    Stopped -> say-goodbye (table/to-list tidy)
+    Tick -> turn app tidy now
+    Opened connection -> turn app (table/insert-nat (loop/number connection) (Asking connection (bytes/new 0) now) tidy) now
+    Closed connection -> turn app (table/delete-nat (loop/number connection) tidy) now
+    Received connection input -> do
+      after <- receive app now connection input tidy
+      turn app after now
+
+seconds: [IO] U64
+seconds = do
+  now <- clock/monotonic-ns
+  div-u64 now 1000000000
+
+receive: App -> U64 -> Connection -> Bytes -> Peers -> [IO, MVar] Peers
+receive app now connection input peers = case table/lookup-nat (loop/number connection) peers of
+  None -> peers
+  Some (Asking _ held since) -> do
+    after <- requests app now connection (build/concat [held, input]) since
+    put connection after peers
+  Some (Following follower) -> do
+    (reader, inputs) <- web-socket/read follower.reader input
+    follow app connection { ..follower, reader, heard = now } inputs peers
+
+put: Connection -> Option Peer -> Peers -> Peers
+put connection found peers = case found of
+  Some peer -> table/insert-nat (loop/number connection) peer peers
+  None -> table/delete-nat (loop/number connection) peers
+
+-- Requests
+
+-- | Answer the requests that have arrived whole. None means that the connection ends.
+#[diverges]
+requests: App -> U64 -> Connection -> Bytes -> (since: U64) -> [IO] Option Peer
+requests app now connection input since =
+  case http/parse-request-limit app.limits.headers app.limits.body input of
+    Err ProtoIncomplete -> Some (Asking connection input (if bytes/len input == 0 then now else since))
+    Err (ProtoTooLarge _) -> refuse connection 413
+    Err _ -> refuse connection 400
+    Ok (request, size) ->
+      if http/req-path request == socket-path then upgrade app now connection request
+      else do
+        response <- respond app request
+        let last = http/req-close request
+        let marked = if last then http/resp-with-header response "Connection" "close" else response
+        sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
+        if last || not sent then do
+            loop/close connection
+            None
+          else do
+            let rest = after-bytes size input
+            if bytes/len rest == 0 then Some (Asking connection rest now)
+              else requests app now connection rest now
+
+after-bytes: Nat -> Bytes -> Bytes
+after-bytes count input = case nat/checked-to-i64 count of
+  Some from -> loop/part input from (bytes/len-i64 input)
+  None -> bytes/new 0
+
+refuse: Connection -> Nat -> [IO] Option Peer
+refuse connection status = do
+  let response = http/resp-with-header (http/response-text status (http/status-text status)) "Connection" "close"
+  _ <- loop/send connection (http/render-response response)
+  loop/close connection
+  None
+
+socket-path: String
+socket-path = "/_cinchweb/live"
+
+script-path: String
+script-path = "/_cinchweb/live.js"
+
+respond: App -> WireRequest -> [IO] WireResponse
+respond app request =
+  if http/req-path request == script-path then client-script
+  else do
+    answer <- app.answer request
+    case answer of
+      Reply response -> response
+      Live page around -> do
+        opened <- live/begin page
+        case opened of
+          Err refusal -> refusal-response refusal
+          Ok session -> do
+            token <- ticket app request
+            html-response 200 (around (container token session))
+
+refusal-response: Refusal -> WireResponse
+refusal-response refusal = case refusal of
+  NotFound -> http/response-text 404 "Not found"
+  Forbidden -> http/response-text 403 "Forbidden"
+  Elsewhere address -> http/response-redirect 303 address
+
+html-response: Nat -> SafeHtml -> WireResponse
+html-response status content =
+  http/resp-with-header
+    (http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content)))
+    "Cache-Control" "no-store"
+
+container: (token: String) -> live/Session -> SafeHtml
+container token session = unsafe-raw-html (string/concat-all [
+  "<div id=\"live\" data-phx-main data-cinch-topic=\"lv:live\" data-phx-session=\"", html/escape token, "\">",
+  safe-html-raw (live/html session),
+  "</div>"])
+
+foreign import ccall "cinchweb_client_size" client-size: [IO] I64
+foreign import ccall "cinchweb_client_copy" client-copy: I64 -> [IO] I64
+
+client-script: [IO] WireResponse
+client-script = do
+  size <- client-size
+  let script = bytes/new (case nat/checked-from-i64 size of Some n -> n; None -> 0)
+  _ <- with-alive script (client-copy (bytes-data script))
+  http/resp-with-header (http/response-bytes 200 "text/javascript; charset=utf-8" script) "Cache-Control" "no-cache"
+
+-- What lets a page connect
+
+-- | A signed note of the page's address, the reader's cookie and the time. The cookie is
+-- there as a digest, because scripts on the page can read the note.
+ticket: App -> WireRequest -> [IO] String
+ticket app request = do
+  now <- wall-seconds
+  signed-token-raw (sign-token app.secret (json/ordered-bytes
+    (JObj "address" (JStr (http/req-request-uri request))
+      (JObj "reader" (JStr (reader-digest app request))
+        (JObj "time" (JStr (string/from-u64 now)) JObjEnd)))))
+
+reader-digest: App -> WireRequest -> String
+reader-digest app request =
+  let who = maybe "" cookie/value (http/req-cookie request app.cookie)
+  in base64/url-encode (hmac/tag (hmac/key hmac/Sha256 app.secret) (string/to-bytes (string/concat "reader:" who)))
+
+wall-seconds: [IO] U64
+wall-seconds = do
+  now <- clock/wall-ns
+  div-u64 now 1000000000
+
+-- | What a note says, if it's one of ours, its reader has the same cookie now, and it isn't
+-- too old: the address of the page.
+admitted: App -> (opened-by: WireRequest) -> (now: U64) -> Json -> Option String
+admitted app opened-by now payload = do
+  note <-? text-in "session" payload
+  content <-? verify-token app.secret (MkSignedToken note)
+  parsed <-? parsed-json content
+  address <-? text-in "address" parsed
+  reader <-? text-in "reader" parsed
+  time <-? text-in "time" parsed
+  made <-? to-option (strconv/parse-uint time 10 64)
+  if reader == reader-digest app opened-by && le-u64 now (wrapping-add-u64 made app.limits.age)
+    then Some address
+    else None
+
+parsed-json: Bytes -> Option Json
+parsed-json content = case json/parse-json "note" content of
+  Parsed value _ -> Some value
+  Failed _ -> None
+
+inside: String -> Json -> Option Json
+inside name value = case value of
+  JObj key found rest -> if key == name then Some found else inside name rest
+  _ -> None
+
+text-in: String -> Json -> Option String
+text-in name value = case inside name value of
+  Some (JStr text) -> Some text
+  _ -> None
+
+-- Live connections
+
+-- | A browser says which site a page is from. Only our own may connect, or another site could
+-- use the reader's cookie.
+from-our-site: App -> WireRequest -> Bool
+from-our-site app request = case http/req-header request "Origin" of
+  None -> False
+  Some origin ->
+    let host = http/req-host request
+    in origin == string/concat "https://" host || origin == string/concat "http://" host || elem origin app.origins
+
+upgrade: App -> U64 -> Connection -> WireRequest -> [IO] Option Peer
+upgrade app now connection request =
+  if not (from-our-site app request) then refuse connection 403
+  else case web-socket/accept request of
+    None -> refuse connection 400
+    Some response -> do
+      _ <- loop/send connection response
+      Some (Following (Follower
+        { connection
+        , reader = web-socket/reader app.limits.message
+        , opened-by = request
+        , pages = []
+        , heard = now
+        , events = 0
+        , counted-from = now
+        }))
+
+-- | Go through what a live connection has sent.
+#[diverges]
+follow: App -> Connection -> Follower -> List web-socket/Input -> Peers -> [IO] Peers
+follow app connection follower inputs peers = case inputs of
+  [] -> put connection (Some (Following follower)) peers
+  web-socket/Pong : rest -> follow app connection follower rest peers
+  web-socket/Ping payload : rest -> do
+    _ <- loop/send connection (web-socket/pong payload)
+    follow app connection follower rest peers
+  web-socket/Leave : _ -> hang-up connection frame/close-normal peers
+  web-socket/Broken code : _ -> hang-up connection code peers
+  web-socket/Text payload : rest -> case phoenix-decode-frame payload of
+    Err _ -> hang-up connection frame/close-unsupported-data peers
+    Ok message ->
+      if follower.events > app.limits.events then hang-up connection frame/close-policy-violation peers
+      else do
+        (after, told) <- obey app connection { ..follower, events = follower.events + 1 } message
+        reached <- spread told (put connection (Some (Following after)) peers)
+        case table/lookup-nat (loop/number connection) reached of
+          Some (Following current) -> follow app connection current rest reached
+          _ -> reached
+
+hang-up: Connection -> U16 -> Peers -> [IO] Peers
+hang-up connection code peers = do
+  _ <- loop/send connection (web-socket/close code)
+  loop/close connection
+  put connection None peers
+
+say: Connection -> PhoenixFrame -> [IO] Unit
+say connection message = do
+  _ <- loop/send connection (web-socket/text (phoenix-encode-frame message))
+  ()
+
+-- | Do what one message asks, and give the news that it leads to.
+obey: App -> Connection -> Follower -> PhoenixFrame -> [IO] (Follower, List Message)
+obey app connection follower message = case message.pf-event of
+  "heartbeat" -> do
+    say connection (accepted message JObjEnd)
+    (follower, [])
+  "phx_join" -> do
+    after <- join app connection follower message
+    (after, [])
+  "phx_leave" -> do
+    say connection (accepted message JObjEnd)
+    ({ ..follower, pages = without message.pf-topic follower.pages }, [])
+  "event" -> case find (\open -> open.topic == message.pf-topic) follower.pages of
+    None -> do
+      say connection (rejected message "not_joined")
+      (follower, [])
+    Some open -> case event-in message.pf-payload of
+      None -> do
+        say connection (rejected message "missing_event")
+        (follower, [])
+      Some event -> do
+        (reaction, change) <- live/react open.session event
+        say connection (accepted message (JObj "diff" change JObjEnd))
+        case reaction.next of
+          Stay -> ()
+          Go address -> say connection
+            (phoenix-push-frame open.join open.topic "live_redirect" (JObj "to" (JStr address) JObjEnd))
+        ({ ..follower, pages = replaced { ..open, session = reaction.session } follower.pages }, reaction.messages)
+  _ -> do
+    say connection (rejected message "unknown_event")
+    (follower, [])
+
+accepted: PhoenixFrame -> Json -> PhoenixFrame
+accepted message body = phoenix-reply-ok message.pf-join-ref message.pf-ref message.pf-topic body
+
+rejected: PhoenixFrame -> (reason: String) -> PhoenixFrame
+rejected message reason =
+  phoenix-reply-error message.pf-join-ref message.pf-ref message.pf-topic (JObj "reason" (JStr reason) JObjEnd)
+
+event-in: Json -> Option Event
+event-in payload = do
+  name <-? text-in "event" payload
+  let
+    kind = maybe "" identity (text-in "type" payload)
+    value = maybe JNull identity (inside "value" payload)
+  Some (Event { name, kind, value })
+
+without: String -> List Open -> List Open
+without topic pages = filter (\open -> open.topic /= topic) pages
+
+replaced: Open -> List Open -> List Open
+replaced changed pages = map (\open -> if open.topic == changed.topic then changed else open) pages
+
+-- | Open the page that a browser shows, as if it had asked for it again with its cookies. If
+-- that doesn't give a live page now, the browser reloads, and gets what there is instead.
+join: App -> Connection -> Follower -> PhoenixFrame -> [IO] Follower
+join app connection follower message = do
+  now <- wall-seconds
+  opened <- (case admitted app follower.opened-by now message.pf-payload of
+    None -> None
+    Some address -> open-page app follower.opened-by address)
+  case opened of
+    None -> do
+      say connection (rejected message "reload")
+      follower
+    Some session -> do
+      say connection (accepted message (JObj "rendered" (live/rendered session) JObjEnd))
+      let open = Open { topic = message.pf-topic, join = message.pf-join-ref, session }
+      { ..follower, pages = open : without open.topic follower.pages }
+
+open-page: App -> WireRequest -> (address: String) -> [IO] Option live/Session
+open-page app opened-by address = do
+  let request = http/req-with-host
+        (http/req-with-headers (http/new-request "GET" address (bytes/new 0)) (http/req-headers opened-by))
+        (http/req-host opened-by)
+  answer <- app.answer request
+  case answer of
+    Reply _ -> None
+    Live page _ -> do
+      opened <- live/begin page
+      to-option opened
+
+-- News
+
+-- | Tell every open page about the news that it follows.
+spread: List Message -> Peers -> [IO] Peers
+spread news peers = case news of
+  [] -> peers
+  first : rest -> do
+    after <- to-each first (table/to-list peers) peers
+    spread rest after
+
+to-each: Message -> List (Nat, Peer) -> Peers -> [IO] Peers
+to-each news listed peers = case listed of
+  [] -> peers
+  (key, Following follower) : rest | any (follows news) follower.pages -> do
+    pages <- told follower.connection news follower.pages
+    to-each news rest (table/insert-nat key (Following ({ ..follower, pages })) peers)
+  _ : rest -> to-each news rest peers
+
+follows: Message -> Open -> Bool
+follows news open = elem news.topic (live/topics open.session)
+
+told: Connection -> Message -> List Open -> [IO] List Open
+told connection news pages = case pages of
+  [] -> []
+  open : rest -> do
+    after <- (if follows news open then hear-news connection news open else open)
+    others <- told connection news rest
+    after : others
+
+hear-news: Connection -> Message -> Open -> [IO] Open
+hear-news connection news open = do
+  (session, change) <- live/hear open.session news
+  case change of
+    None -> ()
+    Some diff -> say connection (phoenix-push-frame open.join open.topic "diff" diff)
+  { ..open, session }
+
+-- Time
+
+-- | How long part of a request may take to become a whole one, in seconds.
+request-patience: U64
+request-patience = 15
+
+-- | How long a live connection may be silent, in seconds. The browser says something every
+-- thirty.
+live-patience: U64
+live-patience = 75
+
+-- | How long the events of a page are counted together, in seconds.
+counting: U64
+counting = 10
+
+-- | Hang up on those who have been silent for too long, and count events afresh.
+sweep: App -> U64 -> Peers -> [IO] Peers
+sweep app now peers = swept-each app now (table/to-list peers) peers
+
+swept-each: App -> U64 -> List (Nat, Peer) -> Peers -> [IO] Peers
+swept-each app now listed peers = case listed of
+  [] -> peers
+  (key, Asking connection held since) : rest -> do
+    let patience = if bytes/len held == 0 then app.limits.idle else request-patience
+    if gt-u64 (saturating-sub-u64 now since) patience then do
+        loop/close connection
+        swept-each app now rest (table/delete-nat key peers)
+      else swept-each app now rest peers
+  (key, Following follower) : rest ->
+    if gt-u64 (saturating-sub-u64 now follower.heard) live-patience then do
+        after <- hang-up follower.connection frame/close-going-away peers
+        swept-each app now rest after
+      else if ge-u64 (saturating-sub-u64 now follower.counted-from) counting then
+        swept-each app now rest
+          (table/insert-nat key (Following ({ ..follower, events = 0, counted-from = now })) peers)
+      else swept-each app now rest peers
+
+-- | Tell live pages that the server is going away, so that they connect to the next one.
+say-goodbye: List (Nat, Peer) -> [IO] Unit
+say-goodbye listed = case listed of
+  [] -> ()
+  (_, Following follower) : rest -> do
+    _ <- loop/send follower.connection (web-socket/close frame/close-going-away)
+    say-goodbye rest
+  _ : rest -> say-goodbye rest

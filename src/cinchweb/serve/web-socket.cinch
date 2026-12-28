@@ -1,0 +1,149 @@
+-- The messages of a WebSocket (RFC 6455), from the server's side. The library's parser
+-- checks and unmasks each frame. This puts fragments together and says what to answer.
+import data/bytes as bytes
+import data/bytes/build as build
+import data/string as string
+import foreign/managed (with-alive)
+import net/http/web-socket/frame as frame
+import text/base64 as base64
+import text/http (WireRequest, req-header, req-method, req-proto)
+import text/scan (string-downcase-ascii, string-split-on, string-strip)
+
+import cinchweb/serve/loop as loop
+
+export Reader, reader, Input (..), read, text, pong, ping, close, accept
+
+-- | What has arrived so far: the parser's state, bytes that aren't a whole frame yet, and
+-- the parts of a fragmented message with the newest first.
+data Reader = {
+  state: frame/ParserState,
+  held: Bytes,
+  parts: List Bytes,
+  most: U64,
+}
+
+-- | A reader that takes messages of at most this many bytes.
+reader: (most: U64) -> Reader
+reader most = Reader
+  { state = frame/parser-init-server most
+  , held = bytes/new 0
+  , parts = []
+  , most
+  }
+
+data Input
+  | Text Bytes
+  | Ping Bytes
+  | Pong
+  | Leave
+  -- | The peer broke the protocol or a limit. Send this code and hang up.
+  | Broken U16
+
+-- | Add what has arrived, and give the messages that are whole now, oldest first. Nothing
+-- comes after `Leave` or `Broken`.
+read: Reader -> Bytes -> [MVar] (Reader, List Input)
+read before arrived =
+  let input = build/concat [before.held, arrived]
+  in frames { ..before, held = bytes/new 0 } input 0 []
+
+#[diverges]
+frames: Reader -> Bytes -> U32 -> List Input -> [MVar] (Reader, List Input)
+frames now input offset found = do
+  let end = wrapping-i64-to-u32 (bytes/len-i64 input)
+  one <- parse now.state input offset end
+  if eq-u8 one.status frame/parse-need-more then
+      ({ ..now, held = part input offset end }, reverse found)
+    else if ne-u8 one.status frame/parse-ok then
+      (now, reverse (Broken one.close-code : found))
+    else do
+      let
+        payload = part input one.payload-off (wrapping-add-u32 one.payload-off one.payload-len)
+        next = { ..now, state = frame/parser-apply now.state one }
+        after = wrapping-add-u32 offset one.consumed
+      case kind one of
+        Control Leave -> (next, reverse (Leave : found))
+        Control Pong -> frames next input after (Pong : found)
+        Control _ -> frames next input after (Ping payload : found)
+        Fragment -> do
+          let parts = payload : now.parts
+          if gt-u64 (size parts) now.most then (next, reverse (Broken frame/close-message-too-big : found))
+            else if eq-u8 one.fin 1 then
+              frames { ..next, parts = [] } input after (Text (build/concat (reverse parts)) : found)
+            else frames { ..next, parts } input after found
+
+data Kind
+  | Control Input
+  | Fragment
+
+kind: frame/WsFrameResult -> Kind
+kind one =
+  if eq-u8 one.opcode frame/op-close then Control Leave
+  else if eq-u8 one.opcode frame/op-pong then Control Pong
+  else if eq-u8 one.opcode frame/op-ping then Control (Ping (bytes/new 0))
+  else Fragment
+
+size: List Bytes -> U64
+size parts = foldl (\sum one -> wrapping-add-u64 sum (wrapping-i64-to-u64 (bytes/len-i64 one))) 0 parts
+
+#[inline(never)]
+parse: frame/ParserState -> Bytes -> U32 -> U32 -> [MVar] frame/WsFrameResult
+parse state input offset end =
+  with-alive input (frame/parse-frame-dma state (bytes-data input) offset end)
+
+part: Bytes -> U32 -> U32 -> Bytes
+part input from to = loop/part input (u32-to-i64 from) (u32-to-i64 to)
+
+-- What the server sends
+
+text: Bytes -> Bytes
+text payload = whole frame/op-text payload
+
+ping: Bytes
+ping = whole frame/op-ping (bytes/new 0)
+
+pong: Bytes -> Bytes
+pong payload = whole frame/op-pong payload
+
+close: U16 -> Bytes
+close code = whole frame/op-close (big-endian 2 (u16-to-u64 code))
+
+-- | One whole frame. A server doesn't mask its frames.
+whole: U8 -> Bytes -> Bytes
+whole opcode payload =
+  let
+    count = wrapping-i64-to-u64 (bytes/len-i64 payload)
+    length =
+      if le-u64 count 125 then big-endian 1 count
+      else if le-u64 count 65535 then build/concat [big-endian 1 126, big-endian 2 count]
+      else build/concat [big-endian 1 127, big-endian 8 count]
+  in build/concat [bytes/from-u8s [bit-or-u8 128 opcode], length, payload]
+
+big-endian: (count: Nat) -> U64 -> Bytes
+big-endian count number = bytes/from-u8s (digits count number [])
+
+digits: Nat -> U64 -> List U8 -> List U8
+digits count number found =
+  if count == 0 then found
+  else digits (count - 1) (wrapping-shr-u64 number 8) (wrapping-u64-to-u8 number : found)
+
+-- The handshake
+
+-- | The response that turns an HTTP connection into a WebSocket, if the request asks for one.
+accept: WireRequest -> Option Bytes
+accept request = do
+  upgrade <-? req-header request "Upgrade"
+  connection <-? req-header request "Connection"
+  version <-? req-header request "Sec-WebSocket-Version"
+  key <-? req-header request "Sec-WebSocket-Key"
+  nonce <-? to-option (base64/decode key)
+  let
+    is-upgrade token = string-downcase-ascii (string-strip token) == "upgrade"
+    valid = req-method request == "GET" && req-proto request == "HTTP/1.1"
+      && string-downcase-ascii upgrade == "websocket"
+      && any is-upgrade (string-split-on "," connection)
+      && version == "13" && bytes/len nonce == 16
+  if valid then Some (string/to-bytes (string/concat-all [
+      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ",
+      frame/compute-accept key,
+      "\r\n\r\n"]))
+    else None

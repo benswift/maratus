@@ -1,0 +1,92 @@
+-- The sockets of a server that runs on one thread, from native/loop.c.
+import data/bytes as bytes
+import data/bytes/view as view
+import data/nat as nat
+import data/option as option
+import foreign/managed (with-alive)
+
+export Connection, number, Event (..), start, next, send, close, finish, part
+
+foreign import ccall "cinchweb_loop_listen" raw-listen: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_next" raw-next: I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_event_id" raw-event-id: [IO] I64
+foreign import ccall "cinchweb_loop_event_size" raw-event-size: [IO] I64
+foreign import ccall "cinchweb_loop_event_take" raw-event-take: I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_send" raw-send: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_close" raw-close: I64 -> [IO] I64
+foreign import ccall "cinchweb_loop_finish" raw-finish: [IO] I64
+
+-- | One use of a socket. Its number never comes back for another, so a late message to a
+-- connection that's gone reaches nobody.
+data Connection
+  | Connection I64
+
+instance EqConnection: Eq Connection
+  (==) (Connection a) (Connection b) = eq-i64 a b
+  (/=) a b = not (a == b)
+
+-- | A key for tables.
+number: Connection -> Nat
+number (Connection id) = option/from 0 (nat/checked-from-i64 id)
+
+data Event
+  -- | Nothing happened for the time that `next` was given.
+  | Tick
+  | Opened Connection
+  | Received Connection Bytes
+  | Closed Connection
+  -- | The system asked the program to stop, or waiting failed.
+  | Stopped
+
+-- | Listen on a port, or on any free one if it's zero, and give its number. Only this
+-- computer can connect unless `everywhere` is set. A connection that has more than
+-- `most-waiting` bytes to send is closed.
+start: (port: I64) -> (everywhere: Bool) -> (most-waiting: I64) -> [IO] Option I64
+start port everywhere most-waiting = do
+  found <- raw-listen port (if everywhere then 1 else 0) most-waiting
+  if found > 0 then Some found else None
+
+next: (millis: I64) -> [IO] Event
+next millis = do
+  kind <- raw-next millis
+  id <- raw-event-id
+  case kind of
+    0 -> Tick
+    1 -> Opened (Connection id)
+    2 -> do
+      input <- take-input
+      Received (Connection id) input
+    3 -> Closed (Connection id)
+    _ -> Stopped
+
+#[inline(never)]
+take-input: [IO] Bytes
+take-input = do
+  size <- raw-event-size
+  let input = bytes/new (option/from 0 (nat/checked-from-i64 size))
+  _ <- with-alive input (raw-event-take (bytes-data input))
+  input
+
+-- | Send bytes, or keep them until the peer reads. False means that the connection is gone.
+#[inline(never)]
+send: Connection -> Bytes -> [IO] Bool
+send (Connection id) output = do
+  waiting <- with-alive output (raw-send id (bytes-data output) (bytes/len-i64 output))
+  0 <= waiting
+
+-- | Close a connection after what it still has to send.
+close: Connection -> [IO] Unit
+close (Connection id) = do
+  _ <- raw-close id
+  ()
+
+finish: [IO] Unit
+finish = do
+  _ <- raw-finish
+  ()
+
+-- | A copy of the bytes from one place up to another, or none if there's no such range.
+part: Bytes -> (from: I64) -> (to: I64) -> Bytes
+part input from to = case view/view-range input (wrapping-i64-to-u64 from) (wrapping-i64-to-u64 to) of
+  Ok found -> view/byte-view-snapshot found
+  Err _ -> bytes/new 0

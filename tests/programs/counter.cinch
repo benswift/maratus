@@ -1,0 +1,78 @@
+-- A live page with a counter that everybody shares, for tests/live.mjs. It takes the port as
+-- its argument, and says when it's ready.
+import algebra/semigroup
+import data/json
+import data/string as string
+import effect/process as process
+import text/http as http
+import text/http (WireRequest)
+import text/show (nat-to-string)
+import text/strconv as strconv
+import web/html as Html
+import web/live/template as Live
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+import syntax web/html as html
+import syntax web/live/template as live
+
+import cinchweb/live (Event, Message, View, Page, stay, tell, message, field, page)
+import cinchweb/serve (App, Answer, Reply, Live as LivePage, usual-limits, run)
+
+data Counter = { count: Nat, name: String, heard: Nat }
+
+show-counter: Counter -> Live/LiveNode
+show-counter now = live!{
+  <section>
+    <h1>Counter</h1>
+    <p>Count: <output id="count">#{nat-to-string now.count}</output></p>
+    <p>News: <output id="heard">#{nat-to-string now.heard}</output></p>
+    <button id="more" phx-click="more" phx-value-by="2">More</button>
+    <form phx-submit="rename" phx-change="typing">
+      <input id="name" name="name" value={now.name}>
+      <button id="save">Save</button>
+    </form>
+    <p id="shown">#{now.name}</p>
+    <div id="own" phx-update="ignore"><input id="mine"></div>
+  </section>
+}
+
+on-event: Event -> Counter -> Counter
+on-event event now = case event.name of
+  "more" -> { ..now, count = now.count + 2 }
+  "rename" -> { ..now, name = maybe "" identity (field "name" event) }
+  _ -> now
+
+counter: Page
+counter = page (View
+  { start = \_ -> Ok (Counter { count = 0, name = "Ada", heard = 0 })
+  , event = \event now ->
+      if event.name == "more" then tell [message "counter" JNull] (on-event event now)
+      else stay (on-event event now)
+  , news = \_ now -> { ..now, heard = now.heard + 1 }
+  , topics = \_ -> ["counter"]
+  , show = show-counter
+  })
+
+layout: SafeHtml -> SafeHtml
+layout inner = Html/render-html-document (html!{
+  <html lang="en">
+    <head><meta charset="utf-8"><title>Probe</title><script defer src="/_cinchweb/live.js"></script></head>
+    <body>{inner}</body>
+  </html>
+})
+
+answer: WireRequest -> [IO] Answer
+answer request = if http/req-path request == "/" then LivePage counter layout
+  else Reply (http/response-text 404 "Not found")
+
+main: [IO, MVar] Int
+main = do
+  given <- process/args
+  let
+    port = case given of
+      Ok (first : _) -> either (\_ -> 0) identity (strconv/atoi first)
+      _ -> 0
+    app = App { port, everywhere = False, secret = string/to-bytes "not a secret", cookie = "session", origins = [], limits = usual-limits, answer }
+  ok <- run app (\port -> do
+    _ <- ioWrite (string/to-bytes ("http://127.0.0.1:" <> string/from-i64 port <> "\n"))
+    ())
+  if ok then 0 else 1

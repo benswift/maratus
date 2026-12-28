@@ -1,0 +1,152 @@
+-- Pages that a server keeps up to date. A view says how to make its state, what an event or
+-- a message changes, and how to show the state. It can read and write whatever it likes,
+-- because its functions have `IO`. The server runs them one at a time.
+--
+-- The markup, the comparison of two versions and what goes over the wire come from
+-- `web/live/template` and its browser client.
+import data/json
+import data/nat as nat
+import text/strconv as strconv
+import web/live/template (LiveNode, LiveTree, compute-live-diff, live-diff-is-empty, live-diff-to-json, live-tree-to-json, render-live-initial-tree, render-live-tree-html)
+import web/types (SafeHtml)
+
+export Event (..), field, number-field
+export Message (..), message
+export Refusal (..)
+export Step (..), Next (..), stay, tell, go
+export View (..)
+export Page, page
+export Session, begin, html, rendered, topics, Reaction (..), react, hear
+
+-- What a browser sends
+
+-- | Something that a person did. `name` is what the markup calls it, as in
+-- `phx-click="delete"`, `kind` is the browser's event, such as `click`, and `value` has the
+-- fields of the form, or the `phx-value-` attributes.
+data Event = { name: String, kind: String, value: Json }
+
+-- | A field of the form, or the attribute `phx-value-NAME`, if it's a text.
+field: (name: String) -> Event -> Option String
+field name event = in-object name event.value
+
+in-object: String -> Json -> Option String
+in-object name value = case value of
+  JObj key found rest ->
+    if key == name then case found of
+        JStr text -> Some text
+        _ -> None
+      else in-object name rest
+  _ -> None
+
+number-field: (name: String) -> Event -> Option Nat
+number-field name event = do
+  text <-? field name event
+  number <-? to-option (strconv/atoi text)
+  nat/checked-from-i64 number
+
+-- What the server says to itself
+
+-- | News for each open page that follows the topic. It says what changed and not what it is
+-- now, because those who follow a topic may not see the same things. Each page reads again
+-- what its own reader may see.
+data Message = { topic: String, body: Json }
+
+message: (topic: String) -> Json -> Message
+message topic body = Message { topic, body }
+
+-- Views
+
+-- | Why there's nothing to show.
+data Refusal
+  | NotFound
+  | Forbidden
+  -- | The reader has to go to another address first, such as the one for signing in.
+  | Elsewhere String
+
+data Next
+  | Stay
+  | Go String
+
+-- | What an event leads to. The server sends the messages once the function has returned, so
+-- a function that changes a database returns them after the transaction.
+data Step s = { state: s, messages: List Message, next: Next }
+
+stay: forall s. s -> Step s
+stay state = Step { state, messages = [], next = Stay }
+
+tell: forall s. List Message -> s -> Step s
+tell messages state = Step { state, messages, next = Stay }
+
+-- | Leave for another address of this site.
+go: forall s. String -> List Message -> s -> Step s
+go address messages state = Step { state, messages, next = Go address }
+
+-- | A page whose state has the type `s`. The server makes the state twice: for the HTML that
+-- answers the request, after which it forgets it, and again once the browser has connected.
+data View s = {
+  start: Unit -> [IO] Result Refusal s,
+  event: Event -> s -> [IO] Step s,
+  news: Message -> s -> [IO] s,
+  topics: s -> List String,
+  show: s -> LiveNode,
+}
+
+-- | A view without the type of its state, so that one function can choose between views.
+data Page
+  | Page (Unit -> [IO] Result Refusal Session)
+
+page: forall s. View s -> Page
+page view = Page (\_ -> do
+  found <- view.start ()
+  case found of
+    Err refusal -> Err refusal
+    Ok state -> Ok (session view state))
+
+-- | A page that's open, as it was last shown.
+data Session = {
+  tree: LiveTree,
+  follows: List String,
+  on-event: Event -> [IO] Reaction,
+  on-news: Message -> [IO] Session,
+}
+
+data Reaction = { session: Session, messages: List Message, next: Next }
+
+#[diverges]
+session: forall s. View s -> s -> Session
+session view state = Session
+  { tree = render-live-initial-tree (view.show state)
+  , follows = view.topics state
+  , on-event = \event -> do
+      step <- view.event event state
+      Reaction { session = session view step.state, messages = step.messages, next = step.next }
+  , on-news = \news -> do
+      after <- view.news news state
+      session view after
+  }
+
+begin: Page -> [IO] Result Refusal Session
+begin (Page start) = start ()
+
+html: Session -> SafeHtml
+html now = render-live-tree-html now.tree
+
+-- | The whole page, for a browser that has just connected.
+rendered: Session -> Json
+rendered now = live-tree-to-json now.tree
+
+topics: Session -> List String
+topics now = now.follows
+
+-- | Pass on an event, and give what the browser has to change.
+react: Session -> Event -> [IO] (Reaction, Json)
+react before event = do
+  reaction <- before.on-event event
+  (reaction, live-diff-to-json (compute-live-diff before.tree reaction.session.tree))
+
+-- | Pass on a message, and give what the browser has to change, if anything.
+hear: Session -> Message -> [IO] (Session, Option Json)
+hear before news = do
+  after <- before.on-news news
+  let diff = compute-live-diff before.tree after.tree
+  (after, if live-diff-is-empty diff then None else Some (live-diff-to-json diff))

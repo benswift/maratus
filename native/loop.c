@@ -1,0 +1,287 @@
+// The sockets of a server that runs on one thread. Cinch asks for the next event,
+// and handles it before it asks again. Input is handed over as it arrives. Output
+// waits here until the peer takes it, up to a limit, so that a slow peer costs
+// memory rather than time, and only a little.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
+enum { MAX_CONNECTIONS = 4096, CHUNK = 65536, LINGER = 2000, PAUSE = 200 };
+enum event { FAILED = -1, TICK, OPENED, RECEIVED, CLOSED, STOPPED };
+
+struct connection {
+    int fd;            // -1 if the place is free
+    int32_t turn;      // counts the uses of this place, so that old numbers don't match
+    enum { OPEN, CLOSING, LINGERING } state;
+    int64_t until;     // when to stop lingering, in milliseconds
+    int gone;          // report that it closed
+    char *out;
+    size_t start, end, room;
+};
+
+static struct connection table[MAX_CONNECTIONS];
+static struct pollfd polled[MAX_CONNECTIONS + 1];
+static int places[MAX_CONNECTIONS + 1];
+static int listener = -1, used, ready, cursor;
+static int64_t limit = 1 << 22, event_id, event_size, accept_after;
+static char chunk[CHUNK];
+static volatile sig_atomic_t stopped;
+
+static void stop(int number) { (void)number; stopped = 1; }
+
+static int64_t clock_millis(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int64_t name_of(int place) { return ((int64_t)table[place].turn << 16) | place; }
+
+static struct connection *find(int64_t id) {
+    int place = (int)(id & 0xffff);
+    if (id < 0 || place >= used) return NULL;
+    struct connection *c = &table[place];
+    return c->fd >= 0 && c->turn == (int32_t)(id >> 16) ? c : NULL;
+}
+
+static void release(struct connection *c) {
+    close(c->fd);
+    free(c->out);
+    c->out = NULL;
+    c->start = c->end = c->room = 0;
+    c->fd = -1;
+}
+
+static int prepare(int fd) {
+    int one = 1;
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+}
+
+// Listen on a port of the loopback interface, or of every one. Gives the port, which
+// the system chooses if it's zero, or a negative errno.
+int64_t cinchweb_loop_listen(int64_t port, int64_t everywhere, int64_t output_limit) {
+    struct sockaddr_in address = {0};
+    socklen_t size = sizeof address;
+    int one = 1;
+    if (listener >= 0) return -EALREADY;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -errno;
+    address.sin_family = AF_INET;
+    address.sin_port = htons((uint16_t)port);
+    address.sin_addr.s_addr = htonl(everywhere ? INADDR_ANY : INADDR_LOOPBACK);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, 512) || prepare(fd) ||
+        getsockname(fd, (struct sockaddr *)&address, &size)) {
+        int error = errno;
+        close(fd);
+        return -error;
+    }
+    struct sigaction action = {0};
+    action.sa_handler = stop;
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    listener = fd;
+    limit = output_limit;
+    return ntohs(address.sin_port);
+}
+
+static int take_place(int fd) {
+    for (int i = 0; i < MAX_CONNECTIONS; i++) {
+        struct connection *c = &table[i];
+        if (i < used && c->fd >= 0) continue;
+        if (i >= used) used = i + 1;
+        c->fd = fd;
+        c->turn = (c->turn + 1) & 0x7fffffff;
+        c->state = OPEN;
+        c->gone = 0;
+        return i;
+    }
+    return -1;
+}
+
+// Send what the socket takes now. Gives -1 if the peer has gone.
+static int flush(struct connection *c) {
+    while (c->start < c->end) {
+        ssize_t n = send(c->fd, c->out + c->start, c->end - c->start, MSG_NOSIGNAL);
+        if (n > 0) c->start += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        else return -1;
+    }
+    c->start = c->end = 0;
+    if (c->room > CHUNK) {
+        free(c->out);
+        c->out = NULL;
+        c->room = 0;
+    }
+    return 0;
+}
+
+// Closing a socket that has unread input resets the connection, and the peer can lose what
+// it was just sent. So say that there's no more, and then read until the peer closes too.
+static void linger(struct connection *c) {
+    shutdown(c->fd, SHUT_WR);
+    c->state = LINGERING;
+    c->until = clock_millis() + LINGER;
+}
+
+// Wait up to this long for the next event. Its kind is the result, and the functions
+// below give the rest.
+int64_t cinchweb_loop_next(int64_t millis) {
+    event_size = 0;
+    for (;;) {
+        if (stopped) return STOPPED;
+        while (cursor < ready) {
+            struct pollfd p = polled[cursor];
+            int place = places[cursor++];
+            if (place < 0) {
+                if (!(p.revents & POLLIN)) continue;
+                int fd = accept(listener, NULL, NULL);
+                if (fd < 0) {
+                    // Without this, a program that has run out of files would spin.
+                    if (errno != EAGAIN && errno != EWOULDBLOCK) accept_after = clock_millis() + PAUSE;
+                    continue;
+                }
+                cursor--; // there may be another
+                if (prepare(fd) || (place = take_place(fd)) < 0) {
+                    close(fd);
+                    continue;
+                }
+                event_id = name_of(place);
+                return OPENED;
+            }
+            struct connection *c = &table[place];
+            if (c->fd != p.fd) continue;
+            event_id = name_of(place);
+            if (c->gone || (p.revents & POLLOUT && flush(c))) {
+                release(c);
+                return CLOSED;
+            }
+            if (c->state == CLOSING && c->start == c->end) linger(c);
+            if (p.revents & (POLLIN | POLLHUP | POLLERR)) {
+                ssize_t n = recv(c->fd, chunk, CHUNK, 0);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+                if (n <= 0) {
+                    release(c);
+                    return CLOSED;
+                }
+                if (c->state != OPEN) continue; // nobody wants what it says now
+                event_size = n;
+                return RECEIVED;
+            }
+        }
+        int n = 0, wait = (int)millis;
+        int64_t now = clock_millis();
+        polled[n] = (struct pollfd){now < accept_after ? -1 : listener, POLLIN, 0};
+        if (now < accept_after && wait > PAUSE) wait = PAUSE;
+        places[n++] = -1;
+        for (int i = 0; i < used; i++) {
+            struct connection *c = &table[i];
+            if (c->fd < 0) continue;
+            int waiting = c->start < c->end;
+            if (c->state == LINGERING && now >= c->until) c->gone = 1;
+            if (c->gone || (c->state == CLOSING && !waiting)) wait = 0;
+            polled[n] = (struct pollfd){c->fd, (short)(POLLIN | (waiting ? POLLOUT : 0)), 0};
+            places[n++] = i;
+        }
+        int found = poll(polled, (nfds_t)n, wait);
+        if (found < 0 && errno != EINTR) return FAILED;
+        cursor = 0;
+        ready = found < 0 ? 0 : n;
+        if (found == 0 && wait == (int)millis) {
+            ready = 0;
+            return TICK;
+        }
+    }
+}
+
+int64_t cinchweb_loop_event_id(void) { return event_id; }
+int64_t cinchweb_loop_event_size(void) { return event_size; }
+int64_t cinchweb_loop_event_take(char *to) {
+    memcpy(to, chunk, (size_t)event_size);
+    return event_size;
+}
+
+// Send bytes after those that are still waiting. Gives how many wait now, or -1 if the
+// connection is gone or too far behind, in which case the next event closes it.
+int64_t cinchweb_loop_send(int64_t id, const char *data, int64_t size) {
+    struct connection *c = find(id);
+    if (!c || c->gone || c->state != OPEN || size < 0) return -1;
+    size_t waiting = c->end - c->start;
+    if (waiting == 0) {
+        while (size > 0) {
+            ssize_t n = send(c->fd, data, (size_t)size, MSG_NOSIGNAL);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            if (n <= 0) {
+                c->gone = 1;
+                return -1;
+            }
+            data += n;
+            size -= n;
+        }
+        if (size == 0) return 0;
+    }
+    if ((int64_t)waiting + size > limit) {
+        c->gone = 1;
+        return -1;
+    }
+    if (c->start) {
+        memmove(c->out, c->out + c->start, waiting);
+        c->start = 0;
+        c->end = waiting;
+    }
+    if (c->room < waiting + (size_t)size) {
+        size_t room = (waiting + (size_t)size) * 2;
+        char *out = realloc(c->out, room);
+        if (!out) {
+            c->gone = 1;
+            return -1;
+        }
+        c->out = out;
+        c->room = room;
+    }
+    memcpy(c->out + c->end, data, (size_t)size);
+    c->end += (size_t)size;
+    return (int64_t)(c->end - c->start);
+}
+
+// Close a connection once its output is sent. The event CLOSED follows.
+int64_t cinchweb_loop_close(int64_t id) {
+    struct connection *c = find(id);
+    if (!c) return -1;
+    if (c->state == OPEN) c->state = CLOSING;
+    return 0;
+}
+
+int64_t cinchweb_loop_finish(void) {
+    for (int i = 0; i < used; i++)
+        if (table[i].fd >= 0) {
+            flush(&table[i]);
+            release(&table[i]);
+        }
+    if (listener >= 0) close(listener);
+    listener = -1;
+    return 0;
+}

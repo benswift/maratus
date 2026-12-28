@@ -1,0 +1,114 @@
+-- YAML, with the line of each value, so that a mistake in a file can be pointed at.
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import foreign/managed (with-alive)
+import text/strconv as strconv
+
+import cinchweb/stream (Read, byte, number, text)
+
+export Value (..), Content (..), Field (..), Mistake (..), read
+
+data Value = { line: Nat, content: Content }
+
+-- | A plain `no`, a date and a version such as `1.2.3` are all `Words`, and so is a number
+-- that doesn't fit.
+data Content
+  | Nothing
+  | Flag Bool
+  | Whole I64
+  | Fraction F64
+  | Words String
+  | Items (List Value)
+  | Fields (List Field)
+
+data Field = { name: String, value: Value }
+
+data Mistake = { at: Nat, what: String }
+
+foreign import ccall "cinchweb_yaml_parse" parse: I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_yaml_take" take-stream: I64 -> [IO] I64
+
+-- | Read one document. Its first line has this number.
+#[inline(never)]
+read: (first-line: Nat) -> String -> [IO] Result Mistake Value
+read first-line source = do
+  let input = string/to-bytes source
+  size <- with-alive input (parse (bytes-data input) (bytes/len-i64 input))
+  case nat/checked-from-i64 size of
+    None -> Err (Mistake { at = first-line, what = "there's no memory left to read this" })
+    Some count -> do
+      let output = bytes/new count
+      _ <- with-alive output (take-stream (bytes-data output))
+      let kind = byte output 0
+      if kind.found == wrong then Err (mistake first-line output kind.next)
+        else Ok (value first-line output 0).found
+
+mistake: Nat -> Bytes -> Nat -> Mistake
+mistake first-line input at =
+  let
+    line = number input at
+    what = text input line.next
+  in Mistake { at = first-line + line.found, what = what.found }
+
+-- The kinds are those in `native/yaml.c`.
+wrong: Nat
+wrong = 10
+
+#[diverges]
+value: Nat -> Bytes -> Nat -> Read Value
+value first-line input at =
+  let
+    kind = byte input at
+    line = number input kind.next
+    here = \content next -> Read { found = Value { line = first-line + line.found, content }, next }
+  in case kind.found of
+    2 -> here (Flag False) line.next
+    3 -> here (Flag True) line.next
+    4 ->
+      let digits = text input line.next
+      in here (whole digits.found) digits.next
+    5 ->
+      let digits = text input line.next
+      in here (fraction digits.found) digits.next
+    6 ->
+      let words = text input line.next
+      in here (Words words.found) words.next
+    7 ->
+      let found = items first-line input line.next []
+      in here (Items found.found) found.next
+    8 ->
+      let found = fields first-line input line.next []
+      in here (Fields found.found) found.next
+    _ -> here Nothing line.next
+
+whole: String -> Content
+whole digits = case strconv/atoi digits of
+  Ok number -> Whole number
+  Err _ -> Words digits
+
+fraction: String -> Content
+fraction digits = case strconv/parse-float64 digits of
+  Ok number -> Fraction number
+  Err _ -> Words digits
+
+#[diverges]
+items: Nat -> Bytes -> Nat -> List Value -> Read (List Value)
+items first-line input at found =
+  let kind = byte input at
+  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
+    else
+      let one = value first-line input at
+      in items first-line input one.next (one.found : found)
+
+#[diverges]
+fields: Nat -> Bytes -> Nat -> List Field -> Read (List Field)
+fields first-line input at found =
+  let kind = byte input at
+  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
+    else
+      let
+        line = number input kind.next
+        name = text input line.next
+        one = value first-line input name.next
+      in fields first-line input one.next (Field { name = name.found, value = one.found } : found)
