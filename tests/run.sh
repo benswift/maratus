@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
 # They are parts, arriving, markdown, highlight, form, uploads, story, connection, assets, live,
-# site, code, browser, data, refuse and schema.
+# floods, site, code, browser, data, refuse and schema.
 # Without a name, all of them run. data and schema run PostgreSQL servers of their own, and
 # browser needs a Chrome, which CHROME can name.
 set -eu
@@ -25,6 +25,7 @@ run() {
         assets) program assets && uv run tests/assets.py "$bin/assets" ;;
         counter) program counter ;;
         live) built counter && node tests/live.mjs "$bin/counter" ;;
+        floods) built counter && node tests/floods.mjs "$bin/counter" ;;
         site) built command && uv run tests/site.py bin/cinchweb plain ;;
         code) built command && uv run tests/site.py bin/cinchweb code ;;
         browser) built command && built counter && node tests/browser.mjs bin/cinchweb "$bin/counter" ;;
@@ -50,10 +51,10 @@ start() {
     } &
 }
 
-[ $# -gt 0 ] || set -- parts arriving markdown highlight form uploads story connection assets live site code browser data refuse schema
+[ $# -gt 0 ] || set -- parts arriving markdown highlight form uploads story connection assets live floods site code browser data refuse schema
 rm -f "$bin/command.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" data "* | *" refuse "*) start command ;; esac
-case " $* " in *" live "* | *" browser "*) start counter ;; esac
+case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they build at the same time.
 for name in "$@"; do start "$name"; done
 wait
