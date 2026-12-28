@@ -5,39 +5,33 @@
 --     cinchweb serve --database postgres:SOCKET
 --     cinchweb check                               looks for mistakes in the resources
 --
+-- `--secret FILE` is the file with the key that signs page tokens. The default is
+-- `build/secret`.
 -- `admin migrate` and `admin seed` only get a database ready, the second with invented people.
 import algebra/semigroup
+import data/json
 import data/string as string
-import effect/random as random
 import effect/stm (STM)
-import text/cookie as cookie
-import text/http as http
-import text/http (WireRequest)
-import text/strconv as strconv
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import cinchweb/data (Db, explain)
 import cinchweb/data/open (with-database)
 import cinchweb/data/table (Id)
 import cinchweb/files as files
-import cinchweb/program (asked, start)
+import cinchweb/live (Message, message)
+import cinchweb/program (asked, secret-in, start)
 import cinchweb/resource (gaps)
-import cinchweb/serve (Answer, App, Live, Program, Reply, app)
-import cinchweb/terminal (Words, complain, option, say)
-import cinchweb/words (split)
+import cinchweb/serve (App, Program, app)
+import cinchweb/terminal (Words, complain, option)
 
-import admin/people (list-page, person-page)
-import admin/resources as resources
 import admin/rights (Actor, Admin)
 import admin/schema (migrations)
 import admin/seed (is-empty-yet, seed)
 import admin/session as session
+import admin/site (answer, each-resource)
 
 main: Program Int
 main = do
-  words <- asked [("database", "sqlite:FILE|postgres:SOCKET")]
+  words <- asked [("database", "sqlite:FILE|postgres:SOCKET"), ("secret", "FILE")]
   case (mistakes, words.plain) of
     (_ : _, _) -> do
       complain (string/join mistakes "\n")
@@ -56,14 +50,11 @@ main = do
       complain "Say what to do: dev, serve, check, migrate or seed"
       64
 
--- | What's wrong with the resources, which the compiler can't see.
+-- | Mistakes in the declarations of the resources that the compiler can't find.
 mistakes: List String
 mistakes =
   let anybody = Actor { id = Id 0, name = "", role = Admin }
-  in concat-map identity
-    [ gaps anybody resources/people, gaps anybody resources/publications, gaps anybody resources/events
-    , gaps anybody resources/talks, gaps anybody resources/tags
-    ]
+  in concat-map identity (each-resource (\about _ -> gaps anybody about))
 
 started: forall (r: Region). String -> Words -> Db r -> Program Int
 started word words db = do
@@ -76,48 +67,24 @@ started word words db = do
     (_, "migrate") -> 0
     (_, "seed") -> 0
     _ -> do
-      -- Pages that are open while the program starts again load once more.
-      secret <- random/bytes 32
-      start words (App { ..app secret (\request -> answer db request), cookie = "session" })
-
-answer: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
-answer db request = do
-  let token = maybe "" cookie/value (http/req-cookie request "session")
-  case (http/req-method request, split "/" (http/req-path request)) of
-    ("GET", ["", ""]) -> Live (list-page db token) layout
-    ("GET", ["", "people", number]) -> Live (person-page db token (Id (either (\_ -> 0) identity (strconv/atoi number)))) layout
-    ("GET", ["", "sign-in"]) -> Reply (http/response-bytes 200 "text/html; charset=utf-8" (string/to-bytes sign-in-page))
-    ("POST", ["", "sign-in"]) -> do
-      let account = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (http/req-form-value request "account")))
-      begun <- session/begin db (Id account)
-      case begun of
-        Ok None -> Reply (http/response-text 400 "There's no such account")
-        Ok (Some fresh) -> Reply (http/resp-with-header (http/response-redirect 303 "/") "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
+      secret <- secret-in (maybe "build/secret" identity (option "secret" words))
+      case secret of
         Err why -> do
-          complain (explain why)
-          Reply (http/response-text 503 "Try again in a moment")
-    _ -> Reply (http/response-text 404 "Not found")
+          complain why
+          1
+        Ok known -> start words (App
+          { ..app known (\request -> answer db request)
+          , cookie = "session", pace = 20000
+          , every = \state -> do
+              news <- over db
+              (state, news) })
 
-sign-in-page: String
-sign-in-page = """
-  <!DOCTYPE html>
-  <html lang="en"><meta charset="utf-8"><title>Sign in</title>
-  <form method="post" action="/sign-in">
-    <button name="account" value="1">Vera Viewer</button>
-    <button name="account" value="2">Edda Editor</button>
-    <button name="account" value="3">Eno Editor</button>
-    <button name="account" value="4">Ada Admin</button>
-  </form>
-  """
-
-layout: (title: String) -> SafeHtml -> SafeHtml
-layout title inner = Html/render-html-document (html!{
-  <html lang="en">
-    <head>
-      <meta charset="utf-8"><meta name="viewport" content="width=device-width">
-      <title>{title <> " · Admin"}</title>
-      <script defer src="/_cinchweb/live.js"></script>
-    </head>
-    <body>{inner}</body>
-  </html>
-})
+-- | Remove the sessions that have expired, with news for the pages that are open with one.
+over: forall (r: Region). Db r -> [IO, STM] List Message
+over db = do
+  ended <- session/forget db
+  case ended of
+    Ok all -> map (\(Id number) -> message ("accounts:" <> string/from-i64 number) JNull) all
+    Err why -> do
+      complain (explain why)
+      []

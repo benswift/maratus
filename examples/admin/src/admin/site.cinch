@@ -1,0 +1,233 @@
+-- The addresses of the admin, and what's around each page.
+--
+-- Every resource gets its pages from the framework. The admin's own addresses are matched
+-- first, so a page written by hand can replace a generated one.
+import algebra/semigroup
+import data/json
+import data/string as string
+import effect/stm (STM)
+import text/cookie as cookie
+import text/http as http
+import text/http (WireRequest)
+import text/strconv as strconv
+import text/uri (encode)
+import web/html as Html
+import web/types (SafeHtml)
+import syntax web/html as html
+
+import cinchweb/data (Db, explain)
+import cinchweb/data/table (Id, Nothing)
+import cinchweb/live (Later, message, refused)
+import cinchweb/resource (Resource)
+import cinchweb/resource/pages (Around, pages)
+import cinchweb/resource/record (More, nothing-more)
+import cinchweb/resource/visit (Visit)
+import cinchweb/serve (Answer, Live, Reply, Telling, html-response, refusal-response)
+import cinchweb/terminal (complain)
+import cinchweb/words (split)
+
+import admin/resources as resources
+import admin/rights (Actor, Admin, Editor, Role, Viewer)
+import admin/session as session
+
+export each-resource, answer
+
+-- | Every resource that has pages, with what the admin adds to the page of a row. Another
+-- resource needs one line here.
+each-resource: forall a. (forall t. Resource Actor t -> More Actor t -> a) -> List a
+each-resource use =
+  [ use resources/people nothing-more
+  , use resources/publications nothing-more
+  , use resources/events nothing-more
+  , use resources/talks nothing-more
+  , use resources/tags nothing-more
+  , use resources/accounts nothing-more
+  ]
+
+answer: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
+answer db request = do
+  let
+    token = token-of request
+    method = http/req-method request
+    path = drop 1 (split "/" (http/req-path request))
+  case (method, path) of
+    ("GET", ["admin.css"]) -> Reply (own-file "text/css; charset=utf-8" style)
+    ("GET", ["icon.svg"]) -> Reply (own-file "image/svg+xml" icon)
+    ("GET", ["sign-in"]) -> sign-in-page db request
+    ("POST", ["sign-in"]) -> signed-in db request
+    ("POST", ["sign-out"]) -> signed-out db token
+    _ -> do
+      known <- session/who db token
+      case known of
+        -- An open page tries to join again after a few seconds. With a plain reply it would
+        -- reload, and lose what was typed.
+        Err why -> do
+          complain (explain why)
+          Live (refused Later) (\_ inner -> inner)
+        Ok None -> Reply (http/response-redirect 303 (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in))
+        Ok (Some actor) -> page-for db token actor request path
+
+own-file: (kind: String) -> (text: String) -> http/WireResponse
+own-file kind text = http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "Cache-Control" "max-age=300"
+
+page-for: forall (r: Region). Db r -> (token: String) -> Actor -> WireRequest -> (path: List String) -> [IO, STM] Answer
+page-for db token actor request path =
+  let visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [account-topic one] }
+  in case path of
+    [""] -> Reply (http/response-redirect 303 "/people")
+    name : rest -> do
+      found <- first-of (each-resource (\about more ->
+        if about.known.name == name then \_ -> pages db visit about more (around actor name) request rest else \_ -> None))
+      maybe (Reply (http/response-text 404 "Not found")) identity found
+    [] -> Reply (http/response-text 404 "Not found")
+
+first-of: forall a. List (Unit -> [IO, STM] Option a) -> [IO, STM] Option a
+first-of tries = case tries of
+  [] -> None
+  try-one : rest -> do
+    found <- try-one ()
+    case found of
+      Some one -> Some one
+      None -> first-of rest
+
+-- Signing in and out
+
+sign-in: String
+sign-in = "/sign-in"
+
+sign-in-for: (address: String) -> String
+sign-in-for address = if address == "/" then sign-in else sign-in <> "?to=" <> encode address
+
+-- | Where to go after signing in. Only an address of this site counts.
+wanted: Option String -> String
+wanted given = case given of
+  Some address -> if is-local address then address else "/"
+  None -> "/"
+
+is-local: String -> Bool
+is-local address = case string/unpack address of
+  first : second : _ -> first == '/' && second /= '/' && second /= '\\'
+  _ -> False
+
+token-of: WireRequest -> String
+token-of request = maybe "" cookie/value (http/req-cookie request "session")
+
+account-topic: Actor -> String
+account-topic actor = case actor.id of
+  Id number -> "accounts:" <> string/from-i64 number
+
+signed-in: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
+signed-in db request = do
+  let account = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (http/req-form-value request "account")))
+  begun <- session/begin db (Id account)
+  case begun of
+    Ok None -> Reply (http/response-text 400 "There's no such account, or it isn't active.")
+    Ok (Some fresh) -> Reply (http/resp-with-header (http/response-redirect 303 (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
+    Err why -> do
+      complain (explain why)
+      Reply (refusal-response Later)
+
+-- | End the session, and tell the pages that are still open with it.
+signed-out: forall (r: Region). Db r -> (token: String) -> [IO, STM] Answer
+signed-out db token = do
+  known <- session/who db token
+  ended <- session/end db token
+  case (known, ended) of
+    (_, Err why) -> do
+      complain (explain why)
+      Reply (refusal-response Later)
+    (Ok (Some actor), _) -> Telling [message (account-topic actor) JNull] without-cookie
+    _ -> Reply without-cookie
+
+without-cookie: http/WireResponse
+without-cookie = http/resp-with-header (http/response-redirect 303 sign-in) "Set-Cookie" "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+
+sign-in-page: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
+sign-in-page db request = do
+  found <- session/accounts db
+  case found of
+    Err why -> do
+      complain (explain why)
+      Reply (refusal-response Later)
+    Ok accounts ->
+      let to = wanted (http/req-query-param request "to")
+      in Reply (html-response 200 (document "Sign in" (html!{
+        <main id="content" class="narrow">
+          <h1>Sign in</h1>
+          <p class="notice">This is a demonstration. The people are invented, and the accounts have no passwords.</p>
+          <form method="post" action={sign-in} class="accounts">
+            <input type="hidden" name="to" value={to}>
+            {map (\one -> html!{<p><button name="account" value={string/from-i64 (id-of one)}>{one.name}</button> <span class="quiet">{role-name one.role}</span></p>}) accounts}
+          </form>
+        </main>})))
+
+id-of: Actor -> I64
+id-of actor = case actor.id of
+  Id number -> number
+
+role-name: Role -> String
+role-name role = case role of
+  Viewer -> "can see what's published"
+  Editor -> "can also add entries, and change their own"
+  Admin -> "can see and change everything"
+
+-- Layout
+
+around: Actor -> (here: String) -> Around
+around actor here title inner = document title (html!{
+  <a class="skip" href="#content">Skip to the content</a>
+  <header class="page-head">
+    <a class="site" href="/">Admin</a>
+    <nav aria-label="Main"><ul>{concat-map identity (each-resource (\about _ -> menu-item actor here about))}</ul></nav>
+    <form method="post" action="/sign-out" class="who"><span>{actor.name}</span> <button>Sign out</button></form>
+  </header>
+  <main id="content">{inner}</main>})
+
+-- | A link to the list, if there can be anything in it for this person.
+menu-item: forall t. Actor -> (here: String) -> Resource Actor t -> List Html/HtmlNode
+menu-item actor here about = case about.known.seen actor of
+  Nothing -> []
+  _ ->
+    let address = "/" <> about.known.name
+    in [if about.known.name == here then html!{<li><a href={address} aria-current="true">{about.many}</a></li>} else html!{<li><a href={address}>{about.many}</a></li>}]
+
+-- | The policy only allows scripts, styles and pictures from this site, and no inline ones.
+document: (title: String) -> Html/HtmlNode -> SafeHtml
+document title body = Html/render-html-document (html!{
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'">
+      <meta name="color-scheme" content="light dark">
+      <title>{title <> " · Admin"}</title>
+      <link rel="icon" href="/icon.svg">
+      <link rel="stylesheet" href="/_cinchweb/theme.css">
+      <link rel="stylesheet" href="/_cinchweb/resources.css">
+      <link rel="stylesheet" href="/admin.css">
+      <script defer src="/_cinchweb/resources.js"></script>
+      <script defer src="/_cinchweb/live.js"></script>
+    </head>
+    <body>{body}</body>
+  </html>
+})
+
+icon: String
+icon = """
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#2f5d50"/><path d="M4 5h8M4 8h8M4 11h5" stroke="#fff" stroke-width="1.5"/></svg>
+  """
+
+-- | The admin's own styles, after those of the framework: the width of the page, and the
+-- colours of the states.
+style: String
+style = """
+  main, .page-head { width: min(100% - 2.5rem, 68rem); }
+  main { padding-block: 1rem 4rem; }
+  main.narrow { width: min(100% - 2.5rem, 36rem); }
+  .page-head { padding-block: .8rem .5rem; }
+  .who { display: flex; gap: .75rem; align-items: center; color: var(--quiet); font-size: .95rem; }
+  .accounts p { margin-block: .5rem; }
+  .accounts button { min-width: 10rem; margin-inline-end: .75rem; }
+  .option[data-option=published] { color: var(--good); border-color: currentColor; }
+  .option[data-option=draft] { border-style: dashed; border-color: var(--edge); }
+  """
