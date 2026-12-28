@@ -43,9 +43,15 @@ const randomFrom = (seed) => {
 // The page
 
 const selectors = {
+  Reason: "[name=reason]",
+  Filter: "[name=filter]",
   Bare: "[name=bare]",
   Solo: "[name=solo]",
   Alone: "[name=alone]",
+  Land: "[name=land]",
+  Town: "[name=town]",
+  Add: "[phx-click=add]",
+  Mark: "[phx-click=mark]",
   Give: "[phx-click=give]",
   Nothing: "[phx-click=nothing]",
 };
@@ -58,15 +64,17 @@ for (const [start, form, button] of [
   for (const way of ["a", "b", "c"]) selectors[`${start}Way ${way}`] = `${form} [value=${way}]`;
   selectors[button] = `${form} button`;
 }
-for (const list of ["Row", "Kept"])
-  for (const row of ["a", "b", "c"])
-    selectors[`${list} ${row}`] = `[name=${list.toLowerCase()}][value=${row}]`;
-const isText = (label) => /Text|Long|Bare|Solo/.test(label),
-  isPick = (label) => label.endsWith("Pick"),
+for (const row of ["a", "b", "c"]) {
+  selectors[`Row ${row}`] = `[name=row][value=${row}]`;
+  selectors[`Kept ${row}`] = `[name="kept[]"][value=${row}]`;
+}
+for (const number of [1, 2, 3])
+  selectors[`Line ${number}`] = `form:nth-of-type(6) p:nth-of-type(${number}) input`;
+const isText = (label) => /Text|Long|Bare|Solo|Reason|Filter|Line/.test(label),
+  isPick = (label) => /Pick|Land|Town/.test(label),
   isWay = (label) => label.includes("Way");
-const isButton = (label) => ["Send", "Keep", "Give", "Nothing"].includes(label);
-const words = ["one", " two ", "given", "a line", "x"],
-  options = ["one", "two", "three"];
+const isButton = (label) => ["Send", "Keep", "Add", "Mark", "Give", "Nothing"].includes(label);
+const words = ["one", " two ", "given", "a line", "x"];
 
 /** What's in a field now: its text, whether it's ticked, or null if it isn't there. */
 const contentOf = (selector) => {
@@ -74,8 +82,13 @@ const contentOf = (selector) => {
   return ["checkbox", "radio"].includes(field?.type) ? field.checked : (field?.value ?? null);
 };
 
-/** Gives the page two functions. `described` says what's in it, in the words of
- *  `cinchweb/testing/page` without the buttons, and `waiting` how many events have no answer. */
+const optionsOf = (selector) =>
+  Array.from(document.querySelector(selector).options, (option) => option.value);
+
+/** Gives the page four functions. `described` says what's in it, in the words of
+ *  `cinchweb/testing/page` without the buttons. `waiting` says how many events have no answer,
+ *  `forget` drops those that were sent before the connection broke, and `isSettled` says that the
+ *  page is connected and no form is on its way. */
 const prepare = () => {
   globalThis.described = () =>
     [...document.querySelectorAll("p")]
@@ -89,18 +102,25 @@ const prepare = () => {
           ] ?? `${text} "${field.value}"`;
         return content.replace(/\s+/g, " ").trim();
       })
-      .concat(`${document.querySelector("output").textContent} events`);
+      .concat(document.querySelector("output").textContent);
 
   const [view] = cinchwebSocket.views.values(),
-    { pushEvent } = view;
-  let count = 0;
+    { pushEvent } = view,
+    pushes = new Set();
   view.pushEvent = function (...given) {
-    count++;
     const push = pushEvent.apply(this, given);
-    for (const status of ["ok", "error"]) push.receive(status, () => count--);
+    push.type = given[0];
+    pushes.add(push);
+    for (const status of ["ok", "error"]) push.receive(status, () => pushes.delete(push));
     return push;
   };
-  globalThis.waiting = () => count;
+  globalThis.waiting = () => pushes.size;
+  globalThis.forget = () => {
+    for (const push of pushes) if (push.sent) pushes.delete(push);
+  };
+  globalThis.isSettled = () =>
+    document.documentElement.dataset.live === "connected" &&
+    ![...pushes].some((push) => push.type === "submit");
 };
 
 const visit = async (page, address) => {
@@ -109,10 +129,31 @@ const visit = async (page, address) => {
   await page.run(prepare);
 };
 
+const cut = async (page) => {
+  await page.run(() => {
+    cinchwebSocket.manualClose = true;
+    cinchwebSocket.conn.close();
+  });
+  await page.until(() => document.documentElement.dataset.live === "disconnected");
+  await page.run(() => forget());
+};
+/** Connects the page again. If the server's messages are late, the answer to this is too. */
+const connect = async (page) => {
+  const isLate = await page.run(() => {
+    cinchwebSocket.manualClose = false;
+    cinchwebSocket.connect();
+    globalThis.slow?.();
+    return Boolean(globalThis.slow);
+  });
+  if (!isLate) await page.until(() => document.documentElement.dataset.live === "connected");
+};
+
 /** Takes a step like a person does. */
 const take = async (page, [verb, label, given]) => {
   const selector = selectors[label];
-  if (verb === "enter") await page.press("Enter");
+  if (verb === "disconnect") await cut(page);
+  else if (verb === "reconnect") await connect(page);
+  else if (verb === "enter") await page.press("Enter");
   else if (verb === "fill" || verb === "choose")
     await page.run(
       (selector, given) => {
@@ -139,40 +180,48 @@ const stepFor = async (page, label, random) => {
   const now = await page.run(contentOf, selectors[label]);
   if (now === null) return null;
   if (isText(label)) return ["fill", label, random.oneOf(words.filter((text) => text !== now))];
-  if (isPick(label))
+  if (isPick(label)) {
+    const options = await page.run(optionsOf, selectors[label]);
     return ["choose", label, random.oneOf(options.filter((option) => option !== now))];
+  }
   if (isWay(label)) return now ? null : ["tick", label];
   return [now ? "untick" : "tick", label];
 };
 
 /** One of these, or Enter in the field that was just filled in. */
 const nextStep = async (page, last, labels, random) =>
-  last?.[0] === "fill" && !last[1].endsWith("Long") && random.below(5) === 0
+  last?.[0] === "fill" && !/Long|Line/.test(last[1]) && random.below(5) === 0
     ? ["enter"]
-    : stepFor(page, random.oneOf(labels), random);
+    : labels.length > 0 && stepFor(page, random.oneOf(labels), random);
 
 // The same steps in both
 
 const everything = Object.keys(selectors);
+/** A few of these for one story, so that several of its steps are about the same field. */
+const few = (labels, random) => labels.filter(() => random.below(5) === 0);
 
 /** `name` is the story's own, because the server keeps what the others have done in it. */
 const compared = async (page, address, name, random) => {
   await visit(page, `${address}/?${name}`);
-  const story = [];
-  let turn = 0;
+  const story = [],
+    labels = few(everything, random);
+  let turn = 0,
+    isOn = true;
   while (story.length < steps) {
     const step =
-      random.below(8) === 0
-        ? ["others"]
-        : await nextStep(page, story.at(-1)?.step, everything, random);
-    if (!step) continue;
+      [["others"], [isOn ? "disconnect" : "reconnect"]][random.below(isOn ? 9 : 5)] ??
+      (await nextStep(page, story.at(-1)?.step, labels, random));
+    // Stories have no clicks while the page isn't connected.
+    if (!step || (!isOn && (step[0] === "enter" || isButton(step[1])))) continue;
     if (step[0] === "others") await fetch(`${address}/others?${name}`, { method: "POST" });
     else await take(page, step);
     if (step[0] === "others" || step[1] === "Give") turn = (turn + 1) % 4;
-    await page.until(
-      (turn) => waiting() === 0 && document.querySelector("[data-turn]").dataset.turn === turn,
-      { given: [String(turn)] },
-    );
+    if (step[0].endsWith("connect")) isOn = step[0] === "reconnect";
+    if (isOn)
+      await page.until(
+        (turn) => waiting() === 0 && document.querySelector("[data-turn]").dataset.turn === turn,
+        { given: [String(turn)] },
+      );
     story.push({ step, shown: await page.run(() => described()) });
   }
   return story;
@@ -181,38 +230,48 @@ const compared = async (page, address, name, random) => {
 // Late answers
 
 /** Lets the server's messages arrive up to a tenth of a second late, in their order, and notes
- *  what they change in the fields. None arrive while the page is held. */
+ *  what they change in the fields. None arrive while the page is held. `slow` does it for a new
+ *  connection. */
 const delay = () => {
-  const { conn } = cinchwebSocket,
-    { onmessage } = conn,
-    queue = [];
-  let due = 0,
-    isHeld = false;
+  let isHeld = false,
+    catchUp;
   globalThis.changes = [];
-  const arrive = () => {
-    const before = described();
-    onmessage.call(conn, queue.shift());
-    described()
-      .slice(0, -1)
-      .forEach((after, at) => after !== before[at] && changes.push([before[at], after]));
+  // Each line of the page by its label
+  const lines = () =>
+    new Map(described().map((line) => [line.replace(/^.{3} | ".*"$/g, ""), line]));
+  globalThis.slow = () => {
+    const { conn } = cinchwebSocket,
+      { onmessage } = conn,
+      queue = [];
+    let due = 0;
+    const arrive = () => {
+      const before = lines(),
+        event = queue.shift();
+      onmessage.call(conn, event);
+      for (const [label, after] of lines())
+        if (before.has(label) && after !== before.get(label))
+          changes.push([before.get(label), after, event.data.includes('"rendered"')]);
+    };
+    catchUp = () => {
+      for (; due > 0 && !isHeld; due--) if (conn === cinchwebSocket.conn) arrive();
+    };
+    conn.onmessage = (event) => {
+      queue.push(event);
+      setTimeout(() => {
+        due++;
+        if (conn === cinchwebSocket.conn) catchUp();
+      }, 100 * Math.random());
+    };
   };
-  const catchUp = () => {
-    for (; due > 0 && !isHeld; due--) arrive();
-  };
-  conn.onmessage = (event) => {
-    queue.push(event);
-    setTimeout(() => {
-      due++;
-      catchUp();
-    }, 100 * Math.random());
-  };
+  slow();
   globalThis.hold = (state) => {
     isHeld = state;
     catchUp();
   };
 };
 
-/** What the server makes of a text or a choice, and what a form has after it's sent. */
+/** What the server makes of a text or a choice, what a form has after it's sent, and what the
+ *  server only gets again after a new connection if an event was waiting. */
 const isFine = (story) => {
   const did = (name) =>
     story.some(
@@ -220,8 +279,10 @@ const isFine = (story) => {
         label === name ||
         (verb === "enter" && (story[at - 1][1] === "Text" ? "Send" : "Keep") === name),
     );
-  return ([before, after]) => {
+  return ([before, after, isStart]) => {
     if (
+      (isStart && /Solo|Alone|Filter/.test(after)) ||
+      after.includes("events") ||
       after === before.replace(/" (.*) "$/, '"$1"') ||
       (before === "(x) Way c" && after === "( ) Way c") ||
       after === "(x) Way a"
@@ -234,24 +295,41 @@ const isFine = (story) => {
 };
 
 const late = async (page, address, name, number, random) => {
-  // The others give the second form something else, and then it matters who was first.
-  const labels = everything.filter(
-    (label) => label !== "Give" && (number % 2 || !["Send", "Keep"].includes(label)),
+  // The others give the second form something else, and then it matters who was first. And a
+  // change that comes before the answer to Add, Mark or Land doesn't have what they've changed.
+  const labels = few(
+    everything.filter(
+      (label) =>
+        !/^(Give|Add|Mark|Line|Land|Town)/.test(label) &&
+        (number % 2 || !["Send", "Keep"].includes(label)),
+    ),
+    random,
   );
   await visit(page, `${address}/?${name}`);
   await page.run(delay);
   const story = [];
-  while (story.length < steps) {
+  let isOn = true;
+  while (story.length < steps || !isOn) {
     // Nothing arrives while a step is chosen and taken, because that could change what it's for.
     await page.run(() => hold(true));
-    const step = await nextStep(page, story.at(-1), labels, random);
-    // The server is about to tick A itself if the last one was C.
-    const isAfterC = story.findLast(([, label]) => label?.startsWith("Way"))?.[1] === "Way c";
+    const step = (isOn ? random.below(8) : random.below(4) && story.length < steps)
+      ? await nextStep(page, story.at(-1), labels, random)
+      : [isOn ? "disconnect" : "reconnect"];
+    // The server is about to tick A itself if the last one was C, and to remove the reason for
+    // another choice.
+    const last = (kind) => story.findLast(([, label]) => label?.startsWith(kind));
     const isFit =
-      step && !(step[0] === "enter" && number % 2 === 0) && !(step[1] === "Way a" && isAfterC);
+      step &&
+      (isOn || !(step[0] === "enter" || isButton(step[1]))) &&
+      // A story has the answer to a form, or to a new connection, before the connection breaks.
+      (step[0] !== "disconnect" || (await page.run(() => isSettled()))) &&
+      !(step[0] === "enter" && number % 2 === 0) &&
+      !(step[1] === "Way a" && last("Way")?.[1] === "Way c") &&
+      !(step[1] === "Reason" && last("Pick")?.[2] !== "three");
     if (isFit) {
       await take(page, step);
       story.push(step);
+      if (step[0].endsWith("connect")) isOn = step[0] === "reconnect";
     }
     await page.run(() => hold(false));
     if (!isFit) continue;
@@ -260,7 +338,7 @@ const late = async (page, address, name, number, random) => {
       await page.until(() => waiting() === 0);
     await pause(random.below(60));
   }
-  await page.until(() => waiting() === 0);
+  await page.until(() => waiting() === 0 && document.documentElement.dataset.live === "connected");
   return {
     story,
     shown: await page.run(() => described()),
@@ -289,8 +367,8 @@ const replayed = (folder, all) => {
           line
             .split("\t")
             .map((part) => part.trim())
-            .filter((part) => !/^\[(Send|Keep)\]$/.test(part))
-            .map((part) => part.replace(/^\[Give\] \[Nothing\] (\d+)$/, "$1 events")),
+            .filter((part) => !/^\[(Send|Keep|Add)\]( \[Mark\])?$/.test(part))
+            .map((part) => part.replace(/^\[Give\] \[Nothing\] /, "")),
         ),
     );
 };
@@ -363,8 +441,9 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     `${name}: and at the end of ${slow.length} with late answers`,
     slow,
     slow.flatMap(({ story, shown }, number) => {
-      const end = ends[number]?.at(-1);
-      return shown.join() === end?.join() ? [] : [`${listed(story)}${apart(name, shown, end)}`];
+      // How often a form is sent again depends on when the connection is back.
+      const [end, there] = [shown, ends[number]?.at(-1) ?? []].map((all) => all.slice(0, -1));
+      return end.join() === there.join() ? [] : [`${listed(story)}${apart(name, end, there)}`];
     }),
   );
   report(

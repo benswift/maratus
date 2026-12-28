@@ -194,6 +194,19 @@ without the spaces around it. A text only changes once somebody has left the
 field. In a form without a `phx-change`, the fields keep their content until the
 form is sent, or until the server gives them another value than before.
 
+If the connection breaks, the server drops the state of the page, and `start`
+makes a new one when the browser connects again. The page then sends each form
+with a `phx-change` in which somebody has changed something, and `event` gets
+that like any other change. Fields that nobody has changed show the new state.
+
+| On the form | After a new connection |
+| --- | --- |
+| `phx-auto-recover="again"` | the event for this is called `again` |
+| `phx-auto-recover="ignore"` | the form isn't sent, and shows the new state |
+
+What isn't in a field starts from the beginning, such as which part of a page is
+open. If it should last, put it in the address or in a database.
+
 A field with another `phx-key` is a new field, and that's how the one above is
 empty again after each choice.
 

@@ -23,6 +23,7 @@ import text/html/document (Node)
 import text/http as http
 import text/http (WireRequest, WireResponse)
 import text/hex as hex
+import text/json as json
 import text/sha256 as sha256
 import text/show (nat-to-string)
 import text/url (query-escape-text)
@@ -38,8 +39,8 @@ import cinchweb/testing (Test)
 import cinchweb/testing/page (
   Element, answered, boxes, called, default-button, described, elements, focused, form-data,
   form-fields, form-of, given, has, is-off, is-same-choice, is-ticked, joined-words, labelled,
-  matching, missing, name-of, nearest, options, patched, picked, text-of, ticked, together, typed,
-  unfocused, usable
+  matching, missing, name-of, nearest, options, patched, picked, rejoined, text-of, ticked, together,
+  typed, unfocused, unsent, usable
 )
 import cinchweb/testing/page as seen
 import cinchweb/words (after, before, pieces, split, without-start)
@@ -99,7 +100,14 @@ data Open = {
   is-elsewhere: Bool,
 }
 
-data Connected = { session: Session, around: String -> SafeHtml -> SafeHtml, is-on: Bool }
+-- | `waiting` has the changes since the connection broke, each with the number of the element
+-- whose `phx-change` it is.
+data Connected = {
+  session: Session,
+  around: String -> SafeHtml -> SafeHtml,
+  is-on: Bool,
+  waiting: List (Nat, Event),
+}
 
 -- Stories
 
@@ -301,6 +309,7 @@ look-each now people = case people of
         fresh <- renewed now one open
         string/join (concat
           [ [one.name, open.address, if is-connected open then "connected" else "", seen/exact open.tree]
+          , maybe [] (\live -> map (\(_, event) -> event.name <> maybe "" identity (string/from-bytes (json/ordered-bytes event.value))) live.waiting) open.live
           , either (\why -> [why]) (\other -> [other.address, seen/exact other.tree]) fresh ]) "\n")
     others <- look-each now rest
     here : others
@@ -333,7 +342,7 @@ load now one request left = do
       case (first, again) of
         (Ok _, Ok session) -> Done (with-person ({ ..one, open = Some (Open
           { address = http/req-request-uri request, status = 200, tree = drawn around session
-          , live = Some (Connected { session, around, is-on = True }), is-elsewhere = False }) }) now)
+          , live = Some (Connected { session, around, is-on = True, waiting = [] }), is-elsewhere = False }) }) now)
         (Err refusal, _) -> arrive now one request (refusal-in around refusal) [] left
         (_, Err refusal) -> arrive now one request (refusal-in around refusal) [] left
 
@@ -418,16 +427,16 @@ send: World -> Person -> Open -> Event -> [IO, STM] Outcome
 send now one open event = case open.live of
   Some live | live.is-on -> do
     (reaction, _) <- live/react live.session event
-    let shown = shown-again open live reaction.session
+    let shown = shown-again True open live reaction.session
     after <- spread reaction.messages (with-person ({ ..one, open = Some shown }) now)
     case reaction.next of
       Stay -> Done after
       Go address -> go-to after (somebody one.name after) open address
   _ -> Impossible "the page isn't connected"
 
-shown-again: Open -> Connected -> Session -> Open
-shown-again open live session =
-  Open { ..open, tree = patched open.tree (drawn live.around session), live = Some (Connected { ..live, session }) }
+shown-again: (is-answer: Bool) -> Open -> Connected -> Session -> Open
+shown-again is-answer open live session =
+  Open { ..open, tree = patched is-answer open.tree (drawn live.around session), live = Some (Connected { ..live, session }) }
 
 -- A link to a part of the page that's already open only moves the page.
 go-to: World -> Person -> Open -> (link: String) -> [IO, STM] Outcome
@@ -465,7 +474,7 @@ told-page news open = case open.live of
     (session, change) <- live/hear live.session [news]
     case change of
       None -> Open { ..open, live = Some (Connected { ..live, session }) }
-      Some _ -> shown-again open live session
+      Some _ -> shown-again False open live session
   _ -> open
 
 -- What people do
@@ -647,9 +656,14 @@ change now one open before field tree = do
           Some form -> append (as-json (form-data all form None)) [("_target", as-list [JStr name])]
           None -> [("value", if boxes "checkbox" now-field then JBool (is-ticked now-field) else JStr (seen/value now-field))]
         sent = if bound.name == "form" then form-fields all bound else together all now-field
-      if is-connected open then
-          send now one ({ ..after, tree = answered sent tree }) (Event { name = maybe "" identity (given "phx-change" bound), kind = "change", value = object (append (phx-values bound) found) })
-        else Done (with-person ({ ..one, open = Some after }) now)
+        event = changing bound (maybe "" identity (given "phx-change" bound)) found
+      case open.live of
+        Some live | not live.is-on -> Done (with-person ({ ..one, open = Some (Open
+          { ..after, live = Some (Connected { ..live, waiting = append live.waiting [(bound.at, event)] }) }) }) now)
+        _ -> send now one ({ ..after, tree = answered sent tree }) event
+
+changing: (bound: Element) -> (name: String) -> List (String, Json) -> Event
+changing bound name found = Event { name, kind = "change", value = object (append (phx-values bound) found) }
 
 -- | Press Enter in the field that was filled in last.
 enter: Step
@@ -657,11 +671,14 @@ enter = deed "enter" (\place now -> with-page place now (\one open -> do
   let all = elements open.tree
   case find (has seen/focus-mark) all of
     None -> Impossible (place.who <> " isn't in a field")
+    Some field | field.name == "textarea" -> Impossible "Enter starts another line in this field"
     Some field -> case form-of all field of
       None -> Impossible "the field isn't in a form"
       Some form -> case default-button all form of
         Some button | is-off button -> Impossible (quoted (name-of all button) <> " is disabled")
         Some button -> press now one open all button
+        None | length-nat (filter seen/is-line (form-fields all form)) > 1 ->
+          Impossible "Enter doesn't send this form, because it has several fields and no button"
         None -> submitted now one open all form None))
 
 -- | Load the page again.
@@ -675,8 +692,9 @@ disconnect = deed "disconnect" (\place now -> with-page place now (\one open -> 
   Some live | live.is-on -> Done (with-person ({ ..one, open = Some (Open { ..open, live = Some (Connected { ..live, is-on = False }) }) }) now)
   _ -> Impossible "the page isn't connected"))
 
--- | Connect the page again. The server makes its state from the start. What's in the field that
--- this person is in stays, and so does what they have changed in fields without a `phx-change`.
+-- | Connect the page again. The server makes its state from the start, and the page sends what
+-- this person has put in forms with a `phx-change`. What they have changed in fields without one
+-- stays too.
 reconnect: Step
 reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> case open.live of
   Some live | not live.is-on -> do
@@ -685,16 +703,36 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
       Live shown around -> do
         again <- live/begin shown
         case again of
-          Ok session ->
+          Ok session -> do
             let
-              sent = filter (\each -> is-some (nearest (has "phx-change") each)) (elements open.tree)
-              left = Open { ..open, tree = answered sent open.tree }
-            in Done (with-person ({ ..one, open = Some (shown-again left (Connected { session, around, is-on = True }) session) }) now)
+              tree = rejoined open.tree (drawn around session)
+              again = filter-map (\(form, there, values) ->
+                if any (\(at, _) -> at == form.at) live.waiting then None
+                  else Some (changing there (maybe (maybe "" identity (given "phx-change" there)) identity (given "phx-auto-recover" there))
+                    (as-json values))) (unsent open.tree tree)
+              next = Open { ..open, tree, live = Some (Connected { session, around, is-on = True, waiting = [] }) }
+            sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address (append again (map (\(_, event) -> event) live.waiting))
           Err Later -> Impossible "the page can't be shown now"
           Err _ -> load now one (get open.address) 10
       -- The browser loads what there is instead.
       _ -> load now one (get open.address) 10
   _ -> Impossible "the page is connected already"))
+
+-- What a page sends after a new connection, in order. Its fields keep what's in them until the
+-- last answer.
+sent-again: World -> (who: String) -> (address: String) -> List Event -> [IO, STM] Outcome
+sent-again now who address events = with-page (Place { who, parts = [] }) now (\one open ->
+  let
+    all = elements open.tree
+    settled = Open { ..open, tree = answered (filter (\each -> is-some (nearest (has "phx-change") each)) all) open.tree }
+  in case events of
+    _ | open.address /= address -> Done now
+    [] -> Done (with-person ({ ..one, open = Some settled }) now)
+    event : rest -> do
+      outcome <- send now one (if is-empty rest then settled else open) event
+      case outcome of
+        Done after -> sent-again after who address rest
+        other -> other)
 
 -- | Something that happens elsewhere, such as in another program. Its messages reach the open
 -- pages.

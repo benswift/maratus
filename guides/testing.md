@@ -54,7 +54,7 @@ cinchweb test
 ```text
 ok      everybody sees a vote
 ok      everybody can add something, but only once
-ok      every list is up to date (all 304 states up to 3 steps)
+ok      every list is up to date (all 362 states up to 3 steps)
 3 passed
 ```
 
@@ -69,7 +69,8 @@ or a browser, so a story only takes a few milliseconds.
 | `click "Add"` | clicks on a link or a button |
 | `fill "Name" "Ada"`, `choose "Role" "Editor"`, `tick "Draft"`, `untick "Draft"` | changes the field with this label |
 | `enter` | presses Enter in the last field |
-| `reload`, `disconnect`, `reconnect` | loads the page again, or loses its connection for a while |
+| `reload` | loads the page again |
+| `disconnect`, `reconnect` | ends the connection of a live page, and makes a new one |
 | `sees "words"`, `sees-no "words"` | the page has these words, or doesn't |
 | `reads "li" ["Soup", "Salad"]` | the elements for a CSS selector have exactly these texts |
 | `at "/people/"`, `titled "People"`, `answers 404` | the page has this address, title or status |

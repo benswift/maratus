@@ -1,6 +1,6 @@
 --- a/client/cinch-live.js
 +++ b/client/cinch-live.js
-@@ -443,11 +443,56 @@
+@@ -443,11 +443,70 @@
      );
    }
  
@@ -20,9 +20,12 @@
 +    return JSON.stringify(Array.from(field.selectedOptions, (option) => option.value));
 +  }
 +
-+  // What the server has put there, which is what a new field with the same attributes has.
-+  function givenContent(field) {
-+    return contentIn(parseHtmlToChildren(field.ownerDocument, field.outerHTML)[0]);
++  // What the server has put there.
++  function givenIn(field) {
++    if (isBox(field)) return String(field.defaultChecked);
++    if (field.tagName !== "SELECT") return field.defaultValue;
++    const options = Array.from(field.options).filter((option) => option.defaultSelected);
++    return JSON.stringify(options.map((option) => option.value));
 +  }
 +
 +  // The fields that change together: a radio button with the others of its group.
@@ -31,6 +34,17 @@
 +    const all = field.form ? field.form.elements : field.getRootNode().querySelectorAll("input");
 +    return Array.from(all).filter(
 +      (one) => one.type === "radio" && one.name === field.name && one.form === field.form
++    );
++  }
++
++  // Whether a field can keep what's in it. In a list without keys, a box can become the one of
++  // another row.
++  function canKeep(field, next) {
++    return (
++      !next.hasAttribute("data-cinch-force-value") &&
++      field.name === next.name &&
++      field.type === next.type &&
++      (!isBox(field) || field.value === next.value)
 +    );
 +  }
 +
@@ -58,7 +72,7 @@
      // Remove attributes no longer present (preserving runtime-only data-cinch-dirty / disabled tracking)
      for (let i = fromAttrs.length - 1; i >= 0; i--) {
        const name = fromAttrs[i].name;
-@@ -476,7 +521,7 @@
+@@ -476,7 +535,7 @@
        const type = (fromEl.type || "").toLowerCase();
        if (tag === "INPUT" && (type === "checkbox" || type === "radio")) {
          const nextChecked = toEl.hasAttribute("checked");
@@ -67,7 +81,7 @@
            fromEl.checked = nextChecked;
          }
        } else if (tag !== "SELECT") {
-@@ -487,9 +532,12 @@
+@@ -487,9 +546,12 @@
            active &&
            fromEl.getAttribute("data-cinch-dirty") === "1" &&
            !toEl.hasAttribute("data-cinch-force-value");
@@ -81,7 +95,7 @@
          if (tag === "INPUT" && toEl.hasAttribute("value")) {
            if (fromEl.getAttribute("value") !== toEl.getAttribute("value")) {
              fromEl.setAttribute("value", toEl.getAttribute("value"));
-@@ -684,7 +732,16 @@
+@@ -684,7 +746,16 @@
        lifecycle.onBeforeUpdate(fromNode, toNode);
      }
  
@@ -99,7 +113,7 @@
  
      if (fromNode.tagName === "TEXTAREA") {
        // Textarea text content is already synced via value in syncAttributes
-@@ -697,6 +754,7 @@
+@@ -697,6 +768,7 @@
      if (!VOID_TAGS.has(fromNode.tagName)) {
        morphChildren(fromNode, Array.from(toNode.childNodes), doc, lifecycle);
      }
@@ -107,7 +121,7 @@
  
      if (typeof lifecycle.onUpdated === "function") {
        lifecycle.onUpdated(fromNode);
-@@ -1151,6 +1209,10 @@
+@@ -1151,6 +1223,10 @@
        this.debounceTimers = new Map();
        this.throttleState = new Map();
        this.inFlightDisabled = new Set();
@@ -118,17 +132,25 @@
        this.cleanups = [];
  
        const session =
-@@ -1231,6 +1293,9 @@
+@@ -1192,6 +1268,7 @@
+       const joinPush = this.channel.join();
+       joinPush.receive("ok", (resp) => {
+         if (resp && resp.rendered !== undefined) {
++          this._startAgain();
+           this.applyDiff(resp.rendered, true);
+         }
+         for (const hook of this.hookInstances.values()) {
+@@ -1231,6 +1308,9 @@
        const view = this;
  
        morphDOM(rootNode, html, {
 +        keepsContent(field, next) {
-+          return view._keepsContent(field, next, isInitial);
++          return view._keepsContent(field, next);
 +        },
          onMounted(node) {
            view._scanAndMountHooks(node);
          },
-@@ -1256,7 +1321,8 @@
+@@ -1256,7 +1336,8 @@
        }
      }
  
@@ -138,7 +160,7 @@
        const payload = { type, event, value: value || {} };
        if (cid !== undefined && cid !== null) {
          payload.cid = cid;
-@@ -1274,6 +1340,7 @@
+@@ -1274,6 +1355,7 @@
        push
          .receive("ok", (resp) => {
            restore();
@@ -146,7 +168,7 @@
            if (resp && resp.diff) {
              this.applyDiff(resp.diff, false);
            }
-@@ -1283,6 +1350,38 @@
+@@ -1283,6 +1365,41 @@
        return push;
      }
  
@@ -154,17 +176,20 @@
 +    // than the change, because the answer to an event arrives after somebody has gone on. And
 +    // without a `phx-change`, the server only gets the change when the form is sent. Until then,
 +    // the field only changes if the server gives it another value than before.
-+    _keepsContent(field, next, isInitial) {
-+      if (!this.unanswered.has(field) || next.hasAttribute("data-cinch-force-value")) return false;
-+      if (field.name !== next.name || field.type !== next.type) return false;
-+      // In a list without keys, a box can become the one of another row.
-+      if (isBox(field) && field.value !== next.value) return false;
-+      if (this._closestBinding(field, "change") === null) {
-+        return givenContent(field) === contentIn(next);
++    _keepsContent(field, next) {
++      if (!this.unanswered.has(field) || !canKeep(field, next)) return false;
++      return this._hasChange(field) || givenIn(field) === givenIn(next);
++    }
++
++    _hasChange(field) {
++      return this._closestBinding(field, "change") !== null;
++    }
++
++    // At a new connection the server starts again, without the events of the one before.
++    _startAgain() {
++      for (const field of this.el.querySelectorAll("input, textarea, select")) {
++        if (this._hasChange(field)) this.unanswered.delete(field);
 +      }
-+      // At a new connection the server starts again, without the events of the one before.
-+      if (isInitial) this.unanswered.delete(field);
-+      return !isInitial;
 +    }
 +
 +    _markChanged(field) {
@@ -185,7 +210,7 @@
      _attachDelegatedListeners() {
        const root = this.el;
        const add = (target, type, handler, opts) => {
-@@ -1317,10 +1416,12 @@
+@@ -1317,10 +1434,12 @@
          if (field && field.setAttribute && (field.tagName === "INPUT" || field.tagName === "TEXTAREA")) {
            field.setAttribute("data-cinch-dirty", "1");
          }
@@ -198,7 +223,7 @@
          this._handleChangeOrInput(e, false);
        });
  
-@@ -1335,7 +1436,8 @@
+@@ -1335,7 +1454,8 @@
          const formData = serializeForm(form, submitter, null);
          const values = Object.assign(extractPhxValues(form), formData);
          const btn = submitter || form.querySelector("[type=submit]");
@@ -208,7 +233,7 @@
        });
  
        add(root, "focusout", (e) => {
-@@ -1352,7 +1454,8 @@
+@@ -1352,7 +1472,8 @@
            const ev = getDirectiveAttr(blurTarget, "blur");
            const val = extractPhxValues(blurTarget);
            if (blurTarget.value !== undefined) val.value = blurTarget.value;
@@ -218,7 +243,7 @@
          }
        });
  
-@@ -1415,14 +1518,15 @@
+@@ -1415,14 +1536,15 @@
          : Object.assign(extractPhxValues(bound), {
              value: target.type === "checkbox" ? target.checked : target.value,
            });

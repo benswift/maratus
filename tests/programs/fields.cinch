@@ -8,6 +8,7 @@
 -- stories. The output has the same lines.
 import algebra/semigroup
 import data/json
+import data/list (zip)
 import data/string as string
 import effect/process as process
 import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
@@ -48,7 +49,7 @@ offered turn = case turn of
   3 -> Fields { text = "given", long = "", box = False, way = "", pick = "three" }
   _ -> nothing
 
--- | Two lists have these rows, one of them with an `id` for each.
+-- | Two lists have these rows. One has an `id` for each, and its ticks are on the server.
 rows: Nat -> List String
 rows turn = case turn of
   1 -> ["c", "a", "b"]
@@ -57,32 +58,81 @@ rows turn = case turn of
   _ -> ["a", "b"]
 
 -- | `turn` is the same for all pages of a story, and `count` says how many events this page had.
-data State = { heard: Fields, solo: String, alone: Bool, turn: Nat, count: Nat }
+-- After a new connection, an event `again` counts for a hundred.
+data State = {
+  heard: Fields,
+  reason: String,
+  lines: List String,
+  marks: Nat,
+  place: (String, String),
+  kept: List String,
+  filter: String,
+  solo: String,
+  alone: Bool,
+  turn: Nat,
+  count: Nat,
+}
 
 fields: TVar (List (String, Nat)) -> (story: String) -> Page
 fields turns name = page (View
   { start = \_ -> do
       turn <- turn-of turns name
-      Ok (State { heard = nothing, solo = "", alone = False, turn, count = 0 })
+      Ok (after-others turn (State { heard = Fields { ..nothing, way = "b" }, reason = "", lines = ["first"], marks = 0, place = ("one", "one 1"), kept = [], filter = "", solo = "", alone = False, turn, count = 0 }))
   , event = \event before -> do
-      let now = State { ..before, count = before.count + 1 }
+      let
+        now = State { ..before, count = before.count + (if event.name == "again" then 100 else 1) }
+        text = \name -> maybe "" identity (field name event)
       case event.name of
-        "typing" -> stay (State { ..now, heard = heard-in event })
-        "send" -> stay (State { ..now, heard = nothing })
+        "typing" -> stay (State { ..now, heard = heard-in event, reason = text "reason" })
+        "again" -> stay (State { ..now, heard = heard-in event, reason = text "reason" })
+        "send" -> stay (State { ..now, heard = nothing, reason = "" })
+        "lining" -> stay (State { ..now, lines = texts-in "lines" event.value, marks = string/length (text "marks") })
+        "add" -> stay (State { ..now, lines = take 3 (append now.lines [""]) })
+        "mark" -> stay (State { ..now, marks = now.marks + 1 })
+        "placing" -> stay (State { ..now, place = placed (text "land") (text "town") })
+        "keeping" -> stay (State { ..now, kept = texts-in "kept" event.value })
+        "filter" -> stay (State { ..now, filter = text "filter" })
         "solo" -> stay (State { ..now, solo = maybe "" identity (field "solo" event) })
         "alone" -> stay (State { ..now, alone = is-yes event.value })
         "give" -> do
           give turns name
           turn <- turn-of turns name
-          tell [message name JNull] ({ ..now, turn })
+          tell [message name JNull] (after-others turn now)
         _ -> stay now
   , news = \_ now -> do
       turn <- turn-of turns name
-      { ..now, turn }
+      after-others turn now
   , topics = \_ -> [name]
   , title = \_ -> "Fields"
   , show = show-fields
   })
+
+-- | In each turn but the first, others have also changed something in the forms with a
+-- `phx-change`.
+after-others: Nat -> State -> State
+after-others turn now = case turn of
+  1 -> State { ..now, turn, heard = Fields { ..now.heard, way = "b" }, place = ("two", "two 2") }
+  2 -> State { ..now, turn, heard = Fields { ..now.heard, way = "c", long = "others" } }
+  3 -> State { ..now, turn, heard = Fields { ..now.heard, way = "a" }, place = ("one", "one 2") }
+  _ -> State { ..now, turn }
+
+-- | A town that's in this country, which is the first one unless it's among them already.
+placed: (land: String) -> (town: String) -> (String, String)
+placed land town = (land, if string/has-prefix land town then town else land <> " 1")
+
+towns: (land: String) -> List String
+towns land = [land <> " 1", land <> " 2"]
+
+texts-in: (name: String) -> Json -> List String
+texts-in name value = case value of
+  JObj other list rest -> if other == name then all-texts list else texts-in name rest
+  _ -> []
+
+all-texts: Json -> List String
+all-texts list = case list of
+  JArr (JStr text) rest -> text : all-texts rest
+  JArr _ rest -> all-texts rest
+  _ -> []
 
 -- | The server removes spaces around a text, and has A for a C.
 heard-in: Event -> Fields
@@ -110,8 +160,9 @@ next turn = if turn == 3 then 0 else turn + 1
 
 show-fields: State -> Live/LiveNode
 show-fields now = live!{
-  <form phx-change="typing" phx-submit="send">
+  <form phx-change="typing" phx-submit="send" phx-auto-recover="again">
     {kinds "" now.heard}
+    @if {now.heard.pick == "three"} {<p><label>Reason <input name="reason" value={now.reason}></label></p>} @else {}
     <button>Send</button>
   </form>
   <form phx-submit="keep" data-turn={nat-to-string now.turn}>
@@ -120,14 +171,34 @@ show-fields now = live!{
     <p><label>Solo <input name="solo" value={now.solo} phx-change="solo"></label></p>
     <button>Keep</button>
   </form>
-  <form>
-    <div>@for one in {rows now.turn} {<p>{box ("Row " <> one) "row" one False []}</p>}</div>
-    <div>@for one in {rows now.turn} {<p id={"kept-" <> one}>{box ("Kept " <> one) "kept" one False []}</p>}</div>
+  <form>@for one in {rows now.turn} {<p>{box ("Row " <> one) "row" one False []}</p>}</form>
+  <form phx-change="keeping">
+    @for one in {rows now.turn} {<p id={"kept-" <> one}>{box ("Kept " <> one) "kept[]" one (elem one now.kept) []}</p>}
+  </form>
+  <form phx-change="filter" phx-submit="filter" phx-auto-recover="ignore">
+    <p><label>Filter <input name="filter" value={now.filter}></label></p>
+  </form>
+  <form phx-change="lining" phx-submit="lining">
+    {map (\(number, line) -> live!{<p><label>#{"Line " <> number} <input name="lines[]" value={line}></label></p>}) (zip ["1", "2", "3"] now.lines)}
+    <input type="hidden" name="marks" value={string/concat-all (replicate now.marks "x")}>
+    <button type="button" phx-click="add">Add</button> <button type="button" phx-click="mark">Mark</button>
+  </form>
+  <form phx-change="placing">
+    <p><label>Land <select name="land">{option "one" (land-of now)}{option "two" (land-of now)}</select></label></p>
+    <p><label>Town <select name="town">{map (\town -> option town (town-of now)) (towns (land-of now))}</select></label></p>
   </form>
   <p>{box "Alone" "alone" "yes" now.alone [Live/live-attr "phx-change" "alone"]}</p>
   <button phx-click="give">Give</button> <button phx-click="nothing">Nothing</button>
-  <output>#{nat-to-string now.count}</output>
+  <output>#{nat-to-string now.count} events, #{nat-to-string now.marks} marks</output>
 }
+
+land-of: State -> String
+land-of now = case now.place of
+  (land, _) -> land
+
+town-of: State -> String
+town-of now = case now.place of
+  (_, town) -> town
 
 -- | One of each kind. The labels start with these words.
 kinds: (start: String) -> Fields -> Live/LiveNode

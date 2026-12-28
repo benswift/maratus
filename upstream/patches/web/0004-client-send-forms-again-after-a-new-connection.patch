@@ -1,0 +1,193 @@
+--- a/client/cinch-live.js
++++ b/client/cinch-live.js
+@@ -466,6 +466,26 @@
+     return JSON.stringify(options.map((option) => option.value));
+   }
+ 
++  // What a new field with the same attributes has.
++  function contentOfNew(field) {
++    return contentIn(parseHtmlToChildren(field.ownerDocument, field.outerHTML)[0]);
++  }
++
++  // This element if it's a field, and the fields inside it.
++  function fieldsIn(node) {
++    if (node.nodeType !== 1) return [];
++    return [node, ...node.querySelectorAll("input, textarea, select")].filter(isField);
++  }
++
++  // Whether a new connection gets what somebody has put in this form.
++  function isSentAgain(el) {
++    return (
++      el.tagName === "FORM" &&
++      getDirectiveAttr(el, "change") !== null &&
++      getDirectiveAttr(el, "auto-recover") !== "ignore"
++    );
++  }
++
+   // The fields that change together: a radio button with the others of its group.
+   function changedTogether(field) {
+     if (field.type !== "radio" || !field.name) return [field];
+@@ -984,7 +1004,8 @@
+       this.joinPush.receive("ok", () => {
+         this.state = CHANNEL_STATES.joined;
+         this._clearRejoinTimer();
+-        this._flushPushBuffer();
++        // The view first sends what's in its forms.
++        queueMicrotask(() => this._flushPushBuffer());
+       });
+ 
+       this.joinPush.receive("error", () => {
+@@ -1229,6 +1250,9 @@
+       this.unanswered = new WeakMap();
+       // What was in each field at its last `input` event.
+       this.reported = new WeakMap();
++      // Somebody's own fields: those that they have changed, and those that the answer to an event
++      // has changed or added. Once news changes one, it isn't here any more.
++      this.own = new WeakSet();
+       this.cleanups = [];
+ 
+       const session =
+@@ -1270,8 +1294,9 @@
+       const joinPush = this.channel.join();
+       joinPush.receive("ok", (resp) => {
+         if (resp && resp.rendered !== undefined) {
+-          this._startAgain();
++          const forms = this._startAgain();
+           this.applyDiff(resp.rendered, true);
++          this._sendAgain(forms);
+         }
+         for (const hook of this.hookInstances.values()) {
+           if (typeof hook.reconnected === "function") hook.reconnected();
+@@ -1294,7 +1319,8 @@
+       }
+     }
+ 
+-    applyDiff(rawDiff, isInitial) {
++    // `isAnswer` says that this is the answer to an event of this page.
++    applyDiff(rawDiff, isInitial, isAnswer) {
+       if (!rawDiff) return;
+       this.tree = isInitial ? normalizeTreePayload(rawDiff) : mergeDiff(this.tree, rawDiff);
+       if (isPlainObject(this.tree.c)) {
+@@ -1311,9 +1337,10 @@
+ 
+       morphDOM(rootNode, html, {
+         keepsContent(field, next) {
+-          return view._keepsContent(field, next);
++          return view._keepsContent(field, next, isAnswer);
+         },
+         onMounted(node) {
++          if (isAnswer) for (const field of fieldsIn(node)) view.own.add(field);
+           view._scanAndMountHooks(node);
+         },
+         onBeforeUpdate(node) {
+@@ -1349,6 +1376,7 @@
+         this._setDisabledWith(targetEl, disableText);
+       }
+       const push = this.channel.push("event", payload);
++      push.changed = type === "change" && content ? content.fields : null;
+       const restore = () => {
+         if (targetEl && disableText !== null) {
+           this._clearDisabledWith(targetEl);
+@@ -1359,7 +1387,7 @@
+           restore();
+           if (content) this._markAnswered(content);
+           if (resp && resp.diff) {
+-            this.applyDiff(resp.diff, false);
++            this.applyDiff(resp.diff, false, true);
+           }
+         })
+         .receive("error", restore)
+@@ -1371,22 +1399,75 @@
+     // than the change, because the answer to an event arrives after somebody has gone on. And
+     // without a `phx-change`, the server only gets the change when the form is sent. Until then,
+     // the field only changes if the server gives it another value than before.
+-    _keepsContent(field, next) {
+-      if (!this.unanswered.has(field) || !canKeep(field, next)) return false;
+-      return this._hasChange(field) || givenIn(field) === givenIn(next);
++    _keepsContent(field, next, isAnswer) {
++      const isAble = canKeep(field, next);
++      const isSame = isAble && givenIn(field) === givenIn(next);
++      if (this.unanswered.has(field) && (isSame || (isAble && this._hasChange(field)))) return true;
++      if (isSame) return false;
++      for (const one of changedTogether(field)) {
++        if (isAble && isAnswer) this.own.add(one);
++        else this.own.delete(one);
++      }
++      return false;
+     }
+ 
+     _hasChange(field) {
+       return this._closestBinding(field, "change") !== null;
+     }
+ 
+-    // At a new connection the server starts again, without the events of the one before.
++    // At a new connection the server starts again, without the events of the one before. A field
++    // keeps what somebody has put in it if the server is about to get that, with its form or with
++    // a change that waits for the connection. The result is the forms, with what's in them.
+     _startAgain() {
+-      for (const field of this.el.querySelectorAll("input, textarea, select")) {
+-        if (this._hasChange(field)) this.unanswered.delete(field);
++      const waiting = this._waitingChanges();
++      for (const field of fieldsIn(this.el)) {
++        const bound = this._closestBinding(field, "change");
++        if (bound === null) continue;
++        const isComing =
++          isSentAgain(bound) || waiting.some((fields) => Array.from(fields).includes(field));
++        if (!this.own.has(field) || !isComing) this.unanswered.delete(field);
++        else if (!this.unanswered.has(field)) this.unanswered.set(field, 0);
++      }
++      const forms = Array.from(this.el.querySelectorAll("form")).filter(isSentAgain);
++      return forms.map((form) => {
++        const own = Array.from(form.elements)
++          .filter((one) => this.own.has(one) && this._closestBinding(one, "change") === form)
++          .map((field) => ({ field, content: contentIn(field) }));
++        return { form, own, values: serializeForm(form, null, null) };
++      });
++    }
++
++    // Tell the server what somebody has put in these forms, if it has something else.
++    _sendAgain(forms) {
++      const waiting = this._waitingChanges();
++      for (const { form, own, values } of forms) {
++        // A change that waits for the connection has the whole form.
++        if (waiting.includes(form.elements)) continue;
++        // The new version may not have a line that somebody has added, or the options that go with
++        // another choice. Then the server gets the form as it was.
++        const isLost = own.some(
++          ({ field, content }) => !field.isConnected || contentIn(field) !== content
++        );
++        const isDifferent = own.some(({ field }) => contentIn(field) !== contentOfNew(field));
++        if (!form.isConnected || !(isLost || isDifferent)) {
++          for (const { field } of own) this.unanswered.delete(field);
++          continue;
++        }
++        const now = isLost ? values : serializeForm(form, null, null);
++        const all = Object.assign(extractPhxValues(form), now);
++        const event = getDirectiveAttr(form, "auto-recover") || getDirectiveAttr(form, "change");
++        const content = this._contentOf(form.elements);
++        this.pushEvent("change", event, all, form, this._resolveCid(form), content);
+       }
+     }
+ 
++    // The fields of each change that waits for the connection.
++    _waitingChanges() {
++      return this.channel.pushBuffer
++        .filter((push) => push.changed && !push._hasReceived("timeout"))
++        .map((push) => push.changed);
++    }
++
+     // While somebody types, a field doesn't change. So the server's text, such as one without
+     // spaces around it, is only shown once they have left.
+     _showGiven(field) {
+@@ -1398,7 +1479,10 @@
+ 
+     _markChanged(field) {
+       this.changes += 1;
+-      for (const one of changedTogether(field)) this.unanswered.set(one, this.changes);
++      for (const one of changedTogether(field)) {
++        this.unanswered.set(one, this.changes);
++        this.own.add(one);
++      }
+     }
+ 
+     _contentOf(fields) {

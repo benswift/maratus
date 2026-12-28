@@ -578,6 +578,28 @@ const parts = {
     check(`${name}: a change while Edda was disconnected shows as a conflict`, await edda.run(value, "#f-job") === "Mine");
     await edda.until(() => document.querySelector("#f-biography").value === "Their text");
     check(`${name}: untouched fields show what was saved meanwhile`, biography !== "Their text" && await edda.run(value, "#f-name") === "Their name" && await edda.run(() => document.querySelectorAll(".theirs").length === 1));
+
+    await edda.visit("/people");
+    const tick = (page, row) => page.run((row) => document.querySelector(`#row-${row} input`).click(), row);
+    await tick(edda, 10);
+    await tick(edda, 11);
+    await edda.says("main", "2 chosen");
+    await ada.visit("/people/10/edit");
+    await server.again(async () => {
+      await edda.until(() => document.documentElement.dataset.live === "disconnected");
+    }, async () => {
+      await ada.until(connected, { limit: 20_000 });
+      await ada.fill("#f-job", "Changed meanwhile");
+      await ada.save();
+    });
+    await edda.until(connected, { limit: 20_000 });
+    await edda.says("main", "2 chosen");
+    await edda.says("#row-10", "Changed meanwhile");
+    const ticked = await edda.run(() => [...document.querySelectorAll("tbody input:checked")].map((one) => one.closest("tr").id).join());
+    check(`${name}: rows stay ticked over a restart, also one that Ada has changed`, ticked === "row-10,row-11", ticked);
+    await edda.push("Back to draft");
+    await edda.says(".notices", "It's a draft again: 2.");
+    check(`${name}: and an action takes them`, true);
     await Promise.all([edda.close(), ada.close()]);
   },
 };
