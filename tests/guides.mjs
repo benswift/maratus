@@ -143,6 +143,7 @@ function* files(folder) {
 const places = [
   "cinchweb/src",
   "cinchweb/templates",
+  "cinchweb/command",
   "cinchweb/tests/programs",
   "pilots/admin",
   "pilots/benswift.me",
