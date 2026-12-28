@@ -2,7 +2,7 @@
 // its texts on purpose. It's read with the compiler, made into pages, and used in a Chrome.
 //
 //     node tests/pages.mjs PROGRAM
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -100,6 +100,19 @@ async function making() {
   check("no file from outside is there", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
   const again = await docs("pages", data, "--out", out);
   check("making it again takes the same folder", again.status === 0, again.said);
+  // The package can be in a folder of its repository, and what's around it is there too.
+  const placed = join(folder, "placed"), there = join(folder, "placed-out");
+  cpSync(data, placed, { recursive: true });
+  const leads = async (from) => {
+    writeFileSync(join(placed, "package.json"), JSON.stringify({ ...json(join(data, "package.json")), source: { revision: "", ...from } }));
+    const { status, said } = await docs("pages", placed, "--out", there);
+    if (status) return said;
+    return [...readFileSync(join(there, "index.html"), "utf8").matchAll(/<a href="(https:[^"]*)">(something|out of)/g)].map(([, to]) => to);
+  };
+  const web = "https://example.org/blob/main";
+  same("a link to another file leads to the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), [`${web}/packages/more/shapes/docs/gone.md`, `${web}/packages/secret.md`]);
+  same("one out of the repository leads nowhere", await leads({ address: `${web}/shapes`, inside: "shapes" }), [`${web}/shapes/docs/gone.md`]);
+  same("and so does one out of the package, if nobody knows where that is", await leads({ address: `${web}/shapes`, inside: "another" }), [`${web}/shapes/docs/gone.md`]);
   const taken = await docs("pages", data, "--out", source);
   check("a folder with somebody's files stays as it is", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
 }
@@ -299,6 +312,19 @@ async function many() {
   check("the address of a tree leads to each package's files", page.includes('href="https://example.org/blob/main/plain/src/plain.cinch"'), /href="https:[^"]*"/.exec(page)?.[0]);
   const index = readFileSync(join(result, "index.html"), "utf8");
   check("the first page has them all", ["test/clash", "test/plain", "torn"].every((name) => index.includes(name)));
+  // A repository whose newest revision has been pushed, as far as Git knows.
+  const git = (...words) => execFileSync("git", ["-C", tree, "-c", "user.name=Vera", "-c", "user.email=vera@example.org", ...words], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "all: start");
+  git("remote", "add", "origin", "https://vera:secret@github.com/somebody/things.git");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const revision = git("rev-parse", "HEAD"), pushed = join(folder, "pushed");
+  await docs("read", join(tree, "plain"), "--out", pushed);
+  same("a revision that has been pushed has an address", json(join(pushed, "package.json")).source, { address: `https://github.com/somebody/things/blob/${revision}/plain`, revision, inside: "plain" });
+  writeFileSync(join(tree, "plain/README.md"), "# Not in there yet\n");
+  await docs("read", join(tree, "plain"), "--out", pushed);
+  same("one with changes hasn't", json(join(pushed, "package.json")).source, null);
   await docsIn(tree, "all", "--out", "manuals");
   const again = await docsIn(tree, "all", "--out", "manuals");
   check("what's made in the tree isn't a package of it", again.said.startsWith("Reading 3 packages"), again.said);

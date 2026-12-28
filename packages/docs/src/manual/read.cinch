@@ -385,13 +385,15 @@ home-in-library checkout home name = if home /= "data/core" then home
 gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> [IO] Checked Package
 gathered order checkout folder one needs given refused borrowed modules = do
   known-source <- (if is-some order.source then None else source-of folder)
-  (_, revision-here) <- files/output-of ["git", "-C", folder, "rev-parse", "HEAD"]
+  (_, here) <- files/output-of ["git", "-C", folder, "rev-parse", "HEAD", "--show-prefix"]
   guides <- guides-of folder
   library <- packages (checkout <> "/packages/stdlib")
   (_, revision) <- files/output-of ["git", "-C", checkout, "rev-parse", "HEAD"]
   examples <- (if order.examples then examples-of order folder modules guides else [])
   let
-    source = maybe known-source (\address -> Some (Source { address, revision = scan/string-strip revision-here })) order.source
+    source = maybe known-source (\address -> Some (case scan/string-lines here of
+      revision : inside : _ -> Source { address, revision, inside = plain-folder inside }
+      _ -> Source { address, revision = "", inside = "" })) order.source
     others = filter (\other -> other.name /= one.name) (append needs (case library of
       Fine (first : _) -> [first]
       _ -> []))
@@ -465,12 +467,18 @@ source-of folder = do
       cd "$origin" || exit 1
       origin=
     done
-    [ -n "$origin" ] && printf '%s\\n/%s\\n%s\\n' "$revision" "$inside" "$origin"
+    [ -n "$origin" ] && printf '%s\\n%s\\n%s\\n' "$revision" "$inside" "$origin"
     """, folder]
   case (status, scan/string-lines said) of
-    (0, revision : inside : origin : _) -> map (\address -> Source { address, revision })
-      (on-the-web revision (maybe inside identity (without-end "/" inside)) origin)
+    (0, revision : below : origin : _) ->
+      let inside = plain-folder below
+      in map (\address -> Source { address, revision, inside })
+        (on-the-web revision (if inside == "" then "" else "/" <> inside) origin)
     _ -> None
+
+-- | Git writes `packages/web/`, or nothing for the whole repository.
+plain-folder: String -> String
+plain-folder inside = maybe inside identity (without-end "/" inside)
 
 -- | `git@github.com:somebody/thing.git` is at `https://github.com/somebody/thing`. A name or a
 -- password in the address stays out.
