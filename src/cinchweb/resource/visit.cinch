@@ -1,0 +1,148 @@
+-- Live pages for somebody who is signed in. The account is read again at each event and each
+-- message, because a session can end and a role can change while a page is open. If the
+-- database doesn't answer, the page keeps its state and shows a notice.
+import algebra/semigroup
+import data/json
+import data/string as string
+import effect/stm (STM)
+import text/strconv as strconv
+import web/live/template as Live
+import web/types (SafeHtml)
+import syntax web/live/template as live
+
+import cinchweb/data (Busy, Failure, Unsure, explain)
+import cinchweb/live (
+  Elsewhere, Event, Later, Message, Page, Refusal, Stay, Step, View, page
+)
+import cinchweb/resource (
+  Failed, Invalid, Missing, Problem, Refused, Resource, Stale, Unaccepted, input-called, link-called
+)
+import cinchweb/resource/look (nothing, part)
+import cinchweb/resource/store (Trouble)
+import cinchweb/terminal (complain)
+
+export Visit (..), Inner (..), visited, statically
+export later, trouble-text, news-ids
+
+data Visit actor = {
+  -- | Who it is now. None for somebody who isn't signed in, or not any more.
+  who: Unit -> [IO, STM] Result Failure (Option actor),
+  -- | The address for signing in.
+  sign-in: String,
+  -- | Topics with news about this person, such as a new role or the end of a session.
+  follows: actor -> List String,
+}
+
+-- | A view whose functions also take the signed-in person.
+data Inner actor s = {
+  start: actor -> [IO, STM] Result Refusal s,
+  event: actor -> Event -> s -> [IO, STM] Step s,
+  news: actor -> Message -> s -> [IO, STM] s,
+  topics: s -> List String,
+  title: s -> String,
+  show: actor -> s -> Live/LiveNode,
+}
+
+data State actor s
+  -- | The flag is true if the database didn't answer at the last event or message.
+  | Here actor s Bool
+  | SignedOut
+
+visited: forall actor s. Visit actor -> Inner actor s -> Page
+visited visit inner = page (View
+  { start = \_ -> do
+      known <- visit.who ()
+      case known of
+        Err why -> later why
+        Ok None -> Err (Elsewhere visit.sign-in)
+        Ok (Some actor) -> do
+          begun <- inner.start actor
+          case begun of
+            Err refusal -> Err refusal
+            Ok state -> Ok (Here actor state False)
+  , event = \event state -> case state of
+      SignedOut -> Step { state, messages = [], next = Stay }
+      Here actor inside _ -> do
+        known <- visit.who ()
+        case known of
+          Err why -> do
+            complain (explain why)
+            Step { state = Here actor inside True, messages = [], next = Stay }
+          Ok None -> Step { state = SignedOut, messages = [], next = Stay }
+          Ok (Some now) -> do
+            step <- inner.event now event inside
+            Step { state = Here now step.state False, messages = step.messages, next = step.next }
+  , news = \news state -> case state of
+      SignedOut -> SignedOut
+      Here actor inside _ -> do
+        known <- visit.who ()
+        case known of
+          Err why -> do
+            complain (explain why)
+            Here actor inside True
+          Ok None -> SignedOut
+          Ok (Some now) -> do
+            after <- inner.news now news inside
+            Here now after False
+  , topics = \state -> (case state of
+      SignedOut -> []
+      Here actor inside _ -> append (visit.follows actor) (inner.topics inside))
+  , title = \state -> (case state of
+      SignedOut -> "Signed out"
+      Here _ inside _ -> inner.title inside)
+  , show = \state -> show-state visit inner state
+  })
+
+show-state: forall actor s. Visit actor -> Inner actor s -> State actor s -> Live/LiveNode
+show-state visit inner state = case state of
+  SignedOut -> live!{<div class="page"><h1>You're signed out</h1><p><a href={visit.sign-in}>Sign in</a> to go on.</p></div>}
+  Here actor inside is-away -> live!{<div class="page">{part (if is-away then away else nothing)}{inner.show actor inside}</div>}
+
+away: Live/LiveNode
+away = live!{<p class="notice bad" role="alert">The database isn't answering, so nothing has changed. What you've typed is still here. Try again in a moment.</p>}
+
+-- | The same page as plain HTML, in answer to a posted form. It isn't connected, so it doesn't
+-- change by itself.
+statically: forall actor s. Inner actor s -> actor -> s -> SafeHtml
+statically inner actor state = Live/render-live-html (live!{<div class="page">{inner.show actor state}</div>})
+
+-- | Why there's no page now. What the database said goes into the log.
+later: forall a. Failure -> [IO] Result Refusal a
+later why = do
+  complain (explain why)
+  Err Later
+
+-- | Why an action didn't happen, in a sentence or two.
+trouble-text: forall actor r. Resource actor r -> Trouble r -> String
+trouble-text about trouble =
+  let row = maybe "This" (\(_, title) -> "“" <> title <> "”") trouble.with-row
+  in case trouble.why of
+    Missing -> "This isn't here any more."
+    Refused -> row <> " can't be changed like this, or not by you."
+    Stale _ -> row <> " has changed since you last saw it. Look at it again first."
+    Invalid wrong -> string/join (map (\(name, why) -> if name == "" then why else label-of about name <> ": " <> why) wrong) " "
+    Unaccepted names -> "This can't be set here: " <> string/join names ", " <> "."
+    Failed failure -> failed-text failure
+
+label-of: forall actor r. Resource actor r -> (name: String) -> String
+label-of about name = case (input-called about name, link-called about name) of
+  (Some input, _) -> input.label
+  (_, Some link) -> link.label
+  _ -> name
+
+failed-text: Failure -> String
+failed-text failure = case failure of
+  Busy _ -> "Somebody else was saving the same thing just now, so your change isn't saved. Try again."
+  Unsure _ -> "The connection to the database broke, so this may or may not be saved. Check before you try again."
+  _ -> "The database isn't answering, so nothing has changed. Try again in a moment."
+
+-- | The rows that a message of `cinchweb/resource/store` is about.
+news-ids: Message -> List I64
+news-ids news = case news.body of
+  JObj "ids" ids _ -> numbers ids
+  _ -> []
+
+numbers: Json -> List I64
+numbers ids = case ids of
+  JArr (JStr id) rest -> append (either (\_ -> []) (\number -> [number]) (strconv/atoi id)) (numbers rest)
+  _ -> []

@@ -28,7 +28,7 @@ import cinchweb/resource (
 )
 import cinchweb/words (without-start)
 
-export Seen (..), one, Search (..), everything, Found (..), find-rows, page-size, again
+export Seen (..), one, Search (..), everything, Found (..), find-rows, numbers, page-size, again
 export choices, titles, now
 export Chosen (..), Asked (..), asked, Trouble (..), Done (..), act
 
@@ -86,7 +86,7 @@ title-of actor to id = concat-map identity
 select: List Part -> (from: String) -> Sql
 select wanted from = concat-map identity [[Say "SELECT "], listed (map (\part -> part.sql) wanted), [Say (string/concat-all [" FROM ", quoted from, " WHERE "])]]
 
--- | The other way round from `parts`.
+-- | The row from the cells that `parts` has selected.
 read-seen: forall actor r. Resource actor r -> List (Column r) -> List (Action actor r) -> List Cell -> Option (Seen r)
 read-seen about columns acts cells = case cells of
   Whole id : Whole version : title : rest ->
@@ -209,25 +209,39 @@ page-size = 25
 find-rows: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (Found t)
 find-rows reads about actor search = do
   let
-    seen = scoped (about.known.seen actor)
-    words = has-words about.searched search.words
-    narrowing = all-of (map (\(name, text) -> with-value about actor name text) search.only)
-    wanted = all-of [seen, words, narrowing]
     skipped = wrapping-mul-i64 page-size (wrapping-sub-i64 (if search.page > 1 then search.page else 1) 1)
     ending = append (sorting about actor search) [Say " LIMIT ", Put (Whole page-size), Say " OFFSET ", Put (Whole skipped)]
-  total <- count-rows reads about.known.table wanted
-  case total of
+  counts <- numbers reads about actor search
+  case counts of
     Err why -> Err why
-    Ok count -> do
-      found <- meeting reads about actor about.listed (on-rows about) wanted ending
+    Ok (total, tally) -> do
+      found <- meeting reads about actor about.listed (on-rows about) (searched about actor search) ending
       full <- (case found of
         Err why -> Err why
         Ok some -> with-links reads (shown-links about) actor some)
-      tally <- counted reads about (all-of [seen, words, all-of (map (\(name, text) -> with-value about actor name text) (filter (\(name, _) -> not (is-tallied about name)) search.only))])
-      case (full, tally) of
-        (Ok some, Ok counts) -> Ok (Found { rows = some, total = count, tally = counts })
-        (Err why, _) -> Err why
-        (_, Err why) -> Err why
+      case full of
+        Ok some -> Ok (Found { rows = some, total, tally })
+        Err why -> Err why
+
+-- | How many rows a search finds, and how many there are for each option.
+numbers: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
+numbers reads about actor search = do
+  total <- count-rows reads about.known.table (searched about actor search)
+  case total of
+    Err why -> Err why
+    Ok count -> do
+      tally <- counted reads about (searched about actor ({ ..search, only = filter (\(name, _) -> not (is-tallied about name)) search.only }))
+      case tally of
+        Ok counts -> Ok (count, counts)
+        Err why -> Err why
+
+-- | The rows that this person may see and that meet a search.
+searched: forall actor r. Resource actor r -> actor -> Search -> Condition r
+searched about actor search = all-of
+  [scoped (about.known.seen actor)
+  , has-words about.searched search.words
+  , all-of (map (\(name, text) -> with-value about actor name text) search.only)
+  ]
 
 shown-links: forall actor r. Resource actor r -> List (Link actor r)
 shown-links about = filter-map (\name -> link-called about name) about.listed-links
@@ -235,9 +249,9 @@ shown-links about = filter-map (\name -> link-called about name) about.listed-li
 is-tallied: forall actor r. Resource actor r -> String -> Bool
 is-tallied about name = maybe False (\column -> column.name == name) about.tallied
 
--- | The rows where a column has this value. A name that isn't for this is passed over, and
--- for a value that the column can't have there are none, nor for an id of a row that this
--- person can't see.
+-- | The rows where a column has this value. A name that the resource can't be narrowed by is
+-- ignored. A value that the column can't have finds nothing, and neither does the id of a row
+-- that this person can't see.
 with-value: forall actor r. Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
 with-value about actor name text =
   if text == "" || not (any (\column -> column.name == name) about.narrowed) then all-of []
@@ -651,7 +665,7 @@ from-failure: forall actor r. Resource actor r -> Action actor r -> Failure -> P
 from-failure about doing failure = case failure of
   Taken rule -> Invalid [(column-of about rule, maybe "Another one has this already." identity (lookup rule about.explained))]
   Unfit rule -> Invalid [(column-of about rule, maybe "This isn't allowed here." identity (lookup rule about.explained))]
-  Dangling _ -> Invalid [("", if doing.does == Removes then "Others still refer to it, so it has to stay." else "It refers to something that isn't there any more.")]
+  Dangling _ -> Invalid [("", if doing.does == Removes then "Other entries still refer to this, so it can't be deleted." else "It refers to something that isn't there any more.")]
   _ -> Failed failure
 
 -- | The column that a constraint is about. For one that can't be empty, the databases name the

@@ -1,0 +1,412 @@
+-- The page with the rows of a resource: search, filters, sorting and pages, and actions for
+-- several rows at once.
+--
+-- While it's open, rows change in place and keep their position, so that nobody clicks on the
+-- wrong one. After a message the page only reads the rows that the message names, and gets
+-- those that this person may see.
+import algebra/semigroup
+import data/list (nub)
+import data/string as string
+import effect/stm (STM)
+import text/strconv as strconv
+import web/live/template as Live
+import syntax web/live/template as live
+
+import cinchweb/data (Db, Failure, Whole, explain, reading)
+import cinchweb/data/table (Column, Id, Nothing)
+import cinchweb/live (Event, Message, Refusal, Step, fields, stay, tell)
+import cinchweb/resource (
+  Action, Adds, Changes, Input, Options, Refers, Removes, Resource, action-called, input-for,
+  link-called, shown-to
+)
+import cinchweb/resource/addresses (list-address, new-address, row-address, sorted-by)
+import cinchweb/resource/look (
+  Bad, Good, Notice, Quiet, nothing, notice-part, part, shown-cell, shown-references, words
+)
+import cinchweb/resource/store (
+  Asked, Chosen, Search, Seen, act, again, choices, find-rows, numbers, page-size
+)
+import cinchweb/resource/visit (Inner, later, news-ids, trouble-text)
+import cinchweb/terminal (complain)
+import cinchweb/words (split, without-end, without-start)
+
+export Listing (..), listing, submitted
+
+data Listing t = {
+  search: Search,
+  rows: List (Seen t),
+  -- | Rows on this page that aren't there any more, or not for this person.
+  gone: List I64,
+  -- | How many the search finds now, and how many it found when the rows were read.
+  total: I64,
+  found: I64,
+  tally: List (String, I64),
+  -- | The choices for each filter.
+  filters: List (String, List (String, String)),
+  ticked: List I64,
+  notice: Notice,
+  -- | The action for the ticked rows that needs a confirmation first.
+  asks: Option String,
+}
+
+listing: forall (r: Region) actor t. Db r -> Resource actor t -> Search -> (said: String) -> Inner actor (Listing t)
+listing db about search said = Inner
+  { start = \actor -> opened db (shown-to actor about) search said actor
+  , event = \actor event state -> (case event.name of
+      "tick" -> stay (ticking (fields event) state)
+      "act" -> do
+        (after, news) <- submitted db about actor (fields event) state
+        tell news after
+      _ -> stay state)
+  , news = \actor news state -> heard db about actor news state
+  , topics = \_ -> about.known.name : targets about
+  , title = \_ -> about.many
+  , show = \actor state -> show-listing (shown-to actor about) actor state
+  }
+
+-- | The other resources whose rows are shown here. The page follows their news too.
+targets: forall actor r. Resource actor r -> List String
+targets about =
+  let
+    columns = filter-map (\column -> (case input-for about column of
+      Some input -> (case input.shape of
+        Refers to -> Some to.name
+        _ -> None)
+      None -> None)) about.listed
+    links = filter-map (\name -> (case link-called about name of
+      Some link -> Some link.to.name
+      None -> None)) about.listed-links
+  in filter (\name -> name /= about.known.name) (nub (append columns links))
+
+opened: forall (r: Region) actor t. Db r -> Resource actor t -> Search -> String -> actor -> [IO, STM] Result Refusal (Listing t)
+opened db about search said actor = do
+  found <- find-rows (reading db) about actor search
+  filters <- filter-choices db about actor (filters-of about) []
+  case (found, filters) of
+    (Err why, _) -> later why
+    (_, Err why) -> later why
+    (Ok all, Ok some) -> Ok (Listing
+      { search, rows = all.rows, gone = [], total = all.total, found = all.total, tally = all.tally
+      , filters = some, ticked = [], notice = if said == "" then Quiet else Good said, asks = None })
+
+-- | The columns that a list can be narrowed by, without the one that has its own row of links.
+filters-of: forall actor r. Resource actor r -> List (Input actor r)
+filters-of about =
+  let tallied = maybe "" (\column -> column.name) about.tallied
+  in filter-map (\column -> if column.name == tallied then None else input-for about column) about.narrowed
+
+filter-choices: forall (r: Region) actor t. Db r -> Resource actor t -> actor -> List (Input actor t) -> List (String, List (String, String)) -> [IO, STM] Result Failure (List (String, List (String, String)))
+filter-choices db about actor inputs found = case inputs of
+  [] -> Ok (reverse found)
+  input : rest -> do
+    some <- (case input.shape of
+      Options options -> Ok options
+      Refers to -> do
+        rows <- choices (reading db) to actor "" 200
+        case rows of
+          Ok all -> Ok (map (\(id, title) -> (string/from-i64 id, title)) all)
+          Err why -> Err why
+      _ -> Ok [])
+    case some of
+      Err why -> Err why
+      Ok options -> filter-choices db about actor rest ((input.column.name, options) : found)
+
+id-of: forall t. Seen t -> I64
+id-of seen = case seen.row.id of
+  Id number -> number
+
+-- Events and news
+
+ticking: forall t. List (String, String) -> Listing t -> Listing t
+ticking given state =
+  let
+    present = filter (\id -> not (elem id state.gone)) (map id-of state.rows)
+    all = if lookup "form.all" given == Some "yes" then present else []
+  in if lookup "_target" given == Some "form.all" then { ..state, ticked = all }
+    else { ..state, ticked = map (\(id, _) -> id) (chosen-in given) }
+
+-- | The rows that a form names, each with the version that the person saw.
+chosen-in: List (String, String) -> List (I64, I64)
+chosen-in given = filter-map (\(name, text) -> if name /= "rows[]" then None
+  else case split ":" text of
+    [id, version] -> (case (strconv/atoi id, strconv/atoi version) of
+      (Ok number, Ok seen) -> Some (number, seen)
+      _ -> None)
+    _ -> None) given
+
+-- | Read the rows again that a message is about. For news of this resource those are the rows
+-- that it names, for news of another one the rows on the page that show it, and for news of
+-- the signed-in person all rows on the page.
+heard: forall (r: Region) actor t. Db r -> Resource actor t -> actor -> Message -> Listing t -> [IO, STM] Listing t
+heard db about actor news state =
+  let
+    ids = take 200 (news-ids news)
+    here = map id-of state.rows
+    about-them = if news.topic == about.known.name then ids
+      else if elem news.topic (targets about) then filter-map (\seen -> if shows about news.topic ids seen then Some (id-of seen) else None) state.rows
+      else here
+  in if is-empty about-them then state else refreshed db about actor about-them state
+
+-- | Whether a row refers to one of these rows, or is linked with one.
+shows: forall actor t. Resource actor t -> (topic: String) -> List I64 -> Seen t -> Bool
+shows about topic ids seen =
+  let
+    linked = concat-map (\(name, rows) -> (case link-called about name of
+      Some link -> if link.to.name == topic then map (\(id, _) -> id) rows else []
+      None -> [])) seen.links
+    referred = concat-map (\column -> (case input-for about column of
+      Some input -> (case input.shape of
+        Refers to -> if to.name == topic then maybe [] identity (column-id column seen) else []
+        _ -> [])
+      None -> [])) about.listed
+  in any (\id -> elem id ids) (append linked referred)
+
+column-id: forall t. Column t -> Seen t -> Option (List I64)
+column-id column seen = case lookup column.name seen.row.cells of
+  Some (Whole id) -> Some [id]
+  _ -> None
+
+refreshed: forall (r: Region) actor t. Db r -> Resource actor t -> actor -> List I64 -> Listing t -> [IO, STM] Listing t
+refreshed db about actor ids state = do
+  fresh <- again (reading db) about actor (map Id ids)
+  case fresh of
+    Err why -> do
+      complain (explain why)
+      { ..state, notice = Bad "The database isn't answering, so this list may be out of date." }
+    Ok some -> do
+      let
+        there = map id-of some
+        lost = filter (\id -> not (elem id there) && any (\seen -> id-of seen == id) state.rows) ids
+      if is-empty some && is-empty lost then state
+        else do
+          counts <- numbers (reading db) about actor state.search
+          let
+            rows = map (\seen -> maybe seen identity (find (\one -> id-of one == id-of seen) some)) state.rows
+            gone = nub (append lost (filter (\id -> not (elem id there)) state.gone))
+            (total, tally) = either (\_ -> (state.total, state.tally)) identity counts
+          { ..state, rows, gone, total, tally, ticked = filter (\id -> not (elem id gone)) state.ticked }
+
+-- Actions for several rows
+
+-- | The actions without fields, which can be done with several rows at once.
+for-many: forall actor r. Resource actor r -> List (Action actor r)
+for-many about = filter (\one -> one.does /= Adds && is-empty one.accepts && is-empty one.links) about.actions
+
+-- | Do what a button under the list asks for, with the rows that the form names, or ask
+-- first. Rows that don't allow it are left out, and the page says how many they were.
+submitted: forall (r: Region) actor t. Db r -> Resource actor t -> actor -> List (String, String) -> Listing t -> [IO, STM] (Listing t, List Message)
+submitted db about actor given state =
+  let
+    pressed = maybe "" identity (lookup "form.do" given)
+    name = maybe pressed identity (without-start "sure:" pressed)
+    chosen = chosen-in given
+    marked = { ..state, ticked = map (\(id, _) -> id) chosen, asks = None, notice = Quiet }
+  in case find (\one -> one.name == name) (for-many about) of
+    None -> (marked, [])
+    Some doing ->
+      if is-empty chosen then ({ ..marked, notice = Bad "Choose some rows first." }, [])
+        else if doing.asks /= "" && name == pressed then ({ ..marked, asks = Some name }, [])
+        else done-with db about doing actor chosen marked
+
+done-with: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> List (I64, I64) -> Listing t -> [IO, STM] (Listing t, List Message)
+done-with db about doing actor chosen state = do
+  now <- again (reading db) about actor (map (\(id, _) -> Id id) chosen)
+  case now of
+    Err why -> do
+      complain (explain why)
+      ({ ..state, notice = Bad "The database isn't answering, so nothing has changed. Try again in a moment." }, [])
+    Ok some -> do
+      let
+        able = filter (\(id, _) -> any (\seen -> id-of seen == id && elem doing.name seen.may) some) chosen
+        left-out = wrapping-sub-i64 (count-of chosen) (count-of able)
+      if is-empty able then ({ ..state, notice = Bad "This can't be done with any of them." }, [])
+        else do
+          outcome <- act db about doing actor (map (\(id, version) -> Chosen { id = Id id, version }) able) (Asked { values = [], links = [] })
+          after <- refreshed db about actor (map (\(id, _) -> id) chosen) state
+          case outcome of
+            Err trouble -> ({ ..after, notice = Bad (trouble-text about trouble <> (if count-of able > 1 then " So nothing has been done with the others either." else "")) }, [])
+            Ok done -> ({ ..after, ticked = [], notice = Good (done-text doing (count-of able) left-out) }, done.news)
+
+done-text: forall actor r. Action actor r -> (done: I64) -> (left-out: I64) -> String
+done-text doing done left-out = string/concat-all
+  [maybe doing.done identity (without-end "." doing.done), ": ", string/from-i64 done, "."
+  , (if left-out == 0 then "" else string/concat-all [" Left out, because it can't be done with them: ", string/from-i64 left-out, "."])
+  ]
+
+count-of: forall a. List a -> I64
+count-of list = foldl (\count _ -> wrapping-add-i64 count 1) 0 list
+
+-- Rendering
+
+show-listing: forall actor t. Resource actor t -> actor -> Listing t -> Live/LiveNode
+show-listing about actor state = case maybe None (\name -> action-called about name) state.asks of
+  Some doing -> question about doing state
+  None -> live!{
+    <header class="head">
+      <h1>#{about.many}</h1>
+      {part (adding-links about actor)}
+    </header>
+    {notice-part state.notice}
+    {part (tabs about state)}
+    {part (search-form about state)}
+    {part (if state.total == state.found then nothing else moved about state)}
+    {part (rows-form about state)}
+    {part (page-links about state)}
+  }
+
+adding-links: forall actor t. Resource actor t -> actor -> Live/LiveNode
+adding-links about actor = live!{<p class="buttons">{map (\doing -> live!{<a class="button" href={new-address about.known.name doing.name []}>#{doing.label}<span class="unseen"> a #{about.known.one}</span></a>}) (filter (\one -> one.does == Adds && may-ever one actor) about.actions)}</p>}
+
+may-ever: forall actor r. Action actor r -> actor -> Bool
+may-ever doing actor = case doing.allows actor of
+  Nothing -> False
+  _ -> True
+
+moved: forall actor t. Resource actor t -> Listing t -> Live/LiveNode
+moved about state = live!{<p class="notice">The list has changed since you opened it. <a href={list-address about state.search}>Show it as it is now</a></p>}
+
+-- | How many there are of each option, as links that narrow the list to it. If all rows have
+-- the same option, there are no links.
+tabs: forall actor t. Resource actor t -> Listing t -> Live/LiveNode
+tabs about state = case about.tallied of
+  None -> nothing
+  Some column -> case input-for about column of
+    None -> nothing
+    Some input ->
+      let
+        chosen = maybe "" identity (lookup column.name state.search.only)
+        others = filter (\(name, _) -> name /= column.name) state.search.only
+        options = case input.shape of
+          Options all -> all
+          _ -> []
+        all = foldl (\sum (_, count) -> wrapping-add-i64 sum count) 0 state.tally
+        tab = \option label count -> live!{<li>{link-to-list about ({ ..state.search, only = append others (if option == "" then [] else [(column.name, option)]), page = 1 }) (option == chosen) label} <span class="count">#{count}</span></li>}
+        used = filter (\(_, count) -> count > 0) state.tally
+      in if chosen == "" && is-empty (drop 1 used) then nothing
+        else live!{<nav class="tabs" aria-label={input.label}><ul>{map (\(option, label) -> tab option label (maybe 0 identity (lookup option state.tally))) options |> append [tab "" "All" all]}</ul></nav>}
+
+link-to-list: forall actor t. Resource actor t -> Search -> (is-here: Bool) -> (label: String) -> Live/LiveNode
+link-to-list about search is-here label =
+  if is-here then live!{<a href={list-address about search} aria-current="true">#{label}</a>}
+    else live!{<a href={list-address about search}>#{label}</a>}
+
+search-form: forall actor t. Resource actor t -> Listing t -> Live/LiveNode
+search-form about state =
+  let
+    search = state.search
+    tallied = maybe "" (\column -> column.name) about.tallied
+    kept = append (filter (\(name, _) -> name == tallied) search.only)
+      (if search.by == "" then [] else [("sort", (if search.falling then "-" else "") <> search.by)])
+    is-narrowed = search.words /= "" || any (\(name, _) -> name /= tallied) search.only
+  in live!{
+    <search>
+      <form class="search" method="get" action={"/" <> about.known.name}>
+        {map (\(name, text) -> live!{<input type="hidden" name={name} value={text}>}) kept}
+        <div><label for="search-q">Search</label><input type="search" id="search-q" name="q" value={search.words}></div>
+        {map (\input -> filter-field input state) (filters-of about)}
+        <button>Search</button>
+        {if is-narrowed then live!{<a href={list-address about ({ ..search, words = "", only = filter (\(name, _) -> name == tallied) search.only, page = 1 })}>Clear</a>} else nothing}
+      </form>
+    </search>}
+
+filter-field: forall actor t. Input actor t -> Listing t -> Live/LiveNode
+filter-field input state =
+  let
+    name = input.column.name
+    chosen = maybe "" identity (lookup name state.search.only)
+    options = ("", "Any") : maybe [] identity (lookup name state.filters)
+  in live!{<div><label for={"search-" <> name}>#{input.label}</label><select id={"search-" <> name} name={name}>{map (\(option, label) ->
+      if option == chosen then live!{<option value={option} selected>#{label}</option>} else live!{<option value={option}>#{label}</option>}) options}</select></div>}
+
+-- | The rows in a form, so that something can be done with those that are ticked.
+rows-form: forall actor t. Resource actor t -> Listing t -> Live/LiveNode
+rows-form about state =
+  let
+    doable = filter (\doing -> any (\seen -> elem doing.name seen.may) state.rows) (for-many about)
+    can-tick = not (is-empty doable)
+  in if is-empty state.rows then live!{<p class="empty">{part (if state.search.page > 1 then words "There's nothing on this page." else words "There's nothing here that you can see.")}</p>}
+    else live!{
+      <form class="rows" method="post" action={list-address about state.search} phx-change="tick" phx-submit="act">
+        {part (if can-tick then bar doable state else nothing)}
+        <div class="scroll" role="region" aria-label={about.many} tabindex="0">
+          <table>
+            <thead><tr>{if can-tick then live!{<td class="tick"></td>} else nothing}{map (\column -> heading about column state.search) (about.known.title : about.listed)}{map (\link -> live!{<th scope="col">#{link.label}</th>}) (filter-map (\name -> link-called about name) about.listed-links)}</tr></thead>
+            <tbody>{map (\seen -> part (table-row about can-tick state seen)) state.rows}</tbody>
+          </table>
+        </div>
+      </form>}
+
+-- | The box for all rows, how many are ticked, and what can be done with them.
+bar: forall actor t. List (Action actor t) -> Listing t -> Live/LiveNode
+bar doable state =
+  let all = not (is-empty state.ticked) && wrapping-add-i64 (count-of state.ticked) (count-of state.gone) >= count-of state.rows
+  in live!{
+    <div class="bar">
+      {part (if all then live!{<label><input type="checkbox" name="form.all" value="yes" checked> All on this page</label>}
+        else live!{<label><input type="checkbox" name="form.all" value="yes"> All on this page</label>})}
+      <span class="count" role="status">{part (words (string/from-i64 (count-of state.ticked) <> " chosen"))}</span>
+      {map (\doing -> live!{<button name="form.do" value={doing.name} phx-disable-with="Wait…">#{doing.label}</button>}) doable}
+    </div>}
+
+tick-box: (name: String) -> (text: String) -> (label: String) -> (is-ticked: Bool) -> Live/LiveNode
+tick-box name text label is-ticked = part (
+  if is-ticked then live!{<input type="checkbox" name={name} value={text} aria-label={label} checked>}
+    else live!{<input type="checkbox" name={name} value={text} aria-label={label}>})
+
+-- | The heading of a column is a link that sorts by it, if the resource says so.
+heading: forall actor t. Resource actor t -> Column t -> Search -> Live/LiveNode
+heading about column search =
+  let
+    label = maybe column.name (\input -> input.label) (input-for about column)
+    usual = maybe "" (\first -> first.name) (nth 0 about.sorted)
+    current = if search.by == "" then usual else search.by
+    direction = if current /= column.name then "none" else if search.falling then "descending" else "ascending"
+    next = sorted-by column.name ({ ..search, by = current })
+  in if any (\one -> one.name == column.name) about.sorted
+    then live!{<th scope="col" aria-sort={direction}><a href={list-address about next}>#{label}</a></th>}
+    else live!{<th scope="col">#{label}</th>}
+
+table-row: forall actor t. Resource actor t -> (can-tick: Bool) -> Listing t -> Seen t -> Live/LiveNode
+table-row about can-tick state seen =
+  let
+    id = id-of seen
+    key = "row-" <> string/from-i64 id
+    text = string/from-i64 id <> ":" <> string/from-i64 seen.row.version
+  in if elem id state.gone then live!{<tr id={key} class="gone"><td colspan="99">This isn't here any more.</td></tr>}
+    else live!{
+      <tr id={key}>
+        {if can-tick then live!{<td class="tick">{if is-empty (filter (\one -> elem one.name seen.may) (for-many about)) then nothing else tick-box "rows[]" text seen.title (elem id state.ticked)}</td>} else nothing}
+        <th scope="row"><a href={row-address about.known.name id}>#{seen.title}</a></th>
+        {map (\column -> maybe nothing (\input -> live!{<td data-label={input.label}>{shown-cell input seen}</td>}) (input-for about column)) about.listed}
+        {map (\(name, rows) -> maybe nothing (\link -> live!{<td data-label={link.label}>{shown-references link.to.name rows}</td>}) (link-called about name)) seen.links}
+      </tr>}
+
+page-links: forall actor t. Resource actor t -> Listing t -> Live/LiveNode
+page-links about state =
+  let
+    search = state.search
+    pages = maybe 1 identity (checked-div-i64 (wrapping-add-i64 state.total (wrapping-sub-i64 page-size 1)) page-size)
+    to = \page label -> live!{<a href={list-address about ({ ..search, page })}>#{label}</a>}
+  in if pages <= 1 && search.page == 1 then nothing
+    else live!{
+      <nav class="pages" aria-label="Pages">
+        {if search.page > 1 then to (wrapping-sub-i64 search.page 1) "Previous page" else nothing}
+        <span>Page #{search.page} of #{pages}</span>
+        {if search.page < pages then to (wrapping-add-i64 search.page 1) "Next page" else nothing}
+      </nav>}
+
+-- | The confirmation before an action, with the rows that it's about.
+question: forall actor t. Resource actor t -> Action actor t -> Listing t -> Live/LiveNode
+question about doing state =
+  let chosen = filter (\seen -> elem (id-of seen) state.ticked) state.rows
+  in live!{
+    <h1>#{doing.label}: #{string/from-i64 (count-of state.ticked)} chosen</h1>
+    <p>#{doing.asks}</p>
+    <ul>{map (\seen -> live!{<li>#{seen.title}</li>}) chosen}</ul>
+    <form method="post" action={list-address about state.search} phx-submit="act">
+      {map (\seen -> live!{<input type="hidden" name="rows[]" value={string/from-i64 (id-of seen) <> ":" <> string/from-i64 seen.row.version}>}) chosen}
+      <p class="buttons">
+        <button class={if doing.does == Removes then "main danger" else "main"} name="form.do" value={"sure:" <> doing.name} phx-disable-with="Wait…">#{doing.label}</button>
+        <button name="form.do" value="">Cancel</button>
+      </p>
+    </form>}

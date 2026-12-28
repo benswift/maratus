@@ -1,4 +1,4 @@
--- Resources: what an application knows of a table beyond its columns.
+-- Resources: what an application declares about a table beyond its columns.
 --
 -- A resource says what the columns are called, which rows somebody may see, and what they can
 -- do. An action lists what it accepts, what else it sets, and who may do it with which rows.
@@ -27,14 +27,14 @@ export Input (..), Shape (..), input, refers, may-refer
 export needed, with-help, starting, shaped, up-to, that, email, labelled
 export Link (..), linked
 export Action (..), Does (..), adding, changing, removing
-export Resource (..), resource, input-for, input-called, action-called, link-called
+export Resource (..), resource, shown-to, input-for, input-called, action-called, link-called
 export Row (..), value, holds, Outcome (..), shown-text
 export parsed, prepared, option-label
-export Problem (..), gaps
+export Problem (..), gaps, reserved-names
 
--- What others know of a table
+-- Subjects
 
--- | What it takes to refer to a row of a table. It's apart from the resource, because two
+-- | What a reference to a row of a table needs. It's separate from the resource, because two
 -- resources can refer to each other, and two constants can't.
 data Subject actor r = {
   -- | In addresses and in news, such as `people`.
@@ -48,7 +48,7 @@ data Subject actor r = {
   seen: actor -> Reach r,
 }
 
--- | Nobody sees any of it, until `seen` says otherwise.
+-- | Nobody may see its rows until `seen` is set.
 subject: forall actor r. (name: String) -> (one: String) -> Table r -> Field r String -> Subject actor r
 subject name one table title = Subject { name, one, table, title = title.column, seen = \_ -> Nothing }
 
@@ -58,6 +58,8 @@ data Target actor = {
   one: String,
   table: String,
   title: String,
+  -- | Whether somebody may never see any of its rows.
+  is-closed: actor -> Bool,
   -- | The condition for the rows that somebody may see, where the statement calls one `row`.
   seen: actor -> (row: String) -> Sql,
   -- | The condition for those whose title has these words.
@@ -70,11 +72,14 @@ target known = Target
   , one = known.one
   , table = known.table.name
   , title = known.title.name
+  , is-closed = \actor -> (case known.seen actor of
+      Nothing -> True
+      _ -> False)
   , seen = \actor row -> written (scoped (known.seen actor)) row
   , matching = \search row -> written (has-words [known.title] search) row
   }
 
--- Columns, as people see them
+-- Inputs
 
 data Input actor r = {
   column: Column r,
@@ -98,7 +103,7 @@ data Shape actor
   | Number
   | Tick
   | Calendar
-  -- | A moment, which forms can't ask for.
+  -- | A moment. Forms have no field for it.
   | Clock
   -- | Texts that the column can hold, and what to call them.
   | Options (List (String, String))
@@ -128,8 +133,8 @@ shape-of column = case (column.kind, column.options) of
 option-label: String -> String
 option-label option = scan/string-capitalize-ascii (string/pack (map (\c -> if c == '-' || c == '_' then ' ' else c) (string/unpack option)))
 
--- | A column that can't be NULL needs a value. An empty text is one, and a box without a tick
--- is a no.
+-- | A column that can't be NULL needs a value. An empty text counts as one, and a box without
+-- a tick means no.
 must-have: forall r. Column r -> Bool
 must-have column = not column.is-optional && (case (column.kind, column.options) of
   (Texts, []) -> False
@@ -169,8 +174,8 @@ up-to: forall actor r. Nat -> Input actor r -> Input actor r
 up-to limit = that (\text ->
   if string/length text <= limit then None else Some (string/concat-all ["Use at most ", string/from-nat limit, " characters."]))
 
--- | An address for email. Only a letter to it can show that it exists, so this just finds
--- what can't be one.
+-- | An address for email. This only rejects texts that can't be one, and doesn't find out
+-- whether the address exists.
 email: forall actor r. Input actor r -> Input actor r
 email one = that looks-like-email ({ ..one, shape = Email })
 
@@ -186,7 +191,7 @@ looks-like-email text =
 is-space: Char -> Bool
 is-space c = c == ' ' || c == '\t' || c == '\n'
 
--- Many to many
+-- Links
 
 -- | Rows of another table that belong to a row of this one, through a table with the ids of
 -- both. An action that accepts the link can choose them.
@@ -246,7 +251,7 @@ data Action actor r = {
   done: String,
 }
 
--- | An action that nobody may do yet.
+-- | An action that nobody may do until `allows` is set.
 action: forall actor r. Does -> (name: String) -> (label: String) -> (done: String) -> Action actor r
 action does name label done = Action
   { name, label, does, accepts = [], links = [], sets = \_ _ -> [], allows = \_ -> Nothing, asks = "", done }
@@ -299,6 +304,24 @@ resource known many id version = Resource
   , links = [], listed-links = [], explained = [], checks = [], stamps = \_ _ -> [], actions = []
   }
 
+-- | The resource as its pages show it to somebody: without the columns and links to rows that
+-- this person may never see.
+shown-to: forall actor r. actor -> Resource actor r -> Resource actor r
+shown-to actor about =
+  let
+    is-open = \input -> (case input.shape of
+      Refers to -> not (to.is-closed actor)
+      _ -> True)
+    inputs = filter is-open about.inputs
+    links = filter (\link -> not (link.to.is-closed actor)) about.links
+    has-input = \column -> any (\one -> one.column.name == column.name) inputs || is-empty (filter (\one -> one.column.name == column.name) about.inputs)
+  in Resource
+    { ..about, inputs, links
+    , listed = filter has-input about.listed
+    , narrowed = filter has-input about.narrowed
+    , listed-links = filter (\name -> any (\link -> link.name == name) links) about.listed-links
+    }
+
 input-for: forall actor r. Resource actor r -> Column r -> Option (Input actor r)
 input-for about column = input-called about column.name
 
@@ -329,7 +352,7 @@ holds field wanted row = lookup field.column.name row.cells == Some (field.held.
 -- | A row as an action would leave it, with the ids of all that it's linked with, whoever asks.
 data Outcome r = { row: Row r, links: List (String, List I64) }
 
--- | A value as a form has it, which `parsed` reads again.
+-- | A value as text for a form. `parsed` reads it back.
 shown-text: Cell -> String
 shown-text cell = case cell of
   Whole number -> string/from-i64 number
@@ -339,7 +362,7 @@ shown-text cell = case cell of
   Moment micros -> maybe "" iso/timestamp-to-string (timestamp/from-unix-micros micros)
   Empty _ -> ""
 
--- What somebody gives an action
+-- Values for an action
 
 -- | A text for a column as its value, or what's wrong with it.
 parsed: forall actor r. Input actor r -> String -> Result String Cell
@@ -443,8 +466,8 @@ given-for act texts one =
 
 -- Mistakes in a declaration
 
--- | What's wrong with a resource that its types don't show. Somebody who may do everything,
--- and any time, are for asking the actions what they set.
+-- | Mistakes in a resource that its types don't show. `actor` is somebody who may do
+-- everything, because some of the values that an action sets depend on the actor.
 gaps: forall actor r. actor -> Resource actor r -> List String
 gaps actor about =
   let
@@ -462,11 +485,17 @@ gaps actor about =
     found = concat-map identity
       [map (\name -> string/concat "there are two actions called " name) (repeated names)
       , lists
+      , concat-map (\column -> if elem column.name reserved-names then [string/concat-all ["a list can't be narrowed by ", column.name, ", because its address uses the name for something else"]] else []) about.narrowed
       , concat-map (\name -> if is-some (link-called about name) then [] else [string/concat "listed-links names a link that isn't there: " name]) about.listed-links
       , concat-map (\(name, _) -> if is-some (lookup name about.known.table.rules) then [] else [string/concat "explained names a constraint that isn't there: " name]) about.explained
       , concat-map (\act -> map (\one -> string/concat-all ["the action ", act.name, ": ", one]) (action-gaps actor about act)) about.actions
       ]
   in map (\one -> string/concat-all [about.known.name, ": ", one]) found
+
+-- | What the address of a list says besides the columns that narrow it: a search, how it's
+-- sorted, the page, and what somebody has just done.
+reserved-names: List String
+reserved-names = ["q", "sort", "page", "did"]
 
 repeated: List String -> List String
 repeated names = case names of
