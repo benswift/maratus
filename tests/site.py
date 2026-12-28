@@ -73,7 +73,7 @@ class Server:
 
     def get(self, address: str, method: str = "GET", **headers: str) -> tuple[int, dict[str, str], str]:
         wire = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        wire.putrequest(method, address, skip_accept_encoding=True)
+        wire.putrequest(method, address, skip_accept_encoding=True, skip_host="Host" in headers)
         for name, value in headers.items():
             wire.putheader(name, value)
         wire.endheaders()
@@ -248,6 +248,8 @@ See [the code](hello.md#code)
     check("dev: a page", status == 200 and "/_cinchweb/dev.js" in body and headers["content-type"].startswith("text/html"), headers)
     check("dev: drafts", server.get("/posts/draft/")[0] == 200 and "Hidden words" in server.get("/")[2])
     check("dev: names with accents and spaces", server.get("/posts/for%20you/")[0] == 200)
+    names_of = {host: server.get("/", Host=host)[0] for host in ("localhost:1", "127.0.0.1", "[::1]:80", "a.localhost", "evil.example", "localhost.evil.example", "[::1].evil.example", "")}
+    check("dev: only names of this computer", list(names_of.values()) == [200, 200, 200, 200, 403, 403, 403, 403], names_of)
     check("dev: a missing page", server.get("/nothing/")[0] == 404 and "Not found" in server.get("/nothing/")[2])
     time.sleep(0.3)
     slowest = 0.0
