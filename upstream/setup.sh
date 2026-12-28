@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fill this folder with the packages that the framework and the pilots use, at the revisions
-# in pins.env. `cinch-web` is a link into the compiler's checkout. The others are copies.
+# in pins.env. `cinch-web` and `cinch-postgres` are the compiler's, with the patches from here.
 #
 #     upstream/setup.sh           what a build needs
 #     upstream/setup.sh site      and the baseline of benswift.me, with its built output
@@ -9,8 +9,6 @@ cd "$(dirname "$0")"
 . ./pins.env
 home=${CINCH_HOME:?source env.sh first}
 main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
-
-ln -sfn "$home/packages/web" cinch-web
 
 # clone NAME URL REVISION [LOCAL]: from a checkout on this machine if it has the revision
 clone() {
@@ -24,16 +22,21 @@ clone() {
 
 clone cinch-sqlite "$CINCH_SQLITE_URL" "$CINCH_SQLITE_REVISION" "$HOME/projects/cinch-sqlite"
 
-stamp=$(cat patches/postgres/*.patch | cksum)-$(basename "$home")
-if [ "$(cat cinch-postgres/.stamp 2>/dev/null || true)" != "$stamp" ]; then
-    rm -rf cinch-postgres
-    cp -R "$home/packages/postgres" cinch-postgres
-    chmod -R u+w cinch-postgres
-    for patch in patches/postgres/*.patch; do
-        patch -s -p1 -d cinch-postgres <"$patch"
+# patched NAME: one of the compiler's packages, with our patches
+patched() {
+    stamp=$(cat "patches/$1"/*.patch | cksum)-$(basename "$home")
+    [ "$(cat "cinch-$1/.stamp" 2>/dev/null || true)" != "$stamp" ] || return 0
+    rm -rf "cinch-$1"
+    cp -R "$home/packages/$1" "cinch-$1"
+    chmod -R u+w "cinch-$1"
+    for patch in "patches/$1"/*.patch; do
+        patch -s -p1 -d "cinch-$1" <"$patch"
     done
-    echo "$stamp" >cinch-postgres/.stamp
-fi
+    echo "$stamp" >"cinch-$1/.stamp"
+}
+
+patched postgres
+patched web
 
 if [ "${1:-}" = site ]; then
     # The built baseline is 1 GB with its packages, so worktrees share the main one's.
