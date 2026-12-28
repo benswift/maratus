@@ -15,6 +15,7 @@ import web/html as Html
 import web/types (SafeHtml)
 import syntax web/html as html
 
+import cinchweb/addresses (is-local)
 import cinchweb/data (Db, explain)
 import cinchweb/data/table (Id, Nothing)
 import cinchweb/live (Later, message, refused)
@@ -23,7 +24,7 @@ import cinchweb/resource/addresses (id-in)
 import cinchweb/resource/pages (pages)
 import cinchweb/resource/record (More, nothing-more)
 import cinchweb/resource/visit (Around, Visit, posted, visited)
-import cinchweb/serve (Answer, Live, Reply, Telling, html-response, refusal-response)
+import cinchweb/serve (Answer, Live, Reply, Telling, html-response, redirect, refusal-response)
 import cinchweb/terminal (complain)
 import cinchweb/words (split)
 
@@ -66,7 +67,7 @@ answer db request = do
         Err why -> do
           complain (explain why)
           Live (refused Later) (\_ inner -> inner)
-        Ok None -> Reply (http/response-redirect 303 (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in))
+        Ok None -> Reply (redirect (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in))
         Ok (Some actor) -> page-for db token actor request path
 
 own-file: (kind: String) -> (text: String) -> http/WireResponse
@@ -76,7 +77,7 @@ page-for: forall (r: Region). Db r -> (token: String) -> Actor -> WireRequest ->
 page-for db token actor request path =
   let visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [account-topic one] }
   in case path of
-    [""] -> Reply (http/response-redirect 303 "/people")
+    [""] -> Reply (redirect "/people")
     name : rest -> do
       found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about more ->
         if about.known.name == name then \_ -> pages db visit about more (around actor name) request rest else \_ -> None))
@@ -117,11 +118,6 @@ wanted given = case given of
   Some address -> if is-local address then address else "/"
   None -> "/"
 
-is-local: String -> Bool
-is-local address = case string/unpack address of
-  first : second : _ -> first == '/' && second /= '/' && second /= '\\'
-  _ -> False
-
 token-of: WireRequest -> String
 token-of request = maybe "" cookie/value (http/req-cookie request "session")
 
@@ -135,7 +131,7 @@ signed-in db request = do
   begun <- session/begin db (Id account)
   case begun of
     Ok None -> Reply (http/response-text 400 "There's no such account, or it isn't active.")
-    Ok (Some fresh) -> Reply (http/resp-with-header (http/response-redirect 303 (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
+    Ok (Some fresh) -> Reply (http/resp-with-header (redirect (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
     Err why -> do
       complain (explain why)
       Reply (refusal-response Later)
@@ -153,7 +149,7 @@ signed-out db token = do
     _ -> Reply without-cookie
 
 without-cookie: http/WireResponse
-without-cookie = http/resp-with-header (http/response-redirect 303 sign-in) "Set-Cookie" "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+without-cookie = http/resp-with-header (redirect sign-in) "Set-Cookie" "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
 
 sign-in-page: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
 sign-in-page db request = do
