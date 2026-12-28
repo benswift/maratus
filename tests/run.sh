@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are markdown, highlight, live, site, code and data. Without a name, all of them run.
-# data runs a PostgreSQL server of its own.
+# They are markdown, highlight, live, site, code, data, refuse and schema. Without a name, all
+# of them run. data and schema run PostgreSQL servers of their own.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${CINCHWEB_CACHE:-$PWD/build}/tests
@@ -18,11 +18,13 @@ run() {
         site) command_built && uv run tests/site.py bin/cinchweb plain ;;
         code) command_built && uv run tests/site.py bin/cinchweb code ;;
         data) command_built && sh tests/data/run.sh ;;
+        refuse) command_built && (cd tests/refuse && cinchweb build) ;;
+        schema) node tests/schema.mjs ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
 
-# Three of the tests use the command, which one of them builds while the others wait.
+# Four of the tests use the command, which one of them builds while the others wait.
 command_built() {
     until [ -f "$bin/command.result" ]; do sleep 0.2; done
     grep -q passed "$bin/command.result" || { cat "$bin/command.log" && return 1; }
@@ -33,10 +35,10 @@ start() {
     { run "$1" >"$bin/$1.log" 2>&1 && echo passed >"$bin/$1.result" || echo failed >"$bin/$1.result"; } &
 }
 
-[ $# -gt 0 ] || set -- markdown highlight live site code data
+[ $# -gt 0 ] || set -- markdown highlight live site code data refuse schema
 rm -f "$bin/command.result"
 case " $* " in
-    *" site "* | *" code "* | *" data "*) start command ;;
+    *" site "* | *" code "* | *" data "* | *" refuse "*) start command ;;
 esac
 # The programs don't depend on each other, so they build at the same time.
 for name in "$@"; do start "$name"; done

@@ -22,6 +22,7 @@ import postgres/conn (
   v17
 )
 import postgres/io (ByteStream, ConnectConfig, UnixEndpoint, default-pg-config, raw-conn-is-broken)
+import postgres/migrate (mk-migration, run-pg-migrations)
 import postgres/types (
   Postgres, Timestamptz, empty-oid-registry, timestamptz-from-unix-micros,
   timestamptz-to-unix-micros
@@ -35,7 +36,9 @@ import cinchweb/data (
   Moment, Moments, PostgreSQL, Taken, Texts, Unfit, Unsure, Whole, Wholes, Words, lend
 )
 
-export Server (..), with-server
+import cinchweb/data/table (Migrations)
+
+export Server (..), with-server, migrate
 
 data Server = {
   -- | The file of its socket, such as `/run/postgresql/.s.PGSQL.5432`.
@@ -98,6 +101,22 @@ with-server server prepare use = do
       outcome <- use (lend (engine link))
       hang-up link
       Ok outcome
+
+-- | Run the migrations that a database lacks, each in a transaction. A lock keeps two programs
+-- from doing it at the same time. It fails if a migration has changed since the database ran
+-- it, or if the database has some that this program doesn't know.
+migrate: forall (s: Region). Migrations -> Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit
+migrate wanted conn = do
+  let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
+  report <- run-pg-migrations "cinchweb" conn steps
+  case report of
+    Err why -> Err why
+    Ok _ -> do
+      known <- query conn "SELECT count(*) FROM _cinch_schema_migrations" [] (row-of [Wholes])
+      case known of
+        Err why -> Err why
+        Ok [[Whole count]] | le-i64 count (foldl (\so-far _ -> wrapping-add-i64 so-far 1) 0 steps) -> Ok ()
+        Ok _ -> Err (ProtocolError "a newer version of the program has changed the tables")
 
 get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
 get-ready server prepare = do

@@ -6,9 +6,7 @@
 import algebra/semigroup
 import data/string as string
 import data/time/date (Date, date)
-import effect/clock as clock
 import effect/stm (STM)
-import postgres/conn (simple-exec)
 import sqlite as sqlite
 import text/scan as scan
 import text/strconv as strconv
@@ -19,9 +17,15 @@ import cinchweb/data (
   explain, reading, rows, transaction, within
 )
 import cinchweb/data/postgres (Server, with-server)
+import cinchweb/data/postgres as postgres
 import cinchweb/data/sqlite (with-file)
+import cinchweb/data/sqlite as on-file
 import cinchweb/files as files
 import cinchweb/terminal (arguments, complain, say)
+
+import checks (expect, gives, timed)
+import schema (migrations)
+import typed (typed)
 
 main: [IO, MVar, STM] Int
 main = do
@@ -44,26 +48,6 @@ finish checks = do
       complain (string/concat-all (map (\one -> "wrong: " <> one <> "\n") wrong))
       1
 
--- | The name of what doesn't hold.
-expect: (name: String) -> Bool -> List String
-expect name holds = if holds then [] else [name]
-
--- | The same for a result, which it shows if it's another one.
-gives: forall a. (Eq a) => (name: String) -> (wanted: Result Failure a) -> (got: Result Failure a) -> List String
-gives name wanted got = case (wanted, got) of
-  (Ok one, Ok other) -> if one == other then [] else [name <> ": another value"]
-  (Err one, Err other) -> if one == other then [] else [name <> ": " <> explain other]
-  (Ok _, Err why) -> [name <> ": " <> explain why]
-  (Err why, Ok _) -> [name <> ": it worked, and should have failed with " <> explain why]
-
--- | How long something took, in milliseconds.
-timed: forall a. (Unit -> [IO, STM] a) -> [IO, STM] (a, U64)
-timed act = do
-  start <- clock/monotonic-ns
-  value <- act ()
-  end <- clock/monotonic-ns
-  (value, div-u64 (saturating-sub-u64 end start) 1000000)
-
 -- On both
 
 common: forall (r: Region) (s: Region). Db r -> (other: Db s) -> [IO, STM] List String
@@ -74,7 +58,8 @@ common db other = do
   d <- failures db
   e <- slow db
   f <- locks db other
-  concat-map identity [a, b, c, d, e, f]
+  g <- typed db
+  concat-map identity [a, b, c, d, e, f, g]
 
 values: forall (r: Region). Db r -> [IO, STM] List String
 values db = do
@@ -307,31 +292,17 @@ following name words = case words of
 
 -- SQLite
 
-sqlite-tables: String
-sqlite-tables = """
-  CREATE TABLE thing (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL CONSTRAINT thing_name_check CHECK (name <> ''),
-    email TEXT,
-    code TEXT UNIQUE,
-    flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (0, 1)),
-    parent_id INTEGER REFERENCES thing (id)
-  ) STRICT;
-  CREATE UNIQUE INDEX thing_email_key ON thing (lower(email));
-  CREATE TABLE pair (one INTEGER, two INTEGER, PRIMARY KEY (one, two)) STRICT;
-  """
-
 on-sqlite: String -> [IO, MVar, STM] List String
 on-sqlite folder = do
   let path = folder <> "/test.db"
-  outcome <- with-file path (\conn -> sqlite/exec-script conn sqlite-tables) (\db -> do
+  outcome <- with-file path (\conn -> on-file/migrate migrations conn) (\db -> do
     nested <- with-file path (\_ -> Ok ()) (\other -> common db other)
     soaked <- soak db
     case nested of
       Ok wrong -> append wrong soaked
       Err why -> ["a second connection: " <> explain why])
   full <- with-file (folder <> "/full.db") (\conn -> do
-    made <- sqlite/exec-script conn sqlite-tables
+    made <- on-file/migrate migrations conn
     case made of
       Err why -> Err why
       Ok _ -> sqlite/pragma conn "max_page_count = 12") (\db -> full-disk db)
@@ -366,28 +337,10 @@ full-disk db = do
 
 -- PostgreSQL
 
-postgres-tables: String
-postgres-tables = """
-  CREATE TABLE thing (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name text NOT NULL CONSTRAINT thing_name_check CHECK (name <> ''),
-    email text,
-    code text UNIQUE,
-    flag boolean NOT NULL DEFAULT false,
-    parent_id bigint REFERENCES thing (id)
-  );
-  CREATE UNIQUE INDEX thing_email_key ON thing (lower(email));
-  CREATE TABLE pair (one bigint, two bigint, PRIMARY KEY (one, two));
-  """
-
 on-postgres: String -> String -> [IO, MVar, STM] List String
 on-postgres socket data-folder = do
   let server = Server { socket, user = "admin", password = "", database = "postgres" }
-  outcome <- with-server server (\conn -> do
-    made <- simple-exec conn postgres-tables
-    case made of
-      Ok _ -> Ok ()
-      Err why -> Err why) (\db -> do
+  outcome <- with-server server (\conn -> postgres/migrate migrations conn) (\db -> do
     nested <- with-server server (\_ -> Ok ()) (\other -> common db other)
     soaked <- soak db
     broken <- breaks data-folder db

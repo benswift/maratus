@@ -1,0 +1,294 @@
+-- Declarations from a project's migrations and statements. A module gets them with:
+--
+--     import cinchweb/data/reflect
+--     snapshot schema = "schema.json"
+--
+-- `cinchweb schema` writes the file. For a table `person` the module has
+--
+-- - the type `Person`, which only tells tables apart, as in `Id Person` and `Table Person`
+-- - `person`, whose fields are the columns, as in `person.joined-on: Field Person (Option Date)`
+-- - `person-table`
+-- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type
+--   `PersonState` and the record `person-state`, as in `person-state.draft: Choice PersonState`
+--
+-- and `migrations`. A statement `people-of` in statements.sql is a `Lookup`, or a `Command` if
+-- it changes something. If it takes or gives several values, they're the records
+-- `PeopleOfParams` and `PeopleOfRow`.
+import algebra/semigroup ((<>))
+import data/bool
+import data/int
+import data/list
+import data/machine
+import data/option hiding (map, to-list)
+import data/reflect (ModulePath)
+import data/reflect as reflect
+import data/string hiding (concat, from-i64, length, sb-is-empty)
+import data/time/date (Date)
+import data/time/timestamp (Timestamp)
+import meta/ast as ast
+import meta/compiler (decl, diag)
+import relation/eq ((/=), (==))
+import relation/ord ((>), (>=))
+
+import cinchweb/data (Put, Say)
+import cinchweb/data/catalog (
+  ChoiceFact, ColumnFact, OptionFact, ParameterFact, PartFact, PostgresStepFact, ResultFact,
+  RuleFact, SqliteEndFact, SqliteStepFact, StatementFact, TableFact
+)
+import cinchweb/data/table (
+  Choice, Command, Field, Id, Lookup, Migrations, Step, Table, cell-at, field, joined
+)
+import cinchweb/data/table as table
+
+-- Types of values
+
+meta host-type: (kind: String) -> (of-type: String) -> Bool -> reflect/TypeExpr
+meta host-type kind of-type nullable =
+  if nullable then quote-type { Option $(plain-type kind of-type) } else plain-type kind of-type
+
+meta plain-type: String -> String -> reflect/TypeExpr
+meta plain-type kind of-type = case kind of
+  "whole" -> quote-type { I64 }
+  "words" -> quote-type { String }
+  "flag" -> quote-type { Bool }
+  "day" -> quote-type { Date }
+  "moment" -> quote-type { Timestamp }
+  "id" -> quote-type { Id $(intern of-type) }
+  _ -> quote-type { Choice $(intern of-type) }
+
+-- | The value of the type `Held` that goes with it.
+meta held: String -> Bool -> ExprAst
+meta held kind nullable = if nullable then quote-value { (table/optional $(plain-held kind)) } else plain-held kind
+
+meta plain-held: String -> ExprAst
+meta plain-held kind = case kind of
+  "whole" -> quote-value { table/whole }
+  "words" -> quote-value { table/text }
+  "flag" -> quote-value { table/flag }
+  "day" -> quote-value { table/day }
+  "moment" -> quote-value { table/moment }
+  "id" -> quote-value { table/id }
+  _ -> quote-value { table/choice }
+
+meta record-field: String -> reflect/TypeExpr -> TypeDeclAst
+meta record-field name type-of = quote-type
+  data Slot = { $(intern name): $(type-of) }
+
+meta list-of: List ExprAst -> ExprAst
+meta list-of parts = case parts of
+  Nil -> quote-value { Nil }
+  Cons part rest -> quote-value { Cons $(part) $(list-of rest) }
+
+meta truth: Bool -> ExprAst
+meta truth yes = if yes then quote-value { True } else quote-value { False }
+
+-- | A number that isn't an `Int`, which is all that `quoteInt` makes.
+meta index: Nat -> ExprAst
+meta index at = case at of
+  0 -> quote-value { 0 }
+  1 -> quote-value { 1 }
+  2 -> quote-value { 2 }
+  3 -> quote-value { 3 }
+  4 -> quote-value { 4 }
+  5 -> quote-value { 5 }
+  6 -> quote-value { 6 }
+  7 -> quote-value { 7 }
+  _ -> if at >= 8 then quote-value { (8 + $(index (at - 8))) } else quote-value { 0 }
+
+-- Types that only tell things apart. These rules come first, because the seed has to know a
+-- type before a record has a field with it.
+
+meta rule emit-table-tags = do
+  t <- TableFact
+  guard (none? (meta/source-decls { module = t.snapshot_module, name = t.type_name }))
+  let only = intern ("Only" <> t.type_name)
+  insert compiler/TypeDecl (decl/in t.snapshot_module current-span (quote-type
+    data $(intern t.type_name)
+      | $(only)))
+
+meta rule emit-choice-tags = do
+  c <- ChoiceFact
+  let only = intern ("Only" <> c.type_name)
+  insert compiler/TypeDecl (decl/in c.snapshot_module current-span (quote-type
+    data $(intern c.type_name)
+      | $(only)))
+
+-- Tables
+
+meta fields-type: TableFact -> Symbol
+meta fields-type t = intern (t.type_name <> "Fields")
+
+meta rule emit-table-types = do
+  t <- TableFact
+  columns <- sort-by (.ordinal) (ColumnFact { snapshot_module = t.snapshot_module, table_name = t.table_name })
+  let slots = map (\c -> record-field c.field_name (quote-type { Field $(intern t.type_name) $(host-type c.kind c.of_type c.is_nullable) })) columns
+  insert compiler/TypeDecl (decl/in t.snapshot_module current-span (quote-type
+    data $(fields-type t) = {
+      $(# fields slots)
+    }))
+
+meta rule emit-tables = do
+  t <- TableFact
+  columns <- sort-by (.ordinal) (ColumnFact { snapshot_module = t.snapshot_module, table_name = t.table_name })
+  choices <- sort-by (.type_name) (ChoiceFact { snapshot_module = t.snapshot_module, table_name = t.table_name })
+  options <- sort-by (.ordinal) (OptionFact { snapshot_module = t.snapshot_module })
+  rules <- sort-by (.rule_name) (RuleFact { snapshot_module = t.snapshot_module, table_name = t.table_name })
+  let fields = map (\c -> field-value c (options-of c choices options)) columns
+  let plain = map (\c -> quote-value { $(field-value c (options-of c choices options)).column }) columns
+  let named = map (\r -> quote-value { ($(quoteString r.rule_name), $(quoteString r.column_name)) }) rules
+  insert compiler/ValueDecl (decl/in t.snapshot_module current-span (quote-value
+    $(intern t.value_name): $(fields-type t)
+    $(intern t.value_name) = $(ast/apply (ast/con (fields-type t)) fields)))
+  insert compiler/ValueDecl (decl/in t.snapshot_module current-span (quote-value
+    $(intern (t.value_name <> "-table")): Table $(intern t.type_name)
+    $(intern (t.value_name <> "-table")) = Table { name = $(quoteString t.table_name), columns = $(list-of plain), rules = $(list-of named) }))
+
+meta field-value: ColumnFact -> List ExprAst -> ExprAst
+meta field-value c options =
+  quote-value { (field $(quoteString c.table_name) $(quoteString c.column_name) $(truth c.has_default) $(list-of options) $(held c.kind c.is_nullable)) }
+
+meta options-of: ColumnFact -> List ChoiceFact -> List OptionFact -> List ExprAst
+meta options-of c choices options = case choices of
+  Nil -> Nil
+  Cons one rest ->
+    if one.column_name == c.column_name then map (\o -> quote-value { $(quoteString o.label) }) (filter (\o -> o.type_name == one.type_name) options)
+      else options-of c rest options
+
+meta rule emit-choices = do
+  c <- ChoiceFact
+  options <- sort-by (.ordinal) (OptionFact { snapshot_module = c.snapshot_module, type_name = c.type_name })
+  let all-type = intern (c.type_name <> "Options")
+  let slots = map (\o -> record-field o.field_name (quote-type { Choice $(intern c.type_name) })) options
+  let values = map (\o -> quote-value { (table/Choice $(quoteString o.label)) }) options
+  insert compiler/TypeDecl (decl/in c.snapshot_module current-span (quote-type
+    data $(all-type) = {
+      $(# fields slots)
+    }))
+  insert compiler/ValueDecl (decl/in c.snapshot_module current-span (quote-value
+    $(intern c.value_name): $(all-type)
+    $(intern c.value_name) = $(ast/apply (ast/con all-type) values)))
+
+-- Statements
+
+meta rule emit-statement-types = do
+  s <- StatementFact
+  guard (s.params_type /= "")
+  takes <- sort-by (.ordinal) (ParameterFact { snapshot_module = s.snapshot_module, statement_name = s.statement_name })
+  let slots = map (\p -> record-field p.field_name (host-type p.kind p.of_type p.is_nullable)) takes
+  insert compiler/TypeDecl (decl/in s.snapshot_module current-span (quote-type
+    data $(intern s.params_type) = {
+      $(# fields slots)
+    }))
+
+meta rule emit-statement-rows = do
+  s <- StatementFact
+  guard s.makes_row
+  gives <- sort-by (.ordinal) (ResultFact { snapshot_module = s.snapshot_module, statement_name = s.statement_name })
+  let slots = map (\r -> record-field r.field_name (host-type r.kind r.of_type r.is_nullable)) gives
+  insert compiler/TypeDecl (decl/in s.snapshot_module current-span (quote-type
+    data $(intern s.row_type) = {
+      $(# fields slots)
+    }))
+
+meta rule emit-statements = do
+  s <- StatementFact
+  parts <- sort-by (.ordinal) (PartFact { snapshot_module = s.snapshot_module, statement_name = s.statement_name })
+  takes <- sort-by (.ordinal) (ParameterFact { snapshot_module = s.snapshot_module, statement_name = s.statement_name })
+  gives <- sort-by (.ordinal) (ResultFact { snapshot_module = s.snapshot_module, statement_name = s.statement_name })
+  let name = intern s.statement_name
+  let takes-type = given-type s takes
+  let gives-type = row-type s gives
+  let kinds = list-of (map (\r -> quote-value { $(held r.kind r.is_nullable).kind }) gives)
+  let sql = ast/lam (ast/var "sees") (taking s takes (quote-value { joined $(list-of (map (\p -> piece p takes) parts)) }))
+  let read = ast/lam (ast/var "row") (made s gives)
+  insert compiler/ValueDecl (decl/in s.snapshot_module current-span (if s.reads_only then quote-value
+      $(name): Lookup $(takes-type) $(gives-type)
+      $(name) = table/Lookup { kinds = $(kinds), sql = $(sql), read = $(read) }
+    else quote-value
+      $(name): Command $(takes-type) $(gives-type)
+      $(name) = table/Command { returns = $(kinds), does = $(sql), gives = $(read) }))
+
+meta given-type: StatementFact -> List ParameterFact -> reflect/TypeExpr
+meta given-type s takes = if s.params_type /= "" then quote-type { $(intern s.params_type) } else case takes of
+  Cons p _ -> host-type p.kind p.of_type p.is_nullable
+  Nil -> quote-type { Unit }
+
+meta row-type: StatementFact -> List ResultFact -> reflect/TypeExpr
+meta row-type s gives = if s.row_type /= "" then quote-type { $(intern s.row_type) } else case gives of
+  Cons r _ -> host-type r.kind r.of_type r.is_nullable
+  Nil -> quote-type { Unit }
+
+-- | A function of what the statement takes, with its values as `v0`, `v1` and so on.
+meta taking: StatementFact -> List ParameterFact -> ExprAst -> ExprAst
+meta taking s takes body =
+  if s.params_type /= "" then ast/lam (ast/var "given") (case-of (ast/var "given") [ast/alt (ast/pat-ctor (intern s.params_type) (ast/vars "v" (length-nat takes))) body])
+    else ast/lam (ast/var "v0") body
+
+meta case-of: ExprAst -> List AltAst -> ExprAst
+meta case-of scrutinee alts = quote-value
+  case $(scrutinee) of
+    $(# alts alts)
+
+meta piece: PartFact -> List ParameterFact -> ExprAst
+meta piece p takes = case p.part of
+  "text" -> quote-value { [Say $(quoteString p.text)] }
+  "seen" -> quote-value { ($(ast/var "sees") $(quoteString p.text) $(quoteString p.alias)) }
+  _ -> given-piece p.at takes 0
+
+meta given-piece: Int -> List ParameterFact -> Nat -> ExprAst
+meta given-piece at takes n = case takes of
+  Nil -> quote-value { [] }
+  Cons t rest ->
+    if t.ordinal == at then quote-value { [Put ($(held t.kind t.is_nullable).put $(ast/var ("v" <> from-nat n)))] }
+      else given-piece at rest (n + 1)
+
+meta made: StatementFact -> List ResultFact -> ExprAst
+meta made s gives = case gives of
+  Nil -> quote-value { () }
+  Cons r Nil | s.row_type == "" -> cell r 0
+  _ -> ast/apply (ast/con (intern s.row_type)) (cells gives 0)
+
+meta cells: List ResultFact -> Nat -> List ExprAst
+meta cells gives at = case gives of
+  Nil -> Nil
+  Cons r rest -> Cons (cell r at) (cells rest (at + 1))
+
+meta cell: ResultFact -> Nat -> ExprAst
+meta cell r at = quote-value { (cell-at $(held r.kind r.is_nullable) $(index at) $(ast/var "row")) }
+
+-- Migrations
+
+meta rule emit-migrations = do
+  after <- SqliteEndFact
+  sqlite <- sort-by (.number) (SqliteStepFact { snapshot_module = after.snapshot_module })
+  postgres <- sort-by (.number) (PostgresStepFact { snapshot_module = after.snapshot_module })
+  let ours = numbered-steps (map (\m -> \n -> quote-value { Step { number = $(n), name = $(quoteString m.migration_name), checksum = $(quoteString m.checksum), fingerprint = $(quoteString m.fingerprint), sql = $(quoteString m.sql) } }) sqlite) 1
+  let theirs = numbered-steps (map (\m -> \n -> quote-value { Step { number = $(n), name = $(quoteString m.migration_name), checksum = "", fingerprint = "", sql = $(quoteString m.sql) } }) postgres) 1
+  insert compiler/ValueDecl (decl/in after.snapshot_module current-span (quote-value
+    $(intern "migrations"): Migrations
+    $(intern "migrations") = Migrations { sqlite = $(list-of ours), shape = $(quoteString after.shape), postgres = $(list-of theirs) }))
+
+meta numbered-steps: List (ExprAst -> ExprAst) -> Nat -> List ExprAst
+meta numbered-steps makers at = case makers of
+  Nil -> Nil
+  Cons maker rest -> Cons (maker (word at)) (numbered-steps rest (at + 1))
+
+-- | A number as an `I64`.
+meta word: Nat -> ExprAst
+meta word at = case at of
+  0 -> quote-value { 0 }
+  1 -> quote-value { 1 }
+  2 -> quote-value { 2 }
+  3 -> quote-value { 3 }
+  4 -> quote-value { 4 }
+  5 -> quote-value { 5 }
+  6 -> quote-value { 6 }
+  7 -> quote-value { 7 }
+  _ -> if at >= 8 then quote-value { (wrapping-add-i64 8 $(word (at - 8))) } else quote-value { 0 }
+
+-- | The seed passes over a file that isn't there.
+meta rule report-missing-snapshot = do
+  i <- meta/imports { to_module = module-path "cinchweb/data/reflect" }
+  guard (none? (SqliteEndFact { snapshot_module = i.from_module }))
+  insert compiler/Diagnostic (
+    diag/error "E-CINCHWEB-NO-SCHEMA" current-span ("there's no snapshot for the module " <> reflect/module-path-name i.from_module <> ", which imports cinchweb/data/reflect. Run `cinchweb schema`, and name the file in the module, as in: snapshot schema = \"schema.json\""))

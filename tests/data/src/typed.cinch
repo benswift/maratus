@@ -1,0 +1,164 @@
+-- What `cinchweb/data/table` and `cinchweb/data/reflect` promise. Both databases have to agree
+-- about each condition, also where a column is NULL.
+import algebra/semigroup
+import data/string as string
+import data/time/date (Date, date, min)
+import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-micros)
+import effect/stm (STM)
+
+import checks (expect, gives)
+import cinchweb/data (
+  Db, Failure, Reads, Say, Taken, Texts, Tx, Unfit, Words, reading, rows, transaction, within
+)
+import cinchweb/data/table (
+  Choice, Condition, Everything, Id, Nothing, Only, Reach, Sees, add-row, all-of, among, any-of,
+  at-least, at-most, both, carry-out, change-rows, count-rows, either-of, give, has, has-words, is,
+  its, less, look-up, more, narrowed, not-so, remove-rows, same-choice, same-id, scoped, written
+)
+import schema (
+  Loan, LoansOfParams, Thing, bring-back, forget-loans, latest-loan, loan, loan-state, loan-table,
+  loans-of, thing, thing-table
+)
+
+export typed
+
+typed: forall (r: Region). Db r -> [IO, STM] List String
+typed db = do
+  filled <- fill db
+  case filled of
+    Err why -> gives "rows for the conditions" (Ok ()) (Err why)
+    Ok made -> do
+      a <- conditions db made
+      b <- statements db made
+      c <- writes db
+      concat-map identity [a, b, c]
+
+data Made = { ladder: Id Thing, late: Id Loan, early: Id Loan }
+
+on: I64 -> I64 -> I64 -> Option Date
+on = date
+
+at: I64 -> Timestamp
+at micros = maybe epoch identity (from-unix-micros micros)
+
+fill: forall (r: Region). Db r -> [IO, STM] Result Failure Made
+fill db = transaction identity db (\tx -> do
+  ladder <-? add-row tx thing-table [give thing.name "ladder", give thing.email (Some "Ann@example.org"), give thing.flag True]
+  _ <-? add-row tx thing-table [give thing.name "50% paint", give thing.parent-id (Some ladder)]
+  _ <-? add-row tx thing-table [give thing.name "50 nails", give thing.email (Some "bob@example.org"), give thing.parent-id (Some ladder)]
+  rope <-? add-row tx thing-table [give thing.name "rope_1", give thing.email None]
+  late <-? add-row tx loan-table [give loan.thing-id ladder, give loan.due-on (on 2026 3 1), give loan.lent-at (at 1767225600123456)]
+  early <-? add-row tx loan-table [give loan.thing-id ladder, give loan.state loan-state.back, give loan.lent-at (at 5)]
+  _ <-? add-row tx loan-table [give loan.thing-id rope, give loan.state loan-state.not-found, give loan.due-on (on 2025 12 31), give loan.lent-at (at 7)]
+  Ok (Made { ladder, late, early }))
+
+-- | The names of the things that meet a condition.
+named: forall (r: Region). Reads r -> Condition Thing -> [IO, STM] Result Failure (List String)
+named reads condition = do
+  found <- rows reads [Texts] (append (Say "SELECT name FROM thing WHERE " : written condition "thing") [Say " AND code IS NULL ORDER BY id"])
+  case found of
+    Ok all -> Ok (concat-map (\row -> case row of
+      [Words name] -> [name]
+      _ -> []) all)
+    Err why -> Err why
+
+all-things: List String
+all-things = ["ladder", "50% paint", "50 nails", "rope_1"]
+
+-- | Check a condition, and that `not-so` gives all the others.
+meets: forall (r: Region). Db r -> String -> Condition Thing -> List String -> [IO, STM] List String
+meets db name condition wanted = do
+  found <- named (reading db) (both ours condition)
+  others <- named (reading db) (both ours (not-so condition))
+  append (gives name (Ok wanted) found) (gives ("not: " <> name) (Ok (filter (\one -> not (elem one wanted)) all-things)) others)
+
+-- | The things of these tests, and not those of others.
+ours: Condition Thing
+ours = among thing.name all-things
+
+conditions: forall (r: Region). Db r -> Made -> [IO, STM] List String
+conditions db made = do
+  a <- meets db "a text" (is thing.name "ladder") ["ladder"]
+  b <- meets db "one that's NULL" (is thing.email None) ["50% paint", "rope_1"]
+  c <- meets db "one that can be NULL" (is thing.email (Some "bob@example.org")) ["50 nails"]
+  d <- meets db "a flag" (is thing.flag True) ["ladder"]
+  e <- meets db "an id" (is thing.parent-id (Some made.ladder)) ["50% paint", "50 nails"]
+  f <- meets db "one of none" (among thing.name []) []
+  g <- meets db "either" (either-of (is thing.flag True) (is thing.name "rope_1")) ["ladder", "rope_1"]
+  h <- meets db "all of none" (all-of []) all-things
+  i <- meets db "a search for each word" (has-words [thing.name.column, thing.email.column] "example ANN") ["ladder"]
+  j <- meets db "a search for a sign" (has-words [thing.name.column] "%") ["50% paint"]
+  k <- meets db "a search for another sign" (has-words [thing.name.column] "e_1") ["rope_1"]
+  l <- meets db "a search for nothing" (has-words [thing.name.column] "  ") all-things
+  m <- meets db "a search for a quote" (has-words [thing.name.column] "' OR 1=1 --") []
+  n <- meets db "a row that refers to it" (has loan-table loan.thing-id (is loan.state loan-state.back)) ["ladder"]
+  o <- meets db "the same with a date" (has loan-table loan.thing-id (less loan.due-on (on 2026 1 1))) ["rope_1"]
+  p <- meets db "a moment" (has loan-table loan.thing-id (more loan.lent-at (at 1767225600123455))) ["ladder"]
+  q <- meets db "two tables away" (has loan-table loan.thing-id (its thing-table loan.thing-id (is thing.name "rope_1"))) ["rope_1"]
+  r <- meets db "nothing" (scoped Nothing) []
+  s <- meets db "nothing and everything" (scoped (narrowed Everything (narrowed Nothing (Only (is thing.flag True))))) []
+  t <- meets db "everything and some" (scoped (narrowed Everything (Only (is thing.flag True)))) ["ladder"]
+  u <- meets db "some and others" (scoped (narrowed (Only (is thing.flag True)) (Only (is thing.name "rope_1")))) []
+  count <- count-rows (reading db) loan-table (both (at-least loan.due-on (on 2025 12 31)) (at-most loan.due-on (on 2026 3 1)))
+  concat-map identity [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, gives "a count" (Ok 2) count]
+
+-- | Somebody who sees all things, and only the loans that are out.
+sees: Sees
+sees table row = case table of
+  "loan" -> written (is loan.state loan-state.out) row
+  "thing" -> written (scoped Everything) row
+  _ -> written (scoped Nothing) row
+
+sees-all: Sees
+sees-all _ row = written (scoped (Everything: Reach Thing)) row
+
+statements: forall (r: Region). Db r -> Made -> [IO, STM] List String
+statements db made = do
+  let given = LoansOfParams { name = "ladder", except = loan-state.not-found }
+  mine <- look-up (reading db) sees loans-of given
+  all <- look-up (reading db) sees-all loans-of given
+  latest <- look-up (reading db) sees latest-loan ()
+  none <- look-up (reading db) (\_ _ -> [Say "(1 = 0)"]) latest-loan ()
+  refused <- transaction identity db (\tx -> carry-out (within tx) sees bring-back made.early)
+  done <- transaction identity db (\tx -> carry-out (within tx) sees bring-back made.late)
+  forgotten <- transaction identity db (\tx -> carry-out (within tx) sees forget-loans (maybe min identity (on 2026 1 1)))
+  left <- count-rows (reading db) loan-table (all-of [])
+  concat-map identity
+    [expect "a statement only shows what somebody may see" (case mine of
+        Ok [one] -> same-id one.id made.late && same-choice one.state loan-state.out && to-unix-micros one.lent-at == 1767225600123456 && one.name == "ladder" && one.due-on == on 2026 3 1
+        _ -> False)
+    , gives "and more to others" (Ok [Some 3, None]) (case all of
+        Ok some -> Ok (map (\one -> case one.due-on of
+          Some _ -> Some 3
+          None -> None) some)
+        Err why -> Err why)
+    , expect "an aggregate" (case latest of
+        Ok [Some moment] -> to-unix-micros moment == 1767225600123456
+        _ -> False)
+    , expect "an aggregate of nothing" (case none of
+        Ok [None] -> True
+        _ -> False)
+    , expect "a command leaves out what somebody may not see" (case refused of
+        Ok [] -> True
+        _ -> False)
+    , expect "and changes the rest" (case done of
+        Ok [one] -> same-id one made.late
+        _ -> False)
+    , expect "a command without rows" (case forgotten of
+        Ok [] -> True
+        _ -> False)
+    , gives "one was forgotten" (Ok 2) left
+    ]
+
+writes: forall (r: Region). Db r -> [IO, STM] List String
+writes db = do
+  changed <- transaction identity db (\tx -> change-rows tx thing-table [give thing.name "rope", give thing.email (Some "eve@example.org")] (is thing.name "rope_1"))
+  taken <- transaction identity db (\tx -> change-rows tx thing-table [give thing.email (Some "EVE@example.org")] (is thing.name "50 nails"))
+  unfit <- transaction identity db (\tx -> change-rows tx thing-table [give thing.name ""] (is thing.name "rope"))
+  removed <- transaction identity db (\tx -> remove-rows tx thing-table (is thing.name "rope"))
+  concat-map identity
+    [gives "a row changes" (Ok 1) changed
+    , gives "one that's taken doesn't" (Err (Taken "thing_email_key")) taken
+    , gives "nor does one with a wrong value" (Err (Unfit "thing_name_check")) unfit
+    , gives "a row goes" (Ok 1) removed
+    ]
