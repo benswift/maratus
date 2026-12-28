@@ -1,0 +1,111 @@
+-- An academic administration application, on SQLite or PostgreSQL.
+--
+--     admin serve --database sqlite:FILE
+--     admin serve --database postgres:SOCKET
+import algebra/semigroup
+import data/string as string
+import effect/random as random
+import effect/stm (STM)
+import postgres/conn (simple-exec)
+import sqlite as sqlite
+import text/cookie as cookie
+import text/http as http
+import text/http (WireRequest)
+import text/strconv as strconv
+import web/html as Html
+import web/types (SafeHtml)
+import syntax web/html as html
+
+import cinchweb/data (Db, Failure, Say, Texts, Whole, Wholes, Words, change, explain, reading, rows, transaction)
+import cinchweb/data/postgres (Server, with-server)
+import cinchweb/data/sqlite (with-file)
+import cinchweb/files as files
+import cinchweb/program (asked, start)
+import cinchweb/serve (Answer, App, Live, Reply, app)
+import cinchweb/terminal (complain, option)
+import cinchweb/words (replace, split, without-start)
+
+import admin/people (list-page, person-page)
+import admin/session as session
+
+main: [IO, MVar, STM] Int
+main = do
+  words <- asked ["database"]
+  secret <- random/bytes 32
+  case words.plain of
+    "build" : _ -> 0
+    _ -> do
+      let place = maybe "" identity (option "database" words)
+      outcome <- with-database place (\db -> do
+        start words (App { ..app secret (\request -> answer db request), cookie = "session" }))
+      case outcome of
+        Ok code -> code
+        Err why -> do
+          complain (explain why)
+          1
+
+with-database: forall a. String -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
+with-database place use = do
+  let
+    is-file = is-some (without-start "sqlite:" place)
+    folder = if is-file then "migrations/sqlite" else "migrations/postgres"
+  first <- files/read-text (folder <> "/0001-people.sql")
+  second <- files/read-text (folder <> "/0002-sessions.sql")
+  let script = maybe "" identity first <> maybe "" identity second <> replace "NOW" (if is-file then "0" else "now()") sample
+  case without-start "sqlite:" place of
+    Some file -> with-file file (\conn -> sqlite/exec-script conn script) (\db -> use db)
+    None -> with-server (Server { socket = maybe "" identity (without-start "postgres:" place), user = "admin", password = "", database = "postgres" })
+      (\conn -> do
+        made <- simple-exec conn script
+        case made of
+          Ok _ -> Ok ()
+          Err why -> Err why)
+      (\db -> use db)
+
+sample: String
+sample = """
+  INSERT INTO account (name, role) VALUES ('Vera Viewer', 'viewer'), ('Edda Editor', 'editor'), ('Eno Editor', 'editor'), ('Ada Admin', 'admin');
+  INSERT INTO person (owner_id, state, name, job, changed_at) VALUES
+    (2, 'published', 'Greta Lindqvist', 'Professor', NOW),
+    (2, 'draft', 'Omar Haddad', 'Lecturer', NOW),
+    (3, 'draft', 'Ines Duarte', 'Research fellow', NOW);
+  """
+
+answer: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
+answer db request = do
+  let token = maybe "" cookie/value (http/req-cookie request "session")
+  case (http/req-method request, split "/" (http/req-path request)) of
+    ("GET", ["", ""]) -> Live (list-page db token) layout
+    ("GET", ["", "people", number]) -> Live (person-page db token (either (\_ -> -1) identity (strconv/atoi number))) layout
+    ("GET", ["", "sign-in"]) -> Reply (http/response-bytes 200 "text/html; charset=utf-8" (string/to-bytes sign-in-page))
+    ("POST", ["", "sign-in"]) -> do
+      let account = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (http/req-form-value request "account")))
+      begun <- session/begin db account
+      case begun of
+        Ok fresh -> Reply (http/resp-with-header (http/response-redirect 303 "/") "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
+        Err why -> Reply (http/response-text 400 (explain why))
+    _ -> Reply (http/response-text 404 "Not found")
+
+sign-in-page: String
+sign-in-page = """
+  <!DOCTYPE html>
+  <html lang="en"><meta charset="utf-8"><title>Sign in</title>
+  <form method="post" action="/sign-in">
+    <button name="account" value="1">Vera Viewer</button>
+    <button name="account" value="2">Edda Editor</button>
+    <button name="account" value="3">Eno Editor</button>
+    <button name="account" value="4">Ada Admin</button>
+  </form>
+  """
+
+layout: SafeHtml -> SafeHtml
+layout inner = Html/render-html-document (html!{
+  <html lang="en">
+    <head>
+      <meta charset="utf-8"><meta name="viewport" content="width=device-width">
+      <title>Admin</title>
+      <script defer src="/_cinchweb/live.js"></script>
+    </head>
+    <body>{inner}</body>
+  </html>
+})

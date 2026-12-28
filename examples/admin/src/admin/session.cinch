@@ -1,0 +1,63 @@
+-- Who is signed in.
+--
+-- This is only for trying the application: anybody who can reach it can choose an account,
+-- without a password. All else is as it has to be. The browser gets a random token in a cookie
+-- that scripts can't read, the database keeps its digest, and it ends after a day. So a real
+-- way to sign in only has to replace what calls `begin`.
+import data/bytes (sha256-bytes)
+import data/string as string
+import effect/clock as clock
+import effect/random as random
+import effect/stm (STM)
+
+import cinchweb/data (
+  Db, Failure, Moment, Moments, Put, Say, Texts, Whole, Wholes, Words, change, reading, rows,
+  transaction
+)
+
+export Actor (..), begin, end, who, now
+
+data Actor = { id: I64, name: String, role: String }
+
+-- | How long somebody stays signed in, in microseconds.
+lasts: I64
+lasts = 86400000000
+
+-- | Microseconds since 1970.
+now: [IO] I64
+now = do
+  nanos <- clock/wall-ns
+  maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000))
+
+digest: String -> String
+digest token = random/hex-of-bytes (sha256-bytes (string/to-bytes token))
+
+-- | Sign somebody in, and give the token for the cookie.
+begin: forall (r: Region). Db r -> (account: I64) -> [IO, STM] Result Failure String
+begin db account = do
+  token <- random/hex 32
+  time <- now
+  added <- transaction identity db (\tx -> do
+    old <- change tx [Say "DELETE FROM session WHERE expires_at < ", Put (Moment time)]
+    ignore old
+    change tx
+      [Say "INSERT INTO session (digest, account_id, expires_at) VALUES (", Put (Words (digest token))
+      , Say ", ", Put (Whole account), Say ", ", Put (Moment (wrapping-add-i64 time lasts)), Say ")"])
+  case added of
+    Ok _ -> Ok token
+    Err why -> Err why
+
+end: forall (r: Region). Db r -> (token: String) -> [IO, STM] Result Failure I64
+end db token = transaction identity db (\tx -> change tx [Say "DELETE FROM session WHERE digest = ", Put (Words (digest token))])
+
+-- | The account that a token stands for, if it's still good and the account is active.
+who: forall (r: Region). Db r -> (token: String) -> [IO, STM] Result Failure (Option Actor)
+who db token = do
+  time <- now
+  found <- rows (reading db) [Wholes, Texts, Texts]
+    [Say "SELECT account.id, account.name, account.role FROM session JOIN account ON account.id = session.account_id WHERE account.active AND session.digest = "
+    , Put (Words (digest token)), Say " AND session.expires_at > ", Put (Moment time)]
+  case found of
+    Ok [[Whole id, Words name, Words role]] -> Ok (Some (Actor { id, name, role }))
+    Ok _ -> Ok None
+    Err why -> Err why
