@@ -101,6 +101,8 @@ data Front = {
   tags: List String,
   draft: Bool,
   menu: Bool,
+  -- | Only somebody who has the address finds this page.
+  unlisted: Bool,
 }
 
 front: Decoder Front
@@ -111,9 +113,13 @@ front = only (Front
   <*> optional "updated" date-time
   <*> or-else [] "tags" (list text)
   <*> or-else False "draft" flag
-  <*> or-else True "menu" flag)
+  <*> or-else True "menu" flag
+  <*> or-else False "unlisted" flag)
 
 type Post = Entry Front
+
+is-listed: Post -> Bool
+is-listed post = not post.front.unlisted
 
 -- From files to pages
 
@@ -165,12 +171,12 @@ concat-lists lists = concat-map identity lists
 finished: Setting -> About -> Option Player -> List Post -> List Output -> Checked (List Output)
 finished setting known shows posts others =
   let
-    dated = newest (filter (\post -> is-some post.front.date) posts)
+    dated = newest (filter (\post -> is-some post.front.date && is-listed post) posts)
     public = filter-map copied others
-    layout = framed setting known public posts dated
+    layout = framed setting known public posts dated []
     page = \post -> case shows of
       Some loaded | is-deck post.file -> deck-page known public loaded post
-      _ -> post-page layout posts dated post
+      _ -> post-page (if is-listed post then layout else framed setting known public posts dated [no-index]) posts dated post
     start = if any (\post -> address-of post.name == "/") posts then [] else [list-page layout "/" known.title (newest posts)]
     lists = concat-lists
       [ start
@@ -183,8 +189,12 @@ finished setting known shows posts others =
       let pages = append texts lists
       in and-then
         (\fed -> check-links (origins (\post -> address-of post.name) posts) (concat-lists [pages, others, fed]))
-        (feeds setting known dated pages))
+        (feeds setting known dated (map (\post -> address-of post.name) (filter (\post -> not (is-listed post)) posts)) pages))
     (all-of (map page posts))
+
+-- | Search engines leave a page out that says this.
+no-index: Html/HtmlNode
+no-index = html!{<meta name="robots" content="noindex">}
 
 copied: Output -> Option String
 copied output = case output of
@@ -203,8 +213,8 @@ compare-words one other = if one == other then EQ else if one < other then LT el
 
 type Layout = String -> String -> String -> SafeHtml -> SafeHtml
 
-framed: Setting -> About -> (public: List String) -> List Post -> List Post -> (here: String) -> (title: String) -> (description: String) -> SafeHtml -> SafeHtml
-framed setting known public posts dated here title description content = frame (Frame
+framed: Setting -> About -> (public: List String) -> List Post -> List Post -> (more: List Html/HtmlNode) -> (here: String) -> (title: String) -> (description: String) -> SafeHtml -> SafeHtml
+framed setting known public posts dated more here title description content = frame (Frame
   { site = known.title
   , home = "/"
   , language = known.language
@@ -215,7 +225,7 @@ framed setting known public posts dated here title description content = frame (
   , here
   , feeds = if has-feeds setting known dated then
       [(known.title, "application/atom+xml", "/feed.xml"), (known.title <> " (RSS)", "application/rss+xml", "/rss.xml")] else []
-  , head = if elem "/site.css" public then [icon public, html!{<link rel="stylesheet" href="/site.css">}] else [icon public]
+  , head = concat-lists [more, [icon public], if elem "/site.css" public then [html!{<link rel="stylesheet" href="/site.css">}] else []]
   , foot = Html/render-html-safe (html!{<p>{if known.author == "" then known.title else known.author}</p>})
   }) content
 
@@ -223,11 +233,12 @@ framed setting known public posts dated here title description content = frame (
 menu: List Post -> List (String, String)
 menu posts =
   let
-    single = filter-map (\post -> if post.front.menu && post.name /= "index" && not (scan/string-contains "/" post.name)
+    belongs = \post -> post.front.menu && is-listed post
+    single = filter-map (\post -> if belongs post && post.name /= "index" && not (scan/string-contains "/" post.name)
       then Some (title-of post, address-of post.name) else None) posts
     folders = filter-map (\name -> case find (\post -> post.name == name <> "/index") posts of
-      Some post -> if post.front.menu then Some (title-of post, "/" <> name <> "/") else None
-      None -> Some (capital name, "/" <> name <> "/")) (nub (filter-map top-folder posts))
+      Some post -> if belongs post then Some (title-of post, "/" <> name <> "/") else None
+      None -> Some (capital name, "/" <> name <> "/")) (nub (filter-map top-folder (filter is-listed posts)))
   in sort-by (\(one, _) (other, _) -> compare-words one other) (append folders single)
 
 top-folder: Post -> Option String
@@ -297,13 +308,14 @@ deck-page known public loaded post =
   let
     here = address-of post.name
     canonical = if known.address == "" then [] else [html!{<link rel="canonical" href={known.address <> link-to here}>}]
+    hidden = if is-listed post then [] else [no-index]
     changes = if elem "/deck.css" public then [html!{<link rel="stylesheet" href="/deck.css">}] else []
     about-it = decks/Page
       { title = title-of post <> " · " <> known.title, language = known.language, description = post.front.description
-      , head = concat-lists [canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
+      , head = concat-lists [hidden, canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
   in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
 
--- | When a page was written, and its tags.
+-- | When a page was written, and its tags. A tag may have no list if only an unlisted page has it.
 about-post: Post -> Html/HtmlNode
 about-post post =
   let
@@ -313,7 +325,7 @@ about-post post =
     written = case post.front.date of
       Some time -> [html!{<p>{shown-date (date-part time)}{changed}{draft-mark post}</p>}]
       None -> if post.front.draft then [html!{<p>{draft-mark post}</p>}] else []
-    parts = if is-empty post.front.tags then written else append written [tag-links post.front.tags]
+    parts = if is-empty post.front.tags || not (is-listed post) then written else append written [tag-links post.front.tags]
   in if is-empty parts then Html/HtmlEmpty else html!{<div class="about">{parts}</div>}
 
 draft-mark: Post -> Html/HtmlNode
@@ -329,9 +341,9 @@ in-folder: String -> List Post -> List Post
 in-folder name posts = filter (\post -> scan/string-starts-with (name <> "/") post.name && post.name /= name <> "/index") posts
 
 stories: List Post -> Html/HtmlNode
-stories posts = case posts of
+stories posts = case filter is-listed posts of
   [] -> Html/HtmlEmpty
-  _ -> html!{<ul class="stories" role="list">{map story posts}</ul>}
+  listed -> html!{<ul class="stories" role="list">{map story listed}</ul>}
 
 story: Post -> Html/HtmlNode
 story post =
@@ -352,7 +364,7 @@ tag-address tag = "/tags/" <> slug tag <> "/"
 folder-pages: Layout -> List Post -> List Output
 folder-pages layout posts =
   let
-    all = nub (concat-map (\post -> folders-of post.name) posts)
+    all = nub (concat-map (\post -> folders-of post.name) (filter is-listed posts))
     bare = filter (\name -> not (any (\post -> post.name == name <> "/index" || post.name == name) posts)) all
   in map (\name -> list-page layout ("/" <> name <> "/") (capital (last-part name)) (newest (in-folder name posts))) bare
 
@@ -375,7 +387,7 @@ list-page layout address title posts =
 
 tag-pages: Layout -> List Post -> List Output
 tag-pages layout posts =
-  let tags = sort-by compare-words (nub (concat-map (\post -> post.front.tags) posts))
+  let tags = sort-by compare-words (nub (concat-map (\post -> post.front.tags) (filter is-listed posts)))
   in if is-empty tags then [] else
     Page "/tags/" (layout "/tags/" "Tags" "" (Html/render-html-safe (html!{<h1>Tags</h1>{tag-links tags}})))
       : map (\tag -> list-page layout (tag-address tag) tag (newest (filter (\post -> elem tag post.front.tags) posts))) tags
@@ -385,8 +397,8 @@ tag-pages layout posts =
 has-feeds: Setting -> About -> List Post -> Bool
 has-feeds setting known dated = not (is-empty dated) && (known.address /= "" || setting.developing)
 
-feeds: Setting -> About -> List Post -> List Output -> Checked (List Output)
-feeds setting known dated pages =
+feeds: Setting -> About -> List Post -> (unlisted: List String) -> List Output -> Checked (List Output)
+feeds setting known dated unlisted pages =
   let
     home = if known.address == "" then "http://localhost" else known.address
     feed = \stories address -> Feed
@@ -394,7 +406,7 @@ feeds setting known dated pages =
       , author = known.author, language = known.language, stories }
     written = if has-feeds setting known dated then take 20 dated else []
     mapped = filter-map (\output -> case output of
-      Page address _ | address /= "/404.html" -> Some (home <> link-to address, None)
+      Page address _ | address /= "/404.html" && not (elem address unlisted) -> Some (home <> link-to address, None)
       _ -> None) pages
   in map
     (\stories -> append

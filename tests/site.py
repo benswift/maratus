@@ -407,7 +407,16 @@ tags: [first]
     check("slides: a feed only has their description", entry is not None and entry.findtext(ATOM + "summary") == "How it rises" and entry.find(ATOM + "content") is None)
     check("slides: the usual look alone", "/deck.css" not in re.findall(r'href="([^"]+)"', page))
     write(site / "public/deck.css", ":root { --accent: teal; }\n")
-    run(site, "build")
+    # In a folder of their own, with a title and a tag that nothing else has
+    for name, words in (("plan.md", "Text.\n"), ("slides.deck.mdx", "# Slides\n")):
+        write(site / "content/quiet" / name, f"---\ntitle: Unseen\ndate: 2026-12-01\ntags: [unseen]\nunlisted: true\n---\n\n{words}")
+    write(site / "content/posts/about.md", "[slides](../talks/bread.deck.mdx#/2) and [a plan](../quiet/plan.md)\n")
+    code, said = run(site, "build")
+    quiet = {"quiet/plan/index.html", "quiet/index.html"}
+    check("unlisted: the pages are there, and ask search engines to leave them out", code == 0 and all('<meta name="robots" content="noindex">' in (dist / name).read_text() for name in quiet), said)
+    others = {name: (dist / name).read_text() for name in names(dist) - quiet - {"posts/about/index.html"} if name.endswith((".html", ".xml"))}
+    check("unlisted: no menu, list, tag, feed or sitemap has them", len(others) > 8 and not any("nseen" in name + text or "/quiet/" in text for name, text in others.items()), sorted(others))
+    check("unlisted: only they say so", not any("noindex" in text for text in others.values()))
     styles = re.findall(r'rel="stylesheet" href="([^"]+)"', (dist / "talks/bread/index.html").read_text())
     check("slides: the site's own look comes last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
     mistakes = {

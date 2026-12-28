@@ -377,7 +377,7 @@ for the browser. This is how the site without a program does it:
 ```cinch
     about-it = decks/Page
       { title = title-of post <> " · " <> known.title, language = known.language, description = post.front.description
-      , head = concat-lists [canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
+      , head = concat-lists [hidden, canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
   in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
 ```
 

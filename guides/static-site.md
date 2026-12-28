@@ -52,6 +52,7 @@ The lines at the top are YAML, and all of them are optional:
 | `tags` | each tag has a page with a list, at `/tags/soil/` |
 | `draft: true` | shows the page in `cinchweb dev` and nowhere else |
 | `menu: false` | leaves the page out of the menu |
+| `unlisted: true` | leaves the page out of the menu, lists, feeds and search engines. Whoever has its address can open it |
 
 The menu has the pages and folders at the top of `content`. A folder without an
 `index.md` gets a list of its pages. [What Markdown can do](markdown.md) lists
