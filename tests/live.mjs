@@ -67,6 +67,9 @@ check("origin that only starts like ours", (await connect({ Origin: origin + ".e
   check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5");
   const c = await connect(); for (let i = 0; i < 40; i++, await pause(30)) { const said = (await join(c, mine)).text; seen.add(said.includes('"later"') ? "later" : said.includes('"rendered"') ? "rendered" : said); }
   check("an open page is asked to wait, and gets in later", seen.size === 2 && seen.has("later") && seen.has("rendered"), [...seen].join(" ")); c.end(); }
+{ const get = (path) => fetch(origin + path, { redirect: "manual" }), broken = await get("/said?it=a%0d%0aX-Other:%20b"), alone = await get("/said?it=a%0ab"), whole = await get("/said?it=a%09b");
+  check("a line break can't add a header", broken.status === 500 && !broken.headers.has("x-other") && !broken.headers.has("x-said") && alone.status === 500 && whole.status === 200 && whole.headers.get("x-said") === "a\tb", `${broken.status} ${[...broken.headers.keys()]}`);
+  const sent = await get("/to?it=/%09/evil.example"), split = await get("/to?it=/a%0d%0aX-Other:%20b"); check("a redirect escapes its address", sent.status === 303 && sent.headers.get("location") === "/%09/evil.example" && split.status === 303 && !split.headers.has("x-other") && split.headers.get("location").startsWith("/a%0D%0AX-Other:"), sent.headers.get("location") + " " + split.headers.get("location")); }
 { const get = (headers) => fetch(origin + "/_cinchweb/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
   const again = await get({ "If-None-Match": tag }), other = await get({ "If-None-Match": '"1"' });
   check("a script that hasn't changed isn't sent again", first.status === 200 && text.length > 50000 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);

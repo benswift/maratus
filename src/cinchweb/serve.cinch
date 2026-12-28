@@ -41,9 +41,11 @@ import cinchweb/serve/loop (Closed, Connection, Opened, Received, Stopped, Tick)
 import cinchweb/serve/range (in-range)
 import cinchweb/serve/loop as loop
 import cinchweb/serve/web-socket as web-socket
+import cinchweb/terminal (complain)
 import cinchweb/words (replace)
 
-export App (..), Answer (..), Limits (..), Program, usual-limits, app, run, html-response, refusal-response
+export App (..), Answer (..), Limits (..), Program, usual-limits, app, run
+export html-response, refusal-response, redirect
 
 -- | What a program that serves can do: `main: Program Int`.
 effects Program = [IO, MVar, STM]
@@ -232,10 +234,14 @@ requests app now connection input since news =
             Live _ _ -> refuse connection 500 news
 
 after-reply: App s -> U64 -> Connection -> WireRequest -> WireResponse -> Nat -> Bytes -> List Message -> [IO, STM] (Option Peer, List Message)
-after-reply app now connection request response size input news = do
+after-reply app now connection request given size input news = do
   let
     last = http/req-close request
+    broken = broken-headers given
+    response = if is-empty broken then given else http/response-text 500 (http/status-text 500)
     marked = if last then http/resp-with-header response "Connection" "close" else response
+  if is-empty broken then () else complain (string/concat-all
+    ["The answer to ", http/req-path request, " isn't sent, because of a line break in ", string/join broken ", "])
   sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
   if last || not sent then do
       loop/close connection
@@ -244,6 +250,15 @@ after-reply app now connection request response size input news = do
       let rest = after-bytes size input
       if bytes/len rest == 0 then (Some (Asking connection rest now), news)
         else requests app now connection rest now news
+
+-- | The headers that wouldn't stay on their own line. Somebody could add headers and a body of
+-- their own with a line break in a text that ends up here, such as an address to go back to.
+broken-headers: WireResponse -> List String
+broken-headers response = filter-map (\(name, values) -> if any breaks (name : values) then Some name else None)
+  (("the status", [http/resp-reason response]) : http/header-entries (http/resp-headers response))
+
+breaks: String -> Bool
+breaks text = any (\c -> c == '\r' || c == '\n' || c == '\u{0}') (string/unpack text)
 
 after-bytes: Nat -> Bytes -> Bytes
 after-bytes count input = case nat/checked-to-i64 count of
@@ -295,8 +310,14 @@ refusal-response: Refusal -> WireResponse
 refusal-response refusal = case refusal of
   NotFound -> http/response-text 404 "Not found"
   Forbidden -> http/response-text 403 "Forbidden"
-  Elsewhere address -> http/response-redirect 303 (encoded address)
+  Elsewhere address -> redirect address
   Later -> http/resp-with-header (http/response-text 503 "This doesn't work at the moment. Try again soon.") "Retry-After" "5"
+
+-- | Send the reader on to another address, also after a form. Whatever can't be in an address
+-- is escaped. If the address comes from outside, such as from `?to=` on a page for signing in,
+-- look first whether it `is-local`, which is in `cinchweb/addresses`.
+redirect: (address: String) -> WireResponse
+redirect address = http/resp-with-header (http/response-text 303 (http/status-text 303)) "Location" (encoded address)
 
 -- | A page of HTML that depends on who asks. Other sites can't show it in a frame.
 html-response: (status: Nat) -> SafeHtml -> WireResponse
