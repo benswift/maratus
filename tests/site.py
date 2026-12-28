@@ -1,0 +1,348 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""Use the command like somebody who has just installed it, in an empty folder.
+
+    tests/site.py COMMAND [plain|code]
+
+`plain` is a folder of Markdown, and `code` a site with a program of its own, which takes
+longer because of the compiler."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as xml
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+COMMAND = str(Path(sys.argv[1]).resolve())
+ATOM = "{http://www.w3.org/2005/Atom}"
+failures = 0
+
+
+def check(name: str, ok: object, more: object = "") -> None:
+    global failures
+    failures += not ok
+    print(("ok   " if ok else "FAIL ") + name, "" if ok else more, flush=True)
+
+
+def run(folder: Path, *words: str) -> tuple[int, str]:
+    done = subprocess.run([COMMAND, *words], cwd=folder, capture_output=True, text=True, timeout=300)
+    return done.returncode, done.stdout + done.stderr
+
+
+def write(file: Path, text: str) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+
+
+def names(folder: Path) -> set[str]:
+    return {str(one.relative_to(folder)) for one in folder.rglob("*") if one.is_file()}
+
+
+class Server:
+    """A command that serves, and the news that a page would get from it."""
+
+    def __init__(self, folder: Path, *words: str) -> None:
+        # `dev` starts its program again and again, which has to keep the port.
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        self.process = subprocess.Popen(
+            [COMMAND, *words, "--port", str(port)], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        self.said: list[str] = []
+        self.news: list[tuple[str, object, float]] = []
+        assert self.process.stdout
+        self.port = 0
+        for line in self.process.stdout:
+            self.said.append(line)
+            if found := re.match(r"http://localhost:(\d+)/", line):
+                self.port = int(found[1])
+                break
+        threading.Thread(target=lambda: self.said.extend(self.process.stdout), daemon=True).start()
+
+    def get(self, address: str, method: str = "GET", **headers: str) -> tuple[int, dict[str, str], str]:
+        wire = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        wire.putrequest(method, address, skip_accept_encoding=True)
+        for name, value in headers.items():
+            wire.putheader(name, value)
+        wire.endheaders()
+        answer = wire.getresponse()
+        body = answer.read().decode("utf-8", "replace")
+        wire.close()
+        return answer.status, {k.lower(): v for k, v in answer.getheaders()}, body
+
+    def listen(self) -> None:
+        wire = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        wire.request("GET", "/_cinchweb/changes")
+        answer = wire.getresponse()
+
+        def follow() -> None:
+            kind = ""
+            try:
+                while line := answer.fp.readline().decode():
+                    if line.startswith("event: "):
+                        kind = line[7:].strip()
+                    elif line.startswith("data: "):
+                        self.news.append((kind, json.loads(line[6:]), time.monotonic()))
+            except (OSError, ValueError, AttributeError):
+                pass
+
+        threading.Thread(target=follow, daemon=True).start()
+
+    def next(self, kind: str, since: float, within: float = 8) -> tuple[object, float] | None:
+        """What it said about this after a change, and how many seconds that took."""
+        while time.monotonic() < since + within:
+            for name, value, at in self.news:
+                if name == kind and at > since:
+                    return value, at - since
+            time.sleep(0.02)
+        return None
+
+    def stop(self) -> int:
+        self.process.terminate()
+        return self.process.wait(10)
+
+
+def plain(home: Path) -> None:
+    code, said = run(home, "new", "garden")
+    check("new", code == 0 and "cinchweb dev" in said, said)
+    check("new doesn't replace a project", run(home, "new", "garden")[0] == 1)
+    site = home / "garden"
+    posts = site / "content/posts"
+    check("a build", run(site, "build")[0] == 0)
+    made = names(site / "dist")
+    check("its pages", {"index.html", "posts/hello/index.html", "posts/index.html", "tags/first/index.html", "404.html"} <= made, made)
+    check("no feed without an address", not any(name.endswith(".xml") for name in made), made)
+
+    write(site / "site.toml", 'title = "A & B"\naddress = "https://example.org/"\nauthor = "Some One"\nlanguage = "en-AU"\nzone = "+11:00"\n')
+    write(posts / "draft.md", "---\ntitle: Hidden words\ndate: 2026-12-01\ndraft: true\ntags: [hidden]\n---\n\n![](hidden.svg)\n")
+    write(posts / "hidden.svg", "<svg/>")
+    write(posts / "für dich.md", "---\ntitle: Für & dich\ndate: 2026-12-03T09:30:00\n---\n\n[There](hello.md#code)\n")
+    write(posts / "my picture.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    write(posts / "links.md", """---
+title: Links <here>
+date: 2026-12-02
+description: All kinds of links
+tags: [first, C++ & more]
+---
+
+[one](hello.md) [two](./für%20dich.md) [three](<für dich.md>) [four](#a-part) [five](https://example.net/?a=1&b=2)
+![six](my%20picture.svg "Six") <a href="hello.md#code">seven</a> <img src="my picture.svg" alt="eight">
+
+## A part
+
+```python
+def f(): return "<b>"
+```
+
+## A part
+
+| a | b |
+|---|--:|
+| 1 | 2 |
+""")
+    write(site / "public/robots.txt", "User-agent: *\n")
+    write(site / "public/.well-known/thing", "yes\n")
+    write(site / "public/.env", "SECRET=1\n")
+    code, said = run(site, "build")
+    dist = site / "dist"
+    made = names(dist)
+    check("a second build", code == 0, said)
+    page = (dist / "posts/links/index.html").read_text()
+    check("links between files", page.count('href="/posts/hello/"') == 1 and page.count('href="/posts/f%C3%BCr%20dich/"') == 2 and 'href="/posts/hello/#code"' in page, page)
+    check("pictures beside a page", page.count('src="/posts/my%20picture.svg"') == 2 and "posts/my picture.svg" in made, page)
+    check("ids of headings", 'id="a-part"' in page and 'id="a-part-1"' in page)
+    check("colours in code", '<span class="hl-keyword">def</span>' in page and "&lt;b&gt;" in page, page)
+    check("titles are text", "<h1>Links &lt;here&gt;</h1>" in page and "<title>Links &lt;here&gt; · A &amp; B</title>" in page, page)
+    check("what a page says of itself", all(one in page for one in ('lang="en-AU"', '<link rel="canonical" href="https://example.org/posts/links/">', '<meta name="description" content="All kinds of links">')), page)
+    check("tags", "tags/c-more/index.html" in made or "tags/c--more/index.html" in made, made)
+    check("public files", (dist / "robots.txt").exists() and (dist / ".well-known/thing").exists())
+    everything = "\n".join(one.read_text() for one in dist.rglob("*") if one.is_file())
+    check("nothing of a draft or a hidden file", "idden" not in everything and "SECRET" not in everything and not any("hidden" in name or ".env" in name for name in made), made)
+
+    atom = xml.parse(dist / "feed.xml").getroot()
+    entries = atom.findall(ATOM + "entry")
+    titles = [one.findtext(ATOM + "title") for one in entries]
+    check("the feed, newest first", titles[:2] == ["Hello", "Für & dich"] or titles[:3] == ["Hello", "Für & dich", "Links <here>"], titles)
+    check("dates in the feed", any((one.findtext(ATOM + "published") or "").endswith("+11:00") for one in entries), [one.findtext(ATOM + "published") for one in entries])
+    inside = "".join(one.findtext(ATOM + "content") or "" for one in entries)
+    check("whole links in the feed", 'href="https://example.org/posts/hello/"' in inside and not re.search(r'(?:href|src)="(?!https?://)', inside), inside)
+    rss = xml.parse(dist / "rss.xml").getroot()
+    check("the other feed", len(rss.findall("channel/item")) == len(entries) and rss.findtext("channel/title") == "A & B")
+    places = [one.text for one in xml.parse(dist / "sitemap.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
+    check("the sitemap", "https://example.org/posts/f%C3%BCr%20dich/" in places and not any("404" in one for one in places), places)
+
+    before = {name: (dist / name).stat().st_mtime_ns for name in made}
+    code, said = run(site, "build")
+    check("a build with no changes writes nothing", " 0 changed" in said and all((dist / name).stat().st_mtime_ns == at for name, at in before.items() if name != ".cinchweb"), said)
+    code, said = run(site, "build", "--drafts", "--out", "with-drafts")
+    check("drafts on request", (site / "with-drafts/posts/draft/index.html").exists() and (site / "with-drafts/posts/hidden.svg").exists(), said)
+    (posts / "für dich.md").rename(posts / "for you.md")
+    text = (posts / "links.md").read_text()
+    code, said = run(site, "build")
+    check("a link to a renamed file", code == 1 and "content/posts/links.md:8: " in said and "für dich.md" in said, said)
+    check("a failed build changes nothing", names(dist) == made)
+    write(posts / "links.md", text.replace("für%20dich.md", "for%20you.md").replace("<für dich.md>", "for%20you.md"))
+    code, said = run(site, "build")
+    check("old pages go away", code == 0 and not (dist / "posts/für dich").exists() and (dist / "posts/for you/index.html").exists(), said)
+
+    mistakes = {
+        "front matter": ("---\ntitle: [a\n---\n", r"bad\.md:\d+: "),
+        "an unknown field": ("---\ntitel: a\n---\n", r"bad\.md:2: \"titel\" isn't a field"),
+        "a wrong date": ("---\ntitle: a\ndate: soon\n---\n", r"bad\.md:3: \"date\" should be a date"),
+        "nothing closes the front matter": ("---\ntitle: a\n", r"bad\.md:1: "),
+        "a link to a draft": ("[a](draft.md)\n", r"bad\.md:1: this links to a draft"),
+        "a missing picture": ("a\n\n![a](no.png)\n", r"bad\.md:3: there's no file content/posts/no\.png"),
+        "a missing part": ("a\n\n[a](hello.md#nope)\n", r"bad\.md:3: a link leads to a part that its page doesn't have"),
+        "an address that isn't there": ("[a](/nowhere/)\n", r"bad\.md:1: a link leads nowhere: /nowhere/"),
+        "a file outside": ("![a](../../../secret.txt)\n", r"bad\.md:1: "),
+    }
+    write(home / "secret.txt", "secret")
+    for name, (words, pattern) in mistakes.items():
+        write(posts / "bad.md", words)
+        code, said = run(site, "build")
+        check("mistake: " + name, code == 1 and re.search("content/posts/" + pattern, said), said)
+    (posts / "bad.md").write_bytes(b"caf\xe9\n")
+    check("mistake: not UTF-8", re.search(r"content/posts/bad\.md: ", run(site, "build")[1]))
+    (posts / "bad.md").unlink()
+    write(site / "elsewhere/mine.txt", "keep this")
+    code, said = run(site, "build", "--out", "elsewhere")
+    check("a folder with other files is left alone", code == 1 and names(site / "elsewhere") == {"mine.txt"}, said)
+    check("check", run(site, "check")[0] == 0)
+
+    server = Server(site, "dev")
+    server.listen()
+    status, headers, body = server.get("/posts/hello/")
+    check("dev: a page", status == 200 and "/_cinchweb/dev.js" in body and headers["content-type"].startswith("text/html"), headers)
+    check("dev: drafts", server.get("/posts/draft/")[0] == 200 and "Hidden words" in server.get("/")[2])
+    check("dev: names with accents and spaces", server.get("/posts/for%20you/")[0] == 200)
+    check("dev: a missing page", server.get("/nothing/")[0] == 404 and "Not found" in server.get("/nothing/")[2])
+    time.sleep(0.3)
+    slowest = 0.0
+
+    def change(name: str, act, expected: set[str]) -> None:
+        nonlocal slowest
+        at = time.monotonic()
+        act()
+        found = server.next("changed", at)
+        slowest = max(slowest, found[1] if found else 99)
+        check("dev: " + name, found and expected <= set(found[0]), found)
+
+    hello = (posts / "hello.md").read_text()
+    change("an edit", lambda: write(posts / "hello.md", hello + "\nMore words.\n"), {"/posts/hello/", "/feed.xml"})
+    check("dev: the new text", "More words." in server.get("/posts/hello/")[2])
+    change("a new title, everywhere that shows it", lambda: write(posts / "hello.md", hello.replace("title: Hello", "title: Greetings")), {"/", "/posts/hello/", "/posts/", "/tags/first/", "/feed.xml", "/rss.xml"})
+    change("a new page", lambda: write(posts / "new.md", "---\ntitle: New\ndate: 2026-12-27\n---\n\nNew.\n"), {"/posts/new/", "/posts/", "/", "/sitemap.xml"})
+    change("a renamed page", lambda: (posts / "new.md").rename(posts / "newer.md"), {"/posts/new/", "/posts/newer/", "/posts/"})
+    check("dev: its old address", server.get("/posts/new/")[0] == 404 and server.get("/posts/newer/")[0] == 200)
+    change("a deleted page", lambda: (posts / "newer.md").unlink(), {"/posts/newer/", "/posts/", "/"})
+    check("dev: it's gone", server.get("/posts/newer/")[0] == 404 and "newer" not in server.get("/posts/")[2])
+    change("a public file", lambda: write(site / "public/robots.txt", "User-agent: x\n"), {"/robots.txt"})
+    change("the site's title", lambda: write(site / "site.toml", 'title = "Other"\n'), {"/", "/posts/hello/"})
+    at = time.monotonic()
+    write(posts / "hello.md", "---\ntitle: a\ndate: never\n---\n")
+    found = server.next("problems", at)
+    check("dev: a mistake", found and "content/posts/hello.md:3: " in str(found[0]), found)
+    check("dev: the last good page stays", "Code" in server.get("/posts/hello/")[2])
+    at = time.monotonic()
+    write(posts / "hello.md", hello)
+    found = server.next("problems", at)
+    check("dev: the mistake is gone", found and not found[0], found)
+    check(f"dev: changes show within a second and a half ({slowest:.2f} s)", slowest < 1.5)
+    server.stop()
+
+    check("the last build", run(site, "build")[0] == 0)
+    server = Server(site, "serve")
+    check("serve: the finished files", server.get("/posts/hello/")[2] == (dist / "posts/hello/index.html").read_text())
+    check("serve: a folder without its slash", server.get("/posts/hello")[1].get("location") == "/posts/hello/", server.get("/posts/hello"))
+    check("serve: kinds of files", server.get("/theme.css")[1]["content-type"].startswith("text/css") and server.get("/posts/my%20picture.svg")[1]["content-type"].startswith("image/svg+xml"))
+    check("serve: HEAD", server.get("/", "HEAD")[0] == 200 and server.get("/", "HEAD")[2] == "")
+    check("serve: other methods", server.get("/", "POST")[0] == 405, server.get("/", "POST"))
+    outside = ["/../site.toml", "/%2e%2e/site.toml", "/..%2fsite.toml", "/posts/../../site.toml", "//etc/passwd", "/%2fetc/passwd", "/.cinchweb", "/posts/hello/%00", "/\\..\\site.toml", "/%ff"]
+    answers = {one: server.get(one)[0] for one in outside}
+    check("serve: nothing from outside", all(status in (400, 404) for status in answers.values()), answers)
+    write(dist / ".well-known/thing", "yes\n")
+    check("serve: .well-known", server.get("/.well-known/thing")[2] == "yes\n")
+    status, headers, _ = server.get("/posts/for%20you")
+    check("serve: a redirect to a name with a space", status == 301 and headers["location"] == "/posts/for%20you/", headers)
+    server.stop()
+    server = Server(site, "serve", "--out", "with-drafts")
+    check("serve: another folder", server.get("/posts/draft/")[0] == 200)
+    check("a command that ends", server.stop() is not None)
+    check("no project", "cinchweb new" in run(home, "build")[1])
+
+
+def code(home: Path) -> None:
+    run(home, "new", "shelf", "--code")
+    site = home / "shelf"
+    source = (site / "src/pages.cinch").read_text()
+    mistakes = {
+        "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
+        "a missing module": (source.replace("import cinchweb/theme", "import cinchweb/themes"), "no module called cinchweb/themes", source.split("import cinchweb/theme")[0].count("\n") + 1),
+        "a mistake in the syntax": (source + "\nx = (1 +\n", "", source.count("\n") + 3),
+    }
+    # Compiling is slow, so everything that can happens at the same time.
+    with ThreadPoolExecutor() as pool:
+        shutil.copytree(site, home / "tested")
+        tested = pool.submit(run, home / "tested", "test")
+        wrong = {}
+        for name, (text, _, _) in mistakes.items():
+            copy = home / name.replace(" ", "-")
+            shutil.copytree(site, copy)
+            write(copy / "src/pages.cinch", text)
+            wrong[name] = pool.submit(run, copy, "build")
+        status, said = run(site, "build")
+        check("a build", status == 0 and {"index.html", "posts/hello/index.html"} <= names(site / "dist"), said)
+        check("the program's own layout", "<main><h1>Hello</h1>" in (site / "dist/posts/hello/index.html").read_text())
+        start = time.monotonic()
+        status, said = run(site, "build")
+        check("a build with no changes", " 0 changed" in said and time.monotonic() - start < 2, said)
+        status, said = tested.result()
+        check("its tests", status == 0 and "0 failures" in said, said)
+        for name, (_, words, line) in mistakes.items():
+            status, said = wrong[name].result()
+            found = re.search(r"^src/pages\.cinch:(\d+)", said, re.M)
+            check(name, status == 1 and found and abs(int(found[1]) - line) <= 1 and words in said, said)
+
+    server = Server(site, "dev")
+    server.listen()
+    time.sleep(0.3)
+    first = server.get("/")[2]
+    file = site / "src/pages.cinch"
+    at = time.monotonic()
+    write(file, source.replace("<main>", "<main nope={gone}>"))
+    found = server.next("problems", at, 60)
+    check("dev: a mistake in the program shows in the page", found and "src/pages.cinch:" in str(found[0]), found)
+    check("dev: the last program that worked goes on", server.get("/")[2] == first)
+    at = time.monotonic()
+    write(file, source.replace("<main>", '<main class="new">'))
+    while time.monotonic() < at + 90:
+        try:
+            if 'class="new"' in server.get("/")[2]:
+                break
+        except OSError:
+            pass
+        time.sleep(0.1)
+    check(f"dev: a new program takes over ({time.monotonic() - at:.0f} s)", time.monotonic() < at + 90)
+    server.stop()
+    time.sleep(0.5)
+    left = subprocess.run(["pgrep", "-f", str(home)], capture_output=True, text=True).stdout
+    check("nothing keeps running", not left, left)
+
+
+with tempfile.TemporaryDirectory(prefix="cinchweb-site-") as place:
+    kind = sys.argv[2] if len(sys.argv) > 2 else "plain"
+    (code if kind == "code" else plain)(Path(place))
+print(f"{failures} FAILED" if failures else "all passed")
+sys.exit(1 if failures else 0)

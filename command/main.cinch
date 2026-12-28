@@ -1,26 +1,35 @@
 -- The command `cinchweb`, which makes, builds, serves and tests projects.
 import algebra/semigroup
+import data/list (length-nat)
 import data/nat as nat
 import data/string as string
+import data/time/date-time (date-part, from-epoch-seconds-nanos-utc)
 import effect/clock as clock
 import text/scan as scan
 import text/show (nat-to-string)
+import text/time/iso as iso
 
 import cinchweb/build (Built, Order, build, check)
 import cinchweb/files as files
+import cinchweb/plain (plain)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, describe)
-import cinchweb/project (Package, absolute, inputs, packages, under)
+import cinchweb/project (Package, absolute, framework, inputs, packages, under)
+import cinchweb/serve (Program)
+import cinchweb/site (program-with)
 import cinchweb/terminal (Words, arguments, complain, complain-of, has, say, sorted)
-import cinchweb/words (split)
+import cinchweb/words (replace, split, without-end)
 
-main: [IO, MVar] Int
+main: Program Int
 main = do
   words <- arguments
+  coded <- files/exists "package.toml"
   case words of
-    "dev" : rest -> with-program (develop rest)
-    "build" : rest -> with-program (build-all rest)
-    "serve" : rest -> with-program (serve rest)
-    "check" : _ -> with-program check-only
+    "new" : rest -> new-project rest
+    "dev" : rest -> if coded then with-program (develop rest) else without-code words
+    "build" : rest -> if coded then with-program (build-all rest) else without-code words
+    "serve" : rest -> if coded then with-program (serve rest) else without-code words
+    "check" : _ -> if coded then with-program check-only else without-code words
+    "test" : rest -> test rest
     [] -> do
       say usage
       0
@@ -70,6 +79,70 @@ waited child = do
     None -> do
       files/pause 20
       waited child
+
+-- | A folder of Markdown is a site as it is.
+without-code: List String -> Program Int
+without-code words = do
+  there <- files/exists "content"
+  if there then program-with plain words
+    else do
+      complain "There's no project here: neither package.toml nor a folder called content. `cinchweb new NAME` makes one"
+      1
+
+-- New projects
+
+new-project: List String -> [IO] Int
+new-project words = do
+  let
+    asked = sorted [] words
+    kind = if has "code" asked then "pages" else "site"
+  case asked.plain of
+    [name] -> do
+      there <- files/exists name
+      found <- framework
+      case found of
+        _ | there -> do
+          complain (name <> " is there already")
+          1
+        None -> do
+          complain "The templates are in the folder of CinchWeb, and this command isn't. Set CINCHWEB_HOME to that folder"
+          1
+        Some (home, version) -> do
+          now <- clock/wall-ns
+          let
+            template = under home ("templates/" <> kind)
+            told =
+              [ ("@NAME@", last-part name), ("@VERSION@", version), ("@DATE@", today now) ]
+          listed <- files/below template
+          made <- fill template name told listed
+          case made of
+            Err what -> do
+              complain what
+              1
+            Ok _ -> do
+              say (name <> " is ready. Next:\n\n  cd " <> name <> "\n  cinchweb dev")
+              0
+    _ -> do
+      complain "Say what to call it: cinchweb new NAME [--code]\n\nIt's a folder of Markdown, unless you want --code: pages in Cinch, with a layout and types of their own"
+      2
+
+today: U64 -> String
+today nanos =
+  let
+    seconds = maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000000000))
+    now = from-epoch-seconds-nanos-utc seconds 0
+  in maybe "2000-01-01" (\time -> iso/date-to-string (date-part time)) now
+
+fill: (template: String) -> (target: String) -> List (String, String) -> List files/File -> [IO] Result String Unit
+fill template target told listed = case listed of
+  [] -> Ok ()
+  file : rest -> do
+    source <- files/read-text (under template file.name)
+    let name = if file.name == "gitignore" then ".gitignore" else file.name
+    done <- files/write (under target name) (string/to-bytes (foldl (\text (mark, words) -> replace mark words text) (maybe "" identity source) told))
+    case done of
+      Err what -> Err what
+      Ok _ -> fill template target told rest
 
 -- Projects with a program
 
@@ -140,12 +213,79 @@ serve words project = do
     Wrong problems -> failed problems
     Fine _ -> run-program project kind ("serve" : filter (\word -> word /= "--release") words)
 
+-- | Build it, and let it look over what it makes, which finds mistakes in the content too.
 check-only: Project -> [IO] Int
 check-only project = do
-  made <- check (order project "dev" [])
+  made <- compiled (order project "dev" [])
   case made of
     Wrong problems -> failed problems
-    Fine _ -> 0
+    Fine _ -> run-program project "dev" ["check"]
+
+-- Tests
+
+-- | Each `tests/NAME.cinch` is a program, and passes if it ends with 0.
+test: List String -> [IO] Int
+test words = do
+  folder <- absolute "."
+  found <- files/below "tests"
+  let
+    all = filter-map (\file -> if scan/string-contains "/" file.name then None else without-end ".cinch" file.name) found
+    wanted = if is-empty words then all else words
+  case (wanted, filter (\name -> not (elem name all)) words) of
+    (_, name : _) -> do
+      complain ("There's no tests/" <> name <> ".cinch")
+      1
+    ([], _) -> do
+      complain "There are no tests here. Each tests/NAME.cinch is a program, which ends with 0 if all is well"
+      1
+    ([one], _) -> test-one folder one
+    _ -> do
+      itself <- files/program
+      files/make-folder "build/tests"
+      test-each (maybe "cinchweb" identity itself) wanted [] 0
+
+test-one: (folder: String) -> String -> [IO] Int
+test-one folder name = do
+  let
+    output = under folder ("build/tests/" <> name)
+    wanted = Order { project = folder, program = under folder ("tests/" <> name <> ".cinch"), output, work = output <> ".work", options = [] }
+  made <- compiled wanted
+  case made of
+    Wrong problems -> failed problems
+    Fine _ -> do
+      child <- files/start folder [output]
+      case child of
+        None -> 1
+        Some number -> waited number
+
+-- | A test that runs, and its start.
+data Test = { name: String, child: I64, start: U64 }
+
+-- | Run a few at a time, as the compiler needs about 1 GB for each.
+#[diverges]
+test-each: (command: String) -> List String -> List Test -> (failures: Nat) -> [IO] Int
+test-each command waiting running failures = case (waiting, running) of
+  (name : rest, _) | length-nat running < 4 -> do
+    start <- clock/monotonic-ns
+    child <- files/start "" ["sh", "-c", "exec \"$0\" test \"$1\" >\"build/tests/$1.log\" 2>&1", command, name]
+    case child of
+      Some number -> test-each command rest (append running [Test { name, child = number, start }]) failures
+      None -> test-each command rest running (failures + 1)
+  (_, first : rest) -> do
+    outcome <- files/ended first.child
+    case outcome of
+      None -> do
+        files/pause 20
+        test-each command waiting (append rest [first]) failures
+      Some status -> do
+        end <- clock/monotonic-ns
+        let took = " (" <> seconds (saturating-sub-u64 end first.start) <> ")"
+        if status == 0 then say ("ok      " <> first.name <> took)
+          else do
+            said <- files/read-text ("build/tests/" <> first.name <> ".log")
+            complain ("FAILED  " <> first.name <> took <> "\n\n" <> maybe "" identity said)
+        test-each command waiting rest (if status == 0 then failures else failures + 1)
+  _ -> if failures == 0 then 0 else 1
 
 failed: List Problem -> [IO] Int
 failed problems = do

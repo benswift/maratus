@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]...
-# They are markdown, live and data. Without a name, all of them run. data needs the command
-# cinchweb, and runs a PostgreSQL server of its own.
+# They are markdown, highlight, live, site, code and data. Without a name, all of them run.
+# data runs a PostgreSQL server of its own.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${CINCHWEB_CACHE:-$PWD/build}/tests
@@ -11,18 +11,35 @@ program() { sh tools/build.sh "tests/programs/$1.cinch" "$bin/$1"; }
 
 run() {
     case "$1" in
+        command) sh tools/build.sh command/main.cinch bin/cinchweb ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
+        highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         live) program counter && node tests/live.mjs "$bin/counter" ;;
-        data) sh tests/data/run.sh ;;
+        site) command_built && uv run tests/site.py bin/cinchweb plain ;;
+        code) command_built && uv run tests/site.py bin/cinchweb code ;;
+        data) command_built && sh tests/data/run.sh ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
 
-[ $# -gt 0 ] || set -- markdown live data
+# Three of the tests use the command, which one of them builds while the others wait.
+command_built() {
+    until [ -f "$bin/command.result" ]; do sleep 0.2; done
+    grep -q passed "$bin/command.result" || { cat "$bin/command.log" && return 1; }
+}
+
+# Run a test in the background, with a log and a result.
+start() {
+    { run "$1" >"$bin/$1.log" 2>&1 && echo passed >"$bin/$1.result" || echo failed >"$bin/$1.result"; } &
+}
+
+[ $# -gt 0 ] || set -- markdown highlight live site code data
+rm -f "$bin/command.result"
+case " $* " in
+    *" site "* | *" code "* | *" data "*) start command ;;
+esac
 # The programs don't depend on each other, so they build at the same time.
-for name in "$@"; do
-    { run "$name" >"$bin/$name.log" 2>&1 && echo passed >"$bin/$name.result" || echo failed >"$bin/$name.result"; } &
-done
+for name in "$@"; do start "$name"; done
 wait
 failed=0
 for name in "$@"; do

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Check modules of the framework for mistakes, all of them if none is named:
+#
+#     tools/check.sh [cinchweb/theme]...
+#
+# `cinch check` alone doesn't find the syntax of html! and live! for a module in a folder.
+set -eu
+cd "$(dirname "$0")/.."
+# shellcheck disable=SC2046 # one word for each module
+[ $# -gt 0 ] || set -- $(sed -n 's/^  { name = "\([^"]*\)".*/\1/p' package.toml)
+root=${CINCHWEB_CACHE:-$PWD/build}/check-$$
+trap 'rm -rf "$root"' EXIT
+mkdir -p "$root"
+for entry in src/* ../upstream/cinch-web/src/*; do
+    ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
+done
+printf 'schema = 2\nname = "cinchweb/check"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
+{
+    for module in "$@"; do echo "import $module as $(echo "$module" | tr / -)"; done
+    printf 'main: Int\nmain = 0\n'
+} >"$root/main.cinch"
+"$CINCH_HOME/seed/target/release/cinch" check "$root/main.cinch" --no-specialise-arguments 2>&1 | sed "s|$root/|src/|g" >"$root/log"
+cat "$root/log"
+! grep -q '^cinch: ' "$root/log"
