@@ -29,9 +29,10 @@ export async function admin(database, folder, { seeded = true, uploads = `${fold
       child.once("exit", (code) => failed(new Error(`the server ended with ${code}: ${said}`)));
     });
   };
-  const stop = async () => {
+  const stop = async (signal = "SIGTERM") => {
+    if (child.exitCode !== null || child.signalCode) return;
     const gone = ended(child);
-    child.kill();
+    child.kill(signal);
     await gone;
   };
   await start();
@@ -39,6 +40,7 @@ export async function admin(database, folder, { seeded = true, uploads = `${fold
     get address() { return address; },
     get pid() { return child.pid; },
     said: () => said,
+    start,
     stop,
     /** Stops the server, calls `between`, starts it again, and calls `after`. Returns ms. */
     async again(between = async () => {}, after = async () => {}) {

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run the admin's tests on SQLite and PostgreSQL: tests/run.sh [--release]
 # First the migrations, the program and the suite, at the same time. Then the pages, over HTTP
-# and in a Chrome, which CHROME can name. With --release the suite is optimised.
+# and in a Chrome, which CHROME can name, and what happens when a database or a disk fails.
+# With --release the suite is optimised.
 set -eu
 cd "$(dirname "$0")/.."
 logs=$PWD/build/logs
@@ -38,4 +39,5 @@ start build cinchweb build
 finish schema suite build
 start http cinchweb postgres run node tests/http.mjs
 start browser cinchweb postgres run node tests/browser.mjs
-finish http browser
+start failures cinchweb postgres run node tests/failures.mjs
+finish http browser failures
