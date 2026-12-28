@@ -1,6 +1,7 @@
 // What's in the fields of a live page, in Chrome, in Firefox and in the browser that stories use.
 // First the same random steps in all of them, compared after each one. Then steps while the
-// server's answers are late.
+// server's answers are late, and steps before the page's script is there. After those, somebody
+// goes to another page and comes back.
 //
 //     node tests/fields.mjs PROGRAM [STORIES] [SEED]
 //
@@ -123,10 +124,17 @@ const prepare = () => {
     ![...pushes].some((push) => push.type === "submit");
 };
 
-const visit = async (page, address) => {
-  await page.go(address);
+/** Opens a window that's taller than the page. In a smaller one, Firefox can scroll between
+ *  pressing the mouse and releasing it, when rows further up have gone and come back. */
+const open = (browser) => browser.open(undefined, { height: 1600 });
+
+const connected = async (page) => {
   await page.until(() => document.documentElement.dataset.live === "connected");
   await page.run(prepare);
+};
+const visit = async (page, address) => {
+  await page.go(address);
+  await connected(page);
 };
 
 const cut = async (page) => {
@@ -148,29 +156,25 @@ const connect = async (page) => {
   if (!isLate) await page.until(() => document.documentElement.dataset.live === "connected");
 };
 
+const put = (selector, given) => {
+  const field = document.querySelector(selector);
+  field.focus();
+  if (field.options) {
+    field.value = given;
+    for (const type of ["input", "change"]) field.dispatchEvent(new Event(type, { bubbles: true }));
+  } else {
+    field.select();
+    document.execCommand("insertText", false, given);
+  }
+};
+
 /** Takes a step like a person does. */
 const take = async (page, [verb, label, given]) => {
   const selector = selectors[label];
   if (verb === "disconnect") await cut(page);
   else if (verb === "reconnect") await connect(page);
   else if (verb === "enter") await page.press("Enter");
-  else if (verb === "fill" || verb === "choose")
-    await page.run(
-      (selector, given) => {
-        const field = document.querySelector(selector);
-        field.focus();
-        if (field.options) {
-          field.value = given;
-          for (const type of ["input", "change"])
-            field.dispatchEvent(new Event(type, { bubbles: true }));
-        } else {
-          field.select();
-          document.execCommand("insertText", false, given);
-        }
-      },
-      selector,
-      given,
-    );
+  else if (verb === "fill" || verb === "choose") await page.run(put, selector, given);
   else await page.click(selector);
 };
 
@@ -346,6 +350,53 @@ const late = async (page, address, name, number, random) => {
   };
 };
 
+// Before the script
+
+/** Takes these steps in a page that has just arrived, before its script runs. If somebody has
+ *  come back to it, there are none. */
+const takeEarly = (steps, selectors, put) => {
+  if (performance.getEntriesByType("navigation")[0].type === "back_forward") return;
+  document.addEventListener("readystatechange", () => {
+    if (document.readyState !== "interactive") return;
+    for (const [verb, label, given] of steps) {
+      if (verb === "fill" || verb === "choose") put(selectors[label], given);
+      else document.querySelector(selectors[label]).click();
+    }
+  });
+};
+
+const nothing = ["click", "Nothing"];
+/** What's in a page after all answers. `waiting` doesn't count events from before `prepare`, so
+ *  this clicks Nothing, which is answered after them. */
+const settled = async (page) => {
+  await take(page, nothing);
+  await page.until(() => waiting() === 0);
+  return page.run(() => described());
+};
+
+const early = async (browser, address, name, random) => {
+  const page = await open(browser),
+    labels = everything.filter((label) => !isButton(label)),
+    story = [];
+  await visit(page, `${address}/?${name}-first`);
+  while (story.length < 4) {
+    const label = random.oneOf(labels);
+    const isTaken = story.some(([_, other]) => other === label || (isWay(other) && isWay(label)));
+    const step = !isTaken && (await stepFor(page, label, random));
+    if (step) story.push(step);
+  }
+  await page.before(`(...given) => (${takeEarly})(...given, ${put})`, story, selectors);
+  await visit(page, `${address}/?${name}`);
+  const shown = await settled(page);
+  await visit(page, `${address}/?${name}-first`);
+  await page.run(() => history.back());
+  await page.until((name) => location.search === name, { given: [`?${name}`] });
+  await connected(page);
+  const back = await settled(page);
+  await page.close();
+  return { story, shown, back, problems: page.problems };
+};
+
 // Both browsers
 
 /** What the browser in `cinchweb/testing/story` has after each step. */
@@ -396,20 +447,24 @@ const apart = (name, shown, there = []) =>
 const inBrowser = async (name, browser, lanes, address, folder) => {
   const same = [],
     slow = [],
+    soon = [],
     problems = [];
   await Promise.all(
     Array.from({ length: lanes }, async (_, lane) => {
-      const page = await browser.open();
+      const page = await open(browser);
       for (let number = lane; number < stories; number += lanes) {
         const random = randomFrom(seed * 100_000 + number);
         same[number] = await compared(page, address, `${name}${number}`, random);
         if (number % 4 === 0)
           slow[number / 4] = await late(page, address, `${name}-late${number}`, number / 4, random);
+        if (number % 12 === 0)
+          soon[number / 12] = await early(browser, address, `${name}-early${number}`, random);
       }
       problems.push(...page.problems);
       await page.close();
     }),
   );
+  problems.push(...soon.flatMap((one) => one.problems));
   check(
     `${name}: the pages reported no problem`,
     problems.length === 0,
@@ -457,6 +512,34 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
             `${listed(story)}\n      ${wrong.map((change) => change.join(" became ")).join("\n      ")}`,
           ];
     }),
+  );
+
+  // To the server, these are changes that wait for the connection.
+  const starts = replayed(
+    folder,
+    soon.map(({ story }) => [["disconnect"], ...story, ["reconnect"], nothing]),
+  );
+  report(
+    `${name}: the same after 4 steps before the script, ${soon.length} times`,
+    soon,
+    soon.flatMap(({ story, shown }, number) => {
+      const there = starts[number]?.at(-1) ?? [];
+      return shown.join() === there.join() ? [] : [`${listed(story)}${apart(name, shown, there)}`];
+    }),
+  );
+  // Chrome puts old content back. It stays in Bare, because the server gives that no `value`.
+  const [fresh, ...others] = [
+    replayed(folder, [[nothing]])[0][0],
+    ...soon.map((one) => one.back),
+  ].map((all) => all.filter((part) => !part.startsWith("Bare")));
+  report(
+    `${name}: a page that somebody comes back to is like a new one`,
+    soon,
+    soon.flatMap(({ story }, number) =>
+      others[number].join() === fresh.join()
+        ? []
+        : [`${listed(story)}${apart(name, others[number], fresh)}`],
+    ),
   );
 };
 

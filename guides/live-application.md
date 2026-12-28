@@ -194,6 +194,10 @@ without the spaces around it. A text only changes once somebody has left the
 field. In a form without a `phx-change`, the fields keep their content until the
 form is sent, or until the server gives them another value than before.
 
+On a slow connection, people can fill in fields before the page's script has
+arrived. The page sends those changes once it's connected. After a reload, and
+when somebody comes back to the page, it shows what the server has.
+
 If the connection breaks, the server drops the state of the page, and `start`
 makes a new one when the browser connects again. The page then sends each form
 with a `phx-change` in which somebody has changed something, and `event` gets

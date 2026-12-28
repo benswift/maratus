@@ -360,6 +360,37 @@ const parts = {
     await Promise.all([edda.close(), ada.close()]);
   },
 
+  async "a page before its script"(browser, server, name) {
+    const edda = await person(browser, server, 2);
+    await edda.before(() => document.addEventListener("readystatechange", () => {
+      if (document.readyState !== "interactive") return;
+      for (const box of document.querySelectorAll("#row-10 input, #row-11 input")) box.click();
+      for (const [selector, text] of [["#f-job", "Typed early"], ["#f-biography", "And *this* too"]]) {
+        const field = document.querySelector(selector);
+        field?.focus();
+        field?.select();
+        if (field) document.execCommand("insertText", false, text);
+      }
+    }));
+    await edda.visit("/people");
+    await edda.says(".bar .count", "2 chosen");
+    await edda.push("Back to draft");
+    await edda.says(".notices", "It's a draft again: 2.");
+    check(`${name}: an action does the rows that were ticked before the script`, true);
+    // The page loads again with both ticked, and other parts need them published.
+    await edda.visit("/people");
+    await edda.says(".bar .count", "2 chosen");
+    await edda.push("Publish");
+    await edda.says(".notices", "Published: 2.");
+    await edda.visit("/people/12/edit");
+    await edda.until(() => document.querySelector("form[data-changed]").dataset.changed === "yes");
+    check(`${name}: a form asks before somebody leaves what they typed before the script`, true);
+    await edda.save();
+    const saved = await edda.run(() => document.querySelector("main").innerText);
+    check(`${name}: and saves it`, saved.includes("Typed early") && saved.includes("And this too"), saved);
+    await edda.close();
+  },
+
   async "a list narrowed by a link"(browser, server, name) {
     const edda = await person(browser, server, 2);
     await edda.visit("/publications");
