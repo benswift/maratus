@@ -296,6 +296,10 @@ def code(home: Path) -> None:
     with ThreadPoolExecutor() as pool:
         shutil.copytree(site, home / "tested")
         tested = pool.submit(run, home / "tested", "test")
+        run(home, "new", "lunch", "--live")
+        shutil.copytree(home / "lunch", home / "lunch-tested")
+        live = pool.submit(run, home / "lunch", "build")
+        live_tested = pool.submit(run, home / "lunch-tested", "test")
         wrong = {}
         for name, (text, _, _) in mistakes.items():
             copy = home / name.replace(" ", "-")
@@ -310,11 +314,19 @@ def code(home: Path) -> None:
         check("a build with no changes", " 0 changed" in said and time.monotonic() - start < 2, said)
         status, said = tested.result()
         check("its tests", status == 0 and "0 failures" in said, said)
+        status, said = live_tested.result()
+        check("a live application: its tests", status == 0 and "0 failures" in said, said)
+        status, said = live.result()
+        check("a live application: a build", status == 0, said)
         for name, (_, words, line) in mistakes.items():
             status, said = wrong[name].result()
             found = re.search(r"^src/pages\.cinch:(\d+)", said, re.M)
             check(name, status == 1 and found and abs(int(found[1]) - line) <= 1 and words in said, said)
 
+    server = Server(home / "lunch", "serve")
+    page = server.get("/")[2]
+    check("a live application: its page", "data-phx-session" in page and ">Salad</button>" in page and "_cinchweb/dev.js" not in page, page)
+    server.stop()
     server = Server(site, "dev")
     server.listen()
     time.sleep(0.3)

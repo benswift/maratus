@@ -1,0 +1,51 @@
+-- A poll. Everybody who has the page open sees each vote as it comes in.
+import data/json
+import effect/stm (STM, atomically, tvar-modify, tvar-read-io)
+import text/show (nat-to-string)
+import web/live/template as Live
+import syntax web/live/template as live
+
+import cinchweb/live (Page, View, field, message, page, stay, tell)
+
+export Choice (..), choices, vote, poll
+
+data Choice = { name: String, votes: Nat }
+
+choices: List Choice
+choices = map (\name -> Choice { name, votes = 0 }) ["Soup", "Salad", "Sandwich"]
+
+-- | One more for the choice with this name.
+vote: String -> List Choice -> List Choice
+vote name all = map (\one -> if one.name == name then Choice { ..one, votes = one.votes + 1 } else one) all
+
+-- | `votes` belongs to the whole application, and each page shows what it last read there.
+poll: TVar (List Choice) -> Page
+poll votes = page (View
+  { start = \_ -> do
+      now <- tvar-read-io votes
+      Ok now
+  , event = \event now -> case (event.name, field "choice" event) of
+      ("vote", Some name) -> do
+        atomically (tvar-modify votes (vote name))
+        after <- tvar-read-io votes
+        tell [message "votes" JNull] after
+      _ -> stay now
+  , news = \_ _ -> tvar-read-io votes
+  , topics = \_ -> ["votes"]
+  , show = show-choices
+  })
+
+show-choices: List Choice -> Live/LiveNode
+show-choices now = live!{
+  <main>
+    <h1>What's for lunch?</h1>
+    <ul>
+      @for one in {now} {
+        <li phx-key={one.name}>
+          <button phx-click="vote" phx-value-choice={one.name}>#{one.name}</button>
+          <output>#{nat-to-string one.votes}</output>
+        </li>
+      }
+    </ul>
+  </main>
+}
