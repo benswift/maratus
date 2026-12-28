@@ -47,7 +47,8 @@ async function fit() {
     left: (by) => `hides ${by} px on its left side`,
   };
 
-  /** Where text can be on a slide, or in the half of one that has a picture on its other side. */
+  /** What's inside of the padding: where text can be on a slide, or in the half of one that has a
+   * picture on its other side. */
   const roomOf = (element) => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -72,10 +73,10 @@ async function fit() {
 
   const texts = "h1, h2, h3, h4, h5, h6, p, ul, ol, dl, pre, table, blockquote";
   /** The box of a text, as wide as its words, because a long line can leave the box that it's in.
-   * Their height is that of the font, which can be more than that of the line. */
+   * Their height is that of the font, which can be more than that of the line. The ground behind
+   * a text may go up to the edge of the slide. */
   const boxOf = (element) => {
-    const { left, top, right, bottom } = element.getBoundingClientRect();
-    const box = { left, top, right, bottom };
+    const box = roomOf(element);
     const words = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     for (let one; (one = words.nextNode());) {
       if (one.data.trim() === "" || one.parentElement.closest(texts) !== element) continue;
