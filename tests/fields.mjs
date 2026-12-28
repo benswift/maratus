@@ -350,6 +350,21 @@ const late = async (page, address, name, number, random) => {
   };
 };
 
+/** Somebody sends a form with Enter, and types on before the answer is there. Gives what's in the
+ *  field once everything is answered, and after they've left it. */
+const typedOn = async (page, address, name) => {
+  await visit(page, `${address}/?${name}`);
+  await page.run(delay);
+  await page.run(() => hold(true));
+  for (const step of [["fill", "Text", "one"], ["enter"], ["fill", "Text", " two "]])
+    await take(page, step);
+  await page.run(() => hold(false));
+  await page.until(() => waiting() === 0);
+  const during = await page.run(contentOf, selectors.Text);
+  await page.run(() => document.activeElement.blur());
+  return [during, await page.run(contentOf, selectors.Text)];
+};
+
 // Before the script
 
 /** Takes these steps in a page that has just arrived, before its script runs. If somebody has
@@ -449,6 +464,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     slow = [],
     soon = [],
     problems = [];
+  let typed;
   await Promise.all(
     Array.from({ length: lanes }, async (_, lane) => {
       const page = await open(browser);
@@ -460,6 +476,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
         if (number % 12 === 0)
           soon[number / 12] = await early(browser, address, `${name}-early${number}`, random);
       }
+      if (lane === 0) typed = await typedOn(page, address, `${name}-on`);
       problems.push(...page.problems);
       await page.close();
     }),
@@ -512,6 +529,12 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
             `${listed(story)}\n      ${wrong.map((change) => change.join(" became ")).join("\n      ")}`,
           ];
     }),
+  );
+
+  check(
+    `${name}: what somebody types after Enter stays until they leave the field`,
+    typed.join("|") === " two |two",
+    typed.join("|"),
   );
 
   // To the server, these are changes that wait for the connection.
