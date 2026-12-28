@@ -6,8 +6,8 @@
 
     tests/site.py COMMAND [plain|code]
 
-`plain` is a folder of Markdown, and `code` a site with a program of its own, which takes
-longer because of the compiler."""
+`plain` is a folder of Markdown, also one with slides, and `code` a site with a program of its
+own, which takes longer because of the compiler."""
 
 from __future__ import annotations
 
@@ -342,6 +342,76 @@ See [the code](hello.md#code)
     check("words that make no sense", all(found[words][0] == 64 and found[words][1].startswith(said) for words, said in wrong.items()), found)
 
 
+def slides(home: Path) -> None:
+    run(home, "new", "lectures")
+    site = home / "lectures"
+    talks = site / "content/talks"
+    picture = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+    write(site / "site.toml", 'title = "Lectures"\naddress = "https://example.org"\nlanguage = "en-AU"\n')
+    write(site / "public/favicon.svg", picture)
+    code, said = run(site, "build")
+    dist = site / "dist"
+    check("slides: nothing for them if there are none", code == 0 and not any(name.startswith("player/") for name in names(dist)), names(dist))
+    write(talks / "bread.deck.mdx", """---
+date: 2026-03-14
+description: How it rises
+tags: [first]
+---
+
+{/* _class: impact */}
+
+![bg](it's%20bread.svg)
+
+# Bread & *butter*
+
+---
+
+{/* @include _parts/end.mdx */}
+""")
+    write(talks / "it's bread.svg", picture)
+    write(talks / "_parts/end.mdx", "## The end\n\n[Hello](../../posts/hello.md)\n\n![A loaf](loaf.svg)\n\n---\n\n## Once more\n")
+    write(talks / "_parts/loaf.svg", picture)
+    write(site / "content/posts/about.md", "[slides](../talks/bread.deck.mdx#/2)\n")
+    code, said = run(site, "build")
+    made = names(dist)
+    page = (dist / "talks/bread/index.html").read_text() if code == 0 else said
+    check("slides: a page", all(one in page for one in ('<html lang="en-AU">', "<title>Bread &amp; butter · Lectures</title>", '<meta name="description" content="How it rises">', '<link rel="canonical" href="https://example.org/talks/bread/">', 'href="/favicon.svg"', '<section class="impact">')) and page.count("<section") == 3, page)
+    check("slides: pictures and links", "url(&#39;/talks/it%27s%20bread.svg&#39;)" in page and 'src="/talks/_parts/loaf.svg"' in page and 'href="/posts/hello/"' in page and {"talks/it's bread.svg", "talks/_parts/loaf.svg"} <= made, page)
+    loaded = set(re.findall(r'(?:href|src)="/(player/[^"]+)"', page))
+    check("slides: what shows them", len(loaded) == 12 and loaded <= made, (loaded, made))
+    check("slides: no page for a part, and no sources", not any(name.endswith(".mdx") or "end" in name for name in made) and "talks/_parts/index.html" not in made, made)
+    check("slides: in lists", all("/talks/bread/" in (dist / name).read_text() for name in ("index.html", "talks/index.html", "tags/first/index.html", "sitemap.xml")))
+    check("slides: a link to one", 'href="/talks/bread/#/2"' in (dist / "posts/about/index.html").read_text())
+    entry = next((one for one in xml.parse(dist / "feed.xml").getroot().findall(ATOM + "entry") if one.findtext(ATOM + "title") == "Bread & butter"), None)
+    check("slides: a feed only has their description", entry is not None and entry.findtext(ATOM + "summary") == "How it rises" and entry.find(ATOM + "content") is None)
+    check("slides: the usual look alone", "/deck.css" not in re.findall(r'href="([^"]+)"', page))
+    write(site / "public/deck.css", ":root { --accent: teal; }\n")
+    run(site, "build")
+    styles = re.findall(r'rel="stylesheet" href="([^"]+)"', (dist / "talks/bread/index.html").read_text())
+    check("slides: the site's own look comes last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
+    mistakes = {
+        "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.deck\.mdx: this has the address /talks/bread/ like content/talks/bread\.md"),
+        "a mistake on a slide": ("bad.deck.mdx", "# A\n\n---\n\n{/* _klass: b */}\n", r"content/talks/bad\.deck\.mdx:5: there's no _klass for a slide"),
+        "a missing part": ("bad.deck.mdx", "# A\n\n{/* @include _parts/nope.mdx */}\n", r"content/talks/bad\.deck\.mdx:3: there's no file content/talks/_parts/nope\.mdx"),
+        "a missing background": ("bad.deck.mdx", "![bg](nope.avif)\n", r"content/talks/bad\.deck\.mdx:1: there's no file content/talks/nope\.avif"),
+        "an unknown field": ("bad.deck.mdx", "---\ntheme: a\n---\n", r"content/talks/bad\.deck\.mdx:2: \"theme\" isn't a field"),
+    }
+    for name, (file, words, pattern) in mistakes.items():
+        write(talks / file, words)
+        code, said = run(site, "check")
+        check("slides: mistake: " + name, code == 1 and re.search(pattern, said), said)
+        (talks / file).unlink()
+
+    server = Server(site, "dev")
+    server.listen()
+    time.sleep(0.3)
+    at = time.monotonic()
+    write(talks / "_parts/end.mdx", "## The real end\n")
+    found = server.next("changed", at)
+    check("slides: dev: a change in a part", found and "/talks/bread/" in found[0] and "The real end" in server.get("/talks/bread/")[2], found)
+    server.stop()
+
+
 def code(home: Path) -> None:
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
@@ -443,6 +513,7 @@ def code(home: Path) -> None:
 
 with tempfile.TemporaryDirectory(prefix="cinchweb-site-") as place:
     kind = sys.argv[2] if len(sys.argv) > 2 else "plain"
-    (code if kind == "code" else plain)(Path(place))
+    for test in (code,) if kind == "code" else (plain, slides):
+        test(Path(place))
 print(f"{failures} FAILED" if failures else "all passed")
 sys.exit(1 if failures else 0)

@@ -1,12 +1,14 @@
 -- The site that a folder of Markdown makes without any code. `content/posts/hello.md` is the
--- page `/posts/hello/`, a folder has a list of its pages, and `site.toml` says what the site is
--- called.
+-- page `/posts/hello/`, `content/talk.deck.mdx` has the slides at `/talk/`, a folder has a list of
+-- its pages, and `site.toml` says what the site is called.
 --
 -- A site with code of its own can start from this file: it only uses the other modules.
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
+import data/hash-map as table
 import data/list (nub, sort-by)
+import data/string as string
 import data/time/date-time (DateTime, date-part, min-datetime)
 import text/scan as scan
 import text/time/iso as iso
@@ -16,8 +18,10 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import cinchweb/addresses (absolute, change, link-to)
-import cinchweb/content (Entry, address-of, folder)
+import cinchweb/content (Entry, address-of, folder, is-deck)
 import cinchweb/content/links (Places, beside, link-files)
+import cinchweb/decks as decks
+import cinchweb/decks/player (Player, player)
 import cinchweb/decode (Decoder, date-time, flag, list, only, optional, or-else, text)
 import cinchweb/feed (Feed, Story, atom, rss)
 import cinchweb/files as files
@@ -116,11 +120,19 @@ type Post = Entry Front
 make: Setting -> [IO] Checked (List Output)
 make setting = do
   known <- about
-  read <- folder front "content"
+  texts <- folder front "content"
+  slides <- decks/folder front "content"
   others <- beside "content" "/"
   public <- files/below "public"
   style <- style-sheet
+  -- What shows slides is larger than the rest of a small site, so it's only there if one needs it.
+  shows <- (case slides of
+    Fine (_ : _) -> do
+      loaded <- player "/player/"
+      Some loaded
+    _ -> None)
   let
+    read = append <$> texts <*> slides
     copies = map (\file -> Copy ("/" <> file.name) (under "public" file.name)) public
     styled = if any (\file -> "/" <> file.name == style-address) public then [] else [File style-address style]
   case (known, read) of
@@ -135,18 +147,33 @@ make setting = do
           { pages = map (\post -> (post.file, address-of post.name)) shown
           , others
           , drafts = map (\post -> post.file) (filter (\post -> not setting.drafts && post.front.draft) all) }
-      in and-then (\linked -> finished setting site-about linked.entries (concat-lists [styled, copies, linked.used]))
-        (link-files places shown)
+        parts = maybe [] (\loaded -> loaded.outputs) shows
+      in and-then (\linked -> finished setting site-about shows linked.entries (concat-lists [styled, copies, linked.used, parts]))
+        (and-then (link-files places) (with-own-addresses shown))
+
+-- | A text and the slides that go with it can't both be at `/talk/`.
+with-own-addresses: List Post -> Checked (List Post)
+with-own-addresses posts =
+  let (_, wrong) = foldl (\(files, wrong) post ->
+        let address = address-of post.name
+        in case table/lookup-str address files of
+          Some other -> (files, problem post.file 0 (string/concat-all ["this has the address ", address, " like ", other, ". Give one of them another name"]) : wrong)
+          None -> (table/insert-str address post.file files, wrong)) (table/empty, []) posts
+  in if is-empty wrong then Fine posts else Wrong (reverse wrong)
 
 concat-lists: List (List a) -> List a
 concat-lists lists = concat-map identity lists
 
 -- | Every page, with what's around it.
-finished: Setting -> About -> List Post -> List Output -> Checked (List Output)
-finished setting known posts others =
+finished: Setting -> About -> Option Player -> List Post -> List Output -> Checked (List Output)
+finished setting known shows posts others =
   let
     dated = newest (filter (\post -> is-some post.front.date) posts)
-    layout = framed setting known (filter-map copied others) posts dated
+    public = filter-map copied others
+    layout = framed setting known public posts dated
+    page = \post -> case shows of
+      Some loaded | is-deck post.file -> deck-page known public loaded post
+      _ -> post-page layout posts dated post
     lists = concat-lists
       [ folder-pages layout posts
       , tag-pages layout posts
@@ -158,7 +185,7 @@ finished setting known posts others =
       in and-then
         (\fed -> check-links (origins (\post -> address-of post.name) posts) (concat-lists [pages, others, fed]))
         (feeds setting known dated pages))
-    (all-of (map (post-page layout posts dated) posts))
+    (all-of (map page posts))
 
 copied: Output -> Option String
 copied output = case output of
@@ -212,7 +239,7 @@ capital name = scan/string-capitalize-ascii (scan/join " " (split "-" name))
 
 -- | What it says, its first heading, or the name of its file.
 title-of: Post -> String
-title-of post = case (post.front.title, own-heading post) of
+title-of post = case (post.front.title, if is-deck post.file then first-heading post else own-heading post) of
   (Some title, _) -> title
   (_, Some title) -> title
   _ -> capital (last-part (maybe post.name identity (without-end "/index" post.name)))
@@ -226,6 +253,12 @@ own-heading post = case post.body.content of
     Heading level _ content | level == 1 -> Some (plain-text content)
     _ -> None
   [] -> None
+
+-- | A slide can have a picture or a comment before its heading.
+first-heading: Post -> Option String
+first-heading post = find-map (\node -> case node.block of
+  Heading _ _ content -> Some (plain-text content)
+  _ -> None) post.body.content
 
 -- | The text as HTML, after some more changes to it.
 shown: (Document -> Document) -> Post -> Checked SafeHtml
@@ -252,6 +285,19 @@ around-post layout posts dated post content =
 {tag-links post.front.tags}
 </article>
 {inside}})))
+
+-- | Slides have the whole window, without a menu. What's in `public/deck.css` comes after the usual
+-- look.
+deck-page: About -> (public: List String) -> Player -> Post -> Checked Output
+deck-page known public loaded post =
+  let
+    here = address-of post.name
+    canonical = if known.address == "" then [] else [html!{<link rel="canonical" href={known.address <> link-to here}>}]
+    changes = if elem "/deck.css" public then [html!{<link rel="stylesheet" href="/deck.css">}] else []
+    about-it = decks/Page
+      { title = title-of post <> " · " <> known.title, language = known.language, description = post.front.description
+      , head = concat-lists [canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
+  in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
 
 when-written: Post -> Html/HtmlNode
 when-written post = case post.front.date of
@@ -346,9 +392,10 @@ feeds setting known dated pages =
     (\stories -> append
       (if is-empty stories then [] else [File "/feed.xml" (atom (feed stories "/feed.xml")), File "/rss.xml" (rss (feed stories "/rss.xml"))])
       (if known.address /= "" || setting.developing then [File "/sitemap.xml" (sitemap mapped)] else []))
-    (all-of (map (\post -> map (feed-story known home post) (shown identity post)) written))
+    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Fine None else map Some (shown identity post))) written))
 
-feed-story: About -> (home: String) -> Post -> SafeHtml -> Story
+-- | Slides aren't much without what shows them, so a feed only has their description.
+feed-story: About -> (home: String) -> Post -> Option SafeHtml -> Story
 feed-story known home post content =
   let page = link-to (address-of post.name)
   in Story
@@ -359,7 +406,7 @@ feed-story known home post content =
     , updated = post.front.updated
     , zone = known.zone
     , summary = post.front.description
-    , content = Some (unsafe-raw-html (change (absolute home page) (safe-html-raw content)))
+    , content = map (\text -> unsafe-raw-html (change (absolute home page) (safe-html-raw text))) content
     , tags = post.front.tags
     }
 
