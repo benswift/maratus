@@ -13,7 +13,7 @@ import text/time/strtime (date-strftime)
 import web/live/template as Live
 import syntax web/live/template as live
 
-import cinchweb/data (Db, Failure, explain, reading)
+import cinchweb/data (Db, Failure, reading)
 import cinchweb/data/table (Id, look-up, same-choice, same-id)
 import cinchweb/live (Message, NotFound, fields, stay, tell)
 import cinchweb/resource (action-called, may-ever)
@@ -26,7 +26,6 @@ import cinchweb/resource/store (
   Asked, Chosen, Linked, Seen, act, chosen-in, chosen-text, one, topic-of
 )
 import cinchweb/resource/visit (Inner, later, trouble-text)
-import cinchweb/terminal (complain)
 
 import admin/resources (events, talks)
 import admin/rights (Actor)
@@ -99,15 +98,13 @@ with-row row after =
 number: forall t. Id t -> I64
 number (Id value) = value
 
-read-again: forall (r: Region). Db r -> Actor -> Programme -> [IO, STM] Programme
+read-again: forall (r: Region). Db r -> Actor -> Programme -> [IO, STM] Result Failure Programme
 read-again db actor state = do
   found <- read db actor state.event.row.id
   case found of
-    Err why -> do
-      complain (explain why)
-      { ..state, notice = Bad "The database isn't answering, so this may be out of date." }
-    Ok None -> { ..state, talks = [], notice = Quiet, is-gone = True }
-    Ok (Some (event, speeches)) -> { ..state, event, talks = speeches, is-gone = False }
+    Err why -> Err why
+    Ok None -> Ok ({ ..state, talks = [], notice = Quiet, is-gone = True })
+    Ok (Some (event, speeches)) -> Ok ({ ..state, event, talks = speeches, is-gone = False })
 
 topics-of: Programme -> List String
 topics-of state = nub (topic-of "events" (number state.event.row.id) : concat-map (\talk ->
@@ -118,7 +115,9 @@ published: forall (r: Region). Db r -> Actor -> List (Chosen Talk) -> Programme 
 published db actor chosen state = case (action-called talks "publish", chosen) of
   (Some publish, _ : _) -> do
     outcome <- act db talks publish actor chosen (Asked { values = [], links = [] })
-    after <- read-again db actor state
+    -- If they can't be read now, the news about them comes to this page as well.
+    fresh <- read-again db actor state
+    let after = either (\_ -> state) identity fresh
     case outcome of
       Ok done -> ({ ..after, notice = Good publish.done }, done.news)
       Err trouble -> ({ ..after, notice = Bad (trouble-text talks trouble) }, [])

@@ -36,8 +36,8 @@ import cinchweb/resource/look (
 )
 import cinchweb/resource/record (rendered)
 import cinchweb/resource/store (Asked, Chosen, Seen, act, choices, one, titles, topic-of)
-import cinchweb/resource/visit (Inner, News, Rights, Rows, later, trouble-text)
-import cinchweb/terminal (complain)
+import cinchweb/resource/visit (Anything, Inner, News, Rows, later, trouble-text)
+import cinchweb/terminal (log)
 import cinchweb/words (split)
 
 export Editing (..), editing, After (..), submitted
@@ -169,7 +169,7 @@ loaded db actor wanted state = case wanted of
 with-offer: String -> Offer -> List (String, Offer) -> List (String, Offer)
 with-offer name offer offers = (name, offer) : filter (\(other-name, _) -> other-name /= name) offers
 
--- | The same for an open page, which keeps the choices that it has if the database doesn't
+-- | The same after an event. The page keeps the choices that it has if the database doesn't
 -- answer.
 offers-again: forall (r: Region) actor t. Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] Editing t
 offers-again db actor wanted state = do
@@ -177,7 +177,7 @@ offers-again db actor wanted state = do
   case found of
     Ok offers -> { ..state, offers }
     Err why -> do
-      complain (explain why)
+      log (explain why)
       { ..state, notice = Bad "The database isn't answering, so the lists to choose from may be out of date." }
 
 searching: String -> (search: String) -> List (String, Offer) -> List (String, Offer)
@@ -306,10 +306,10 @@ tried db about doing actor press is-older before =
             in failed (if is-empty rest then correct-this else string/join rest " ") ({ ..state, form = marked })
           Stale _ -> do
             now <- reread db about doing actor state
-            failed somebody-else now
+            either (\_ -> failed "The database isn't answering, so nothing has changed. Try again in a moment." state) (failed somebody-else) now
           Missing -> do
             now <- reread db about doing actor state
-            failed (trouble-text about trouble) now
+            failed (trouble-text about trouble) (either (\_ -> state) identity now)
           _ -> failed (trouble-text about trouble) state)
 
 -- | The values and links for the action. A change only names the fields that are different.
@@ -344,38 +344,45 @@ after-that db about doing actor press ids news state = case (press, doing.does, 
 -- News
 
 -- | Read the row again if an action has touched it, and the choices that can be different.
-heard: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> News -> Editing t -> [IO, STM] Editing t
+heard: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> News -> Editing t -> [IO, STM] Result Failure (Editing t)
 heard db about doing actor news state = do
   let (is-mine, theirs) = case news of
-        Rights -> (True, offered about doing)
+        Anything -> (True, offered about doing)
         Rows messages ->
           ( maybe False (\seen -> any (\one -> elem (row-topic about seen.row.id) one.also) messages) state.seen
           , filter (\(_, to) -> any (\one -> one.topic == to.name) messages) (offered about doing))
-  after <- if is-mine then reread db about doing actor state else state
-  if is-empty theirs then after else offers-again db actor theirs after
+  after <- if is-mine then reread db about doing actor state else Ok state
+  case after of
+    Ok fresh | not (is-empty theirs) -> with-offers db actor theirs fresh
+    _ -> after
+
+with-offers: forall (r: Region) actor t. Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] Result Failure (Editing t)
+with-offers db actor wanted state = do
+  found <- loaded db actor wanted state
+  case found of
+    Ok offers -> Ok ({ ..state, offers })
+    Err why -> Err why
 
 -- | Read the row again, and take in what others have saved.
-reread: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> Editing t -> [IO, STM] Editing t
+reread: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> Editing t -> [IO, STM] Result Failure (Editing t)
 reread db about doing actor state = case state.seen of
-  None -> { ..state, is-allowed = (case doing.allows actor of
+  None -> Ok ({ ..state, is-allowed = (case doing.allows actor of
     Nothing -> False
-    _ -> True) }
+    _ -> True) })
   Some before -> do
     found <- one (reading db) about actor before.row.id
     case found of
-      Err why -> do
-        complain (explain why)
-        { ..state, notice = Bad "The database isn't answering, so this may be out of date." }
-      Ok None -> { ..state, is-gone = True, offers = [], previews = [], notice = Quiet }
+      Err why -> Err why
+      Ok None -> Ok ({ ..state, is-gone = True, offers = [], previews = [], notice = Quiet })
       Ok (Some seen) ->
-        if seen.row.version == state.form.version then { ..state, seen = Some seen, is-allowed = elem doing.name seen.may }
+        if seen.row.version == state.form.version then Ok ({ ..state, seen = Some seen, is-allowed = elem doing.name seen.may })
           else do
             let
               form = merged (check-for about doing) seen.row.version (texts-of doing seen) state.form
               notice = if is-empty (conflicts form) then Good "Somebody else has just changed this. Their changes are in the form now, and what you've typed is still there."
                 else Bad "Somebody else has just changed a field that you changed too. Choose which text to keep."
             after <- with-form form ({ ..state, seen = Some seen, notice, is-allowed = elem doing.name seen.may })
-            offers-again db actor (offered about doing) after
+            with-offers db actor (offered about doing) after
 
 -- Rendering
 

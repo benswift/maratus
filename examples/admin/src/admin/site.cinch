@@ -18,14 +18,14 @@ import syntax web/html as html
 import cinchweb/addresses (is-local)
 import cinchweb/data (Db, explain)
 import cinchweb/data/table (Id, Nothing)
-import cinchweb/live (Later, message, refused)
+import cinchweb/live (Later, NotFound, message, refused)
 import cinchweb/resource (Resource)
 import cinchweb/resource/addresses (id-in)
 import cinchweb/resource/pages (pages)
 import cinchweb/resource/record (More, nothing-more)
-import cinchweb/resource/visit (Around, Visit, posted, visited)
-import cinchweb/serve (Answer, Live, Reply, Telling, html-response, redirect, refusal-response)
-import cinchweb/terminal (complain)
+import cinchweb/resource/visit (Visit, posted, visited)
+import cinchweb/serve (Answer, Around, Live, Reply, Telling, html-response, redirect, refusal-in)
+import cinchweb/terminal (log)
 import cinchweb/words (split)
 
 import admin/programme (programme-link, programme-page)
@@ -66,8 +66,8 @@ answer db uploads request = do
         -- An open page tries to join again after a few seconds. With a plain reply it would
         -- reload, and lose what was typed.
         Err why -> do
-          complain (explain why)
-          Live (refused Later) (\_ inner -> inner)
+          log (explain why)
+          Live (refused Later) outside
         Ok None -> Reply (redirect (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in))
         Ok (Some actor) -> page-for db uploads token actor request path
 
@@ -82,8 +82,8 @@ page-for db uploads token actor request path =
     name : rest -> do
       found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about more ->
         if about.known.name == name then \_ -> pages db visit about more (around actor name) request rest else \_ -> None))
-      maybe (Reply (http/response-text 404 "Not found")) identity found
-    [] -> Reply (http/response-text 404 "Not found")
+      maybe (Reply (refusal-in (around actor "") NotFound)) identity found
+    [] -> Reply (refusal-in (around actor "") NotFound)
 
 -- | The pages that the admin has besides those of its resources.
 by-hand: forall (r: Region). Db r -> Visit Actor -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
@@ -134,8 +134,8 @@ signed-in db request = do
     Ok None -> Reply (http/response-text 400 "There's no such account, or it isn't active.")
     Ok (Some fresh) -> Reply (http/resp-with-header (redirect (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
     Err why -> do
-      complain (explain why)
-      Reply (refusal-response Later)
+      log (explain why)
+      Reply (refusal-in outside Later)
 
 -- | End the session, and tell the pages that are still open with it.
 signed-out: forall (r: Region). Db r -> (token: String) -> [IO, STM] Answer
@@ -144,8 +144,8 @@ signed-out db token = do
   ended <- session/end db token
   case (known, ended) of
     (_, Err why) -> do
-      complain (explain why)
-      Reply (refusal-response Later)
+      log (explain why)
+      Reply (refusal-in outside Later)
     (Ok (Some actor), _) -> Telling [message (account-topic actor) JNull] without-cookie
     _ -> Reply without-cookie
 
@@ -157,8 +157,8 @@ sign-in-page db request = do
   found <- session/accounts db
   case found of
     Err why -> do
-      complain (explain why)
-      Reply (refusal-response Later)
+      log (explain why)
+      Reply (refusal-in outside Later)
     Ok accounts ->
       let to = wanted (http/req-query-param request "to")
       in Reply (html-response 200 (document "Sign in" (html!{
@@ -182,6 +182,10 @@ role-name role = case role of
   Admin -> "can see and change everything"
 
 -- Layout
+
+-- | Around a page for somebody who isn't signed in, or of whom that isn't known.
+outside: Around
+outside title inner = document title (html!{<main id="content" class="narrow">{inner}</main>})
 
 around: Actor -> (here: String) -> Around
 around actor here title inner = document title (html!{

@@ -7,7 +7,7 @@ import web/live/template as Live
 import web/types (SafeHtml)
 import syntax web/live/template as live
 
-import cinchweb/data (Db, Whole, Words, explain, reading)
+import cinchweb/data (Db, Failure, Whole, Words, reading)
 import cinchweb/data/table (Id, Nothing)
 import cinchweb/live (Event, Message, NotFound, Refusal, Step, fields, stay, tell)
 import cinchweb/markdown as markdown
@@ -24,7 +24,6 @@ import cinchweb/resource/look (
 )
 import cinchweb/resource/store (Asked, Chosen, Linked, Seen, act, one, topic-of)
 import cinchweb/resource/visit (Inner, later, trouble-text)
-import cinchweb/terminal (complain)
 
 export Record (..), record, More, nothing-more, pressed-on, rendered
 
@@ -101,15 +100,15 @@ rendered text = do
     Fine document -> markdown-html/document (untrusted document)
     Wrong _ -> Live/render-live-html (live!{<pre>#{text}</pre>})
 
-reread: forall (r: Region) actor t. Db r -> Resource actor t -> More actor t -> actor -> Record t -> [IO, STM] Record t
+reread: forall (r: Region) actor t. Db r -> Resource actor t -> More actor t -> actor -> Record t -> [IO, STM] Result Failure (Record t)
 reread db about more actor state = do
   found <- one (reading db) about actor state.seen.row.id
   case found of
-    Err why -> do
-      complain (explain why)
-      { ..state, notice = Bad "The database isn't answering, so this may be out of date." }
-    Ok None -> { ..state, is-gone = True, texts = [], more = nothing, notice = Quiet }
-    Ok (Some seen) -> filled about more actor state.notice seen
+    Err why -> Err why
+    Ok None -> Ok ({ ..state, is-gone = True, texts = [], more = nothing, notice = Quiet })
+    Ok (Some seen) -> do
+      after <- filled about more actor state.notice seen
+      Ok after
 
 -- | Do what a button on the page asks for.
 pressed-on: forall (r: Region) actor t. Db r -> Resource actor t -> More actor t -> actor -> List (String, String) -> Record t -> [IO, STM] (Record t, List Message)
@@ -125,11 +124,13 @@ pressed-on db about more actor given state = do
           outcome <- act db about doing actor [Chosen { id, version = form.version }] (Asked { values = [], links = [] })
           case outcome of
             Ok done -> do
+              -- If the row can't be read now, the news about it comes to this page as well.
               after <- reread db about more actor ({ ..state, notice = Good doing.done })
-              (after, done.news)
+              (either (\_ -> state) identity after, done.news)
             Err trouble -> do
-              after <- reread db about more actor ({ ..state, notice = Bad (trouble-text about trouble) })
-              (after, [])
+              let told = { ..state, notice = Bad (trouble-text about trouble) }
+              after <- reread db about more actor told
+              (either (\_ -> told) identity after, [])
 
 -- | Whether a button can do it at once, without a form or a confirmation.
 is-direct: forall actor r. Action actor r -> Bool
