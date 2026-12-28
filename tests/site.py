@@ -305,6 +305,13 @@ See [the code](hello.md#code)
         "bytes=14-": (416, "bytes */14", asked["bytes=14-"][2]), "bytes=-0": (416, "bytes */14", asked["bytes=-0"][2]),
         "bytes=3-2": whole, "bytes=0-1,3-4": whole, "lines=1-2": whole, "bytes=a-b": whole}, asked)
     check("serve: a file that has changed since", server.get("/robots.txt", **{"Range": "bytes=0-3", "If-Range": '"x"'})[0] == 200)
+    version = server.get("/robots.txt")[1]["etag"]
+    status, headers, body = server.get("/robots.txt", **{"If-None-Match": version})
+    check("serve: a file that the browser has", (status, body, headers.get("etag"), headers.get("cache-control")) == (304, "", version, "no-cache"), headers)
+    write(dist / "robots.txt", robots + "more")
+    status, headers, body = server.get("/robots.txt", **{"If-None-Match": version})
+    check("serve: a newer one", status == 200 and body == robots + "more" and headers["etag"] != version, headers)
+    write(dist / "robots.txt", robots)
     check("serve: a folder without its slash", server.get("/posts/hello")[1].get("location") == "/posts/hello/", server.get("/posts/hello"))
     check("serve: kinds of files", server.get("/theme.css")[1]["content-type"].startswith("text/css") and server.get("/posts/my%20picture.svg")[1]["content-type"].startswith("image/svg+xml"))
     check("serve: HEAD", server.get("/", "HEAD")[0] == 200 and server.get("/", "HEAD")[2] == "")
@@ -346,7 +353,7 @@ def code(home: Path) -> None:
     main = site / "src/main.cinch"
     write(main, main.read_text()
         .replace("import cinchweb/site (Output,", "import cinchweb/sitemap (sitemap-index)\nimport cinchweb/site (File, Output,")
-        .replace("(front-page found) :", '(front-page found) : File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]) :'))
+        .replace("(front-page style posts) :", '(front-page style posts) : File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]) :'))
     mistakes = {
         "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
         "a missing module": (source.replace("import cinchweb/theme", "import cinchweb/themes"), "no module called cinchweb/themes", source.split("import cinchweb/theme")[0].count("\n") + 1),
@@ -370,10 +377,17 @@ def code(home: Path) -> None:
         check("a build", status == 0 and {"index.html", "posts/hello/index.html"} <= names(site / "dist"), said)
         places = [one.text for one in xml.parse(site / "dist/sitemap-index.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
         check("a file of its own, with a list of sitemaps", places == ["https://example.org/a&b.xml"], places)
-        check("the program's own layout", "<main><h1>Hello</h1>" in (site / "dist/posts/hello/index.html").read_text())
+        page = (site / "dist/posts/hello/index.html").read_text()
+        check("the program's own layout", "<main><h1>Hello</h1>" in page, page)
+        styles = re.findall(r'<link rel="stylesheet" href="/(assets/site\.[0-9a-f]+\.css)">', page)
+        check("the program's own styles", len(styles) == 1 and (site / "dist" / styles[0]).read_text() == (site / "assets/site.css").read_text(), page)
         start = time.monotonic()
         status, said = run(site, "build")
         check("a build with no changes", " 0 changed" in said and time.monotonic() - start < 2, said)
+        write(site / "content/posts/lost.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Nowhere](nowhere/)\n")
+        status, said = run(site, "build")
+        check("a link that leads nowhere", status == 1 and "/posts/lost/: a link leads nowhere: nowhere/" in said, said)
+        (site / "content/posts/lost.md").unlink()
         status, said = tested.result()
         check("its tests", status == 0 and "2 passed" in said, said)
         status, said = live_tested.result()
@@ -388,6 +402,17 @@ def code(home: Path) -> None:
     server = Server(home / "lunch", "serve")
     page = server.get("/")[2]
     check("a live application: its page", "data-phx-session" in page and ">Salad</button>" in page and "_cinchweb/dev.js" not in page, page)
+    style = home / "lunch/public/app.css"
+    check("a live application: its own files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
+    server.stop()
+    server = Server(home / "lunch", "dev")
+    server.listen()
+    time.sleep(0.5)
+    check("a live application: no news at the start", not [one for one in server.news if one[0] == "changed"], server.news)
+    at = time.monotonic()
+    write(style, style.read_text() + "li { color: teal; }\n")
+    found = server.next("changed", at)
+    check("a live application: a change in its style sheet", found and found[0] == ["/app.css"] and found[1] < 1 and "teal" in server.get("/app.css")[2], found)
     server.stop()
     server = Server(site, "dev")
     server.listen()

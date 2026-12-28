@@ -1,0 +1,49 @@
+-- Notices which files have changed since the last time that somebody asked.
+import algebra/semigroup
+import data/hash-map as table
+
+import cinchweb/files as files
+import cinchweb/project (under)
+
+export Watch, watching, look
+
+data Watch = {
+  -- | Files, and folders with all that's in them.
+  places: List String,
+  -- | What `files/marks` said the last time, which is a quick way to see that nothing changed.
+  marks: List I64,
+  -- | The size of each file and when it changed, or None before the first time.
+  stamps: Option (table/HashMap String (Nat, Nat)),
+}
+
+-- | For these files and folders, before the first time.
+watching: (places: List String) -> Watch
+watching places = Watch { places, marks = [], stamps = None }
+
+-- | What to ask the next time, and the names of the files that are new, gone or different.
+-- None if there's nothing. The first time there's no name, because there's nothing to
+-- compare with.
+look: Watch -> [IO] Option (Watch, List String)
+look watch = do
+  marks <- files/marks watch.places
+  if is-some watch.stamps && marks == watch.marks then None
+    else do
+      stamps <- stamps-of watch.places table/empty
+      Some (Watch { ..watch, marks, stamps = Some stamps }, maybe [] (\old -> differences old stamps) watch.stamps)
+
+stamps-of: List String -> table/HashMap String (Nat, Nat) -> [IO] table/HashMap String (Nat, Nat)
+stamps-of names found = case names of
+  [] -> found
+  name : rest -> do
+    alone <- files/about name
+    listed <- (case alone of
+      Some file -> [file]
+      None -> do
+        inside <- files/below name
+        map (\file -> files/File { ..file, name = under name file.name }) inside)
+    stamps-of rest (foldl (\held file -> table/insert-str file.name (file.size, file.changed) held) found listed)
+
+differences: table/HashMap String (Nat, Nat) -> table/HashMap String (Nat, Nat) -> List String
+differences old new = append
+  (filter-map (\(name, stamp) -> if table/lookup-str name old == Some stamp then None else Some name) (table/to-list new))
+  (filter-map (\(name, _) -> if is-some (table/lookup-str name new) then None else Some name) (table/to-list old))

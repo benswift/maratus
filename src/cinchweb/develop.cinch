@@ -1,21 +1,20 @@
 -- Adds to a program what helps somebody who's working on it: its pages load again when they
 -- have changed, and show what's wrong when they can't be made.
 import algebra/semigroup
-import data/bytes/build as build
 import data/json
 import data/string as string
 import effect/stm (STM)
-import foreign/managed (with-alive)
 import text/http as http
 import text/http (WireRequest, WireResponse)
 import text/scan as scan
-import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+import web/types (safe-html-raw, unsafe-raw-html)
 
 import cinchweb/client (script, Dev)
+import cinchweb/develop/watch (Watch, look, watching)
 import cinchweb/files as files
 import cinchweb/live (Message, message)
 import cinchweb/serve (App, Answer, Live, News, Reply, Telling)
-import cinchweb/words (after, before, replace, split)
+import cinchweb/words (after, before, replace, split, without-start)
 
 export Working, develop, changed, problems
 
@@ -25,6 +24,8 @@ data Working s = {
   program: String,
   -- | What's wrong with the pages.
   pages: String,
+  -- | The files that the program gives to browsers as they are.
+  public: Watch,
 }
 
 -- | News for the browser: these addresses have changed.
@@ -36,19 +37,20 @@ problems: String -> Message
 problems text = message "problems" (JStr text)
 
 -- | The same program with these helpers. The file has what's wrong with the program itself.
-develop: (file: String) -> App s -> App (Working s)
-develop file app = App
+-- Pages also hear of changes in the folders, whose files are at addresses such as `/app.css`.
+develop: (file: String) -> (public: List String) -> App s -> App (Working s)
+develop file public app = App
   { port = app.port
   , everywhere = app.everywhere
   , secret = app.secret
   , cookie = app.cookie
   , origins = app.origins
   , limits = app.limits
-  , state = Working { state = app.state, program = "", pages = "" }
+  , state = Working { state = app.state, program = "", pages = "", public = watching public }
   , answer = \working request -> if app.everywhere || is-local (http/req-host request) then helped app.answer working request
       else Reply (http/response-text 403 "While you work on this, it only answers to localhost, or to any name with --everywhere")
   , pace = 200
-  , every = \working -> watched file app.every working
+  , every = \working -> watched file public app.every working
   }
 
 -- | Whether a browser asked for this computer by a name that nobody else can have. The name of
@@ -112,15 +114,18 @@ first-of one other = if is-some one then one else other
 wrong: Working s -> String
 wrong working = if working.program /= "" then working.program else working.pages
 
-watched: (file: String) -> (s -> [IO, STM] (s, List Message)) -> Working s -> [IO, STM] (Working s, List Message)
-watched file every working = do
+watched: (file: String) -> (folders: List String) -> (s -> [IO, STM] (s, List Message)) -> Working s -> [IO, STM] (Working s, List Message)
+watched file folders every working = do
   (state, news) <- every working.state
   now <- files/read-text file
+  seen <- look working.public
   let
     program = maybe "" identity now
     pages = last-problems working.pages news
-    after = Working { state, program, pages }
-    others = filter (\one -> one.topic /= "problems") news
+    public = maybe working.public (\(watch, _) -> watch) seen
+    touched = concat-map (\name -> filter-map (\folder -> without-start folder name) folders) (maybe [] (\(_, names) -> names) seen)
+    after = Working { state, program, pages, public }
+    others = append (filter (\one -> one.topic /= "problems") news) (if is-empty touched then [] else [changed touched])
   (after, if wrong after == wrong working then others else append others [problems (wrong after)])
 
 last-problems: String -> List Message -> String

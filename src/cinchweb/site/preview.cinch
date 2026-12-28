@@ -1,5 +1,4 @@
--- Shows a static site in a browser: the finished files in a folder, or the pages as they are
--- while somebody works on them.
+-- Shows the pages of a static site as they are while somebody works on them.
 import algebra/semigroup
 import data/hash-map as table
 import data/string as string
@@ -7,28 +6,25 @@ import text/http as http
 import text/http (WireRequest, WireResponse)
 import text/scan as scan
 import text/show (nat-to-string)
-import text/uri as uri
 import web/types (safe-html-raw)
 
 import cinchweb/develop (changed, problems)
+import cinchweb/develop/watch (Watch, look, watching)
 import cinchweb/addresses (encoded, link-to)
 import cinchweb/files as files
 import cinchweb/live (Message)
 import cinchweb/media (content-type)
-import cinchweb/problem (Checked, Fine, Wrong, Problem, describe)
-import cinchweb/project (under)
+import cinchweb/problem (Checked, Fine, Wrong, describe)
 import cinchweb/serve (Answer, Reply)
-import cinchweb/site/output (Copy, File, Moved, Output, Page, address-of, faults, file-name, is-safe)
+import cinchweb/serve/folder (wanted)
+import cinchweb/site/output (Copy, File, Moved, Output, Page, address-of, faults, file-name)
 import cinchweb/terminal (complain-of, say)
-import cinchweb/words (split)
 
-export Preview, first, answer, renew, from-folder
+export Preview, first, answer, renew
 
 data Preview = {
-  -- | What `files/marks` said the last time, which is a quick way to see that nothing changed.
-  marks: List I64,
-  -- | The files that pages are made from, as they were the last time.
-  stamps: table/HashMap String (Nat, Nat),
+  -- | The files that pages are made from.
+  watch: Watch,
   -- | What's in the site, by the name of its file.
   outputs: table/HashMap String Output,
 }
@@ -37,21 +33,20 @@ type Make = Unit -> [IO] Checked (List Output)
 
 -- | The site as it is now. If it can't be made, there's nothing in it yet.
 first: (watches: List String) -> Make -> [IO] (Preview, List Message)
-first watches make = renew watches make (Preview { marks = [], stamps = table/empty, outputs = table/empty })
+first watches make = renew make (Preview { watch = watching watches, outputs = table/empty })
 
 -- | Make the site again if a file has changed, and tell the browser what's different.
-renew: (watches: List String) -> Make -> Preview -> [IO] (Preview, List Message)
-renew watches make preview = do
-  marks <- files/marks watches
-  if marks == preview.marks then (preview, [])
-    else do
-      stamps <- stamps-of watches table/empty
-      let touched = differences preview.stamps stamps
+renew: Make -> Preview -> [IO] (Preview, List Message)
+renew make preview = do
+  seen <- look preview.watch
+  case seen of
+    None -> (preview, [])
+    Some (watch, touched) -> do
       made <- make ()
       case checked made of
         Wrong found -> do
           complain-of found
-          (Preview { ..preview, marks, stamps }, [problems (scan/join "\n" (map describe found))])
+          (Preview { ..preview, watch }, [problems (scan/join "\n" (map describe found))])
         Fine outputs -> do
           let
             now = by-name outputs
@@ -59,7 +54,7 @@ renew watches make preview = do
           if table/size preview.outputs > 0 && not (is-empty different)
             then say ("changed " <> summary different)
             else ()
-          (Preview { marks, stamps, outputs = now }, [problems "", changed different])
+          (Preview { watch, outputs = now }, [problems "", changed different])
 
 checked: Checked (List Output) -> Checked (List Output)
 checked made = case made of
@@ -78,24 +73,6 @@ list-size values = foldl (\count _ -> count + 1) 0 values
 
 by-name: List Output -> table/HashMap String Output
 by-name outputs = table/from-pairs (map (\one -> (file-name (address-of one), one)) outputs)
-
-stamps-of: List String -> table/HashMap String (Nat, Nat) -> [IO] table/HashMap String (Nat, Nat)
-stamps-of names found = case names of
-  [] -> found
-  name : rest -> do
-    alone <- files/about name
-    listed <- (case alone of
-      Some file -> [file]
-      None -> do
-        inside <- files/below name
-        map (\file -> files/File { ..file, name = under name file.name }) inside)
-    stamps-of rest (foldl (\held file -> table/insert-str file.name (file.size, file.changed) held) found listed)
-
--- | The names that are new, gone or different.
-differences: table/HashMap String (Nat, Nat) -> table/HashMap String (Nat, Nat) -> List String
-differences old new = append
-  (filter-map (\(name, stamp) -> if table/lookup-str name old == Some stamp then None else Some name) (table/to-list new))
-  (filter-map (\(name, _) -> if is-some (table/lookup-str name new) then None else Some name) (table/to-list old))
 
 -- | The addresses whose content isn't what it was.
 changes: List String -> table/HashMap String Output -> table/HashMap String Output -> List String
@@ -139,32 +116,3 @@ shown status output = case output of
     case content of
       Some found -> http/response-bytes status (content-type address) found
       None -> http/response-text 404 "Not found"
-
--- | The address in a request, decoded, if it could be one in a site.
-wanted: WireRequest -> Result WireResponse String
-wanted request =
-  if not (elem (http/req-method request) ["GET", "HEAD"]) then
-      Err (http/resp-with-header (http/response-text 405 "Only GET and HEAD work here") "Allow" "GET, HEAD")
-    else case uri/decode (http/req-raw-path request) of
-      Ok address | is-safe address -> Ok address
-      _ -> Err (http/response-text 400 "Bad request")
-
--- | What a browser gets for a file below a folder. Hidden files aren't there, apart from
--- those in `.well-known`.
-from-folder: (folder: String) -> WireRequest -> [IO] Answer
-from-folder folder request = case wanted request of
-  Err refused -> Reply refused
-  Ok whole -> do
-    let address = if any is-hidden (split "/" whole) then "/404.html" else whole
-    let name = file-name address
-    content <- files/read (under folder name)
-    index <- files/about (under folder (file-name (address <> "/")))
-    missing <- files/read (under folder "404.html")
-    case (content, index, missing) of
-      (Some found, _, _) -> Reply (http/response-bytes (if address == "/404.html" then 404 else 200) (content-type name) found)
-      (_, Some _, _) -> Reply (http/response-redirect 301 (link-to (address <> "/")))
-      (_, _, Some page) -> Reply (http/response-bytes 404 "text/html; charset=utf-8" page)
-      _ -> Reply (http/response-text 404 "Not found")
-
-is-hidden: String -> Bool
-is-hidden part = scan/string-starts-with "." part && part /= ".well-known"

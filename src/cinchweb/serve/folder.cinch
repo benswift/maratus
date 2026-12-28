@@ -1,0 +1,68 @@
+-- Files from a folder as they are, such as the styles, scripts and pictures of an
+-- application:
+--
+--     answer request = case http/req-path request of
+--       "/" -> Live page layout
+--       _ -> from-folder "public" request
+import algebra/semigroup
+import data/string as string
+import text/http as http
+import text/http (WireRequest, WireResponse)
+import text/scan as scan
+import text/show (nat-to-string)
+import text/uri as uri
+
+import cinchweb/addresses (link-to)
+import cinchweb/files as files
+import cinchweb/media (content-type)
+import cinchweb/project (under)
+import cinchweb/serve (Answer, Reply)
+import cinchweb/site/output (file-name, is-safe)
+import cinchweb/words (split)
+
+export from-folder, wanted
+
+-- | What a browser gets for a file below a folder. `/notes/` is the file `notes/index.html`,
+-- and an address without a file gets `404.html`, if that's there. Hidden files aren't found,
+-- apart from those in `.well-known`. A browser that has a file asks whether it's still the
+-- same, and only gets it again if it isn't.
+from-folder: (folder: String) -> WireRequest -> [IO] Answer
+from-folder folder request = case wanted request of
+  Err refused -> Reply refused
+  Ok address ->
+    if any is-hidden (split "/" address) then missing folder else do
+      let file = under folder (file-name address)
+      there <- files/about file
+      index <- files/about (under folder (file-name (address <> "/")))
+      case (there, index) of
+        (Some known, _) | address /= "/404.html" -> do
+          let version = string/concat-all ["\"", nat-to-string known.changed, "-", nat-to-string known.size, "\""]
+          if http/req-header request "If-None-Match" == Some version
+            then Reply (kept version (http/response-text 304 ""))
+            else do
+              content <- files/read file
+              case content of
+                Some found -> Reply (kept version (http/response-bytes 200 (content-type file) found))
+                None -> missing folder
+        (None, Some _) -> Reply (http/response-redirect 301 (link-to (address <> "/")))
+        _ -> missing folder
+
+kept: (version: String) -> WireResponse -> WireResponse
+kept version response = http/resp-with-header (http/resp-with-header response "ETag" version) "Cache-Control" "no-cache"
+
+missing: (folder: String) -> [IO] Answer
+missing folder = do
+  page <- files/read (under folder "404.html")
+  Reply (maybe (http/response-text 404 "Not found") (\found -> http/response-bytes 404 "text/html; charset=utf-8" found) page)
+
+is-hidden: String -> Bool
+is-hidden part = scan/string-starts-with "." part && part /= ".well-known"
+
+-- | The address in a request, decoded, if it could be one in a site.
+wanted: WireRequest -> Result WireResponse String
+wanted request =
+  if not (elem (http/req-method request) ["GET", "HEAD"]) then
+      Err (http/resp-with-header (http/response-text 405 "Only GET and HEAD work here") "Allow" "GET, HEAD")
+    else case uri/decode (http/req-raw-path request) of
+      Ok address | is-safe address -> Ok address
+      _ -> Err (http/response-text 400 "Bad request")
