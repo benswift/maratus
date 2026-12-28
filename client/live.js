@@ -1,6 +1,7 @@
-// Starts the live page, and reloads it when the server won't take it back: after a
-// sign-out, or once the page is too old. If the server says that it can't show the page now,
-// the page stays, and tries again later. Runs after cinch-live.js, in the same file.
+// Connects the live page. If the server answers `reload`, after a sign-out or when the page's
+// token is too old, the page loads again. If it answers `later`, because the page can't be
+// shown at the moment, the page stays and joins again after a few seconds. Runs after
+// cinch-live.js, in the same file.
 (function () {
   const socket = new CinchLiveSocket("/_cinchweb/live", { hooks: globalThis.cinchwebHooks || {} });
   const root = document.documentElement;
@@ -14,8 +15,8 @@
     const reason = payload.response && payload.response.reason;
     if (reason === "later") {
       mark("waiting");
-      // The client itself would ask again after 10 ms. `disconnect` would drop the page's hooks,
-      // and what they remember of a form.
+      // The client's own timer would join again after 10 ms. `disconnect` would destroy the
+      // page's hooks, and with them the copy of what was typed in a form.
       const channel = socket.channels.find((one) => one.topic === topic);
       if (channel) {
         channel._clearRejoinTimer();

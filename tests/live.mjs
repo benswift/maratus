@@ -65,6 +65,10 @@ check("origin that only starts like ours", (await connect({ Origin: origin + ".e
   check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5");
   const c = await connect(); for (let i = 0; i < 40; i++, await pause(30)) { const said = (await join(c, mine)).text; seen.add(said.includes('"later"') ? "later" : said.includes('"rendered"') ? "rendered" : said); }
   check("an open page is asked to wait, and gets in later", seen.size === 2 && seen.has("later") && seen.has("rendered"), [...seen].join(" ")); c.end(); }
+{ const get = (headers) => fetch(origin + "/_cinchweb/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
+  const again = await get({ "If-None-Match": tag }), other = await get({ "If-None-Match": '"1"' });
+  check("a script that hasn't changed isn't sent again", first.status === 200 && text.length > 50000 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
+  check("the look of the pages of resources", (await (await fetch(origin + "/_cinchweb/resources.css")).text()).includes(".scroll") && (await fetch(origin + "/_cinchweb/none.css")).status === 404); }
 { const c = await connect(); c.send(event(1, "more")); check("event before joining", (await c.next()).text.includes("not_joined")); c.end(); }
 { const c = await connect(); c.send("hello", { mask: false }); const f = await c.next(); check("unmasked frame", f?.op === 8, `close ${c.code()}`); }
 { const c = await connect(); c.send("not json"); const f = await c.next(); check("not JSON", f?.op === 8, `close ${c.code()}`); }

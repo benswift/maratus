@@ -1,9 +1,9 @@
 -- A web server on one thread. It answers requests, and keeps the pages that `cinchweb/live`
 -- describes up to date over a WebSocket.
 --
--- An event and all that it leads to are over before the next one begins, so two events never
--- see a change half done. It also means that a slow one makes everyone wait: give the
--- statements of a database a time limit.
+-- Each event is handled completely before the next one, so no handler runs in the middle of
+-- another's change. A slow handler delays everybody, so the statements of a database need a
+-- time limit.
 import crypto/hmac as hmac
 import data/bytes as bytes
 import data/bytes/build as build
@@ -265,9 +265,6 @@ turned-away connection status = do
 socket-path: String
 socket-path = "/_cinchweb/live"
 
-script-path: String
-script-path = "/_cinchweb/live.js"
-
 -- | What starts a stream of events. It ends when either side hangs up.
 listening-head: String
 listening-head = string/concat-all
@@ -277,11 +274,11 @@ listening-head = string/concat-all
 
 -- | The program's answer, with a live page made into a reply.
 respond: App s -> WireRequest -> [IO, STM] Answer
-respond app request =
-  if http/req-path request == script-path then do
-      script <- client-script
-      Reply script
-  else do
+respond app request = case own-file (http/req-path request) of
+  Some (file, kind) -> do
+    reply <- file-response file kind request
+    Reply reply
+  None -> do
     answer <- app.answer app.state request
     case answer of
       Live page around -> do
@@ -293,6 +290,7 @@ respond app request =
             Reply (html-response 200 (around (live/title session) (container token session)))
       _ -> answer
 
+-- | What to say if there's no page.
 refusal-response: Refusal -> WireResponse
 refusal-response refusal = case refusal of
   NotFound -> http/response-text 404 "Not found"
@@ -316,10 +314,26 @@ container token session = unsafe-raw-html (string/concat-all [
   safe-html-raw (live/html session),
   "</div>"])
 
-client-script: [IO] WireResponse
-client-script = do
-  source <- client/script client/LivePages
-  http/resp-with-header (http/response-bytes 200 "text/javascript; charset=utf-8" source) "Cache-Control" "no-cache"
+-- | The files for browsers that every program has, and their types.
+own-file: (path: String) -> Option (client/Script, String)
+own-file path = case path of
+  "/_cinchweb/live.js" -> Some (client/LivePages, "text/javascript; charset=utf-8")
+  "/_cinchweb/resources.js" -> Some (client/Resources, "text/javascript; charset=utf-8")
+  "/_cinchweb/resources.css" -> Some (client/ResourcesLook, "text/css; charset=utf-8")
+  "/_cinchweb/theme.css" -> Some (client/Theme, "text/css; charset=utf-8")
+  _ -> None
+
+-- | Browsers send the ETag back each time, and get a 304 if the file hasn't changed.
+file-response: client/Script -> (kind: String) -> WireRequest -> [IO] WireResponse
+file-response file kind request = do
+  stamp <- client/stamp file
+  let
+    tag = string/concat-all ["\"", string/from-i64 stamp, "\""]
+    marked = \response -> http/resp-with-header (http/resp-with-header response "ETag" tag) "Cache-Control" "no-cache"
+  if http/req-header request "If-None-Match" == Some tag then marked (http/response-bytes 304 kind (bytes/new 0))
+    else do
+      source <- client/script file
+      marked (http/resp-with-header (http/response-bytes 200 kind source) "X-Content-Type-Options" "nosniff")
 
 -- What lets a page connect
 
@@ -343,8 +357,8 @@ wall-seconds = do
   now <- clock/wall-ns
   div-u64 now 1000000000
 
--- | What a note says, if it's one of ours, its reader has the same cookie now, and it isn't
--- too old: the address of the page.
+-- | The address of the page in a note, if the signature is right, the reader still has the
+-- same cookie, and the note isn't too old.
 admitted: App s -> (opened-by: WireRequest) -> (now: U64) -> Json -> Option String
 admitted app opened-by now payload = do
   note <-? text-in "session" payload
@@ -377,8 +391,8 @@ text-in name value = case inside name value of
 
 -- | Whether another site's page may have sent a request that changes something. The browser
 -- would add the reader's cookie to it. Browsers say where a request comes from in
--- `Sec-Fetch-Site`, and older ones in `Origin`. A program that isn't a browser has no
--- reader's cookie, and says neither.
+-- `Sec-Fetch-Site`, and older ones in `Origin`. Other programs
+-- send neither, and don't have a reader's cookie.
 is-forged: App s -> WireRequest -> Bool
 is-forged app request =
   let
@@ -597,13 +611,13 @@ hear-news connection news open = do
 request-patience: U64
 request-patience = 15
 
--- | How long a live connection may be silent, in seconds. The browser says something every
+-- | How long a live connection may be silent, in seconds. The client sends a heartbeat every
 -- thirty.
 live-patience: U64
 live-patience = 75
 
--- | How long to say nothing to a browser that listens, in seconds. Writing shows whether it's
--- still there.
+-- | Seconds between writes to a stream of events that has no news. A write shows whether the
+-- browser is still connected.
 quiet: U64
 quiet = 20
 
