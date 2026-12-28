@@ -36,7 +36,7 @@ pnpm add --save-dev vite@8 "vite-plugin-cinch@link:$CINCHWEB_WORK/tools/vite-plu
 cd ..
 ```
 
-```js title="client/vite.config.js"
+```js title="client/vite.config.mjs"
 import cinch from "vite-plugin-cinch";
 
 export default {

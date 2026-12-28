@@ -27,7 +27,7 @@ A project can be in any folder. There are four kinds to start from:
 
 ```sh
 cinchweb new garden          # a site from a folder of Markdown
-cinchweb new kitchen --code  # a site with a program
+cinchweb new kitchen --code  # a site that its own program makes
 cinchweb new lunch --live    # a live application
 cinchweb new votes --data    # the same with a database
 ```

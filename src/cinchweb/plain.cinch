@@ -2,13 +2,20 @@
 -- page `/posts/hello/`, `content/talk.deck.mdx` has the slides at `/talk/`, a folder has a list of
 -- its pages, and `site.toml` says what the site is called.
 --
--- A site with code of its own can start from this file: it only uses the other modules.
+-- A program can make the same site and change it. This one has pages with recipes, whose files
+-- say how long each takes:
+--
+--     main = program (plain-with (\_ -> Fine ({ ..unchanged, kinds = [recipes] })))
+--
+-- This file only uses the other modules, so a site that needs something else altogether can start
+-- from a copy of it.
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
 import data/hash-map as table
 import data/list (nub, sort-by)
 import data/string as string
+import data/time/date (Date)
 import data/time/date-time (DateTime, date-part, min-datetime)
 import text/scan as scan
 import text/time/iso as iso
@@ -18,31 +25,126 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import cinchweb/addresses (absolute, change, link-to)
-import cinchweb/content (Entry, address-of, folder, is-deck)
+import cinchweb/assets (as-they-are)
+import cinchweb/content (Entry, address-of, entry, is-deck, is-page)
 import cinchweb/content/links (Places, beside, link-files)
 import cinchweb/decks as decks
 import cinchweb/decks/player (Player, player)
-import cinchweb/decode (Decoder, date-time, flag, list, only, optional, or-else, text)
+import cinchweb/decode (Decoder, anything, date-time, flag, list, only, optional, or-else, text)
 import cinchweb/feed (Feed, Story, atom, rss)
 import cinchweb/files as files
 import cinchweb/markdown/code (with-code)
 import cinchweb/markdown/components (place, usual)
 import cinchweb/markdown/headings (slug, with-ids)
 import cinchweb/markdown/html as markdown-html
-import cinchweb/markdown/tree (Document, Heading, plain-text)
+import cinchweb/markdown/tree (Document, Heading, Use, plain-text)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, and-then, in-file, problem)
-import cinchweb/project (under)
-import cinchweb/site (Copy, File, Output, Page, Setting, Site, site)
+import cinchweb/site (File, Output, Page, Setting, Site, site)
 import cinchweb/site/links (check-links, origins)
+import cinchweb/site/output as output
 import cinchweb/sitemap (sitemap)
 import cinchweb/theme (Frame, frame, icon, shown-date, style-address, style-sheet, with-anchors, with-wide-tables)
 import cinchweb/words (before, split, without-end)
+import cinchweb/yaml (Value)
 
-export plain
+export plain, plain-with, Changes (..), unchanged
+export Kind, kind, Look (..), usual-look, Article (..), link, neighbours
 
 -- | The site, for `program` in `cinchweb/site`.
 plain: Site
-plain = site make
+plain = plain-with (\_ -> Fine unchanged)
+
+-- | The same with changes. Every build asks for them again.
+plain-with: (Setting -> [IO] Checked Changes) -> Site
+plain-with changes = site (make changes)
+
+-- What a program can change
+
+data Changes = {
+  -- | Folders whose files say more than other pages do. If a page is in two of them, the first
+  -- counts.
+  kinds: List Kind,
+  -- | What's around every page that isn't slides. It gets the menu, the title and the like. The
+  -- usual one is `frame` from `cinchweb/theme`.
+  around: Frame -> SafeHtml -> SafeHtml,
+  -- | How a text shows `:::tip` and components, as for `place` in `cinchweb/markdown/components`.
+  shows: Use -> SafeHtml -> Checked SafeHtml,
+  -- | Pages and files that aren't in `content` or `public`. The function that it gets makes a page
+  -- from an address, a title, a description and what goes below the title.
+  others: (String -> String -> String -> Html/HtmlNode -> Output) -> List Output,
+}
+
+-- | No changes, to start from.
+unchanged: Changes
+unchanged = Changes { kinds = [], around = frame, shows = usual, others = \_ -> [] }
+
+-- | A folder in `content` whose files say more than other pages do. `kind` makes one.
+data Kind = { folder: String, lines: Decoder Unit, extras: List Post -> Extras }
+
+-- | What the pages of a kind have in addition.
+data Extras = { above: Post -> Html/HtmlNode, below: Post -> Html/HtmlNode, list: Html/HtmlNode }
+
+-- | How to show what these files say. Each function gets all articles in the folder that aren't
+-- unlisted, with the newest first.
+data Look a = {
+  -- | What goes between the heading of an article and its text.
+  above: List (Article a) -> Article a -> Html/HtmlNode,
+  -- | What goes below its text.
+  below: List (Article a) -> Article a -> Html/HtmlNode,
+  -- | What the page of the folder has.
+  list: List (Article a) -> Html/HtmlNode,
+}
+
+-- | Articles without anything more, and the usual list of them.
+usual-look: forall a. Look a
+usual-look = Look
+  { above = \_ _ -> Html/HtmlEmpty
+  , below = \_ _ -> Html/HtmlEmpty
+  , list = \all -> list-of (map (\one -> story one.address one.title one.description one.date one.is-draft) all) }
+
+-- | A page from one of these files. `more` is what the decoder made of the lines that other pages
+-- don't have.
+data Article a = {
+  -- | For a link to it.
+  address: String,
+  title: String,
+  description: String,
+  date: Option Date,
+  tags: List String,
+  is-draft: Bool,
+  more: a,
+}
+
+-- | The pages of a folder such as `recipes`, or below it. The decoder is for the lines at the top
+-- of a file that other pages don't have.
+kind: forall a. (folder: String) -> Decoder a -> Look a -> Kind
+kind folder decoder look = Kind
+  { folder
+  , lines = map (const ()) decoder
+  , extras = \posts ->
+      let all = filter-map (article decoder) (newest (filter is-listed posts))
+      in Extras
+        { above = \post -> maybe Html/HtmlEmpty (look.above all) (article decoder post)
+        , below = \post -> maybe Html/HtmlEmpty (look.below all) (article decoder post)
+        , list = look.list all }
+  }
+
+article: forall a. Decoder a -> Post -> Option (Article a)
+article decoder post = case decoder.run post.front.given of
+  Fine more -> Some (Article
+    { address = link-to (address-of post.name), title = title-of post, description = post.front.description
+    , date = map date-part post.front.date, tags = post.front.tags, is-draft = post.front.draft, more })
+  Wrong _ -> None
+
+-- | A link to an article, marked if it's a draft.
+link: forall a. Article a -> Html/HtmlNode
+link one = html!{<><a href={one.address}>{one.title}</a>{draft-mark one.is-draft}</>}
+
+-- | The article before this one in a list, and the one after it.
+neighbours: forall a. List (Article a) -> Article a -> (Option (Article a), Option (Article a))
+neighbours all one = case span (\other -> other.address /= one.address) all of
+  (before, _ : after) -> (last before, head after)
+  _ -> (None, None)
 
 -- What somebody can say
 
@@ -103,10 +205,12 @@ data Front = {
   menu: Bool,
   -- | Only somebody who has the address finds this page.
   unlisted: Bool,
+  -- | All of the lines, for the decoder of a kind.
+  given: Value,
 }
 
 front: Decoder Front
-front = only (Front
+front = Front
   <$> optional "title" text
   <*> or-else "" "description" text
   <*> optional "date" date-time
@@ -114,7 +218,8 @@ front = only (Front
   <*> or-else [] "tags" (list text)
   <*> or-else False "draft" flag
   <*> or-else True "menu" flag
-  <*> or-else False "unlisted" flag)
+  <*> or-else False "unlisted" flag
+  <*> anything
 
 type Post = Entry Front
 
@@ -123,36 +228,48 @@ is-listed post = not post.front.unlisted
 
 -- From files to pages
 
-make: Setting -> [IO] Checked (List Output)
-make setting = do
+make: (Setting -> [IO] Checked Changes) -> Setting -> [IO] Checked (List Output)
+make changes setting = do
   known <- about
-  texts <- folder front "content"
-  slides <- decks/folder front "content"
-  others <- beside "content" "/"
-  public <- files/below "public"
+  wanted <- changes setting
+  case wanted of
+    Wrong problems -> and-then (\_ -> Wrong problems) known
+    Fine ready -> do
+      found <- files/below "content"
+      let names = map (\file -> file.name) (filter (\file -> is-page file.name) found)
+      texts <- each-page ready.kinds names []
+      slides <- decks/folder (only front) "content"
+      others <- beside "content" "/"
+      public <- as-they-are "public"
+      (\site-about written decks -> (site-about, append written decks)) <$> known <*> all-of texts <*> slides
+        |> and-then (\(site-about, all) -> linked setting ready site-about public others all)
+
+each-page: List Kind -> (names: List String) -> List (Checked Post) -> [IO] List (Checked Post)
+each-page kinds names found = case names of
+  [] -> reverse found
+  name : rest -> do
+    let lines = maybe front (\one -> const <$> front <*> one.lines) (find (\one -> is-below one.folder name) kinds)
+    one <- entry (only lines) "content" name
+    each-page kinds rest (one : found)
+
+is-below: (folder: String) -> (name: String) -> Bool
+is-below folder name = scan/string-starts-with (folder <> "/") name
+
+-- | Leave out the drafts, and turn links between files into links between pages.
+linked: Setting -> Changes -> About -> (public: List Output) -> (others: List (String, String)) -> List Post -> Checked (List Output)
+linked setting changes known public others all =
   let
-    read = append <$> texts <*> slides
-    -- What shows slides is larger than the rest of a small site, so it's only there if one needs it.
-    shows = case slides of
-      Fine (_ : _) -> Some (player "/player/")
-      _ -> None
-    copies = map (\file -> Copy ("/" <> file.name) (under "public" file.name)) public
-    styled = if any (\file -> "/" <> file.name == style-address) public then [] else [File style-address style-sheet]
-  case (known, read) of
-    (Wrong first, Wrong second) -> Wrong (append first second)
-    (Wrong problems, _) -> Wrong problems
-    (_, Wrong problems) -> Wrong problems
-    (_, Fine []) -> Wrong [problem "content" 0 "there are no Markdown files here. Start with content/index.md"]
-    (Fine site-about, Fine all) ->
-      let
-        shown = filter (\post -> setting.drafts || not post.front.draft) all
-        places = Places
-          { pages = map (\post -> (post.file, address-of post.name)) shown
-          , others
-          , drafts = map (\post -> post.file) (filter (\post -> not setting.drafts && post.front.draft) all) }
-        parts = maybe [] (\loaded -> loaded.outputs) shows
-      in and-then (\linked -> finished setting site-about shows linked.entries (concat-lists [styled, copies, linked.used, parts]))
-        (and-then (link-files places) (with-own-addresses shown))
+    shown = filter (\post -> setting.drafts || not post.front.draft) all
+    places = Places
+      { pages = concat-lists
+          [ map (\post -> (post.file, address-of post.name)) shown
+          , [("content", "/")]
+          , map (\name -> ("content/" <> name, "/" <> name <> "/")) (folders shown) ]
+      , others
+      , drafts = map (\post -> post.file) (filter (\post -> not setting.drafts && post.front.draft) all) }
+  in if is-empty all then Wrong [problem "content" 0 "there are no Markdown files here. Start with content/index.md"]
+    else and-then (\ready -> finished (whole setting changes known (map output/address-of public) ready.entries) (append public ready.used))
+      (and-then (link-files places) (with-own-addresses shown))
 
 -- | A text and the slides that go with it can't both be at `/talk/`.
 with-own-addresses: List Post -> Checked (List Post)
@@ -167,67 +284,102 @@ with-own-addresses posts =
 concat-lists: List (List a) -> List a
 concat-lists lists = concat-map identity lists
 
--- | Every page, with what's around it.
-finished: Setting -> About -> Option Player -> List Post -> List Output -> Checked (List Output)
-finished setting known shows posts others =
+-- | What the pages of a site have in common.
+data Whole = {
+  setting: Setting,
+  changes: Changes,
+  about: About,
+  -- | The addresses of the files in `public`.
+  public: List String,
+  posts: List Post,
+  -- | Those with a date, newest first.
+  dated: List Post,
+  -- | Titles and addresses.
+  menu: List (String, String),
+  -- | What the folders of a kind have in addition.
+  extras: List (String, Extras),
+  -- | What shows slides. It's larger than the rest of a small site, so it's only there if one of
+  -- its pages needs it.
+  player: Option Player,
+}
+
+whole: Setting -> Changes -> About -> (public: List String) -> List Post -> Whole
+whole setting changes known public posts = Whole
+  { setting, changes, about = known, public, posts
+  , dated = newest (filter (\post -> is-some post.front.date && is-listed post) posts)
+  , menu = menu posts
+  , extras = map (\one -> (one.folder, one.extras (filter (\post -> is-below one.folder post.name) posts))) changes.kinds
+  , player = if any (\post -> is-deck post.file) posts then Some (player "/player/") else None }
+
+extras-of: Whole -> (name: String) -> Option Extras
+extras-of site name = map (\(_, extras) -> extras) (find (\(folder, _) -> is-below folder name) site.extras)
+
+-- | Every page, with what's around it, and these files.
+finished: Whole -> (copies: List Output) -> Checked (List Output)
+finished site copies =
   let
-    dated = newest (filter (\post -> is-some post.front.date && is-listed post) posts)
-    public = filter-map copied others
-    layout = framed setting known public posts dated []
-    page = \post -> case shows of
-      Some loaded | is-deck post.file -> deck-page known public loaded post
-      _ -> post-page (if is-listed post then layout else framed setting known public posts dated [no-index]) posts dated post
-    start = if any (\post -> address-of post.name == "/") posts then [] else [list-page layout "/" known.title (newest posts)]
+    start = if any (\post -> address-of post.name == "/") site.posts then [] else [list-page site "/" site.about.title (stories (newest site.posts))]
     lists = concat-lists
       [ start
-      , folder-pages layout posts
-      , tag-pages layout posts
-      , [Page "/404.html" (layout "" "Not found" "" (Html/render-html-safe (html!{<h1>Not found</h1><p>There's no page at this address. <a href="/">Go to the start</a>.</p>})))]
+      , folder-pages site
+      , tag-pages site
+      , [Page "/404.html" (layout site "" "Not found" "" (Html/render-html-safe (html!{<h1>Not found</h1><p>There's no page at this address. <a href="/">Go to the start</a>.</p>})))]
+      , site.changes.others (list-page-with site)
       ]
+    parts = maybe [] (\loaded -> loaded.outputs) site.player
+    hidden = map (\post -> address-of post.name) (filter (\post -> not (is-listed post)) site.posts)
   in and-then
     (\texts ->
-      let pages = append texts lists
+      let
+        pages = append texts lists
+        styles = if not (elem style-address site.public) && any uses-theme pages then [File style-address style-sheet] else []
       in and-then
-        (\fed -> check-links (origins (\post -> address-of post.name) posts) (concat-lists [pages, others, fed]))
-        (feeds setting known dated (map (\post -> address-of post.name) (filter (\post -> not (is-listed post)) posts)) pages))
-    (all-of (map page posts))
+        (\fed -> check-links (origins (\post -> address-of post.name) site.posts) (concat-lists [pages, styles, copies, parts, fed]))
+        (feeds site hidden pages))
+    (all-of (map (page site) site.posts))
+
+-- | A layout of the program's own may not need the usual style sheet.
+uses-theme: Output -> Bool
+uses-theme one = case one of
+  Page _ content -> scan/string-contains style-address (safe-html-raw content)
+  _ -> False
 
 -- | Search engines leave a page out that says this.
 no-index: Html/HtmlNode
 no-index = html!{<meta name="robots" content="noindex">}
 
-copied: Output -> Option String
-copied output = case output of
-  Copy address _ -> Some address
-  _ -> None
-
+-- | Those without a date come last, by their titles.
 newest: List Post -> List Post
-newest posts = sort-by (\one other -> case (one.front.date, other.front.date) of
-  (Some a, Some b) -> compare-words (iso/datetime-to-string b) (iso/datetime-to-string a)
-  (Some _, None) -> LT
-  (None, Some _) -> GT
-  (None, None) -> compare-words (title-of one) (title-of other)) posts
+newest posts =
+  let sorted = sort-by (\(one, first) (other, second) ->
+        if one /= other then compare-words other one
+          else if one == "" then compare-words (title-of first) (title-of second)
+          else EQ) (map (\post -> (maybe "" iso/datetime-to-string post.front.date, post)) posts)
+  in map (\(_, post) -> post) sorted
 
 compare-words: String -> String -> Ordering
 compare-words one other = if one == other then EQ else if one < other then LT else GT
 
-type Layout = String -> String -> String -> SafeHtml -> SafeHtml
+layout: Whole -> (here: String) -> (title: String) -> (description: String) -> SafeHtml -> SafeHtml
+layout site = layout-with site []
 
-framed: Setting -> About -> (public: List String) -> List Post -> List Post -> (more: List Html/HtmlNode) -> (here: String) -> (title: String) -> (description: String) -> SafeHtml -> SafeHtml
-framed setting known public posts dated more here title description content = frame (Frame
-  { site = known.title
-  , home = "/"
-  , language = known.language
-  , title
-  , description = if description == "" && here == "/" then known.description else description
-  , canonical = if known.address == "" || here == "" then None else Some (known.address <> link-to here)
-  , menu = menu posts
-  , here
-  , feeds = if has-feeds setting known dated then
-      [(known.title, "application/atom+xml", "/feed.xml"), (known.title <> " (RSS)", "application/rss+xml", "/rss.xml")] else []
-  , head = concat-lists [more, [icon public], if elem "/site.css" public then [html!{<link rel="stylesheet" href="/site.css">}] else []]
-  , foot = Html/render-html-safe (html!{<p>{if known.author == "" then known.title else known.author}</p>})
-  }) content
+layout-with: Whole -> (head: List Html/HtmlNode) -> (here: String) -> (title: String) -> (description: String) -> SafeHtml -> SafeHtml
+layout-with site head here title description content =
+  let known = site.about
+  in site.changes.around (Frame
+    { site = known.title
+    , home = "/"
+    , language = known.language
+    , title
+    , description = if description == "" && here == "/" then known.description else description
+    , canonical = if known.address == "" || here == "" then None else Some (known.address <> link-to here)
+    , menu = site.menu
+    , here
+    , feeds = if has-feeds site then
+        [(known.title, "application/atom+xml", "/feed.xml"), (known.title <> " (RSS)", "application/rss+xml", "/rss.xml")] else []
+    , head = concat-lists [head, [icon site.public], if elem "/site.css" site.public then [html!{<link rel="stylesheet" href="/site.css">}] else []]
+    , foot = Html/render-html-safe (html!{<p>{if known.author == "" then known.title else known.author}</p>})
+    }) content
 
 -- | The folders at the top, and the pages there that aren't in one.
 menu: List Post -> List (String, String)
@@ -270,50 +422,60 @@ first-heading post = find-map (\node -> case node.block of
   Heading _ _ content -> Some (plain-text content)
   _ -> None) post.body.content
 
+page: Whole -> Post -> Checked Output
+page site post = case site.player of
+  Some loaded | is-deck post.file -> deck-page site loaded post
+  _ -> text-page site post
+
 -- | A text of this page as HTML.
-shown: Post -> Document -> Checked SafeHtml
-shown post document = in-file post.file (map markdown-html/document (place usual document))
+shown: Whole -> Post -> Document -> Checked SafeHtml
+shown site post document = in-file post.file (map markdown-html/document (place site.changes.shows document))
 
 -- | A heading that the text begins with goes above what's about the page.
-post-page: Layout -> List Post -> List Post -> Post -> Checked Output
-post-page layout posts dated post =
+text-page: Whole -> Post -> Checked Output
+text-page site post =
   let
     body = with-wide-tables (with-anchors (with-code (with-ids post.body)))
     (first, rest) = if is-some (own-heading post) then split-at 1 body.content else ([], body.content)
-  in around-post layout posts dated post
-    <$> shown post (Document { content = first, notes = [] })
-    <*> shown post ({ ..body, content = rest })
+  in around-text site post
+    <$> shown site post (Document { content = first, notes = [] })
+    <*> shown site post ({ ..body, content = rest })
 
-around-post: Layout -> List Post -> List Post -> Post -> (above: SafeHtml) -> SafeHtml -> Output
-around-post layout posts dated post above content =
+around-text: Whole -> Post -> (above: SafeHtml) -> SafeHtml -> Output
+around-text site post above content =
   let
+    here = address-of post.name
     title = title-of post
     heading = if is-some (own-heading post) then above else Html/render-html-safe (html!{<h1>{title}</h1>})
-    inside = if post.name == "index" then recent dated else case without-end "/index" post.name of
-      Some folder-name -> stories (newest (in-folder folder-name posts))
+    extras = extras-of site post.name
+    before-text = maybe Html/HtmlEmpty (\more -> more.above post) extras
+    after-text = maybe Html/HtmlEmpty (\more -> more.below post) extras
+    inside = if post.name == "index" then recent site.dated else case without-end "/index" post.name of
+      Some folder-name -> folder-list site folder-name
       None -> Html/HtmlEmpty
-  in Page (address-of post.name) (layout (address-of post.name) title post.front.description (Html/render-html-safe (html!{<article>
+  in Page here (layout-with site (if is-listed post then [] else [no-index]) here title post.front.description (Html/render-html-safe (html!{<article>
 {heading}
-{about-post post}
+{about-post post}{before-text}
 <div class="text">
 {content}
-</div>
+</div>{after-text}
 </article>
 {inside}})))
 
 -- | Slides have the whole window, without a menu. What's in `public/deck.css` comes after the usual
 -- look.
-deck-page: About -> (public: List String) -> Player -> Post -> Checked Output
-deck-page known public loaded post =
+deck-page: Whole -> Player -> Post -> Checked Output
+deck-page site loaded post =
   let
+    known = site.about
     here = address-of post.name
     canonical = if known.address == "" then [] else [html!{<link rel="canonical" href={known.address <> link-to here}>}]
     hidden = if is-listed post then [] else [no-index]
-    changes = if elem "/deck.css" public then [html!{<link rel="stylesheet" href="/deck.css">}] else []
+    changes = if elem "/deck.css" site.public then [html!{<link rel="stylesheet" href="/deck.css">}] else []
     about-it = decks/Page
       { title = title-of post <> " · " <> known.title, language = known.language, description = post.front.description
-      , head = concat-lists [hidden, canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
-  in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
+      , head = concat-lists [hidden, canonical, [icon site.public, loaded.styles, loaded.look], changes, [loaded.script]] }
+  in map (\slides -> Page here (decks/page about-it slides)) (decks/sections site.changes.shows post)
 
 -- | When a page was written, and its tags. A tag may have no list if only an unlisted page has it.
 about-post: Post -> Html/HtmlNode
@@ -322,35 +484,40 @@ about-post post =
     changed = case post.front.updated of
       Some later -> html!{<>, changed {shown-date (date-part later)}</>}
       None -> Html/HtmlEmpty
+    mark = draft-mark post.front.draft
     written = case post.front.date of
-      Some time -> [html!{<p>{shown-date (date-part time)}{changed}{draft-mark post}</p>}]
-      None -> if post.front.draft then [html!{<p>{draft-mark post}</p>}] else []
+      Some time -> [html!{<p>{shown-date (date-part time)}{changed}{mark}</p>}]
+      None -> if post.front.draft then [html!{<p>{mark}</p>}] else []
     parts = if is-empty post.front.tags || not (is-listed post) then written else append written [tag-links post.front.tags]
   in if is-empty parts then Html/HtmlEmpty else html!{<div class="about">{parts}</div>}
 
-draft-mark: Post -> Html/HtmlNode
-draft-mark post = if post.front.draft then html!{<> <span class="draft">draft</span></>} else Html/HtmlEmpty
+draft-mark: (is-draft: Bool) -> Html/HtmlNode
+draft-mark is-draft = if is-draft then html!{<> <span class="draft">draft</span></>} else Html/HtmlEmpty
 
 recent: List Post -> Html/HtmlNode
 recent dated = case dated of
   [] -> Html/HtmlEmpty
   _ -> html!{<section aria-labelledby="latest"><h2 id="latest">Latest</h2>{stories (take 10 dated)}</section>}
 
--- | The pages of a folder and those below it.
-in-folder: String -> List Post -> List Post
-in-folder name posts = filter (\post -> scan/string-starts-with (name <> "/") post.name && post.name /= name <> "/index") posts
+-- | What the page of a folder has: its pages and those below it, or what its kind shows.
+folder-list: Whole -> (name: String) -> Html/HtmlNode
+folder-list site name = case find (\(folder, _) -> folder == name) site.extras of
+  Some (_, extras) -> extras.list
+  None -> stories (newest (filter (\post -> is-below name post.name && post.name /= name <> "/index") site.posts))
 
 stories: List Post -> Html/HtmlNode
-stories posts = case filter is-listed posts of
-  [] -> Html/HtmlEmpty
-  listed -> html!{<ul class="stories" role="list">{map story listed}</ul>}
+stories posts = list-of (map (\post ->
+  story (link-to (address-of post.name)) (title-of post) post.front.description (map date-part post.front.date) post.front.draft) (filter is-listed posts))
 
-story: Post -> Html/HtmlNode
-story post =
+list-of: List Html/HtmlNode -> Html/HtmlNode
+list-of items = if is-empty items then Html/HtmlEmpty else html!{<ul class="stories" role="list">{items}</ul>}
+
+story: (address: String) -> (title: String) -> (description: String) -> Option Date -> (is-draft: Bool) -> Html/HtmlNode
+story address title description date is-draft =
   let
-    date = maybe Html/HtmlEmpty (\time -> shown-date (date-part time)) post.front.date
-    words = if post.front.description == "" then Html/HtmlEmpty else html!{<p>{post.front.description}</p>}
-  in html!{<li><span><a href={link-to (address-of post.name)}>{title-of post}</a>{draft-mark post}</span>{date}{words}</li>}
+    day = maybe Html/HtmlEmpty shown-date date
+    words = if description == "" then Html/HtmlEmpty else html!{<p>{description}</p>}
+  in html!{<li><span><a href={address}>{title}</a>{draft-mark is-draft}</span>{day}{words}</li>}
 
 tag-links: List String -> Html/HtmlNode
 tag-links tags = case tags of
@@ -361,72 +528,77 @@ tag-address: String -> String
 tag-address tag = "/tags/" <> slug tag <> "/"
 
 -- | Lists for the folders that have no page of their own.
-folder-pages: Layout -> List Post -> List Output
-folder-pages layout posts =
-  let
-    all = nub (concat-map (\post -> folders-of post.name) (filter is-listed posts))
-    bare = filter (\name -> not (any (\post -> post.name == name <> "/index" || post.name == name) posts)) all
-  in map (\name -> list-page layout ("/" <> name <> "/") (capital (last-part name)) (newest (in-folder name posts))) bare
+folder-pages: Whole -> List Output
+folder-pages site =
+  let bare = filter (\name -> not (any (\post -> post.name == name <> "/index" || post.name == name) site.posts)) (folders (filter is-listed site.posts))
+  in map (\name -> list-page site ("/" <> name <> "/") (capital (last-part name)) (folder-list site name)) bare
+
+folders: List Post -> List String
+folders posts = nub (concat-map (\post -> folders-of post.name) posts)
 
 -- | `a` and `a/b` for `a/b/c`.
 folders-of: String -> List String
 folders-of name = case init (split "/" name) of
   None -> []
-  Some folders -> filter (\one -> one /= "") (joined-so-far "" folders)
+  Some parts -> filter (\one -> one /= "") (joined-so-far "" parts)
 
 joined-so-far: String -> List String -> List String
-joined-so-far start folders = case folders of
+joined-so-far start parts = case parts of
   [] -> []
   one : rest ->
-    let whole = if start == "" then one else start <> "/" <> one
-    in whole : joined-so-far whole rest
+    let so-far = if start == "" then one else start <> "/" <> one
+    in so-far : joined-so-far so-far rest
 
-list-page: Layout -> (address: String) -> (title: String) -> List Post -> Output
-list-page layout address title posts =
-  Page address (layout address title "" (Html/render-html-safe (html!{<h1>{title}</h1>{stories posts}})))
+list-page: Whole -> (address: String) -> (title: String) -> Html/HtmlNode -> Output
+list-page site address title content = list-page-with site address title "" content
 
-tag-pages: Layout -> List Post -> List Output
-tag-pages layout posts =
-  let tags = sort-by compare-words (nub (concat-map (\post -> post.front.tags) (filter is-listed posts)))
+list-page-with: Whole -> (address: String) -> (title: String) -> (description: String) -> Html/HtmlNode -> Output
+list-page-with site address title description content =
+  Page address (layout site address title description (Html/render-html-safe (html!{<h1>{title}</h1>{content}})))
+
+tag-pages: Whole -> List Output
+tag-pages site =
+  let tags = sort-by compare-words (nub (concat-map (\post -> post.front.tags) (filter is-listed site.posts)))
   in if is-empty tags then [] else
-    Page "/tags/" (layout "/tags/" "Tags" "" (Html/render-html-safe (html!{<h1>Tags</h1>{tag-links tags}})))
-      : map (\tag -> list-page layout (tag-address tag) tag (newest (filter (\post -> elem tag post.front.tags) posts))) tags
+    list-page site "/tags/" "Tags" (tag-links tags)
+      : map (\tag -> list-page site (tag-address tag) tag (stories (newest (filter (\post -> elem tag post.front.tags) site.posts)))) tags
 
 -- | Feeds and a sitemap need to know where the site will be. While somebody works on it,
 -- it's on their own computer.
-has-feeds: Setting -> About -> List Post -> Bool
-has-feeds setting known dated = not (is-empty dated) && (known.address /= "" || setting.developing)
+has-feeds: Whole -> Bool
+has-feeds site = not (is-empty site.dated) && (site.about.address /= "" || site.setting.developing)
 
-feeds: Setting -> About -> List Post -> (unlisted: List String) -> List Output -> Checked (List Output)
-feeds setting known dated unlisted pages =
+feeds: Whole -> (unlisted: List String) -> List Output -> Checked (List Output)
+feeds site unlisted pages =
   let
+    known = site.about
     home = if known.address == "" then "http://localhost" else known.address
     feed = \stories address -> Feed
       { title = known.title, description = known.description, home = home <> "/", address = home <> address
       , author = known.author, language = known.language, stories }
-    written = if has-feeds setting known dated then take 20 dated else []
+    written = if has-feeds site then take 20 site.dated else []
     mapped = filter-map (\output -> case output of
       Page address _ | address /= "/404.html" && not (elem address unlisted) -> Some (home <> link-to address, None)
       _ -> None) pages
   in map
     (\stories -> append
       (if is-empty stories then [] else [File "/feed.xml" (atom (feed stories "/feed.xml")), File "/rss.xml" (rss (feed stories "/rss.xml"))])
-      (if known.address /= "" || setting.developing then [File "/sitemap.xml" (sitemap mapped)] else []))
-    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Fine None else map Some (shown post post.body))) written))
+      (if known.address /= "" || site.setting.developing then [File "/sitemap.xml" (sitemap mapped)] else []))
+    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Fine None else map Some (shown site post post.body))) written))
 
 -- | Slides aren't much without what shows them, so a feed only has their description.
 feed-story: About -> (home: String) -> Post -> Option SafeHtml -> Story
 feed-story known home post content =
-  let page = link-to (address-of post.name)
+  let here = link-to (address-of post.name)
   in Story
     { title = title-of post
-    , address = home <> page
-    , id = home <> page
+    , address = home <> here
+    , id = home <> here
     , published = maybe first-day identity post.front.date
     , updated = post.front.updated
     , zone = known.zone
     , summary = post.front.description
-    , content = map (\text -> unsafe-raw-html (change (absolute home page) (safe-html-raw text))) content
+    , content = map (\text -> unsafe-raw-html (change (absolute home here) (safe-html-raw text))) content
     , tags = post.front.tags
     }
 

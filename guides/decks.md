@@ -361,28 +361,28 @@ this in `deck.css` needs `grid-area: auto` too.
 
 ## In a site with a program
 
-[cinchweb/decks](../src/cinchweb/decks.cinch) reads decks and makes their pages,
+A program that starts from `plain-with` has decks already. In any other,
+[cinchweb/decks](../src/cinchweb/decks.cinch) reads them and makes their pages,
 and [cinchweb/decks/player](../src/cinchweb/decks/player.cinch) has the files
-for the browser. This is how the site without a program does it:
+for the browser. This is how the usual site does it:
 
 ```cinch
-  slides <- decks/folder front "content"
+      slides <- decks/folder (only front) "content"
 ```
 
 ```cinch
-    shows = case slides of
-      Fine (_ : _) -> Some (player "/player/")
+  , player = if any (\post -> is-deck post.file) posts then Some (player "/player/") else None }
 ```
 
 ```cinch
     about-it = decks/Page
       { title = title-of post <> " · " <> known.title, language = known.language, description = post.front.description
-      , head = concat-lists [hidden, canonical, [icon public, loaded.styles, loaded.look], changes, [loaded.script]] }
-  in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
+      , head = concat-lists [hidden, canonical, [icon site.public, loaded.styles, loaded.look], changes, [loaded.script]] }
+  in map (\slides -> Page here (decks/page about-it slides)) (decks/sections site.changes.shows post)
 ```
 
 Here `loaded` is what `player` gave. The files in `loaded.outputs` belong into
-the site as well. In the place of `usual`, a function of your own can show
+the site as well. `site.changes.shows` is the function that shows
 [components](markdown.md#components). If the site has a content security policy,
 `speaker-script` is what the notes need in its `script-src`, and the fonts need
 `'self'` in `font-src`.

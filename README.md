@@ -39,7 +39,7 @@ the code for one.
 
 | For | Start with | And then |
 | --- | --- | --- |
-| sites | [cinchweb/site](src/cinchweb/site.cinch) | [content](src/cinchweb/content.cinch), [content/links](src/cinchweb/content/links.cinch) and [decode](src/cinchweb/decode.cinch) to read files, [assets](src/cinchweb/assets.cinch), [vite](src/cinchweb/vite.cinch), [feed](src/cinchweb/feed.cinch), [sitemap](src/cinchweb/sitemap.cinch), [theme](src/cinchweb/theme.cinch) |
+| sites | [cinchweb/plain](src/cinchweb/plain.cinch) for the usual one with changes, or [cinchweb/site](src/cinchweb/site.cinch) | [content](src/cinchweb/content.cinch), [content/links](src/cinchweb/content/links.cinch) and [decode](src/cinchweb/decode.cinch) to read files, [assets](src/cinchweb/assets.cinch), [vite](src/cinchweb/vite.cinch), [feed](src/cinchweb/feed.cinch), [sitemap](src/cinchweb/sitemap.cinch), [theme](src/cinchweb/theme.cinch) |
 | Markdown | [cinchweb/markdown](src/cinchweb/markdown.cinch) | [tree](src/cinchweb/markdown/tree.cinch), [html](src/cinchweb/markdown/html.cinch), [source](src/cinchweb/markdown/source.cinch), [headings](src/cinchweb/markdown/headings.cinch), [code](src/cinchweb/markdown/code.cinch), [links](src/cinchweb/markdown/links.cinch), [components](src/cinchweb/markdown/components.cinch), [untrusted](src/cinchweb/markdown/untrusted.cinch) |
 | slides | [cinchweb/decks](src/cinchweb/decks.cinch) | [player](src/cinchweb/decks/player.cinch) for the browser, [slides](src/cinchweb/decks/slides.cinch), [as-text](src/cinchweb/decks/as-text.cinch), [qr](src/cinchweb/qr.cinch) |
 | live pages | [cinchweb/live](src/cinchweb/live.cinch) | [serve](src/cinchweb/serve.cinch) and [program](src/cinchweb/program.cinch) for the server around them, [serve/folder](src/cinchweb/serve/folder.cinch), [action](src/cinchweb/live/action.cinch) for events with types, [uploads](src/cinchweb/uploads.cinch) |
@@ -50,6 +50,6 @@ the code for one.
 ## Limits
 
 Cinch is young and changes every day. This version of CinchWeb works with one
-revision of its compiler. Compiling the program of a small site takes 16 seconds,
-and an application with resources takes more than a minute. Nobody has run it for
-the public yet. It has only been tested on Linux on x86-64.
+revision of its compiler. Compiling the program of a small site takes half a
+minute, and an application with resources takes about 50 seconds. Nobody has run
+it for the public yet. It has only been tested on Linux on x86-64.

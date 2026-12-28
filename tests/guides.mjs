@@ -351,15 +351,22 @@ const checks = {
     const wrong = [...(await vera.differences()), ...(await edda.differences())];
     expect("the pages are what the server has sent", !wrong.length, wrong);
   },
-  async "site-with-a-program"({ read, expect }) {
+  async "site-with-a-program"({ folder, read, expect }) {
+    const page = (name) => read(`../kitchen/dist/${name}index.html`);
+    expect("a recipe says how long it takes", page("recipes/pancakes/").includes("<p>20 minutes, easy</p>"));
     expect(
-      "a recipe has a page",
-      read("dist/recipes/pancakes/index.html").includes("It takes 20 minutes."),
+      "it's in the list, and under its tag",
+      page("recipes/").includes('<li><a href="/recipes/pancakes/">Pancakes</a>, 20 minutes, easy</li>') &&
+        page("tags/breakfast/").includes('<a href="/recipes/pancakes/">Pancakes</a>'),
     );
     expect(
-      "and is in the list",
-      read("dist/recipes/index.html").includes('<a href="/recipes/pancakes/">Pancakes</a>'),
+      "the site's own look, with everything in the menu",
+      squeezed(page("")).includes('<nav aria-label="Site"><a href="/">kitchen</a> <a href="/posts/">Posts</a> <a href="/recipes/">Recipes</a> </nav>') &&
+        !existsSync(join(folder, "../kitchen/dist/theme.css")),
+      page(""),
     );
+    expect("a page that no file makes", page("measures/").includes("<li>3 cups are 750 ml</li>"));
+    expect("a site from the start", read("dist/posts/hello/index.html").includes("<main><h1>Hello</h1>"));
   },
 };
 

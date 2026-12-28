@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 COMMAND = str(Path(sys.argv[1]).resolve())
+TEMPLATES = Path(__file__).parent.parent / "templates"
 ATOM = "{http://www.w3.org/2005/Atom}"
 failures = 0
 
@@ -255,6 +256,13 @@ tags: [first]
         write(posts / "bad.md", words)
         code, said = run(site, "build")
         check("mistake: " + name, code == 1 and re.search("content/posts/" + pattern, said), said)
+    write(posts / "bad.md", "[all](./) [start](..) [tag](../posts/#nope)\n")
+    code, said = run(site, "build")
+    check("mistake: a missing part of a folder's list", code == 1 and "bad.md:1: a link leads to a part that its page doesn't have: /posts/#nope" in said, said)
+    write(posts / "bad.md", "[all](./) [start](..)\n")
+    code, said = run(site, "build")
+    page = (dist / "posts/bad/index.html").read_text()
+    check("links to folders", code == 0 and '<a href="/posts/">all</a> <a href="/">start</a>' in page, said + page)
     write(posts / "bad.md", "[up](#top), [some words](hello.md#:~:text=words) and [a slide](#/3)\n")
     code, said = run(site, "build")
     check("a link to more than an id", code == 0, said)
@@ -479,6 +487,91 @@ main = do
 """
 
 
+CLUB = """import text/show (nat-to-string)
+import web/html as Html
+import syntax web/html as html
+
+import cinchweb/decode (number, required, text)
+import cinchweb/markdown/components (usual)
+import cinchweb/plain (Changes, Kind, Look, kind, link, neighbours, plain-with, unchanged, usual-look)
+import cinchweb/problem (Fine)
+import cinchweb/serve (Program)
+import cinchweb/site (Copy, program)
+import cinchweb/theme (Frame, frame, shown-number)
+
+main: Program Int
+main = program (plain-with (\\_ -> Fine (Changes
+  { kinds = [walks, talks]
+  , around = \\about content -> frame (Frame { ..about, menu = ("First", "/extra/") : about.menu }) content
+  , shows = \\use content -> if use.name == "Loud" then Fine (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
+  , others = \\page -> [page "/extra/" "Extra" "One more" (html!{<p>No file makes this.</p>}), Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"]
+  })))
+
+walks: Kind
+walks = kind "walks" (required "length" number) (Look
+  { above = \\all one -> html!{<p>{nat-to-string (list-size all)} walks, {shown-number 1 one.more} km</p>}
+  , below = \\all one ->
+      let (before, after) = neighbours all one
+      in html!{<nav>{maybe Html/HtmlEmpty link before}|{maybe Html/HtmlEmpty link after}</nav>}
+  , list = \\all -> html!{<ol>{map (\\one -> html!{<li>{link one} {shown-number 1 one.more}</li>}) all}</ol>}
+  })
+
+list-size: List a -> Nat
+list-size values = foldl (\\count _ -> count + 1) 0 values
+
+talks: Kind
+talks = kind "talks" (required "place" text) usual-look
+"""
+
+
+def kinds(home: Path) -> None:
+    """A program that changes the usual site."""
+    run(home, "new", "club")
+    site = home / "club"
+    template = (TEMPLATES / "pages/package.toml").read_text()
+    write(site / "package.toml", template.replace("@NAME@", "club").replace("@VERSION@", "0.1.0"))
+    write(site / "src/main.cinch", CLUB)
+    write(site / "site.toml", 'title = "Club"\naddress = "https://example.org"\n')
+    write(site / "public/same.txt", "same")
+    walks = {
+        "ridge": "date: 2026-12-01\nlength: 12\ntags: [hills]",
+        "2026/creek": "date: 2026-12-03\nlength: 9.25",
+        "coast": "date: 2026-12-02\nlength: 6.5\ntitle: Coast & cliffs",
+        "draft": "date: 2026-12-04\nlength: 1\ndraft: true",
+        "secret": "date: 2026-12-05\nlength: 2\nunlisted: true",
+    }
+    for name, lines in walks.items():
+        write(site / f"content/walks/{name}.md", f"---\n{lines}\n---\n\nWords. ![A hill](/same.txt)\n")
+    write(site / "content/walks/index.md", "---\nlength: 0\nunlisted: true\n---\n\n# All walks\n\nThey start at nine.\n")
+    write(site / "content/talks/moss.mdx", '---\nplace: Hall\ndescription: Green\n---\n\n<Loud>\nHello [ridge](../walks/ridge.md)\n</Loud>\n')
+    status, said = run(site, "build")
+    check("kinds: a build", status == 0 and " and 6 other files" in said, said)
+    page = lambda name: (site / "dist" / name / "index.html").read_text()  # noqa: E731
+    found = page("walks")
+    ordered = '<ol><li><a href="/walks/2026/creek/">Creek</a> 9.2</li><li><a href="/walks/coast/">Coast &amp; cliffs</a> 6.5</li><li><a href="/walks/ridge/">Ridge</a> 12</li></ol>'
+    check("kinds: a list below the folder's text", ordered in found and found.index("start at nine") < found.index("<ol>"), found)
+    found = page("walks/coast")
+    check("kinds: above and below a text", 0 < found.find("<p>3 walks, 6.5 km</p>") < found.find("Words.") < found.find('<nav><a href="/walks/2026/creek/">Creek</a>|<a href="/walks/ridge/">Ridge</a></nav>'), found)
+    check("kinds: the ends of the list", '<nav><a href="/walks/coast/">Coast &amp; cliffs</a>|</nav>' in page("walks/ridge") and '<nav>|<a href="/walks/coast/">Coast &amp; cliffs</a></nav>' in page("walks/2026/creek"))
+    check("kinds: the usual list", '<ul class="stories" role="list"><li><span><a href="/talks/moss/">Moss</a></span><p>Green</p></li></ul>' in page("talks"), page("talks"))
+    check("kinds: a component of its own", '<strong><p>Hello <a href="/walks/ridge/">ridge</a></p>' in page("talks/moss"), page("talks/moss"))
+    check("kinds: tags and feeds as usual", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
+    places = (site / "dist/sitemap.xml").read_text()
+    check("kinds: another page, in the menu and the sitemap", "<h1>Extra</h1><p>No file" in page("extra") and '<li><a href="/extra/" aria-current="page">First</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
+    status, said = run(site, "build", "--drafts", "--out", "with-drafts")
+    check("kinds: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> 1<' in (site / "with-drafts/walks/index.html").read_text(), said)
+    mistakes = {
+        "a wrong value": ("content/walks/steep.md", "---\nlength: far\n---\n", 'content/walks/steep.md:2: "length" should be a number'),
+        "two pages for an address": ("content/extra.md", "Hello\n", "two pages have the address /extra/"),
+        "two files for an address": ("public/other.txt", "Hello\n", "two things have the address /other.txt: site.toml and public/other.txt"),
+    }
+    for name, (file, words, expected) in mistakes.items():
+        write(site / file, words)
+        status, said = run(site, "check")
+        check("kinds: " + name, status == 1 and expected in said and said.count("\n") == 1, said)
+        (site / file).unlink()
+
+
 def code(home: Path) -> None:
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
@@ -499,6 +592,7 @@ def code(home: Path) -> None:
         shutil.copytree(site, home / "crashed")
         write(home / "crashed/tests/crash.cinch", CRASH)
         crashed = pool.submit(run, home / "crashed", "test", "crash")
+        changed = pool.submit(kinds, home)
         run(home, "new", "lunch", "--live")
         # It can name a package that CinchWeb brings along, and gets the same one.
         manifest = home / "lunch/package.toml"
@@ -533,6 +627,7 @@ def code(home: Path) -> None:
             (site / f"content/posts/{name}.md").unlink()
         status, said = tested.result()
         check("its tests", status == 0 and "2 passed" in said, said)
+        changed.result()
         status, said = crashed.result()
         check("a test that crashes", status == 139 and "before\n" in said and said.endswith("The program crashed\n"), said)
         status, said = live_tested.result()

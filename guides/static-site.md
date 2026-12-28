@@ -61,8 +61,9 @@ what the text can have in it.
 ## Links and pictures
 
 A link leads to another file, as it does in an editor or on GitHub, and becomes
-the address of its page. Pictures and other files can be anywhere in `content`,
-next to the page that uses them. Those that no page uses stay out of the site.
+the address of its page. A link to a folder, such as `[all posts](posts/)`, leads
+to its list. Pictures and other files can be anywhere in `content`, next to the
+page that uses them. Those that no page uses stay out of the site.
 
 `public` is for files that go into the site as they are, such as `robots.txt`.
 A `favicon.svg`, `favicon.png` or `favicon.ico` there is the site's icon.
