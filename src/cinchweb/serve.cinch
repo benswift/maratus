@@ -13,6 +13,7 @@ import data/list as list
 import data/nat as nat
 import data/string as string
 import effect/clock as clock
+import effect/stm (STM)
 import text/cookie as cookie
 import text/strconv as strconv
 import net/http/web-socket/frame as frame
@@ -50,12 +51,12 @@ data App s = {
   state: s,
   -- | What to do with a request. The server also asks this when a live page connects, with the
   -- address of the page and the cookies that came with the connection.
-  answer: s -> WireRequest -> [IO] Answer,
+  answer: s -> WireRequest -> [IO, STM] Answer,
   -- | How often to call `every`, in milliseconds.
   pace: I64,
   -- | What to do from time to time, whether or not there are requests: the state from then on,
   -- and news for open pages.
-  every: s -> [IO] (s, List Message),
+  every: s -> [IO, STM] (s, List Message),
 }
 
 data Answer
@@ -95,7 +96,7 @@ usual-limits = Limits
   }
 
 -- | A program for this computer only, on any free port, that keeps no state.
-app: (secret: Bytes) -> (answer: WireRequest -> [IO] Answer) -> App Unit
+app: (secret: Bytes) -> (answer: WireRequest -> [IO, STM] Answer) -> App Unit
 app secret answer = App
   { port = 0
   , everywhere = False
@@ -137,7 +138,7 @@ data Open = { topic: String, join: Option String, session: live/Session }
 
 -- | Answer requests until the system stops the program. `ready` gets the port. It's False if
 -- the server can't listen.
-run: App s -> (ready: I64 -> [IO] Unit) -> [IO, MVar] Bool
+run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, MVar, STM] Bool
 run app ready = do
   port <- loop/start app.port app.everywhere app.limits.waiting
   case port of
@@ -149,7 +150,7 @@ run app ready = do
       True
 
 #[diverges]
-turn: App s -> Peers -> (swept: U64) -> (called: I64) -> [IO, MVar] Unit
+turn: App s -> Peers -> (swept: U64) -> (called: I64) -> [IO, MVar, STM] Unit
 turn app peers swept called = do
   happened <- loop/next app.pace
   time <- clock/monotonic-ns
@@ -172,7 +173,7 @@ turn app peers swept called = do
       after <- receive next now connection input told
       turn next after now last
 
-receive: App s -> U64 -> Connection -> Bytes -> Peers -> [IO, MVar] Peers
+receive: App s -> U64 -> Connection -> Bytes -> Peers -> [IO, MVar, STM] Peers
 receive app now connection input peers = case table/lookup-nat (loop/number connection) peers of
   None -> peers
   Some (Asking _ held since) -> do
@@ -192,7 +193,7 @@ put connection found peers = case found of
 
 -- | Answer the requests that have arrived whole. None means that the connection ends.
 #[diverges]
-requests: App s -> U64 -> Connection -> Bytes -> (since: U64) -> [IO] Option Peer
+requests: App s -> U64 -> Connection -> Bytes -> (since: U64) -> [IO, STM] Option Peer
 requests app now connection input since =
   case http/parse-request-limit app.limits.headers app.limits.body input of
     Err ProtoIncomplete -> Some (Asking connection input (if bytes/len input == 0 then now else since))
@@ -209,7 +210,7 @@ requests app now connection input since =
           Reply response -> after-reply app now connection request response size input
           Live _ _ -> refuse connection 500
 
-after-reply: App s -> U64 -> Connection -> WireRequest -> WireResponse -> Nat -> Bytes -> [IO] Option Peer
+after-reply: App s -> U64 -> Connection -> WireRequest -> WireResponse -> Nat -> Bytes -> [IO, STM] Option Peer
 after-reply app now connection request response size input = do
   let
     last = http/req-close request
@@ -249,7 +250,7 @@ listening-head = string/concat-all
   ]
 
 -- | The program's answer, with a live page made into a reply.
-respond: App s -> WireRequest -> [IO] Answer
+respond: App s -> WireRequest -> [IO, STM] Answer
 respond app request =
   if http/req-path request == script-path then do
       script <- client-script
@@ -352,7 +353,7 @@ from-our-site app request = case http/req-header request "Origin" of
     let host = http/req-host request
     in origin == string/concat "https://" host || origin == string/concat "http://" host || elem origin app.origins
 
-upgrade: App s -> U64 -> Connection -> WireRequest -> [IO] Option Peer
+upgrade: App s -> U64 -> Connection -> WireRequest -> [IO, STM] Option Peer
 upgrade app now connection request =
   if not (from-our-site app request) then refuse connection 403
   else case web-socket/accept request of
@@ -371,7 +372,7 @@ upgrade app now connection request =
 
 -- | Go through what a live connection has sent.
 #[diverges]
-follow: App s -> U64 -> Connection -> Follower -> List web-socket/Input -> Peers -> [IO] Peers
+follow: App s -> U64 -> Connection -> Follower -> List web-socket/Input -> Peers -> [IO, STM] Peers
 follow app now connection follower inputs peers = case inputs of
   [] -> put connection (Some (Following follower)) peers
   web-socket/Pong : rest -> follow app now connection follower rest peers
@@ -403,7 +404,7 @@ say connection message = do
   ()
 
 -- | Do what one message asks, and give the news that it leads to.
-obey: App s -> Connection -> Follower -> PhoenixFrame -> [IO] (Follower, List Message)
+obey: App s -> Connection -> Follower -> PhoenixFrame -> [IO, STM] (Follower, List Message)
 obey app connection follower message = case message.pf-event of
   "heartbeat" -> do
     say connection (accepted message JObjEnd)
@@ -457,7 +458,7 @@ replaced changed pages = map (\open -> if open.topic == changed.topic then chang
 
 -- | Open the page that a browser shows, as if it had asked for it again with its cookies. If
 -- that doesn't give a live page now, the browser reloads, and gets what there is instead.
-join: App s -> Connection -> Follower -> PhoenixFrame -> [IO] Follower
+join: App s -> Connection -> Follower -> PhoenixFrame -> [IO, STM] Follower
 join app connection follower message = do
   now <- wall-seconds
   opened <- (case admitted app follower.opened-by now message.pf-payload of
@@ -472,7 +473,7 @@ join app connection follower message = do
       let open = Open { topic = message.pf-topic, join = message.pf-join-ref, session }
       { ..follower, pages = open : without open.topic follower.pages }
 
-open-page: App s -> WireRequest -> (address: String) -> [IO] Option live/Session
+open-page: App s -> WireRequest -> (address: String) -> [IO, STM] Option live/Session
 open-page app opened-by address = do
   let request = http/req-with-host
         (http/req-with-headers (http/new-request "GET" address (bytes/new 0)) (http/req-headers opened-by))
@@ -487,14 +488,14 @@ open-page app opened-by address = do
 -- News
 
 -- | Tell every open page about the news that it follows.
-spread: U64 -> List Message -> Peers -> [IO] Peers
+spread: U64 -> List Message -> Peers -> [IO, STM] Peers
 spread now news peers = case news of
   [] -> peers
   first : rest -> do
     after <- to-each now first (table/to-list peers) peers
     spread now rest after
 
-to-each: U64 -> Message -> List (Nat, Peer) -> Peers -> [IO] Peers
+to-each: U64 -> Message -> List (Nat, Peer) -> Peers -> [IO, STM] Peers
 to-each now news listed peers = case listed of
   [] -> peers
   (key, Following follower) : rest | any (follows news) follower.pages -> do
@@ -519,7 +520,7 @@ one-line words = replace "\r" " " (replace "\n" " " words)
 follows: Message -> Open -> Bool
 follows news open = elem news.topic (live/topics open.session)
 
-told: Connection -> Message -> List Open -> [IO] List Open
+told: Connection -> Message -> List Open -> [IO, STM] List Open
 told connection news pages = case pages of
   [] -> []
   open : rest -> do
@@ -527,7 +528,7 @@ told connection news pages = case pages of
     others <- told connection news rest
     after : others
 
-hear-news: Connection -> Message -> Open -> [IO] Open
+hear-news: Connection -> Message -> Open -> [IO, STM] Open
 hear-news connection news open = do
   (session, change) <- live/hear open.session news
   case change of

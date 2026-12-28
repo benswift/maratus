@@ -1,11 +1,12 @@
 -- Pages that a server keeps up to date. A view says how to make its state, what an event or
 -- a message changes, and how to show the state. It can read and write whatever it likes,
--- because its functions have `IO`. The server runs them one at a time.
+-- because its functions have `IO`, and `STM` for the databases of `cinchweb/data`. The server runs them one at a time.
 --
 -- The markup, the comparison of two versions and what goes over the wire come from
 -- `web/live/template` and its browser client.
 import data/json
 import data/nat as nat
+import effect/stm (STM)
 import text/strconv as strconv
 import web/live/template (LiveNode, LiveTree, compute-live-diff, live-diff-is-empty, live-diff-to-json, live-tree-to-json, render-live-initial-tree, render-live-tree-html)
 import web/types (SafeHtml)
@@ -84,16 +85,16 @@ go address messages state = Step { state, messages, next = Go address }
 -- | A page whose state has the type `s`. The server makes the state twice: for the HTML that
 -- answers the request, after which it forgets it, and again once the browser has connected.
 data View s = {
-  start: Unit -> [IO] Result Refusal s,
-  event: Event -> s -> [IO] Step s,
-  news: Message -> s -> [IO] s,
+  start: Unit -> [IO, STM] Result Refusal s,
+  event: Event -> s -> [IO, STM] Step s,
+  news: Message -> s -> [IO, STM] s,
   topics: s -> List String,
   show: s -> LiveNode,
 }
 
 -- | A view without the type of its state, so that one function can choose between views.
 data Page
-  | Page (Unit -> [IO] Result Refusal Session)
+  | Page (Unit -> [IO, STM] Result Refusal Session)
 
 page: forall s. View s -> Page
 page view = Page (\_ -> do
@@ -106,8 +107,8 @@ page view = Page (\_ -> do
 data Session = {
   tree: LiveTree,
   follows: List String,
-  on-event: Event -> [IO] Reaction,
-  on-news: Message -> [IO] Session,
+  on-event: Event -> [IO, STM] Reaction,
+  on-news: Message -> [IO, STM] Session,
 }
 
 data Reaction = { session: Session, messages: List Message, next: Next }
@@ -125,7 +126,7 @@ session view state = Session
       session view after
   }
 
-begin: Page -> [IO] Result Refusal Session
+begin: Page -> [IO, STM] Result Refusal Session
 begin (Page start) = start ()
 
 html: Session -> SafeHtml
@@ -139,13 +140,13 @@ topics: Session -> List String
 topics now = now.follows
 
 -- | Pass on an event, and give what the browser has to change.
-react: Session -> Event -> [IO] (Reaction, Json)
+react: Session -> Event -> [IO, STM] (Reaction, Json)
 react before event = do
   reaction <- before.on-event event
   (reaction, live-diff-to-json (compute-live-diff before.tree reaction.session.tree))
 
 -- | Pass on a message, and give what the browser has to change, if anything.
-hear: Session -> Message -> [IO] (Session, Option Json)
+hear: Session -> Message -> [IO, STM] (Session, Option Json)
 hear before news = do
   after <- before.on-news news
   let diff = compute-live-diff before.tree after.tree
