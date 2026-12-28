@@ -4,8 +4,9 @@
 #
 #     tools/build.sh PROGRAM.cinch OUTPUT [OPTION]...
 #
-# Options go to the compiler. CINCH_HOME is the compiler's checkout. If nothing that the
-# program is made of has changed, there's nothing to do.
+# Options go to the compiler. CINCH_HOME is the compiler's checkout. With RELEASE=1, it's built
+# like `cinchweb build --release`. If nothing that the program is made of has changed, there's
+# nothing to do.
 set -eu
 main=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 case $2 in /*) output=$2 ;; *) output=$PWD/$2 ;; esac
@@ -16,6 +17,7 @@ work=${CINCHWEB_CACHE:-build}/$name
 root=$work/root
 clang=$CINCH_HOME/../llvm/bin/clang
 [ -x "$clang" ] || clang=clang
+[ "${RELEASE:-}" != 1 ] || { export CINCH_BASE_ARTIFACT=0 && set -- --opt-level 3 "$@"; }
 made="$main $CINCH_HOME $*"
 
 if [ -x "$output" ] && [ "$(cat "$work/made" 2>/dev/null)" = "$made" ] &&

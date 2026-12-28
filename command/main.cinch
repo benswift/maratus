@@ -172,13 +172,14 @@ last-part name = case reverse (split "/" name) of
   one : _ -> one
   [] -> name
 
-order: Project -> (kind: String) -> List String -> Order
-order project kind options = Order
+-- | What to build. The kind is `dev` or `release`.
+order: Project -> (kind: String) -> Order
+order project kind = Order
   { project = project.folder
   , program = project.program
   , output = under project.folder ("build/" <> kind <> "/" <> project.name)
   , work = under project.folder ("build/" <> kind <> "/work")
-  , options
+  , release = kind == "release"
   }
 
 -- | Compile, and say how long it took.
@@ -197,21 +198,21 @@ seconds nanos =
   let tenths = div-u64 nanos 100000000
   in string/from-u64 (div-u64 tenths 10) <> "." <> string/from-u64 (rem-u64 tenths 10) <> " s"
 
-release: List String -> (String, List String)
-release words = if elem "--release" words then ("release", ["--opt-level", "3"]) else ("dev", [])
+kind-of: List String -> String
+kind-of words = if elem "--release" words then "release" else "dev"
 
 build-all: List String -> Project -> [IO] Int
 build-all words project = do
-  let (kind, options) = release words
-  made <- compiled (order project kind options)
+  let kind = kind-of words
+  made <- compiled (order project kind)
   case made of
     Wrong problems -> failed problems
     Fine _ -> run-program project kind ("build" : filter (\word -> word /= "--release") words)
 
 serve: List String -> Project -> [IO] Int
 serve words project = do
-  let (kind, options) = release words
-  made <- compiled (order project kind options)
+  let kind = kind-of words
+  made <- compiled (order project kind)
   case made of
     Wrong problems -> failed problems
     Fine _ -> run-program project kind ("serve" : filter (\word -> word /= "--release") words)
@@ -219,7 +220,7 @@ serve words project = do
 -- | Build it, and let it look over what it makes, which finds mistakes in the content too.
 check-only: Project -> [IO] Int
 check-only project = do
-  made <- compiled (order project "dev" [])
+  made <- compiled (order project "dev")
   case made of
     Wrong problems -> failed problems
     Fine _ -> run-program project "dev" ["check"]
@@ -228,10 +229,12 @@ check-only project = do
 
 -- | Each `tests/NAME.cinch` is a program, and passes if it ends with 0.
 test: List String -> [IO] Int
-test words = do
+test given = do
   folder <- absolute "."
   found <- files/below "tests"
   let
+    release = elem "--release" given
+    words = filter (\word -> word /= "--release") given
     all = filter-map (\file -> if scan/string-contains "/" file.name then None else without-end ".cinch" file.name) found
     wanted = if is-empty words then all else words
   case (wanted, filter (\name -> not (elem name all)) words) of
@@ -241,17 +244,17 @@ test words = do
     ([], _) -> do
       complain "There are no tests here. Each tests/NAME.cinch is a program, which ends with 0 if all is well"
       1
-    ([one], _) -> test-one folder one
+    ([one], _) -> test-one folder release one
     _ -> do
       itself <- files/program
       files/make-folder "build/tests"
-      test-each (maybe "cinchweb" identity itself) wanted [] 0
+      test-each (maybe "cinchweb" identity itself : (if release then ["--release"] else [])) wanted [] 0
 
-test-one: (folder: String) -> String -> [IO] Int
-test-one folder name = do
+test-one: (folder: String) -> (release: Bool) -> String -> [IO] Int
+test-one folder release name = do
   let
     output = under folder ("build/tests/" <> name)
-    wanted = Order { project = folder, program = under folder ("tests/" <> name <> ".cinch"), output, work = output <> ".work", options = [] }
+    wanted = Order { project = folder, program = under folder ("tests/" <> name <> ".cinch"), output, work = output <> ".work", release }
   made <- compiled wanted
   case made of
     Wrong problems -> failed problems
@@ -266,11 +269,11 @@ data Test = { name: String, child: I64, start: U64 }
 
 -- | Run a few at a time, as the compiler needs about 1 GB for each.
 #[diverges]
-test-each: (command: String) -> List String -> List Test -> (failures: Nat) -> [IO] Int
+test-each: (command: List String) -> List String -> List Test -> (failures: Nat) -> [IO] Int
 test-each command waiting running failures = case (waiting, running) of
   (name : rest, _) | length-nat running < 4 -> do
     start <- clock/monotonic-ns
-    child <- files/start "" ["sh", "-c", "exec \"$0\" test \"$1\" >\"build/tests/$1.log\" 2>&1", command, name]
+    child <- files/start "" (append ["sh", "-c", "name=$0 command=$1; shift; exec \"$command\" test \"$@\" \"$name\" >\"build/tests/$name.log\" 2>&1", name] command)
     case child of
       Some number -> test-each command rest (append running [Test { name, child = number, start }]) failures
       None -> test-each command rest running (failures + 1)
@@ -306,7 +309,7 @@ shorter here found =
 
 run-program: Project -> String -> List String -> [IO] Int
 run-program project kind words = do
-  child <- files/start project.folder ((order project kind []).output : words)
+  child <- files/start project.folder ((order project kind).output : words)
   case child of
     None -> 1
     Some number -> waited number
@@ -355,7 +358,7 @@ watch running now =
             Wrong _ -> running.project
       made <- (case found of
         Wrong problems -> Wrong problems
-        Fine changed -> compiled (order changed "dev" []))
+        Fine changed -> compiled (order changed "dev"))
       here <- absolute "."
       let started = Running { ..running, project, stamp = now }
       case made of
@@ -372,7 +375,7 @@ watch running now =
               case running.child of
                 Some child -> files/stop child
                 None -> ()
-              child <- files/start project.folder ((order project "dev" []).output : running.words)
+              child <- files/start project.folder ((order project "dev").output : running.words)
               again (Running { ..started, child })
 
 #[diverges]

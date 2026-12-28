@@ -30,8 +30,8 @@ data Order = {
   output: String,
   -- | A folder that only builds of this program use.
   work: String,
-  -- | More options for the compiler.
-  options: List String,
+  -- | Whether to take longer for a faster program.
+  release: Bool,
 }
 
 data Built = {
@@ -110,7 +110,7 @@ is-native folder file = any (\end -> scan/string-ends-with end file.name) [".c",
 
 stamped: String -> Order -> Native -> List File -> Links -> String
 stamped verb order made sources links = scan/join "\n" (concat
-  [ [verb, order.program, order.output], order.options, made.archives, made.stamps
+  [ [verb, order.program, order.output, if order.release then "release" else "dev"], made.archives, made.stamps
   , map (\file -> file.name <> " " <> nat-to-string file.size <> " " <> nat-to-string file.changed) sources
   , map (\(name, real) -> name <> " " <> real) links
   ])
@@ -225,12 +225,14 @@ stamp-of file = do
 compile: String -> (checkout: String) -> (root: String) -> Links -> Native -> Order -> [IO] Checked Unit
 compile verb checkout root links made order = do
   let
+    -- The library that's compiled already would stay as it is, so a release leaves it out.
+    (settings, options) = if order.release then (["CINCH_BASE_ARTIFACT=0"], ["--opt-level", "3"]) else ([], [])
     part = under order.work "program"
     objects = concat-map (\archive -> ["--native-object", archive]) made.archives
     link-options = if verb == "build" then append objects ["-o", part] else []
   (status, said) <- files/output-of (concat
-    [ ["sh", "-c", "cd \"$0\" && exec \"$@\"", root, checkout <> "/seed/target/release/cinch", verb, "main.cinch", "--no-specialise-arguments"]
-    , link-options, order.options
+    [ ["sh", "-c", "cd \"$0\" && exec env \"$@\"", root], settings
+    , [checkout <> "/seed/target/release/cinch", verb, "main.cinch", "--no-specialise-arguments"], link-options, options
     ])
   if status /= 0 then do
       found <- explained root links said
