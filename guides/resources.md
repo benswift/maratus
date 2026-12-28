@@ -114,7 +114,10 @@ books =
   from the column: a `CHECK` with texts becomes a list to choose from, a date a
   calendar, and a yes or no a box to tick. `needed`, `up-to`, `email` and `that`
   check what people type, `with-help` adds a line below the name, and `shaped`
-  makes a field for Markdown, several lines or a picture
+  makes a field for Markdown, several lines or a picture. `labelled` gives the
+  options of a list other names, and `starting` fills in the field of a new row.
+  Without `up-to`, a text can have 1,000 characters, or 100,000 in a field for
+  Markdown or several lines
 - `listed` has the columns of the list, after the title. People can search, sort
   and narrow the list by those in the next three, and `tallied` counts the rows
   of each option above it
@@ -122,7 +125,9 @@ books =
   them
 - `actions` are what people can do. An action adds, changes or removes rows.
   `accepts` has the columns that a form asks for, and `sets` those that the
-  action fills in by itself. `allows` says with which rows somebody may do it
+  action fills in by itself. `allows` says with which rows somebody may do it.
+  `stamps`, which these books don't have, is what every action sets that adds or
+  changes a row, such as the time
 
 `Lend` accepts nothing, so it's a button and needs no form. It's only there for
 books that are here. Without a `seen` or an `allows`, nobody can see or do
@@ -178,6 +183,10 @@ layout title content = Html/render-html-document (html!{
 })
 ```
 
+The links on these pages start with the first parameter of `subject`, so
+`answer` has to use the same word, `books`. `resources.js` has to come before
+`live.js`, which looks for the functions in it when it starts.
+
 ```sh
 cinchweb dev
 ```
@@ -196,8 +205,11 @@ shows it as it is now.
 
 If two people edit the same book, each sees what the other has saved in the
 fields that they haven't changed themselves. If both have changed the same
-field, they choose which text to keep. Buttons under the list lend or delete
-several books at once, either all of them or none.
+field, they choose which text to keep.
+
+In the list, people can tick several books and lend or delete them at once,
+either all of them or none. The page leaves out those that can't be lent, and
+says how many that were.
 
 The pages also work without scripts, as ordinary links and forms. The texts on
 them that don't come from the declaration, such as "Search", are in English.
@@ -233,6 +245,9 @@ event, because a session can end and a role can change while a page is open:
 visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [account-topic one], uploads }
 ```
 
+`follows` has the topics of messages that are about the reader. When the program
+changes somebody's role, it sends one, and their open pages ask again.
+
 CinchWeb has no accounts or passwords. The admin's
 [session.cinch](../../pilots/admin/src/admin/session.cinch) keeps sessions in
 the database, and its page for signing in only has a button for each invented
@@ -267,16 +282,39 @@ page shows:
       [linked "publications" "Publications" authorship-table authorship.person-id authorship.publication-id None subjects/publications |> found-by "authors"
 ```
 
-Nobody sees the title of a row that they may not see, neither in a list nor among
-the choices. Two resources can refer to each other in circles, and two Cinch
-modules can't, so the admin keeps its
+What deleting a row does with others that refer to it is up to the table. With
+`ON DELETE CASCADE` they go as well. Without it, the row stays, and the page
+says that others still refer to it.
+
+Nobody sees the title of a row that they may not see, neither in a list nor
+among the choices. Two resources can refer to each other in circles, and two
+Cinch modules can't, so the admin keeps its
 [subjects](../../pilots/admin/src/admin/subjects.cinch) in a file of their own.
+
+## Pictures
+
+A column can have the name of a picture's file. The action that changes it
+accepts no other column, because the browser sends the file with a form of its
+own:
+
+```cinch
+      , input "Portrait" person.portrait |> shaped Picture
+```
+
+```cinch
+      [Action { ..changing "portrait" "Portrait" "Saved.", accepts = [person.portrait.column] }]
+```
+
+The form takes a PNG or a JPEG with up to 2 MB and 4,000 pixels on each side, and
+the program keeps it in the folder `uploads` of the `Visit`. What a camera has
+written into the file stays in it, such as where the picture was taken. When
+somebody replaces a picture, the old file stays in the folder.
 
 ## Rules between columns
 
 A `CHECK` or `UNIQUE` in the table holds for every program that uses the
-database. `checks` has the rules that need more than one row, and looks at the
-row as the action would leave it:
+database. `checks` has the rules that also depend on what a row is linked with.
+Each gets the row as the action would leave it, with the ids of its links:
 
 ```cinch
 needs-author: Outcome Publication -> Option (String, String)

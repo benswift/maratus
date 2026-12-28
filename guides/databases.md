@@ -18,7 +18,7 @@ its votes in `build/data.db`.
 | --- | --- |
 | `migrations/sqlite`, `migrations/postgres` | the steps that make the tables, in the order of their numbers |
 | `statements.sql` | the statements of the application, each with a name |
-| `src/schema.cinch` | what `cinchweb schema` makes of them. Keep it in git, and don't edit it |
+| `src/schema.cinch` | what `cinchweb schema` makes of them. Keep it in git, and don't edit it. It can also be in a folder of `src` |
 
 ## Another column
 
@@ -200,8 +200,10 @@ A change can fail for these reasons:
 | `Unsure` | the connection broke at the very end, so the change is there or it isn't |
 | `Fault` | a mistake in the program |
 
-The first three have the name of the constraint. `explain` is for the log: its
-text can have values from the statement in it, so don't show it on a page.
+`Taken` and `Unfit` have the name of the constraint, or of a column that can't
+be `NULL`, such as `choice.name`. `Dangling` only has a name on PostgreSQL.
+`explain` is for the log: its text can have values from the statement in it, so
+don't show it on a page.
 
 ## Mistakes
 
@@ -227,11 +229,13 @@ makes. That's for CI.
 
 ## Who may see a row
 
-Each statement says for every table that it reads whether everybody may see all
-of its rows. `-- open: choice` means they may. For the others, the condition has
-`may_see` with the id of the row:
+Each statement says for every table that it uses who may see its rows.
+`-- open: speaker` means that everybody may see all of them. For the others,
+there's a condition with `may_see` and the id of the row:
 
 ```sql
+-- name: programme
+-- open: speaker
 SELECT talk.id, talk.version, talk.title, talk.given_on, talk.state, person.id AS speaker_id, person.name AS speaker
 FROM talk
 LEFT JOIN speaker ON speaker.talk_id = talk.id
@@ -239,10 +243,16 @@ LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
 WHERE talk.event_id = :event AND may_see(talk.id)
 ```
 
+`may_see` has to be a condition that every row of its table has to pass. So it
+goes after `WHERE`, or after the `ON` of the join that adds the table, with
+`AND` between it and the rest. It's an error if a table has neither that nor an
+`-- open:` line. `cinchweb schema` takes the tables from the tree that PostgreSQL
+makes of a statement, so it also finds those in a subquery, and a table that's
+there twice. A view can only have the line.
+
 The program then passes a function in place of `no-policy`, which gives the
 condition for each table. With [resources](resources.md), `policies` makes that
-function from the rules that they have anyway. A statement with neither is an
-error in `cinchweb schema`.
+function from the rules that they have anyway.
 
 ## Without a statement
 
@@ -270,9 +280,10 @@ so a text that the database would reject doesn't compile.
 | `Id Choice` | `INTEGER PRIMARY KEY AUTOINCREMENT`, or a reference to one | `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, or a reference to one |
 | a type of its own | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
 
-Make SQLite's tables `STRICT`, or it takes a text for a number. Constraints need
-the same names on both, and PostgreSQL's own names work, such as
-`choice_name_key` for the `UNIQUE` above.
+`cinchweb schema` reports any other type, and tables of SQLite that aren't
+`STRICT`, because those would also take a text for a number. Constraints need
+the same names on both. The names that PostgreSQL gives by itself work, such as
+`choice_name_key` for the `UNIQUE` of the column `name`.
 
 ## PostgreSQL
 
@@ -289,6 +300,9 @@ cinchweb postgres stop build/postgres
 another server, the setting can be
 `postgres:/run/postgresql/.s.PGSQL.5432?user=votes&database=votes`. A program
 reaches PostgreSQL through a socket on the same machine, and not over a network.
+The setting can also have a `password`. Other users of the machine can read the
+arguments of a program, so keep the password in a variable or a file, and let
+the program put the setting together.
 
 The program uses one connection and does one thing after the other. For SQLite
 that's how it writes anyway. To copy an SQLite database while the program runs,
