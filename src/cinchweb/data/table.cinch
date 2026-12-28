@@ -144,6 +144,7 @@ optional held = Held
 -- that it's about.
 data Table r = { name: String, columns: List (Column r), rules: List (String, String) }
 
+-- | A column as the migrations made it.
 data Column r = {
   table: String,
   name: String,
@@ -155,8 +156,10 @@ data Column r = {
   options: List String,
 }
 
+-- | A column together with the type of its values.
 data Field r a = { column: Column r, held: Held a }
 
+-- | A column that a new row can't leave out, and that can have any value of its type.
 field: forall r a. (table: String) -> (name: String) -> Held a -> Field r a
 field table name held = Field
   { column = Column { table, name, kind = held.kind, is-optional = held.is-optional, has-default = False, options = [] }
@@ -191,6 +194,7 @@ data Condition r
 written: forall r. Condition r -> (row: String) -> Sql
 written (Condition sql) row = sql row
 
+-- | With `None`, it's for the rows where the column is NULL.
 is: forall r a. Field r a -> a -> Condition r
 is field value = compared " = " field.column (field.held.put value)
 
@@ -198,6 +202,7 @@ is field value = compared " = " field.column (field.held.put value)
 equals: forall r. Column r -> Cell -> Condition r
 equals = compared " = "
 
+-- | False where the column is NULL, as are `more`, `at-least` and `at-most`.
 less: forall r a. Field r a -> a -> Condition r
 less field value = compared " < " field.column (field.held.put value)
 
@@ -261,9 +266,11 @@ both one other = all-of [one, other]
 either-of: forall r. Condition r -> Condition r -> Condition r
 either-of one other = any-of [one, other]
 
+-- | Every row meets an empty list of conditions.
 all-of: forall r. List (Condition r) -> Condition r
 all-of conditions = Condition (\row -> together " AND " "(1 = 1)" (map (\one -> written one row) conditions))
 
+-- | No row meets an empty list of conditions.
 any-of: forall r. List (Condition r) -> Condition r
 any-of conditions = Condition (\row -> together " OR " "(1 = 0)" (map (\one -> written one row) conditions))
 
@@ -307,6 +314,7 @@ data Reach r
   | Everything
   | Only (Condition r)
 
+-- | The same rows as a condition.
 scoped: forall r. Reach r -> Condition r
 scoped reach = case reach of
   Nothing -> any-of []
@@ -327,6 +335,7 @@ narrowed one other = case (one, other) of
 -- | A value for a column.
 data Given r = { column: Column r, cell: Cell }
 
+-- | A value for a column, in `add-row` or `change-rows`.
 give: forall r a. Field r a -> a -> Given r
 give field value = Given { column = field.column, cell = field.held.put value }
 
@@ -357,6 +366,7 @@ change-rows tx table values condition = change tx (joined
   , written condition table.name
   ])
 
+-- | Delete the rows that meet a condition, and count them.
 remove-rows: forall (r: Region) t. Tx r -> Table t -> Condition t -> [IO, STM] Result Failure I64
 remove-rows tx table condition =
   change tx (Say (string/concat-all ["DELETE FROM \"", table.name, "\" WHERE "]) : written condition table.name)
@@ -392,6 +402,7 @@ data Lookup p a = { kinds: List Kind, sql: Sees -> p -> Sql, read: List Cell -> 
 -- | One that changes something.
 data Command p a = { returns: List Kind, does: Sees -> p -> Sql, gives: List Cell -> a }
 
+-- | Run a statement that reads. `sees` has the policies for its `may_see`.
 look-up: forall (r: Region) p a. Reads r -> Sees -> Lookup p a -> p -> [IO, STM] Result Failure (List a)
 look-up reads sees statement given = do
   found <- rows reads statement.kinds (statement.sql sees given)
@@ -399,6 +410,7 @@ look-up reads sees statement given = do
     Ok all -> Ok (map (\row -> statement.read row) all)
     Err why -> Err why
 
+-- | The same for a statement that changes something, which needs a transaction: `within tx`.
 carry-out: forall (r: Region) p a. Reads r -> Sees -> Command p a -> p -> [IO, STM] Result Failure (List a)
 carry-out reads sees statement given = look-up reads sees (Lookup { kinds = statement.returns, sql = statement.does, read = statement.gives }) given
 
@@ -411,6 +423,7 @@ put held value = [Put (held.put value)]
 cell-at: forall a. Held a -> (at: Nat) -> List Cell -> a
 cell-at held at cells = held.get (maybe (Empty held.kind) identity (nth at cells))
 
+-- | Parts of a statement, one after the other.
 joined: List Sql -> Sql
 joined all = concat-map identity all
 
