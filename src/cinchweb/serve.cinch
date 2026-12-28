@@ -96,6 +96,8 @@ data Limits = {
   waiting: I64,
   -- | Events from one page in ten seconds.
   events: Nat,
+  -- | Fields in an event, with each entry of a list.
+  fields: Nat,
   -- | Seconds without a request before the server hangs up.
   idle: U64,
   -- | Seconds until a page has to be loaded again before it can connect.
@@ -109,6 +111,7 @@ usual-limits = Limits
   , message = 1048576
   , waiting = 4194304
   , events = 400
+  , fields = 1000
   , idle = 60
   , age = 604800
   }
@@ -471,6 +474,9 @@ follow app now connection follower inputs peers = case inputs of
     Err _ -> hang-up connection frame/close-unsupported-data peers
     Ok message ->
       if follower.events > app.limits.events then hang-up connection frame/close-policy-violation peers
+      else if message.pf-event == "event" && has-more app.limits.fields (value-in message.pf-payload) then do
+        complain (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
+        hang-up connection frame/close-policy-violation peers
       else do
         (after, told) <- obey app connection { ..follower, events = follower.events + 1 } message
         reached <- spread now told (put connection (Some (Following after)) peers)
@@ -533,8 +539,23 @@ event-in payload = do
   name <-? text-in "event" payload
   let
     kind = maybe "" identity (text-in "type" payload)
-    value = maybe JNull identity (inside "value" payload)
-  Some (Event { name, kind, value })
+  Some (Event { name, kind, value = value-in payload })
+
+value-in: (payload: Json) -> Json
+value-in payload = maybe JNull identity (inside "value" payload)
+
+-- | Whether the fields and the entries of their lists are more than this.
+has-more: (limit: Nat) -> Json -> Bool
+has-more limit value = case value of
+  JObj _ found rest -> maybe True (\left -> has-more left rest) (without-field limit found)
+  _ -> False
+
+-- | What a field leaves of a limit, or None if it needs more.
+without-field: (limit: Nat) -> Json -> Option Nat
+without-field limit found = if limit == 0 then None
+  else case found of
+    JArr _ rest -> without-field (limit - 1) rest
+    _ -> Some (limit - 1)
 
 without: String -> List Open -> List Open
 without topic pages = filter (\open -> open.topic /= topic) pages
