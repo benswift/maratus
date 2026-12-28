@@ -8,7 +8,7 @@ import cinchweb/yaml (Value)
 
 export Document (..), Node (..), Block (..), Item (..), Alignment (..), Note (..)
 export Inline (..), Target (..), Mark (..), Use (..)
-export plain-text, each-block, each-inline, in-document
+export plain-text, each-block, carry-blocks, each-inline, in-document
 
 data Document = {
   content: List Node,
@@ -108,27 +108,39 @@ words inline = case inline of
 -- | Change each block, those inside others first. One can become several, or none: a frame
 -- around a table is `Made` HTML before it and after it.
 each-block: (Node -> List Node) -> List Node -> List Node
-each-block change nodes = concat-map (block-within change) nodes
+each-block change nodes =
+  let (_, changed) = carry-blocks (\_ node -> ((), change node)) () nodes
+  in changed
 
+-- | The same with something to carry from each block to the next, such as a count.
+--
 -- These three end, because each step goes to a part of the node.
 -- workaround: tree-in-a-list-of-records
 #[diverges]
-block-within: (Node -> List Node) -> Node -> List Node
-block-within change node = case node of
-  Node line block -> change (Node line (blocks-inside change block))
+carry-blocks: (s -> Node -> (s, List Node)) -> s -> List Node -> (s, List Node)
+carry-blocks change start nodes =
+  let (end, changed) = map-accum (carry-into change) start nodes
+  in (end, concat-map identity changed)
 
 #[diverges]
-blocks-inside: (Node -> List Node) -> Block -> Block
-blocks-inside change block = case block of
-  Quote content -> Quote (concat-map (block-within change) content)
-  Items first tight items -> Items first tight (map (blocks-in-item change) items)
-  Component use -> Component (Use { ..use, content = concat-map (block-within change) use.content })
-  _ -> block
+carry-into: (s -> Node -> (s, List Node)) -> s -> Node -> (s, List Node)
+carry-into change before node = case node.block of
+  Quote content ->
+    let (after, inside) = carry-blocks change before content
+    in change after (Node { line = node.line, block = Quote inside })
+  Items first tight items ->
+    let (after, inside) = map-accum (carry-item change) before items
+    in change after (Node { line = node.line, block = Items first tight inside })
+  Component use ->
+    let (after, content) = carry-blocks change before use.content
+    in change after (Node { line = node.line, block = Component (Use { ..use, content }) })
+  _ -> change before node
 
 #[diverges]
-blocks-in-item: (Node -> List Node) -> Item -> Item
-blocks-in-item change item = case item of
-  Item task content -> Item task (concat-map (block-within change) content)
+carry-item: (s -> Node -> (s, List Node)) -> s -> Item -> (s, Item)
+carry-item change before item =
+  let (after, content) = carry-blocks change before item.content
+  in (after, Item { task = item.task, content })
 
 -- | Change each piece of the text, those inside others first. A piece can become several, or
 -- none.

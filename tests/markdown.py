@@ -20,7 +20,7 @@ SUITES = Path(__file__).parent.parent / "vendor/cmark-gfm/test"
 FENCE = "`" * 32
 
 STRONG = "CommonMark nests strong text in strong text. cmark-gfm's HTML leaves the inner one out"
-LINKS = "the plain specification has no bare links, and ours are always on"
+LINKS = "the plain specification has no bare links"
 EXPECTED = {
     ("spec.txt", number): reason
     for reason, numbers in {STRONG: [398, 426, 434, 435, 436, 473, 474, 475, 477], LINKS: [610, 614, 616, 619, 620]}.items()
@@ -78,6 +78,7 @@ OWN = [
     ("components", "a\n\n<A>\n\nb", "page.md:3: <A> has no end. It needs </A>, or a / before its own >"),
     ("components", "<A>\n\nb\n\n</B>\n\n</A>\n\n</A>", "page.md:5: </B> closes nothing here\npage.md:9: </A> closes nothing here"),
     ("components", "<A\n b={x: [}\n/> <C", "page.md:1: the value of b has to be plain data. did not find expected node content\npage.md:3: <C doesn't go on as a tag. Write it as <C name=\"value\" />, or with \\< if it isn't one"),
+    ("commonmark", "a[^1] ~b~ www.x.org\n\n[^1]: c d\n\n| a |\n|---|\n\n:::tip\ne\n:::", "<p>a[^1] ~b~ www.x.org</p>\n<p>[^1]: c d</p>\n<p>| a |\n|---|</p>\n<p>:::tip\ne\n:::</p>\n"),
     ("untrusted", '<script>alert(1)</script>\n\n<b onclick="x">b</b><!-- c -->\n\n<!-- d -->', '<p>&lt;script&gt;alert(1)&lt;/script&gt;\n</p>\n<p>&lt;b onclick="x"&gt;b&lt;/b&gt;</p>\n'),
     ("untrusted", "[a](javascript:alert(1)) [b](JAVA&#x73;cript:x) [c](java&#9;script:x) ![d](data:text/html,x) <vbscript:x>", '<p>a b c d vbscript:x</p>\n'),
     ("untrusted", "[a](https://x.org/?b:c) [d](../e.md) [f](#g:h) <i@x.org>", '<p><a href="https://x.org/?b:c">a</a> <a href="../e.md">d</a> <a href="#g:h">f</a> <a href="mailto:i@x.org">i@x.org</a></p>\n'),
@@ -102,12 +103,14 @@ def different(what: str, source: str, expected: str, got: str) -> bool:
 def main() -> int:
     program = sys.argv[1]
     failed = 0
-    for suite, options in [("spec.txt", "plain"), ("extensions.txt", "plain"), ("smart_punct.txt", "smart"), ("regression.txt", "plain")]:
-        cases = [case for case in examples(SUITES / suite)]
-        same = [case for case in cases if (suite, case[0]) not in EXPECTED]
+    for suite, options in [("spec.txt", "commonmark"), ("spec.txt", "plain"), ("extensions.txt", "plain"), ("smart_punct.txt", "smart"), ("regression.txt", "plain")]:
+        # The specification has GitHub's additions too, each in a section that names it.
+        cases = [case for case in examples(SUITES / suite) if options != "commonmark" or not case[1]]
+        expected = {number for (one, number), reason in EXPECTED.items() if one == suite and not (options == "commonmark" and reason == LINKS)}
+        same = [case for case in cases if case[0] not in expected]
         results = converted(program, options, [source for _, _, source, _ in same])
         wrong = sum(different(f"{suite} {number} ({extensions})", source, expected, got) for (number, extensions, source, expected), got in zip(same, results, strict=True))
-        print(f"{suite}: {len(same) - wrong} passed, {wrong} failed, {len(cases) - len(same)} differ on purpose")
+        print(f"{suite} ({options}): {len(same) - wrong} passed, {wrong} failed, {len(cases) - len(same)} differ on purpose")
         failed += wrong
     wrong = 0
     for options in sorted({options for options, _, _ in OWN}):

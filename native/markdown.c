@@ -113,19 +113,21 @@ static int put_node(cmark_node *node, long before) {
     return 1;
 }
 
-// Parse a text that starts after this many lines of its file. Gives the size of the
-// stream, or a negative number.
-int64_t cinchweb_markdown_parse(const char *text, int64_t size, int64_t lines_before, int64_t smart) {
-    int options = CMARK_OPT_FOOTNOTES | CMARK_OPT_VALIDATE_UTF8 | (smart ? CMARK_OPT_SMART : 0);
+// Parse a text that starts after this many lines of its file, with or without all that isn't
+// in CommonMark. Gives the size of the stream, or a negative number.
+int64_t cinchweb_markdown_parse(const char *text, int64_t size, int64_t lines_before, int64_t smart, int64_t additions) {
+    int options = CMARK_OPT_VALIDATE_UTF8 | (smart ? CMARK_OPT_SMART : 0) | (additions ? CMARK_OPT_FOOTNOTES : 0);
     static const char *extensions[] = {"table", "strikethrough", "autolink", "tasklist"};
     cmark_gfm_core_extensions_ensure_registered();
     free(tree.data);
     tree = (struct stream){0};
 
     cmark_parser *parser = cmark_parser_new(options);
-    cmark_parser_attach_syntax_extension(parser, directives());
-    for (size_t i = 0; i < sizeof extensions / sizeof *extensions; i++)
-        cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(extensions[i]));
+    if (additions) {
+        cmark_parser_attach_syntax_extension(parser, directives());
+        for (size_t i = 0; i < sizeof extensions / sizeof *extensions; i++)
+            cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(extensions[i]));
+    }
     cmark_parser_feed(parser, text, (size_t)size);
     cmark_node *root = cmark_parser_finish(parser);
     cmark_consolidate_text_nodes(root);
