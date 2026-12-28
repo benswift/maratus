@@ -2,20 +2,25 @@
 -- text, and the directives of remark-directive: `:::name[label]{attributes}` around blocks,
 -- and `::name[label]{attributes}` on a line of its own. cmark-gfm parses it, and the result is
 -- a tree that ordinary functions can change.
+import algebra/semigroup
 import data/bytes as bytes
-import data/list as list
+import data/machine
 import data/nat as nat
 import data/string as string
 import foreign/managed (with-alive)
+import text/strconv as strconv
 
+import cinchweb/markdown/cmark as cmark
+import cinchweb/markdown/directives (directive, extension)
 import cinchweb/markdown/tags (fields, put-back, taken)
 import cinchweb/markdown/tree (
   AlignCentre, AlignLeft, AlignRight, Alignment, Block, Code, CodeText, Component, Document,
   Emphasis, Heading, Html, HtmlText, Image, Inline, Item, Items, LineBreak, LineEnd, Link, Mark,
   Node, Note, NoteMark, Paragraph, Quote, Rule, Strong, Struck, Table, Target, Text, Unaligned, Use
 )
+import cinchweb/memory (byte-at, int-at)
 import cinchweb/problem (Checked, Fine, Wrong, and-then, problem)
-import cinchweb/stream (Read, byte, flag, number, text)
+import cinchweb/words (without-start)
 
 export Options (..), usual, read
 
@@ -36,9 +41,6 @@ data Options = {
 usual: Options
 usual = Options { first-line = 1, smart = True, components = False, additions = True }
 
-foreign import ccall "cinchweb_markdown_parse" parse: I64 -> I64 -> I64 -> I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_markdown_take" take-stream: I64 -> [IO] I64
-
 -- | Read a document. Any text is one, unless its blocks are nested hundreds deep. The tags of
 -- components can have mistakes.
 read: Options -> String -> [IO] Checked Document
@@ -52,19 +54,68 @@ read options source =
 #[inline(never)]
 parsed: Options -> String -> [IO] Checked Document
 parsed options source = do
-  let
-    input = string/to-bytes source
-    before = maybe 0 identity (nat/checked-to-i64 options.first-line)
-    number-of = \held -> if held then 1 else 0
-  size <- with-alive input
-    (parse (bytes-data input) (bytes/len-i64 input) (wrapping-sub-i64 before 1) (number-of options.smart) (number-of options.additions))
-  case nat/checked-from-i64 size of
-    None -> Wrong [problem "" options.first-line (if size == -2 then "this is nested too deeply" else "there's no memory left to read this")]
-    Some count -> do
-      let output = bytes/new count
-      _ <- with-alive output (take-stream (bytes-data output))
-      let found = (parts output 0 []).found
-      Fine (Document { content = filter-map block-of found, notes = numbered 1 (filter-map note-of found) })
+  let input = string/to-bytes source
+  parser <- cmark/new-parser (flags options)
+  directives <- (if options.additions then with-additions parser else 0)
+  with-alive input (cmark/feed parser (bytes-data input) (bytes/len-i64 input))
+  document <- cmark/finish parser
+  first <- cmark/first-child document
+  fine <- fits 201 first
+  found <- (if fine then do
+      parts <- each (part (Reading { before = nat/saturating-sub options.first-line 1, smart = options.smart })) first []
+      Fine (Document { content = filter-map block-of parts, notes = numbered 1 (filter-map note-of parts) })
+    else Wrong [problem "" options.first-line "this is nested too deeply"])
+  cmark/free-node document
+  cmark/free-parser parser
+  (if directives == 0 then () else cmark/free-extension directives)
+  found
+
+-- | cmark's options: to replace what isn't UTF-8, and to know quotes and dashes, and footnotes.
+flags: Options -> I32
+flags options = wrapping-add-i32 512 (wrapping-add-i32 (if options.smart then 1024 else 0) (if options.additions then 8192 else 0))
+
+-- | Gives the extension for directives, which has to be freed after the document.
+with-additions: (parser: I64) -> [IO] I64
+with-additions parser = do
+  directives <- extension
+  cmark/attach parser directives
+  attach-named parser ["table", "strikethrough", "autolink", "tasklist"]
+  directives
+
+attach-named: (parser: I64) -> (names: List String) -> [IO] Unit
+attach-named parser names = case names of
+  [] -> ()
+  name : rest -> do
+    known <- cmark/extension-named name
+    cmark/attach parser known
+    attach-named parser rest
+
+-- | Whether nodes, from this one to the last of its siblings, are nested at most so deep.
+#[diverges]
+fits: (left: Nat) -> (node: I64) -> [IO] Bool
+fits left node =
+  if node == 0 then True else if left == 0 then False else do
+    child <- cmark/first-child node
+    inside <- fits (left - 1) child
+    next <- cmark/next node
+    if inside then fits left next else False
+
+-- | What a function makes of each node, from this one to the last of its siblings.
+#[diverges]
+each: forall a. ((node: I64) -> [IO] a) -> (node: I64) -> List a -> [IO] List a
+each make node found =
+  if node == 0 then reverse found else do
+    one <- make node
+    next <- cmark/next node
+    each make next (one : found)
+
+children: forall a. ((node: I64) -> [IO] a) -> (node: I64) -> [IO] List a
+children make node = do
+  first <- cmark/first-child node
+  each make first []
+
+count: I32 -> Nat
+count number = maybe 0 identity (nat/checked-from-i64 (i32-to-i64 number))
 
 -- What's on the top level: blocks, and after them the notes, in the order of their numbers
 data Part
@@ -86,189 +137,174 @@ numbered next notes = case notes of
   [] -> []
   note : rest -> { ..note, number = next } : numbered (next + 1) rest
 
--- Each of these reads until the zero that ends the children of a node.
-#[diverges]
-parts: Bytes -> Nat -> List Part -> Read (List Part)
-parts input at found =
-  let kind = byte input at
-  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
-    else
-      let one = part kind.found input kind.next
-      in parts input one.next (one.found : found)
+data Reading = {
+  -- | How many lines are before the first one.
+  before: Nat,
+  smart: Bool,
+}
+
+part: Reading -> (node: I64) -> [IO] Part
+part reading node = do
+  kind <- cmark/kind-of node
+  if kind == "<unknown>" then do
+      name <- cmark/literal node
+      marks <- int-at node counted
+      content <- children (block reading) node
+      Footnote (Note { name, number = 0, marks = maybe 0 identity (nat/checked-from-i64 marks), content })
+    else do
+      shown <- block reading node
+      Shown shown
+
+-- | Where a node of cmark counts the marks of a footnote, and a mark those before it.
+counted: I64
+counted = 120
 
 #[diverges]
-blocks: Bytes -> Nat -> Read (List Node)
-blocks input at =
-  let found = parts input at []
-  in Read { found = filter-map block-of found.found, next = found.next }
+block: Reading -> (node: I64) -> [IO] Node
+block reading node = do
+  kind <- cmark/kind-of node
+  start <- cmark/line-of node
+  let line = reading.before + count start
+  found <- (case kind of
+    "heading" -> do
+      level <- cmark/heading-level node
+      content <- inlines reading node
+      Heading (count level) None content
+    "code_block" -> do
+      info <- cmark/fence-info node
+      code <- cmark/literal node
+      Code info code
+    "block_quote" -> quote reading line node
+    "list" -> do
+      marker <- cmark/list-type node
+      first <- cmark/list-start node
+      tight <- cmark/is-tight node
+      items <- children (item reading) node
+      Items (if marker == 2 then Some (count first) else None) (tight /= 0) items
+    "thematic_break" -> Rule
+    "html_block" -> do
+      html <- cmark/literal node
+      Html html
+    "table" -> do
+      columns <- cmark/table-columns node
+      marks <- cmark/table-alignments node
+      aligned <- alignments marks (u16-to-nat columns)
+      rows <- children (children (inlines reading)) node
+      Table aligned rows
+    _ -> do
+      content <- inlines reading node
+      Paragraph content)
+  Node { line, block = found }
 
--- The kinds are those in `native/markdown.c`.
+-- | A quote, or a directive, which is one to cmark.
 #[diverges]
-part: (kind: Nat) -> Bytes -> Nat -> Read Part
-part kind input at =
-  let
-    line = number input at
-    start = line.next
-    here = \block next -> Read { found = Shown (Node { line = line.found, block }), next }
-  in case kind of
-    2 ->
-      let
-        level = number input start
-        content = inlines input level.next []
-      in here (Heading level.found None content.found) content.next
-    3 ->
-      let
-        info = text input start
-        code = text input info.next
-      in here (Code info.found code.found) code.next
-    4 ->
-      let content = blocks input start
-      in here (Quote content.found) content.next
-    5 ->
-      let
-        ordered = flag input start
-        first = number input ordered.next
-        tight = flag input first.next
-        found = items input tight.next []
-      in here (Items (if ordered.found then Some first.found else None) tight.found found.found) found.next
-    7 -> here Rule start
-    8 ->
-      let html = text input start
-      in here (Html html.found) html.next
-    9 ->
-      let
-        columns = number input start
-        found = rows input (columns.next + columns.found) []
-      in here (Table (alignments input columns.next columns.found) found.found) found.next
-    12 ->
-      let
-        name = text input start
-        marks = number input name.next
-        content = blocks input marks.next
-        note = Note { name = name.found, number = 0, marks = marks.found, content = content.found }
-      in Read { found = Footnote note, next = content.next }
-    13 ->
-      let
-        name = text input start
-        given = text input name.next
-        closed = flag input given.next
-        labelled = flag input closed.next
-        inside = blocks input labelled.next
-        (label, content) = if labelled.found then split-label inside.found else ([], inside.found)
-      in here (Component (Use
-        { name = name.found, label, given = fields line.found given.found, closed = closed.found, content })) inside.next
-    _ ->
-      let content = inlines input start []
-      in here (Paragraph content.found) content.next
+quote: Reading -> (line: Nat) -> (node: I64) -> [IO] Block
+quote reading line node = do
+  content <- cmark/content node
+  first <- cmark/first-child node
+  case directive content of
+    None -> do
+      inside <- each (block reading) first []
+      Quote inside
+    Some found -> do
+      let labelled = is-some found.label
+      -- It's a paragraph without a line of its own.
+      label <- (if labelled then inlines ({ ..reading, before = line }) first else [])
+      rest <- (if labelled then cmark/next first else first)
+      inside <- each (block reading) rest []
+      Component (Use { name = found.name, label, given = fields line found.attributes, closed = found.closed, content = inside })
 
--- | The label of a directive is its first paragraph.
-split-label: List Node -> (List Inline, List Node)
-split-label nodes = case nodes of
-  (Node _ (Paragraph label)) : rest -> (label, rest)
-  _ -> ([], nodes)
+#[diverges]
+item: Reading -> (node: I64) -> [IO] Item
+item reading node = do
+  kind <- cmark/kind-of node
+  done <- cmark/is-done node
+  content <- children (block reading) node
+  Item { task = if kind == "tasklist" then Some (done /= 0) else None, content }
 
--- cmark writes the letters l, c and r, or a zero.
-alignments: Bytes -> Nat -> (count: Nat) -> List Alignment
-alignments input at count =
-  if count == 0 then []
-  else
-    let one = case (byte input at).found of
+-- | One for each column, from the letters at an address.
+alignments: (address: I64) -> (columns: Nat) -> [IO] List Alignment
+alignments address columns =
+  if columns == 0 then [] else do
+    letter <- byte-at address 0
+    rest <- alignments (wrapping-add-i64 address 1) (columns - 1)
+    let one = case letter of
           108 -> AlignLeft
           99 -> AlignCentre
           114 -> AlignRight
           _ -> Unaligned
-    in one : alignments input (at + 1) (count - 1)
+    one : rest
 
 #[diverges]
-items: Bytes -> Nat -> List Item -> Read (List Item)
-items input at found =
-  let kind = byte input at
-  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
-    else
-      let
-        line = number input kind.next
-        box = byte input line.next
-        content = blocks input box.next
-        task = case box.found of
-          1 -> Some False
-          2 -> Some True
-          _ -> None
-      in items input content.next (Item { task, content = content.found } : found)
+inlines: Reading -> (node: I64) -> [IO] List Inline
+inlines reading node = do
+  first <- cmark/first-child node
+  inlines-from reading first []
 
 #[diverges]
-rows: Bytes -> Nat -> List (List (List Inline)) -> Read (List (List (List Inline)))
-rows input at found =
-  let kind = byte input at
-  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
-    else
-      let
-        line = number input kind.next
-        row = cells input line.next []
-      in rows input row.next (row.found : found)
+inlines-from: Reading -> (node: I64) -> List Inline -> [IO] List Inline
+inlines-from reading node found =
+  if node == 0 then reverse found else do
+    one <- inline reading node
+    next <- cmark/next node
+    inlines-from reading next ((if reading.smart then after found one else one) : found)
+
+-- | A quote straight after code, emphasis or a link is an apostrophe, as in `cat`'s. cmark opens a
+-- quotation there if the paragraph has another quote further on.
+after: List Inline -> Inline -> Inline
+after found one = case (found, one) of
+  (before : _, Text words) | is-word before -> Text (maybe words ("’" <> _) (without-start "‘" words))
+  _ -> one
+
+is-word: Inline -> Bool
+is-word inline = case inline of
+  CodeText _ -> True
+  Emphasis _ -> True
+  Strong _ -> True
+  Link _ _ -> True
+  _ -> False
 
 #[diverges]
-cells: Bytes -> Nat -> List (List Inline) -> Read (List (List Inline))
-cells input at found =
-  let kind = byte input at
-  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
-    else
-      let
-        line = number input kind.next
-        cell = inlines input line.next []
-      in cells input cell.next (cell.found : found)
+inline: Reading -> (node: I64) -> [IO] Inline
+inline reading node = do
+  kind <- cmark/kind-of node
+  case kind of
+    "text" -> made Text node
+    "softbreak" -> LineEnd
+    "linebreak" -> LineBreak
+    "code" -> made CodeText node
+    "html_inline" -> made HtmlText node
+    "emph" -> around Emphasis reading node
+    "strong" -> around Strong reading node
+    "strikethrough" -> around Struck reading node
+    "link" -> to-target Link reading node
+    "image" -> to-target Image reading node
+    _ -> do
+      note <- cmark/note-of node
+      name <- cmark/literal note
+      number <- cmark/literal node
+      turn <- int-at node counted
+      NoteMark (Mark
+        { name
+        , number = maybe 0 identity (nat/checked-from-i64 (either (\_ -> 0) identity (strconv/atoi number)))
+        , turn = maybe 0 identity (nat/checked-from-i64 turn) })
+
+made: (String -> Inline) -> (node: I64) -> [IO] Inline
+made make node = do
+  words <- cmark/literal node
+  make words
 
 #[diverges]
-inlines: Bytes -> Nat -> List Inline -> Read (List Inline)
-inlines input at found =
-  let kind = byte input at
-  in if kind.found == 0 then Read { found = reverse found, next = kind.next }
-    else
-      let one = inline kind.found input kind.next
-      in inlines input one.next (one.found : found)
+around: (List Inline -> Inline) -> Reading -> (node: I64) -> [IO] Inline
+around make reading node = do
+  content <- inlines reading node
+  make content
 
 #[diverges]
-inline: (kind: Nat) -> Bytes -> Nat -> Read Inline
-inline kind input at =
-  let
-    line = number input at
-    start = line.next
-  in case kind of
-    20 -> with-text Text input start
-    21 -> Read { found = LineEnd, next = start }
-    22 -> Read { found = LineBreak, next = start }
-    23 -> with-text CodeText input start
-    24 -> with-text HtmlText input start
-    25 -> with-inlines Emphasis input start
-    26 -> with-inlines Strong input start
-    27 -> with-target Link line.found input start
-    28 -> with-target Image line.found input start
-    29 -> with-inlines Struck input start
-    _ ->
-      let
-        name = text input start
-        order = number input name.next
-        turn = number input order.next
-        end = byte input turn.next
-        mark = Mark { name = name.found, number = order.found, turn = turn.found }
-      in Read { found = NoteMark mark, next = end.next }
-
-with-text: (String -> Inline) -> Bytes -> Nat -> Read Inline
-with-text make input at =
-  let found = text input at
-  in Read { found = make found.found, next = found.next }
-
-#[diverges]
-with-inlines: (List Inline -> Inline) -> Bytes -> Nat -> Read Inline
-with-inlines make input at =
-  let content = inlines input at []
-  in Read { found = make content.found, next = content.next }
-
-#[diverges]
-with-target: (Target -> List Inline -> Inline) -> Nat -> Bytes -> Nat -> Read Inline
-with-target make line input at =
-  let
-    address = text input at
-    title = text input address.next
-    content = inlines input title.next []
-    target = Target { address = address.found, title = title.found, line }
-  in Read { found = make target content.found, next = content.next }
+to-target: (Target -> List Inline -> Inline) -> Reading -> (node: I64) -> [IO] Inline
+to-target make reading node = do
+  address <- cmark/address-of node
+  title <- cmark/title-of node
+  line <- cmark/line-of node
+  content <- inlines reading node
+  make (Target { address, title, line = reading.before + count line }) content

@@ -1,0 +1,174 @@
+-- The directives of remark-directive, as an extension for cmark: blocks between
+-- `:::name[label]{attributes}` and `:::`, and `::name[label]{attributes}` on a line of its own. A
+-- line of colons ends the outermost directive that has no more colons than it, so a directive
+-- around others needs more than they have.
+--
+-- To cmark, a directive is a quote. The content of its node is the line that starts it, with a
+-- line break before it once its end is there.
+import algebra/semigroup
+import data/bytes as bytes
+import data/char (is-ascii-alpha-numeric)
+import data/machine
+import data/string as string
+import text/scan as scan
+
+import cinchweb/markdown/cmark as cmark
+import cinchweb/memory (byte-at, bytes-at, text-at)
+import cinchweb/words (without-start)
+
+export Directive (..), directive, extension
+
+data Directive = {
+  colons: Nat,
+  name: String,
+  -- | What's in its brackets. If there's something, its first child is a paragraph with that.
+  label: Option String,
+  -- | Its attributes with their braces, or nothing.
+  attributes: String,
+  closed: Bool,
+}
+
+-- | What the content of a node says about it, if it's a directive.
+directive: (content: String) -> Option Directive
+directive content = do
+  let
+    line = maybe content identity (without-start "\n" content)
+    colons = string/length (scan/string-take-while is-colon line)
+    text = scan/string-drop-while is-colon line
+    name = scan/string-take-while in-name text
+  (label, attributes) <-? labelled (scan/string-drop-while in-name text)
+  if colons < 2 || name == "" || any (\joint -> scan/string-starts-with joint name || scan/string-ends-with joint name) ["-", "_"]
+      || not (attributes == "" || in-braces (string/unpack attributes)) then None
+    else Some (Directive { colons, name, label, attributes, closed = colons == 2 || content /= line })
+
+is-colon: Char -> Bool
+is-colon char = char == ':'
+
+in-name: Char -> Bool
+in-name char = is-ascii-alpha-numeric char || char == '-' || char == '_' || char > '\u{7f}'
+
+-- | The label, if there is one, and what's after it.
+labelled: String -> Option (Option String, String)
+labelled text =
+  if not (scan/string-starts-with "[" text) then Some (None, text) else do
+    (label, rest) <-? bracketed (string/unpack text) 0 []
+    Some (Some label, rest)
+
+-- | What's between the first bracket and its partner, and what's after that.
+bracketed: List Char -> (depth: Nat) -> List Char -> Option (String, String)
+bracketed text depth found = case text of
+  char : next : rest | char == '\\' -> bracketed rest depth (next : char : found)
+  char : rest | char == '[' -> bracketed rest (depth + 1) (char : found)
+  char : rest | char == ']' && depth <= 1 -> Some (string/pack (drop 1 (reverse found)), string/pack rest)
+  char : rest | char == ']' -> bracketed rest (saturating-sub depth 1) (char : found)
+  char : rest -> bracketed rest depth (char : found)
+  [] -> None
+
+-- | Whether all of this is between two braces. One in quotes doesn't count.
+in-braces: List Char -> Bool
+in-braces text = case text of
+  first : rest -> first == '{' && ends-with-brace rest None
+  [] -> False
+
+ends-with-brace: List Char -> (quote: Option Char) -> Bool
+ends-with-brace text quote = case (text, quote) of
+  ([], _) -> False
+  (char : rest, Some mark) -> ends-with-brace rest (if char == mark then None else quote)
+  (char : rest, None) | char == '}' -> is-empty rest
+  (char : rest, None) -> ends-with-brace rest (if char == '"' || char == '\'' then Some char else None)
+
+-- The functions that cmark calls
+
+-- | A new extension. It has to be the first one of a parser, because the one for tables keeps the
+-- next ones from starting a block in the middle of a paragraph.
+extension: [IO] I64
+extension = do
+  made <- cmark/new-extension "directive"
+  first <- started-address 0
+  cmark/on-line made first
+  later <- goes-on-address 0
+  cmark/on-next-line made later
+  made
+
+started: (extension: I64) -> (indented: I32) -> (parser: I64) -> (parent: I64) -> (line: I64) -> (size: I32) -> [IO] I64
+started extension indented parser parent line size = do
+  text <- (if indented == 0 then from-colon parser line size else "")
+  case directive text of
+    None -> 0
+    Some found -> do
+      column <- cmark/column parser
+      -- Its kind is that of a quote
+      node <- cmark/add-child parser parent 32770 (wrapping-add-i32 column 1)
+      _ <- cmark/set-extension node extension
+      cmark/set-content node (if found.closed then "\n" <> text else text)
+      (case found.label of
+        None -> ()
+        Some label -> do
+          paragraph <- cmark/new-node 32776
+          cmark/set-content paragraph label
+          _ <- cmark/append-child node paragraph
+          ())
+      go-past parser line text
+      node
+
+goes-on: (extension: I64) -> (parser: I64) -> (line: I64) -> (size: I32) -> (node: I64) -> [IO] I32
+goes-on extension parser line size node = do
+  opening <- cmark/raw-content node
+  first <- byte-at opening 0
+  if first == 10 then 0 else do
+    start <- cmark/first-nonspace parser
+    colons <- colons-at (wrapping-add-i64 line (i32-to-i64 start)) 0
+    wanted <- colons-at opening 0
+    indent <- cmark/indent parser
+    text <- (if colons < wanted || indent >= 4 then "" else from-colon parser line size)
+    (if text == "" || string/byte-length-i64 text /= colons then () else do
+        words <- text-at opening
+        cmark/set-content node ("\n" <> words)
+        go-past parser line text)
+    1
+
+#[diverges]
+colons-at: (address: I64) -> (found: I64) -> [IO] I64
+colons-at address found = do
+  char <- byte-at address found
+  if char == 58 then colons-at address (wrapping-add-i64 found 1) else found
+
+-- | A line without the spaces around it, or nothing if it doesn't start with a colon.
+from-colon: (parser: I64) -> (line: I64) -> (size: I32) -> [IO] String
+from-colon parser line size = do
+  start <- cmark/first-nonspace parser
+  first <- byte-at line (i32-to-i64 start)
+  if first /= 58 then "" else do
+    found <- bytes-at (wrapping-add-i64 line (i32-to-i64 start)) (i32-to-i64 (wrapping-sub-i32 size start))
+    maybe "" identity (string/from-bytes-range found 0 (end-of found (bytes/len found)))
+
+-- | Where a line ends without its line break and the spaces and tabs before that.
+end-of: (end <= bytes/len line) => (line: Bytes) -> (end: Nat) -> Nat
+end-of line end =
+  if end > 0 && is-blank (bytes/get line (end - 1)) then end-of line (end - 1) else end
+
+is-blank: (byte: Nat) -> Bool
+is-blank byte = byte == 32 || byte == 9 || byte == 10 || byte == 13
+
+-- | Tell the parser that this part of the line is dealt with.
+go-past: (parser: I64) -> (line: I64) -> (text: String) -> [IO] Unit
+go-past parser line text = do
+  start <- cmark/first-nonspace parser
+  here <- cmark/offset parser
+  let end = wrapping-add-i32 start (wrapping-i64-to-i32 (string/byte-length-i64 text))
+  cmark/advance parser line (wrapping-sub-i32 end here) 0
+
+foreign export ccall "cinchweb_directive_started" started: I64 -> I32 -> I64 -> I64 -> I64 -> I32 -> [IO] I64
+foreign export ccall "cinchweb_directive_goes_on" goes-on: I64 -> I64 -> I64 -> I32 -> I64 -> [IO] I32
+
+prim started-address: I64 -> [IO] I64
+  unsafe llvm {
+    %address = ptrtoint ptr @cinchweb_directive_started to i64
+    ret i64 %address
+  } uses (cinchweb_directive_started: I64 -> I32 -> I64 -> I64 -> I64 -> I32 -> I64)
+
+prim goes-on-address: I64 -> [IO] I64
+  unsafe llvm {
+    %address = ptrtoint ptr @cinchweb_directive_goes_on to i64
+    ret i64 %address
+  } uses (cinchweb_directive_goes_on: I64 -> I64 -> I64 -> I32 -> I64 -> I32)
