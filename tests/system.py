@@ -11,7 +11,6 @@ PROGRAM is made of programs/system.cinch."""
 from __future__ import annotations
 
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -166,9 +165,7 @@ def programs(home: Path) -> None:
     status, said, _ = run("start", "", "sh", "-c", "printf '%s\\n' \"$@\"", "sh", *words)
     check("start: the words arrive as they are", status == 0 and said == "".join(word + "\n" for word in words), said[:300])
     check("start: in a folder", run("start", home, "pwd")[1] == f"{home.resolve()}\n")
-    script = home / "script"
-    script.write_text("#!/bin/sh\nexit 7\n")
-    script.chmod(0o755)
+    by_another("printf '#!/bin/sh\\nexit 7\\n' > \"$0\" && chmod +x \"$0\"", home / "script")
     check("start: a program in that folder, and how it ends", run("start", home, "./script")[0] == 7)
     check("start: our own input", run("start", "", "cat", input=b"some words")[1] == "some words")
     check("start: a signal ended it", run("start", "", "sh", "-c", "kill -9 $$")[0] == 137)
@@ -223,16 +220,22 @@ def stops(home: Path) -> None:
     check("one that ends by itself, with what it said", said == "3 words\nwrong\n\n", said)
 
 
+def by_another(command: str, *words: str | Path) -> None:
+    """Write a program that's going to be run, in a process of its own. If this one wrote it, what
+    another test starts at the same time could still have it open, and then Linux doesn't run it."""
+    subprocess.run(["sh", "-c", command, *words], check=True)
+
+
 def replaced(home: Path) -> None:
     folder = home / "place"
     folder.mkdir()
-    shutil.copy(PROGRAM, folder / "program")
+    by_another('cp "$0" "$1"', PROGRAM, folder / "program")
     (home / "link").symlink_to(folder / "program")
     ready = home / "replaced"
     running = subprocess.Popen([home / "link", "itself", ready], stdout=subprocess.PIPE, text=True)
     assert running.stdout
     first = running.stdout.readline()
-    shutil.copy(PROGRAM, folder / "next")
+    by_another('cp "$0" "$1"', PROGRAM, folder / "next")
     os.replace(folder / "next", folder / "program")
     ready.touch()
     second = running.stdout.readline()

@@ -658,9 +658,10 @@ def code(home: Path) -> None:
     server.listen()
     time.sleep(0.3)
     # The command itself is built again meanwhile. What runs has no name any more then, and still
-    # has to find its framework for all that follows.
+    # has to find its framework for all that follows. If this process made the copy, what another
+    # test starts at the same time could still have it open, and then Linux doesn't run it.
     again = Path(COMMAND + ".again")
-    shutil.copy2(COMMAND, again)
+    subprocess.run(["cp", "-p", COMMAND, again], check=True)
     again.replace(COMMAND)
     first = server.get("/")[2]
     file = site / "src/pages.cinch"
