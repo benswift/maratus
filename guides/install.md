@@ -66,8 +66,9 @@ main = "src/main.cinch"
 This finds the CinchWeb that the command belongs to. `CINCHWEB_HOME` can name
 the folder of another one. These also work with a version alone:
 
-- `"benswift/sqlite"` and `"cinch/postgres"`, which CinchWeb brings along
-- the packages that come with the compiler, such as `"cinch/web"`
+- `"cinch/web"`, `"cinch/postgres"` and `"benswift/sqlite"`, which CinchWeb
+  brings along
+- the other packages that come with the compiler, such as `"cinch/cli"`
 
 `cinchweb` doesn't download packages, so any other one needs a folder, as in
 `"somebody/shapes" = { path = "../shapes" }`.

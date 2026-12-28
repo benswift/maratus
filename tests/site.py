@@ -430,6 +430,10 @@ def code(home: Path) -> None:
         shutil.copytree(site, home / "tested")
         tested = pool.submit(run, home / "tested", "test")
         run(home, "new", "lunch", "--live")
+        # It can name a package that CinchWeb brings along, and gets the same one.
+        manifest = home / "lunch/package.toml"
+        ours = '"benswift/cinchweb" = "0.1.0"\n'
+        write(manifest, manifest.read_text().replace(ours, ours + '"cinch/web" = "0.1.0"\n'))
         shutil.copytree(home / "lunch", home / "lunch-tested")
         live = pool.submit(run, home / "lunch", "build")
         live_tested = pool.submit(run, home / "lunch-tested", "test")
