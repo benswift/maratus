@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 client=$here/../upstream/cinch-web/client
 cmark=$here/vendor/cmark-gfm
 yaml=$here/vendor/libyaml
-stamp=$( (cat "$here"/native/* "$here"/client/* "$client/cinch-live.js" "$here/tools/native.sh"; "$clang" --version) | cksum)
+stamp=$( (find "$here/native" "$here/client" "$client/cinch-live.js" "$here/tools/native.sh" -type f -exec cksum {} + | sort; "$clang" --version) | cksum)
 [ "$(cat "$folder/stamp" 2>/dev/null || true)" != "$stamp" ] || [ ! -e "$archive" ] || exit 0
 
 mkdir -p "$folder"
