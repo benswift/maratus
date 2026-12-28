@@ -86,10 +86,12 @@ const handy = (browser, server, page, close = page.close) => Object.assign(page,
     await page.agrees();
     await close();
   },
-  /** Saves a form, and waits for the page that comes next. */
+  /** Saves a form, and waits for the page that comes next. Until its styles are there, Firefox
+   *  has no line breaks in its text. */
   async save() {
     await page.push("Save");
     await page.says(".notices", "Saved.");
+    await page.until(connected);
   },
 });
 
@@ -317,6 +319,45 @@ const parts = {
     const saved = await edda.run(() => document.querySelector("main").innerText);
     check(`${name}: what's saved is what was chosen by its label`, ["Chapter", ...authors].every((label) => saved.includes(label)), saved);
     await edda.close();
+  },
+
+  async "a slow connection"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    const slowly = (page) => page.run(() => {
+      const { conn } = cinchwebSocket, hear = conn.onmessage;
+      conn.onmessage = (event) => setTimeout(() => hear.call(conn, event), 300);
+    });
+    await edda.visit("/people");
+    await slowly(edda);
+    const ticked = () => [...document.querySelectorAll("tbody input:checked")].map((one) => one.closest("tr").id).join();
+    // The answer to each tick arrives after the next two.
+    for (const row of [10, 11, 12]) {
+      await edda.run((row) => document.querySelector(`#row-${row} input`).click(), row);
+      await pause(120);
+    }
+    const seen = [];
+    for (let n = 0; n < 10; n++) {
+      seen.push((await edda.run(ticked)).split(",").sort().join());
+      await pause(50);
+    }
+    check(`${name}: boxes stay ticked while the answers are on their way`, seen.every((one) => one === "row-10,row-11,row-12"), seen.join(" "));
+    await edda.push("Back to draft");
+    await edda.says(".notices", "It's a draft again: 3.");
+    check(`${name}: an action unticks them`, await edda.run(ticked) === "");
+    await edda.run(() => document.querySelector("#row-10 input").click());
+    await edda.run(() => document.querySelector("#row-11 input").click());
+    await edda.push("Publish");
+    await edda.says(".notices", "Published: 2.");
+    check(`${name}: an action right after a tick has it`, true);
+
+    await edda.fill("#search-q", "haddad");
+    await edda.press("Tab");
+    await ada.visit("/people/12/edit");
+    await ada.fill("#f-job", "Head of Workshops");
+    await ada.save();
+    await edda.says("#row-12", "Head of Workshops");
+    check(`${name}: news keeps the text of a search that isn't sent yet`, await edda.run(value, "#search-q") === "haddad");
+    await Promise.all([edda.close(), ada.close()]);
   },
 
   async "a list narrowed by a link"(browser, server, name) {
