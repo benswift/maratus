@@ -40,7 +40,7 @@ import web/types (
 import cinchweb/addresses (encoded)
 import cinchweb/client as client
 import cinchweb/live (
-  Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay
+  Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay, message, soon
 )
 import cinchweb/live as live
 import cinchweb/serve/arriving (Arriving, Partly, Whole, Wrong, nothing-yet, with-part)
@@ -50,11 +50,11 @@ import cinchweb/serve/loop as loop
 import cinchweb/serve/queue (Queue, and-last, next-of, none-waiting)
 import cinchweb/serve/range (in-range)
 import cinchweb/serve/web-socket as web-socket
-import cinchweb/terminal (complain)
+import cinchweb/terminal (log)
 import cinchweb/words (after, replace)
 
 export App (..), Answer (..), Limits (..), Program, usual-limits, app, run
-export html-response, refusal-response, redirect
+export Around, html-response, refusal-response, refusal-in, redirect
 
 -- | What a program that serves can do: `main: Program Int`.
 effects Program = [IO, MVar, STM]
@@ -89,10 +89,13 @@ data Answer
   -- | A reply to a request that has changed something, and the news of it for open pages.
   | Telling (List Message) WireResponse
   -- | A live page, and what to put around it.
-  | Live Page ((title: String) -> SafeHtml -> SafeHtml)
+  | Live Page Around
   -- | The news on these topics, for an `EventSource` in the browser. The name of an event is
   -- the topic.
   | News (List String)
+
+-- | What goes around a page: it takes the title and the page.
+type Around = (title: String) -> SafeHtml -> SafeHtml
 
 data Limits = {
   -- | Bytes in the headers of a request.
@@ -205,12 +208,12 @@ run app ready = do
 #[diverges]
 turn: App s -> Room -> (swept: U64) -> (called: I64) -> [IO, MVar, STM] Unit
 turn app room swept called = do
-  happened <- loop/next (if is-idle room then app.pace else 0)
+  happened <- loop/next (if not (is-idle room) then 0 else if app.pace < 1000 then app.pace else 1000)
   time <- clock/monotonic-ns
   let
     now = div-u64 time 1000000000
     millis = maybe 0 identity (checked-u64-to-i64 (div-u64 time 1000000))
-  tidy <- if now == swept then room else sweep app now room
+  tidy <- if now == swept then room else each-second app now room
   let due = wrapping-sub-i64 millis called >= app.pace
   (state, news) <- if due then app.every app.state else (app.state, [])
   told <- spread app now news tidy
@@ -305,7 +308,7 @@ next-message app now key room = case table/lookup-nat key room.peers of
       Err _ -> hang-up follower.connection frame/close-unsupported-data room
       Ok message ->
         if message.pf-event == "event" && has-more app.limits.fields (value-in message.pf-payload) then do
-            complain (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
+            log (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
             hang-up follower.connection frame/close-policy-violation room
           else do
             (after, news) <- obey app ({ ..follower, asked }) message
@@ -368,7 +371,7 @@ send-answer now connection request given more = do
     broken = broken-headers given
     response = if is-empty broken then given else http/response-text 500 (http/status-text 500)
     marked = if last then http/resp-with-header response "Connection" "close" else response
-  if is-empty broken then () else complain (string/concat-all
+  if is-empty broken then () else log (string/concat-all
     ["The answer to ", http/req-path request, " isn't sent, because of a line break in ", string/join broken ", "])
   sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
   if sent && not last then Some (Asking connection nothing-yet now) else do
@@ -418,19 +421,26 @@ respond app request = case own-file (http/req-path request) of
       Live page around -> do
         opened <- live/begin page
         case opened of
-          Err refusal -> Reply (refusal-response refusal)
+          Err refusal -> Reply (refusal-in around refusal)
           Ok session -> do
             token <- ticket app request
             Reply (html-response 200 (around (live/title session) (container token session)))
       _ -> answer
 
--- | What to say if there's no page.
-refusal-response: Refusal -> WireResponse
-refusal-response refusal = case refusal of
-  NotFound -> http/response-text 404 "Not found"
-  Forbidden -> http/response-text 403 "Forbidden"
+-- | The answer if there's no page, with this around it.
+refusal-in: Around -> Refusal -> WireResponse
+refusal-in around refusal = case refusal of
   Elsewhere address -> redirect address
-  Later -> http/resp-with-header (http/response-text 503 "This doesn't work at the moment. Try again soon.") "Retry-After" "5"
+  NotFound -> html-response 404 (around "Not found" (unsafe-raw-html "<h1>Not found</h1><p>There's no page at this address, or you can't see it.</p>"))
+  Forbidden -> html-response 403 (around "Not allowed" (unsafe-raw-html "<h1>Not allowed</h1><p>You can't see this page, or do what it's for.</p>"))
+  Later -> http/resp-with-header (html-response 503 (around "Not available" (unsafe-raw-html "<h1>Not available at the moment</h1><p>Something that this page needs isn't answering. Reload the page in a few seconds.</p>"))) "Retry-After" "5"
+
+-- | The same as a page of its own, for when it isn't known who asks.
+refusal-response: Refusal -> WireResponse
+refusal-response = refusal-in (\title inner -> unsafe-raw-html (string/concat-all
+  ["<!DOCTYPE html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+  , "<title>", html/escape title, "</title><link rel=\"stylesheet\" href=\"/_cinchweb/theme.css\"><main>", safe-html-raw inner
+  , "<p><a href=\"/\">Go to the start</a></p></main></html>\n"]))
 
 -- | Send the reader on to another address, also after a form. Whatever can't be in an address
 -- is escaped. If the address comes from outside, such as from `?to=` on a page for signing in,
@@ -806,6 +816,11 @@ quiet = 20
 -- | How long the events of a page are counted together, in seconds.
 counting: U64
 counting = 10
+
+each-second: App s -> U64 -> Room -> [IO] Room
+each-second app now room = do
+  tidy <- sweep app now room
+  if rem-u64 now 3 == 0 then spread app now [message soon JNull] tidy else tidy
 
 -- | Hang up on those who have been silent for too long, and count events afresh.
 sweep: App s -> U64 -> Room -> [IO] Room

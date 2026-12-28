@@ -136,7 +136,10 @@ int64_t cinchweb_loop_listen(int64_t port, int64_t everywhere, int64_t for_one, 
     action.sa_handler = stop;
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
+    // These would end the program when a browser hangs up, or when a file can't get longer. The
+    // write fails instead.
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGXFSZ, SIG_IGN);
     make_room();
     listener = fd;
     limit = for_one;

@@ -159,6 +159,30 @@ int64_t cinchweb_files_say(int64_t which, const char *words, int64_t size) {
     return 0;
 }
 
+// Write a line to the log of a server, which is the output for what's wrong. A thousand open
+// pages can have the same trouble, so a line that comes again within ten seconds is counted.
+int64_t cinchweb_files_log(const char *line, int64_t size) {
+    static char last[512];
+    static int64_t length = -1, more;
+    static time_t since;
+    size_t start = size < (int64_t)sizeof last ? (size_t)size : sizeof last;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (size == length && !memcmp(line, last, start) && now.tv_sec - since < 10) {
+        more++;
+        return 0;
+    }
+    if (more) {
+        char count[64];
+        cinchweb_files_say(2, count, snprintf(count, sizeof count, "(%lld more like this)\n", (long long)more));
+    }
+    memcpy(last, line, start);
+    length = size;
+    more = 0;
+    since = now.tv_sec;
+    return cinchweb_files_say(2, line, size);
+}
+
 int64_t cinchweb_files_is_terminal(int64_t which) { return isatty((int)which); }
 
 // The path of the program that's running, with its links followed. Gives its length.
