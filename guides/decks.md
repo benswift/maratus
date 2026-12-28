@@ -370,7 +370,8 @@ for the browser. This is how the site without a program does it:
 ```
 
 ```cinch
-      loaded <- player "/player/"
+    shows = case slides of
+      Fine (_ : _) -> Some (player "/player/")
 ```
 
 ```cinch
@@ -380,10 +381,11 @@ for the browser. This is how the site without a program does it:
   in map (\slides -> Page here (decks/page about-it slides)) (decks/sections usual post)
 ```
 
-The files in `loaded.outputs` belong into the site as well. In the place of
-`usual`, a function of your own can show [components](markdown.md#components).
-If the site has a content security policy, `speaker-script` is what the notes
-need in its `script-src`, and the fonts need `'self'` in `font-src`.
+Here `loaded` is what `player` gave. The files in `loaded.outputs` belong into
+the site as well. In the place of `usual`, a function of your own can show
+[components](markdown.md#components). If the site has a content security policy,
+`speaker-script` is what the notes need in its `script-src`, and the fonts need
+`'self'` in `font-src`.
 
 [cinchweb/decks/as-text](../src/cinchweb/decks/as-text.cinch) makes the text of a
 deck, for a file beside its page.
