@@ -144,6 +144,19 @@ const colourOf = async (picture, x, y) => {
   return [...sheet.getImageData(x, y, 1, 1).data];
 };
 
+/** The colour of each text in the window, and a place beside it on the same slide. */
+const texts = (selector) => {
+  const dot = new OffscreenCanvas(1, 1).getContext("2d");
+  return [...document.querySelectorAll(selector)].flatMap((text) => {
+    const { top, right, bottom } = (text.closest("section") ?? text).getBoundingClientRect();
+    if (right < 10 || right > innerWidth) return [];
+    dot.fillStyle = getComputedStyle(text).color;
+    dot.fillRect(0, 0, 1, 1);
+    const colour = [...dot.getImageData(0, 0, 1, 1).data];
+    return [{ colour, at: [right - 5, (top + bottom) / 2] }];
+  });
+};
+
 /** The colours at places of the window. */
 async function seen(page, ...places) {
   const { data } = await page.send("Page.captureScreenshot", { format: "png" });
@@ -304,6 +317,33 @@ const tests = {
         check(on, found > 7, `a contrast of ${found}`);
       }
     }
+  },
+
+  async "every slide can be read in the overview, and so can the field for a number"({
+    check,
+    open,
+  }) {
+    for (const scheme of ["light", "dark"])
+      for (const from of [4, 5]) {
+        const page = await open(`/bread/#/${from}`, { media: { "prefers-color-scheme": scheme } });
+        const readable = async (what, selector) => {
+          const end = performance.now() + 5000;
+          let worst;
+          do {
+            const found = await page.run(texts, selector);
+            const behind = await seen(page, ...found.map(({ at }) => at));
+            worst = Math.min(...found.map(({ colour }, i) => contrast(colour, behind[i])));
+          } while (!(worst > 3 && worst <= 21) && performance.now() < end);
+          const on = `${what} from slide ${from} in ${scheme} colours`;
+          check(on, worst > 3 && worst <= 21, `a contrast of ${worst}`);
+        };
+        await press(page, "g");
+        await readable("the field", ".jump-to-slide-input");
+        await press(page, "Escape");
+        await press(page, "o");
+        await page.until(() => document.querySelector(".reveal.overview"));
+        await readable("the others", ".slides > :not(.present) :is(h1, p:not(.picture))");
+      }
   },
 
   async "a drawing on a slide is saved with the slide"({ check, open }) {
