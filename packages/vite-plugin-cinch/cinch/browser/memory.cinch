@@ -1,0 +1,168 @@
+-- The memory that a browser module shares with JavaScript.
+--
+-- A browser module can't use Cinch's heap, so what it keeps between calls is in blocks from
+-- `allocate`. A block stays where it is until `release` gives them all back. Memory only
+-- grows, and the next blocks use it again.
+--
+-- Natively, where only tests run, a block is one of C's and lasts until the program ends.
+
+import data/machine
+import foreign/ptr (Ptr)
+
+export Floats, F32Array
+export allocate, release
+export after, read, write, clear, f32-array
+export Handle, to-handle, from-handle
+
+-- | Numbers next to each other, as in a `Float32Array`.
+type Floats = Ptr F32
+
+-- | Numbers for JavaScript, which gets a view of them that it can read and write. The upper
+-- half says where they start, and the lower half how many there are.
+type F32Array = U64
+
+-- | A block as JavaScript passes it back.
+type Handle = U32
+
+-- Blocks ------------------------------------------------------------------------
+
+-- The first byte that's free, or 0 before the first block.
+#[static_mut]
+static free: I64
+
+-- | A block of `count` numbers, all zero. A module that needs more memory than the browser
+-- gives it stops there, and JavaScript gets a `RuntimeError`.
+#[when(target/arch == Wasm32)]
+allocate: (count: I64) -> [Global, IO] Floats
+#[when(target/arch == Wasm32)]
+allocate count = do
+  before <- load (free ())
+  let start = if before == 0 then heap 0 else before
+  let end = wrapping-add-i64 start (wrapping-mul-i64 (padded count) 4)
+  reach end
+  store (free ()) end
+  let found = at-byte start
+  clear found count
+  found
+
+-- | Gives every block back.
+release: Unit -> [Global, IO] Unit
+release _ = store (free ()) 0
+
+-- A block starts on a multiple of 16 bytes, and has room for `browser/lanes` to run past its
+-- last number.
+padded: (count: I64) -> I64
+padded count = wrapping-mul-i64 (wrapping-shr-i64 (wrapping-add-i64 count 6) 2) 4
+
+#[when(!(target/arch == Wasm32))]
+prim allocate: (count: I64) -> [Global, IO] Floats
+  unsafe llvm {
+    %room = add i64 %0, 4
+    %p = call ptr @calloc(i64 %room, i64 4)
+    ret ptr %p
+  } uses (calloc: I64 -> I64 -> Floats)
+
+-- The address of a byte in the part of memory that the linker leaves free.
+#[when(target/arch == Wasm32)]
+prim heap: (offset: I64) -> I64
+  unsafe llvm {
+    %start = call i32 asm "i32.const __heap_base\0Alocal.set $0", "=r"()
+    %wide = zext i32 %start to i64
+    %address = add i64 %wide, %0
+    ret i64 %address
+  }
+
+-- Makes memory at least so many bytes long.
+#[when(target/arch == Wasm32)]
+prim reach: (end: I64) -> [IO] Unit
+  unsafe llvm {
+    %pages = call i32 asm sideeffect "memory.size 0\0Alocal.set $0", "=r"()
+    %have = zext i32 %pages to i64
+    %rounded = add i64 %0, 65535
+    %need = lshr i64 %rounded, 16
+    %missing = sub i64 %need, %have
+    %enough = icmp sle i64 %missing, 0
+    br i1 %enough, label %done, label %more
+  more:
+    %count = trunc i64 %missing to i32
+    %old = call i32 asm sideeffect "local.get $1\0Amemory.grow 0\0Alocal.set $0", "=r,r"(i32 %count)
+    %failed = icmp eq i32 %old, -1
+    br i1 %failed, label %full, label %done
+  full:
+    call void asm sideeffect "unreachable", ""()
+    br label %done
+  done:
+    ret void
+  }
+
+prim load: Ptr I64 -> [Global, IO] I64
+  unsafe llvm {
+    %v = load i64, ptr %0, align 8
+    ret i64 %v
+  }
+
+prim store: Ptr I64 -> I64 -> [Global, IO] Unit
+  unsafe llvm {
+    store i64 %1, ptr %0, align 8
+    ret void
+  }
+
+prim at-byte: (address: I64) -> Floats
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    ret ptr %p
+  }
+
+-- Numbers -----------------------------------------------------------------------
+
+-- | What's left of a block after its first `count` numbers.
+prim after: Floats -> (count: I64) -> Floats
+  unsafe llvm {
+    %p = getelementptr float, ptr %0, i64 %1
+    ret ptr %p
+  }
+
+prim read: Floats -> [IO] F32
+  unsafe llvm {
+    %v = load float, ptr %0, align 4
+    ret float %v
+  }
+
+prim write: Floats -> F32 -> [IO] Unit
+  unsafe llvm {
+    store float %1, ptr %0, align 4
+    ret void
+  }
+
+-- | Sets the first `count` numbers to zero.
+prim clear: Floats -> (count: I64) -> [IO] Unit
+  unsafe llvm {
+    %bytes = mul i64 %1, 4
+    call void @llvm.memset.p0.i64(ptr %0, i8 0, i64 %bytes, i1 false)
+    ret void
+  }
+
+-- For JavaScript ------------------------------------------------------------------
+
+-- | The first `count` numbers, for JavaScript.
+prim f32-array: Floats -> (count: I64) -> F32Array
+  unsafe llvm {
+    %start = ptrtoint ptr %0 to i64
+    %high = shl i64 %start, 32
+    %both = or i64 %high, %1
+    ret i64 %both
+  }
+
+prim to-handle: Floats -> Handle
+  unsafe llvm {
+    %a = ptrtoint ptr %0 to i64
+    %h = trunc i64 %a to i32
+    ret i32 %h
+  }
+
+prim from-handle: Handle -> Floats
+  unsafe llvm {
+    %a = zext i32 %0 to i64
+    %p = inttoptr i64 %a to ptr
+    ret ptr %p
+  }

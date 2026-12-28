@@ -1,0 +1,67 @@
+-- Four numbers at a time. A browser does them with one instruction.
+
+import browser/memory (Floats)
+import data/machine
+
+export Lanes
+export groups, lanes, read-lanes, add-to, (|+|), (|*|)
+
+infixl 9 |*|
+infixl 8 |+|
+
+-- | Four numbers. The first is in the lowest bits.
+type Lanes = U128
+
+-- | How many groups of four it takes to cover `count` numbers.
+groups: (count: I64) -> I64
+groups count = wrapping-shr-i64 (wrapping-add-i64 count 3) 2
+
+-- | A number in the first `count` lanes, and zero in the rest. A loop over a run that isn't
+-- a multiple of four long takes its last step with fewer lanes, and what it adds past the
+-- end of the run is zero.
+prim lanes: (count: I64) -> F32 -> Lanes
+  llvm {
+    %n = insertelement <4 x i64> poison, i64 %0, i32 0
+    %ns = shufflevector <4 x i64> %n, <4 x i64> poison, <4 x i32> zeroinitializer
+    %used = icmp slt <4 x i64> <i64 0, i64 1, i64 2, i64 3>, %ns
+    %x = insertelement <4 x float> poison, float %1, i32 0
+    %xs = shufflevector <4 x float> %x, <4 x float> poison, <4 x i32> zeroinitializer
+    %kept = select <4 x i1> %used, <4 x float> %xs, <4 x float> zeroinitializer
+    %r = bitcast <4 x float> %kept to i128
+    ret i128 %r
+  }
+
+prim read-lanes: Floats -> [IO] Lanes
+  unsafe llvm {
+    %v = load <4 x float>, ptr %0, align 4
+    %r = bitcast <4 x float> %v to i128
+    ret i128 %r
+  }
+
+prim (|+|): Lanes -> Lanes -> Lanes
+  llvm {
+    %a = bitcast i128 %0 to <4 x float>
+    %b = bitcast i128 %1 to <4 x float>
+    %c = fadd <4 x float> %a, %b
+    %r = bitcast <4 x float> %c to i128
+    ret i128 %r
+  }
+
+prim (|*|): Lanes -> Lanes -> Lanes
+  llvm {
+    %a = bitcast i128 %0 to <4 x float>
+    %b = bitcast i128 %1 to <4 x float>
+    %c = fmul <4 x float> %a, %b
+    %r = bitcast <4 x float> %c to i128
+    ret i128 %r
+  }
+
+-- | Adds four numbers to the ones in memory.
+prim add-to: Floats -> Lanes -> [IO] Unit
+  unsafe llvm {
+    %old = load <4 x float>, ptr %0, align 4
+    %more = bitcast i128 %1 to <4 x float>
+    %new = fadd <4 x float> %old, %more
+    store <4 x float> %new, ptr %0, align 4
+    ret void
+  }
