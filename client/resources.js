@@ -157,6 +157,18 @@
 
   // The address has the name of the action that was just done, as in `?did=edit`. The hook
   // removes it once the page has shown the message, so that a reload doesn't show it again.
+  // Without this, a file with too many bytes is only rejected after the browser has sent it.
+  hooks["cinchweb-file"] = {
+    mounted() {
+      const input = this.el, most = Number(input.dataset.most), megabytes = (bytes) => Math.ceil(bytes / 1e5) / 10;
+      input.addEventListener("change", () => {
+        const size = input.files[0]?.size ?? 0;
+        input.setCustomValidity(size > most ? `This file has ${megabytes(size)} MB. Use one with up to ${megabytes(most)} MB.` : "");
+        input.reportValidity();
+      });
+    },
+  };
+
   hooks["cinchweb-notices"] = {
     reconnected() {
       const address = new URL(location.href);
