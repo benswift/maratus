@@ -292,6 +292,8 @@ const parts = {
       window.inside = document.querySelector("#f-biography");
       window.heard = [];
       for (const type of ["click", "keydown", "focusin", "input"]) document.addEventListener(type, (event) => event.target.closest?.("markdown-editor") && window.heard.push(type));
+      window.moved = 0;
+      new MutationObserver((changes) => changes.forEach(({ addedNodes, removedNodes }) => { for (const node of [...addedNodes, ...removedNodes]) if (node.matches?.("markdown-editor, markdown-editor *") || node.querySelector?.("markdown-editor")) window.moved++; })).observe(document.body, { childList: true, subtree: true });
       inside.focus();
       inside.setSelectionRange(0, 4);
     });
@@ -302,8 +304,8 @@ const parts = {
     await ada.fill("#f-name", "Kofi B. Asante");
     await ada.save();
     await edda.until(() => document.querySelector("#f-name").value === "Kofi B. Asante");
-    const kept = await edda.run(() => ({ same: document.querySelector("#f-biography") === inside, focus: document.activeElement === inside, from: inside.selectionStart, to: inside.selectionEnd, text: inside.value.slice(0, 8), bar: document.querySelectorAll("markdown-editor [role=toolbar] button").length }));
-    check(`${name}: an update keeps the editor's elements, focus and selection`, JSON.stringify(kept) === JSON.stringify({ same: true, focus: true, from: 3, to: 7, text: "**Kofi**", bar: 5 }), JSON.stringify(kept));
+    const kept = await edda.run(() => ({ same: document.querySelector("#f-biography") === inside, focus: document.activeElement === inside, from: inside.selectionStart, to: inside.selectionEnd, text: inside.value.slice(0, 8), bar: document.querySelectorAll("markdown-editor [role=toolbar] button").length, moved }));
+    check(`${name}: an update keeps the editor's elements, focus and selection`, JSON.stringify(kept) === JSON.stringify({ same: true, focus: true, from: 3, to: 7, text: "**Kofi**", bar: 5, moved: 0 }), JSON.stringify(kept));
     check(`${name}: only the events in data-sends leave the editor`, await edda.run(() => heard.includes("input") && !heard.includes("click") && !heard.includes("keydown") && !heard.includes("focusin")));
     await ada.visit("/people/6/edit");
     await ada.fill("#f-biography", "Ada's text");
@@ -312,7 +314,7 @@ const parts = {
     check(`${name}: a conflict leaves the text as it is`, (await edda.run(() => inside.value)).startsWith("**Kofi**"));
     await edda.push("Use theirs");
     await edda.until(() => inside.value === "Ada's text");
-    check(`${name}: Use theirs changes an attribute, and the editor shows that text`, await edda.run(() => document.querySelector("markdown-editor").dataset.text === "Ada's text" && document.querySelector("#f-biography") === inside));
+    check(`${name}: Use theirs changes an attribute, and the editor shows that text`, await edda.run(() => document.querySelector("markdown-editor").dataset.text === "Ada's text" && document.querySelector("#f-biography") === inside && moved === 0));
     await edda.push("Preview");
     await edda.says(".preview", "text");
     await edda.fill("#f-biography", "# Hello\n\n<script>window.bad = 1</script><img src=x onerror='window.bad = 2'>\n\n[a](javascript:window.bad=3) *yes*");
