@@ -310,6 +310,10 @@ const own = existsSync("statements.sql") ? readFileSync("statements.sql", "utf8"
 writeFileSync(join(scratch, "header.sql"), header.join("\n") + "\n");
 writeFileSync(join(scratch, "statements.sql"), own);
 const made = join(scratch, "sqlite.json");
+const notStrict = (table) =>
+  wrong(
+    `migrations/sqlite: ${table} isn't STRICT, so SQLite would also take a text for a number. End its CREATE TABLE with ") STRICT;"`,
+  );
 try {
   execFileSync(
     checker,
@@ -326,6 +330,10 @@ try {
     { stdio: "pipe", encoding: "utf8" },
   );
 } catch (failed) {
+  // The checker wants to be told what such a table holds, and a project here can't do that.
+  const loose = failed.stderr.matchAll(/"(\w+)" isn't a STRICT table|because (\w+) isn't STRICT/g);
+  for (const table of new Set([...loose].map(([, one, other]) => one ?? other))) notStrict(table);
+  finish();
   console.error(
     failed.stderr
       .replaceAll(join(scratch, "statements.sql"), "statements.sql")
@@ -349,7 +357,14 @@ const madeOf = (fact) => {
   return { kind: kindOf(fact) };
 };
 const theirs = new Map(catalog.columns.map((column) => [named(column), column]));
-const ours = sqlite.SqliteColumnFact.filter((column) => !column.table_name.startsWith("sqlite_"));
+const onSqlite = new Map(
+  sqlite.SqliteTableFact.filter(
+    (table) => table.kind !== "view" && !table.table_name.startsWith("sqlite_"),
+  ).map((table) => [table.table_name, table]),
+);
+for (const [name, { kind, is_strict }] of onSqlite)
+  if (kind === "table" && !is_strict) notStrict(name);
+const ours = sqlite.SqliteColumnFact.filter((column) => onSqlite.has(column.table_name));
 for (const column of ours) {
   const other = theirs.get(named(column));
   if (!other) {
@@ -429,11 +444,12 @@ for (const index of uniques) {
     );
 }
 const checks = catalog.constraints.filter((one) => one.kind === "c");
-const sqliteTables = Object.fromEntries(
-  sqlite.SqliteTableFact.map((table) => [table.table_name, table.sql]),
-);
 for (const check of checks) {
-  if (!new RegExp(`CONSTRAINT\\s+${check.name}\\b`, "i").test(sqliteTables[check.table_name] ?? ""))
+  if (
+    !new RegExp(`CONSTRAINT\\s+${check.name}\\b`, "i").test(
+      onSqlite.get(check.table_name)?.sql ?? "",
+    )
+  )
     wrong(
       `migrations/sqlite: ${check.table_name} has no CONSTRAINT ${check.name}, which PostgreSQL has`,
     );
@@ -623,7 +639,7 @@ const optionsOf = (column) => {
       wrong(`${name}: two of its texts would be called ${one.field} in the module`);
   return {
     type: pascal(name.replace(".", "_")),
-    value: `${valueOf(sqlite.SqliteTableFact.find((table) => table.table_name === column.table_name))}-${field}`,
+    value: `${valueOf(onSqlite.get(column.table_name))}-${field}`,
     options: all,
   };
 };
@@ -639,32 +655,30 @@ const comments = new Map(
   ]),
 );
 const { text, twice } = moduleOf({
-  tables: sqlite.SqliteTableFact.filter((table) => tables.includes(table.table_name)).map(
-    (table) => ({
-      name: table.table_name,
-      type: tagOf(pascal(table.table_name)),
-      value: valueOf(table),
-      comment: comments.get(table.table_name),
-      columns: ours
-        .filter((column) => column.table_name === table.table_name)
-        .map((column) => ({
-          name: column.column_name,
-          field: column.field_name,
-          ...madeOf(column),
-          nullable: column.is_nullable,
-          hasDefault: column.has_default || column.numbers_rows,
-          comment: comments.get(named(column)),
-          choices: options.has(named(column)) ? optionsOf(column) : undefined,
-        })),
-      rules: [
-        ...uniques.map((index) => ({ ...index, column: index.columns.at(-1) })),
-        ...checks.map((check) => ({ ...check, column: check.columns[0] })),
-      ]
-        .filter((rule) => rule.table_name === table.table_name)
-        .sort((a, b) => (a.name < b.name ? -1 : 1))
-        .map((rule) => [rule.name, rule.column ?? ""]),
-    }),
-  ),
+  tables: [...onSqlite.values()].map((table) => ({
+    name: table.table_name,
+    type: tagOf(pascal(table.table_name)),
+    value: valueOf(table),
+    comment: comments.get(table.table_name),
+    columns: ours
+      .filter((column) => column.table_name === table.table_name)
+      .map((column) => ({
+        name: column.column_name,
+        field: column.field_name,
+        ...madeOf(column),
+        nullable: column.is_nullable,
+        hasDefault: column.has_default || column.numbers_rows,
+        comment: comments.get(named(column)),
+        choices: options.has(named(column)) ? optionsOf(column) : undefined,
+      })),
+    rules: [
+      ...uniques.map((index) => ({ ...index, column: index.columns.at(-1) })),
+      ...checks.map((check) => ({ ...check, column: check.columns[0] })),
+    ]
+      .filter((rule) => rule.table_name === table.table_name)
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
+      .map((rule) => [rule.name, rule.column ?? ""]),
+  })),
   statements: statements.map((one) => ({
     name: one.statement_name,
     comment: above.get(one.statement_name),

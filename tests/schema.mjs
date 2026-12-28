@@ -39,6 +39,8 @@ const cases = [
   ['another list of options', [[loans.postgres, "'back', 'not found'", "'back', 'lost'"]], /loan\.state can be out, back, not found on SQLite, and out, back, lost on PostgreSQL/],
   ['options that would have the same name', [[loans.sqlite, "'back', 'not found'", "'not-found', 'not found'"], [loans.postgres, "'back', 'not found'", "'not-found', 'not found'"]], /loan\.state: two of its texts would be called not-found in the module/],
   ['a statement with the name of a table', [[own, 'name: latest-loan', 'name: loan']], /src\/schema\.cinch would have two things called loan\. Rename/],
+  ['a table that takes a text for a number', [[sqlite, ') STRICT;', ');']], /^migrations\/sqlite: thing isn't STRICT, .* End its CREATE TABLE with "\) STRICT;"\s*$/],
+  ['one that no statement uses', ['sqlite', 'postgres'].map((engine) => [`migrations/${engine}/0004-notes.sql`, null, 'CREATE TABLE note (body TEXT NOT NULL);\n']), /^migrations\/sqlite: note isn't STRICT/],
   ['a mistake in the SQL of SQLite', [[sqlite, ') STRICT;', ') STRIKT;']], /STRIKT/],
   ['a mistake in the SQL of PostgreSQL', [[postgres, 'boolean', 'boolan']], /type "boolan" does not exist/],
   ['a statement without a policy', [[own, 'FROM loan WHERE may_see(loan.id);', 'FROM loan;']], /latest-loan doesn't say who may see loan\. Add may_see\(loan\.id\)/],
