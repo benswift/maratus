@@ -5,6 +5,7 @@
 import net from "node:net";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import "./tools/stopped.mjs";
 
 const server = spawn(process.argv[2], ["0"], { stdio: ["ignore", "pipe", "inherit"] });
 process.on("exit", () => server.kill());

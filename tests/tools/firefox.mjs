@@ -34,8 +34,14 @@ const keys = {
 };
 const shiftKey = "\uE008";
 
-const running = new Set();
-process.once("exit", () => running.forEach((child) => child.kill("SIGKILL")));
+const clear = (profile) => rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+/** The processes, each with its profile. */
+const running = new Map();
+process.once("exit", () => {
+  for (const child of running.keys()) child.kill("SIGKILL");
+  for (const profile of running.values()) clear(profile);
+});
 
 /** One process, and a way to send it commands. `pages` are those that are open. */
 async function start() {
@@ -46,7 +52,7 @@ async function start() {
   writeFileSync(join(profile, "user.js"), Object.entries(settings).map((one) => `user_pref(${one.map((part) => JSON.stringify(part)).join(", ")});\n`).join(""));
   const child = spawn(whichFirefox(), ["--headless", "--remote-debugging-port=0", "--no-remote", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const gone = new Promise((done) => child.once("exit", done));
-  running.add(child);
+  running.set(child, profile);
   const address = await new Promise((done, failed) => {
     let said = "";
     child.stderr.setEncoding("utf8").on("data", (data) => {
@@ -92,7 +98,7 @@ async function start() {
       child.kill();
       await gone;
       running.delete(child);
-      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      clear(profile);
     },
   };
 }

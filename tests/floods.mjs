@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import { execFileSync, spawn } from "node:child_process";
+import "./tools/stopped.mjs";
 
 const [program, ...words] = process.argv.slice(2);
 const pause = (time) => new Promise((done) => setTimeout(done, time));

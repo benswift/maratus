@@ -1,5 +1,6 @@
 // What a test can do with a page in any browser, built from the few things that the driver of
 // that browser gives it: `run`, `navigate` and `mouse`.
+import "./stopped.mjs";
 
 export const wait = (time) => new Promise((done) => setTimeout(done, time));
 

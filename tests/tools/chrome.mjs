@@ -35,15 +35,20 @@ export async function chrome({ flags = [] } = {}) {
   const program = whichChrome();
   if (!program) throw new Error("there's no Chrome here. Set CHROME to one");
   const profile = mkdtempSync(join(tmpdir(), "chrome-"));
+  const clear = () => rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   // Commands go through a pipe, so that nobody else on this machine can send any. Ubuntu
-  // doesn't let Chrome make its sandbox, and these pages are our own.
+  // doesn't let Chrome make its sandbox, and these pages are our own. What Chrome puts into the
+  // folder for temporary files stays there when it's ended from outside, so that's in its profile.
   const child = spawn(program, [
     "--headless=new", "--no-sandbox", "--remote-debugging-pipe", "--no-first-run",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
     ...flags, `--user-data-dir=${profile}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: profile } });
   const gone = new Promise((done) => child.once("exit", done));
-  process.once("exit", () => child.kill("SIGKILL"));
+  process.once("exit", () => {
+    child.kill("SIGKILL");
+    clear();
+  });
 
   const answers = new Map(), pages = new Map();
   let last = 0, held = "";
@@ -147,7 +152,7 @@ export async function chrome({ flags = [] } = {}) {
     async close() {
       child.kill();
       await gone;
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      clear();
     },
   };
 }
