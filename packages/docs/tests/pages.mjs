@@ -95,6 +95,9 @@ async function making() {
   same("no link leads nowhere", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
   check("a name says which other modules have it", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
+  const shapes = readFileSync(join(out, "modules/shapes.html"), "utf8"), plain = (html) => html.replace(/<[^>]*>/g, "");
+  same("what's set off in a comment keeps its lines", [...shapes.split('<section class="entry"')[0].matchAll(/<pre.*?<\/pre>/gs)].map(([block]) => plain(block).trim()), ["import shapes (Shape, area)\nimport shapes/round as round", "sides  name\n4      square"]);
+  check("and a list its paragraphs", /<p>a corner<\/p>\s*<p>Nobody can see into it\.<\/p>\s*<ol>/.test(shapes), shapes.slice(shapes.indexOf("Shapes have"), shapes.indexOf("Shapes have") + 400));
   same("no page has an id twice", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));

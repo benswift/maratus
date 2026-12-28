@@ -32,6 +32,10 @@ one, and the command ends with 1 if a package has no manual.
   module knows it, and `symbol:shapes/round.Circle` names something elsewhere.
   In a module without such comments, any comment above a declaration counts
 
+Comments are Markdown too. Lines that are set off by two spaces after an empty
+line are code, as in Cinch's own library. A table needs `name | sides` without a
+`|` at the start of its lines, because `-- |` begins a new comment.
+
 A block of code that starts with ` ```cinch test ` is an example that runs with
 `--examples`. After `--- expect` comes what it should write, and after
 `--- error` a part of the compiler's message. The page of a name says if its
@@ -65,5 +69,5 @@ under the Apache License 2.0. `mise run setup` puts it together with
 ## Tests
 
 `mise run test:docs` makes the manual of the package in `tests/package`, uses it
-in Chrome from a disk and from a folder on a server, and then puts scripts into
-all of its data. It takes a minute.
+in Chrome and Firefox from a disk and from a folder on a server, and then puts
+scripts into all of its data. It takes a minute.

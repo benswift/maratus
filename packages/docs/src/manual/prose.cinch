@@ -6,6 +6,7 @@ import data/list (length-nat)
 import data/string as string
 import text/html as html
 import text/scan as scan
+import text/strconv as strconv
 import web/types (SafeHtml, unsafe-raw-html)
 
 import cinchweb/markdown as markdown
@@ -16,7 +17,7 @@ import cinchweb/markdown/links (targets)
 import cinchweb/markdown/untrusted (untrusted)
 import cinchweb/problem (Fine, Wrong)
 import cinchweb/theme (with-wide-tables)
-import cinchweb/words (pieces, without-start)
+import cinchweb/words (before, pieces, split, without-end, without-start)
 
 import manual/examples (Ends, Fails, Test, test)
 import manual/places (Places, place)
@@ -52,7 +53,7 @@ nothing = Said { html = unsafe-raw-html "", brief = "", words = "", lost = [] }
 -- | A comment. Its headings go below those of the page, and have no ids.
 said: Scope -> String -> [IO] Said
 said scope words = do
-  read <- markdown/read markdown/usual words
+  read <- markdown/read markdown/usual (with-examples words)
   case read of
     -- Something that can't be read shows as it is.
     Wrong _ -> Said
@@ -62,6 +63,49 @@ said scope words = do
       , brief = first-sentence (first-words document.content)
       , words = all-words document.content
       , lost = lost-in scope document }
+
+-- | Where a line of a comment stands.
+data At = {
+  -- | The line before it is empty.
+  is-new: Bool,
+  in-list: Bool,
+  in-fence: Bool,
+  in-example: Bool,
+}
+
+-- | Cinch's own library sets examples and tables off by two spaces after an empty line. Markdown
+-- would run their lines together, and takes four spaces as code, so they get two more here. In a
+-- list, such lines belong to the item above.
+with-examples: String -> String
+with-examples words = scan/join "\n" (moved (At { is-new = False, in-list = False, in-fence = False, in-example = False }) (split "\n" words))
+
+moved: At -> List String -> List String
+moved at lines = case lines of
+  [] -> []
+  line : rest ->
+    let next = passed at line
+    in (if next.in-example then "  " <> line else line) : moved next rest
+
+passed: At -> String -> At
+passed at line =
+  let
+    text = scan/string-lstrip line
+    is-code = scan/string-starts-with "    " line
+    is-fence = not is-code && any (\mark -> scan/string-starts-with mark text) ["```", "~~~"]
+  in case () of
+    _ | is-fence -> { ..at, is-new = False, in-fence = not at.in-fence, in-example = False }
+    _ | at.in-fence -> at
+    _ | text == "" -> { ..at, is-new = True, in-example = False }
+    _ | at.in-example && scan/string-starts-with "  " line -> at
+    _ | is-item text && not is-code -> { ..at, is-new = False, in-list = True, in-example = False }
+    _ | not (scan/string-starts-with "  " line) -> { ..at, is-new = False, in-list = at.in-list && not at.is-new, in-example = False }
+    _ -> { ..at, is-new = False, in-example = at.is-new && not at.in-list && not is-code }
+
+-- | Whether a list has this line as the start of an item.
+is-item: String -> Bool
+is-item text =
+  let mark = before " " text
+  in elem mark ["*", "-", "+"] || any (\end -> maybe False (\number -> is-ok (strconv/atoi number)) (without-end end mark)) [".", ")"]
 
 in-comment: Block -> Block
 in-comment block = case block of
