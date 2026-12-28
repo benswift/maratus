@@ -88,7 +88,9 @@ check("no title if it's the same", ![more, news, named, none].some((one) => one.
 check("another site's page", (await connect({ Origin: "http://evil.example" })).status === 403);
 check("no origin", (await connect({})).status === 403);
 check("origin that only starts like ours", (await connect({ Origin: origin + ".evil.example" })).status === 403);
-{ const c = await connect(); const r = await join(c, note.slice(0, -3) + "AA="); check("changed signature", r.text.includes("reload")); const again = await join(c, note); check("a good note after a bad one", again.text.includes("rendered")); c.end(); }
+{ const c = await connect(), dot = note.indexOf("."), signature = Buffer.from(note.slice(dot + 1), "base64url"); let kept = 0;
+  for (let bit = 0; bit < 256; bit++) { const other = Buffer.from(signature); other[bit >> 3] ^= 1 << (bit & 7); kept += (await join(c, note.slice(0, dot + 1) + other.toString("base64url") + "=")).text.includes("reload"); }
+  check("a note with any bit of its signature changed", signature.length === 32 && kept === 256, `${kept} of 256`); const again = await join(c, note); check("a good note after a bad one", again.text.includes("rendered")); c.end(); }
 { const c = await connect({ Origin: origin, Cookie: "session=somebody-else" }); check("another reader's note", (await join(c, note)).text.includes("reload")); c.end(); }
 { const seen = new Set(); let mine, away;
   for (let i = 0; i < 40 && !(mine && away); i++, await pause(50)) { const r = await fetch(origin + "/flicker"); if (r.status === 200) mine = (await r.text()).match(/data-phx-session="([^"]+)"/)[1]; else away = r; }
