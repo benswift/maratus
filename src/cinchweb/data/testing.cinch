@@ -1,0 +1,64 @@
+-- For tests that have to hold on SQLite and on PostgreSQL, in the programs that
+-- `cinchweb test` runs.
+--
+-- SQLite gets a new file beside the program. PostgreSQL needs a server, whose socket is in
+-- $POSTGRES_SOCKET, as it is with `cinchweb postgres run cinchweb test`. The program gets a new
+-- database there with its own name, so several of them can use one server.
+import algebra/semigroup
+import data/string as string
+import effect/env as env
+import effect/stm (STM)
+import effect/test (Case, Check, assert)
+import postgres/conn (simple-exec)
+
+import cinchweb/data (Db, Failure, explain)
+import cinchweb/data/open (server-in, with-database)
+import cinchweb/data/postgres (Server, with-server)
+import cinchweb/data/table (Migrations)
+import cinchweb/files as files
+import cinchweb/words (split)
+
+export on-both
+
+-- | Do the same on each of them, and give all the cases, with the name of the database.
+on-both: Migrations -> (forall (r: Region). Db r -> [IO, MVar, STM] List (String, List Check)) -> [IO, MVar, STM] List Case
+on-both migrations checks = do
+  found <- files/program
+  socket <- env/lookup "POSTGRES_SOCKET"
+  let
+    program = maybe "build/tests/program" identity found
+    file = program <> ".sqlite"
+    name = string/pack (map (\c -> if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') then c else '_') (string/unpack (last-of (split "/" program))))
+  files/remove file
+  files/remove (file <> "-wal")
+  files/remove (file <> "-shm")
+  on-file <- with-database ("sqlite:" <> file) migrations (\db -> checks db)
+  on-server <- (case socket of
+    Ok (Some place) -> do
+      made <- new-database place name
+      case made of
+        Err why -> Err why
+        Ok _ -> with-database ("postgres:" <> place <> "?database=" <> name) migrations (\db -> checks db)
+    _ -> Ok [("there's a server in $POSTGRES_SOCKET, as after `cinchweb postgres run`", [assert "it's set" False])])
+  append (cases "SQLite" on-file) (cases "PostgreSQL" on-server)
+
+last-of: List String -> String
+last-of words = foldl (\_ word -> word) "" words
+
+cases: String -> Result Failure (List (String, List Check)) -> List Case
+cases database outcome = case outcome of
+  Ok all -> map (\(name, checks) -> Case (database <> ": " <> name) (\_ -> checks)) all
+  Err why -> [Case (database <> ": it opens") (\_ -> [assert (explain why) False])]
+
+new-database: (socket: String) -> (name: String) -> [IO, MVar, STM] Result Failure Unit
+new-database socket name = with-server (Server { socket, user = "admin", password = "", database = "postgres" })
+  (\conn -> do
+    dropped <- simple-exec conn ("DROP DATABASE IF EXISTS " <> name)
+    case dropped of
+      Err why -> Err why
+      Ok _ -> do
+        made <- simple-exec conn ("CREATE DATABASE " <> name)
+        case made of
+          Err why -> Err why
+          Ok _ -> Ok ())
+  (\_ -> ())

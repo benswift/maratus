@@ -11,10 +11,11 @@ cd "$(dirname "$0")/.."
 root=${CINCHWEB_CACHE:-$PWD/build}/check-$$
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root"
-for entry in src/* ../upstream/cinch-web/src/*; do
+for entry in src/* ../upstream/cinch-web/src/* ../upstream/cinch-sqlite/src/* ../upstream/cinch-postgres/src/* ../upstream/cinch-postgres/snapshots; do
     ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
 done
 printf 'schema = 2\nname = "cinchweb/check"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
+sed -n '/^\[\[meta_plugins\]\]/,/^$/p' package.toml >>"$root/package.toml"
 {
     for module in "$@"; do echo "import $module as $(echo "$module" | tr / -)"; done
     printf 'main: Int\nmain = 0\n'

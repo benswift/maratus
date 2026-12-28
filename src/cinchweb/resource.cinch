@@ -1,0 +1,495 @@
+-- Resources: what an application knows of a table beyond its columns.
+--
+-- A resource says what the columns are called, which rows somebody may see, and what they can
+-- do. An action lists what it accepts, what else it sets, and who may do it with which rows.
+-- Nobody may do or see anything unless a policy says so.
+--
+-- Everything here is a value or a pure function. `cinchweb/resource/store` does the actions
+-- and reads the rows, without a server. `cinchweb/resource/pages` has pages for any resource.
+import data/string as string
+import data/time/date (Date, year)
+import data/time/timestamp (Timestamp)
+import data/time/timestamp as timestamp
+import text/scan as scan
+import text/strconv as strconv
+import text/time/iso as iso
+
+import cinchweb/data (
+  Cell, Day, Days, Empty, Failure, Flag, Flags, Kind, Moment, Moments, Sql, Texts, Whole, Wholes,
+  Words
+)
+import cinchweb/data/table (
+  Column, Field, Given, Id, Nothing, Reach, Table, has-words, scoped, written
+)
+
+export Subject (..), subject, Target (..), target
+export Input (..), Shape (..), input, refers, may-refer
+export needed, with-help, starting, shaped, up-to, that, email, labelled
+export Link (..), linked
+export Action (..), Does (..), adding, changing, removing
+export Resource (..), resource, input-for, input-called, action-called, link-called
+export Row (..), value, holds, Outcome (..), shown-text
+export parsed, prepared, option-label
+export Problem (..), gaps
+
+-- What others know of a table
+
+-- | What it takes to refer to a row of a table. It's apart from the resource, because two
+-- resources can refer to each other, and two constants can't.
+data Subject actor r = {
+  -- | In addresses and in news, such as `people`.
+  name: String,
+  -- | What to call one of them, such as `person`.
+  one: String,
+  table: Table r,
+  -- | The column that tells people which row it is.
+  title: Column r,
+  -- | Which rows somebody may see, or know of.
+  seen: actor -> Reach r,
+}
+
+-- | Nobody sees any of it, until `seen` says otherwise.
+subject: forall actor r. (name: String) -> (one: String) -> Table r -> Field r String -> Subject actor r
+subject name one table title = Subject { name, one, table, title = title.column, seen = \_ -> Nothing }
+
+-- | A subject without the type of its rows, for a column or a link that refers to it.
+data Target actor = {
+  name: String,
+  one: String,
+  table: String,
+  title: String,
+  -- | The condition for the rows that somebody may see, where the statement calls one `row`.
+  seen: actor -> (row: String) -> Sql,
+  -- | The condition for those whose title has these words.
+  matching: (search: String) -> (row: String) -> Sql,
+}
+
+target: forall actor r. Subject actor r -> Target actor
+target known = Target
+  { name = known.name
+  , one = known.one
+  , table = known.table.name
+  , title = known.title.name
+  , seen = \actor row -> written (scoped (known.seen actor)) row
+  , matching = \search row -> written (has-words [known.title] search) row
+  }
+
+-- Columns, as people see them
+
+data Input actor r = {
+  column: Column r,
+  label: String,
+  -- | A line below the label.
+  help: String,
+  shape: Shape actor,
+  is-needed: Bool,
+  -- | What a new form starts with.
+  starts: String,
+  -- | Each gives what's wrong with a text that isn't empty.
+  checks: List (String -> Option String),
+}
+
+-- | What kind of field a form has for it, and how it's shown.
+data Shape actor
+  | Line
+  | Lines
+  | Markdown
+  | Email
+  | Number
+  | Tick
+  | Calendar
+  -- | A moment, which forms can't ask for.
+  | Clock
+  -- | Texts that the column can hold, and what to call them.
+  | Options (List (String, String))
+  | Refers (Target actor)
+
+input: forall actor r a. (label: String) -> Field r a -> Input actor r
+input label field = Input
+  { column = field.column
+  , label
+  , help = ""
+  , shape = shape-of field.column
+  , is-needed = must-have field.column
+  , starts = ""
+  , checks = []
+  }
+
+shape-of: forall actor r. Column r -> Shape actor
+shape-of column = case (column.kind, column.options) of
+  (Texts, []) -> Line
+  (Texts, options) -> Options (map (\one -> (one, option-label one)) options)
+  (Wholes, _) -> Number
+  (Flags, _) -> Tick
+  (Days, _) -> Calendar
+  (Moments, _) -> Clock
+
+-- | `not-found` as `Not found`.
+option-label: String -> String
+option-label option = scan/string-capitalize-ascii (string/pack (map (\c -> if c == '-' || c == '_' then ' ' else c) (string/unpack option)))
+
+-- | A column that can't be NULL needs a value. An empty text is one, and a box without a tick
+-- is a no.
+must-have: forall r. Column r -> Bool
+must-have column = not column.is-optional && (case (column.kind, column.options) of
+  (Texts, []) -> False
+  (Flags, _) -> False
+  _ -> True)
+
+-- | A column with the id of another row.
+refers: forall actor r t. (label: String) -> Field r (Id t) -> Subject actor t -> Input actor r
+refers label field to = Input { ..input label field, shape = Refers (target to) }
+
+-- | The same for one that can be NULL.
+may-refer: forall actor r t. (label: String) -> Field r (Option (Id t)) -> Subject actor t -> Input actor r
+may-refer label field to = Input { ..input label field, shape = Refers (target to) }
+
+needed: forall actor r. Input actor r -> Input actor r
+needed one = { ..one, is-needed = True }
+
+with-help: forall actor r. String -> Input actor r -> Input actor r
+with-help help one = { ..one, help }
+
+starting: forall actor r. String -> Input actor r -> Input actor r
+starting starts one = { ..one, starts }
+
+shaped: forall actor r. Shape actor -> Input actor r -> Input actor r
+shaped shape one = { ..one, shape }
+
+-- | Other names for the texts that a column can hold.
+labelled: forall actor r. List (String, String) -> Input actor r -> Input actor r
+labelled options one = { ..one, shape = Options options }
+
+-- | A check of the text, which gives what's wrong with it.
+that: forall actor r. (String -> Option String) -> Input actor r -> Input actor r
+that check one = { ..one, checks = append one.checks [check] }
+
+-- | A limit in characters.
+up-to: forall actor r. Nat -> Input actor r -> Input actor r
+up-to limit = that (\text ->
+  if string/length text <= limit then None else Some (string/concat-all ["Use at most ", string/from-nat limit, " characters."]))
+
+-- | An address for email. Only a letter to it can show that it exists, so this just finds
+-- what can't be one.
+email: forall actor r. Input actor r -> Input actor r
+email one = that looks-like-email ({ ..one, shape = Email })
+
+looks-like-email: String -> Option String
+looks-like-email text =
+  let wrong = Some "Write an address such as name@example.org."
+  in case scan/string-split-on "@" text of
+    [name, host] ->
+      if name /= "" && scan/string-contains "." host && not (scan/string-starts-with "." host) && not (scan/string-ends-with "." host) && not (any is-space (string/unpack text)) then None
+        else wrong
+    _ -> wrong
+
+is-space: Char -> Bool
+is-space c = c == ' ' || c == '\t' || c == '\n'
+
+-- Many to many
+
+-- | Rows of another table that belong to a row of this one, through a table with the ids of
+-- both. An action that accepts the link can choose them.
+data Link actor r = {
+  name: String,
+  label: String,
+  through: String,
+  -- | The columns of `through`: the id of this row, that of the other, and its place in the
+  -- list, if the order matters.
+  mine: String,
+  theirs: String,
+  place: Option String,
+  to: Target actor,
+}
+
+-- | The table in between can be the other table itself. With
+-- `linked "talks" "Talks" talk-table (not-null talk.event-id) talk.id None talks`, an event has
+-- its talks. Such a link can only be shown.
+linked: forall actor r t j. (name: String) -> (label: String) -> Table j -> (mine: Field j (Id r)) -> (theirs: Field j (Id t)) -> (place: Option (Field j I64)) -> Subject actor t -> Link actor r
+linked name label through mine theirs place to = Link
+  { name
+  , label
+  , through = through.name
+  , mine = mine.column.name
+  , theirs = theirs.column.name
+  , place = (case place of
+      Some field -> Some field.column.name
+      None -> None)
+  , to = target to
+  }
+
+-- Actions
+
+data Does
+  | Adds
+  | Changes
+  | Removes
+  deriving (Eq)
+
+data Action actor r = {
+  -- | In addresses, such as `edit`.
+  name: String,
+  -- | On buttons, such as `Edit`.
+  label: String,
+  does: Does,
+  -- | The columns that somebody can give a value. Any other is an error.
+  accepts: List (Column r),
+  -- | The links that somebody can choose.
+  links: List String,
+  -- | What the action sets by itself.
+  sets: Timestamp -> actor -> List (Given r),
+  -- | Who may do it, and with which rows. For a new row, this is about the row as it will be.
+  allows: actor -> Reach r,
+  -- | A question before it happens, or nothing.
+  asks: String,
+  -- | What to say afterwards.
+  done: String,
+}
+
+-- | An action that nobody may do yet.
+action: forall actor r. Does -> (name: String) -> (label: String) -> (done: String) -> Action actor r
+action does name label done = Action
+  { name, label, does, accepts = [], links = [], sets = \_ _ -> [], allows = \_ -> Nothing, asks = "", done }
+
+adding: forall actor r. (name: String) -> (label: String) -> (done: String) -> Action actor r
+adding = action Adds
+
+changing: forall actor r. (name: String) -> (label: String) -> (done: String) -> Action actor r
+changing = action Changes
+
+removing: forall actor r. (name: String) -> (label: String) -> (done: String) -> Action actor r
+removing = action Removes
+
+-- Resources
+
+data Resource actor r = {
+  known: Subject actor r,
+  id: Field r (Id r),
+  -- | It goes up with each change, and a change names the version that somebody saw.
+  version: Field r I64,
+  -- | What more than one are called, as a heading.
+  many: String,
+  inputs: List (Input actor r),
+  -- | What a list shows after the title. Each has an input, as the ones below.
+  listed: List (Column r),
+  searched: List (Column r),
+  sorted: List (Column r),
+  -- | Columns that a list can be narrowed by: those with options, and those that refer to
+  -- another row.
+  narrowed: List (Column r),
+  -- | The column whose options the list counts.
+  tallied: Option (Column r),
+  links: List (Link actor r),
+  -- | The links that a list shows.
+  listed-links: List String,
+  -- | What to say when a constraint of the table stops an action, by its name.
+  explained: List (String, String),
+  -- | What else has to hold after an action that adds or changes a row. Each gives what's
+  -- wrong, with the name of a column or link, or an empty one if it's about all of it.
+  checks: List (Outcome r -> Option (String, String)),
+  -- | What every action sets that adds or changes a row, such as the time.
+  stamps: Timestamp -> actor -> List (Given r),
+  actions: List (Action actor r),
+}
+
+-- | A resource without inputs and actions.
+resource: forall actor r. Subject actor r -> (many: String) -> Field r (Id r) -> Field r I64 -> Resource actor r
+resource known many id version = Resource
+  { known, id, version, many, inputs = [], listed = [], searched = [known.title], sorted = [known.title], narrowed = [], tallied = None
+  , links = [], listed-links = [], explained = [], checks = [], stamps = \_ _ -> [], actions = []
+  }
+
+input-for: forall actor r. Resource actor r -> Column r -> Option (Input actor r)
+input-for about column = input-called about column.name
+
+input-called: forall actor r. Resource actor r -> String -> Option (Input actor r)
+input-called about name = find (\one -> one.column.name == name) about.inputs
+
+action-called: forall actor r. Resource actor r -> String -> Option (Action actor r)
+action-called about name = find (\one -> one.name == name) about.actions
+
+link-called: forall actor r. Resource actor r -> String -> Option (Link actor r)
+link-called about name = find (\one -> one.name == name) about.links
+
+-- Rows
+
+-- | A row, with those of its columns that somebody asked for.
+data Row r = { id: Id r, version: I64, cells: List (String, Cell) }
+
+-- | None if the row was read without this column.
+value: forall r a. Field r a -> Row r -> Option a
+value field row = case lookup field.column.name row.cells of
+  Some cell -> Some (field.held.get cell)
+  None -> None
+
+-- | Whether a column has this value in a row that was read with it.
+holds: forall r a. Field r a -> a -> Row r -> Bool
+holds field wanted row = lookup field.column.name row.cells == Some (field.held.put wanted)
+
+-- | A row as an action would leave it, with the ids of all that it's linked with, whoever asks.
+data Outcome r = { row: Row r, links: List (String, List I64) }
+
+-- | A value as a form has it, which `parsed` reads again.
+shown-text: Cell -> String
+shown-text cell = case cell of
+  Whole number -> string/from-i64 number
+  Words text -> text
+  Flag yes -> if yes then "yes" else "no"
+  Day date -> iso/date-to-string date
+  Moment micros -> maybe "" iso/timestamp-to-string (timestamp/from-unix-micros micros)
+  Empty _ -> ""
+
+-- What somebody gives an action
+
+-- | A text for a column as its value, or what's wrong with it.
+parsed: forall actor r. Input actor r -> String -> Result String Cell
+parsed one typed =
+  let text = tidied one.shape typed
+  in if text == "" then blank one
+    else if has-odd-characters (is-long one.shape) text then Err "This has a character that can't be kept."
+    else if string/length text > longest one.shape then Err (string/concat-all ["Use at most ", string/from-nat (longest one.shape), " characters."])
+    else case filter-map (\check -> check text) one.checks of
+      wrong : _ -> Err wrong
+      [] -> as-cell one text
+
+tidied: forall actor. Shape actor -> String -> String
+tidied shape typed = if is-long shape then scan/string-rstrip (scan/string-normalize-newlines typed) else scan/string-strip typed
+
+is-long: forall actor. Shape actor -> Bool
+is-long shape = case shape of
+  Lines -> True
+  Markdown -> True
+  _ -> False
+
+-- | A limit for texts that have no other, in characters.
+longest: forall actor. Shape actor -> Nat
+longest shape = if is-long shape then 100000 else 1000
+
+-- | Control characters. PostgreSQL can't keep the first of them, and none has a use here.
+has-odd-characters: (long: Bool) -> String -> Bool
+has-odd-characters long text = any (\c -> c < ' ' && not (long && (c == '\n' || c == '\t'))) (string/unpack text)
+
+blank: forall actor r. Input actor r -> Result String Cell
+blank one = case (one.is-needed, one.column.is-optional, one.column.kind) of
+  (True, _, _) -> Err (case one.shape of
+    Options _ -> "Choose one."
+    Refers _ -> "Choose one."
+    Calendar -> "Choose a day."
+    _ -> "Fill this in.")
+  (_, True, kind) -> Ok (Empty kind)
+  (_, _, Texts) -> Ok (Words "")
+  (_, _, Flags) -> Ok (Flag False)
+  _ -> Err "Fill this in."
+
+as-cell: forall actor r. Input actor r -> String -> Result String Cell
+as-cell one text = case one.column.kind of
+  Texts -> case one.shape of
+    Options options -> if any (\(option, _) -> option == text) options then Ok (Words text) else Err "Choose one of the options."
+    _ -> Ok (Words text)
+  Wholes -> either (\_ -> Err "Write a whole number.") (\number -> Ok (Whole number)) (strconv/parse-int text 10 64)
+  Flags -> case text of
+    "yes" -> Ok (Flag True)
+    "no" -> Ok (Flag False)
+    _ -> Err "Choose yes or no."
+  Days -> case iso/date-from-string text of
+    Ok date -> if year date >= 1 then Ok (Day date) else Err "Choose a later day."
+    Err _ -> Err "Write a day such as 2026-03-01."
+  Moments -> case iso/timestamp-from-string text of
+    Ok moment -> Ok (Moment (timestamp/to-unix-micros moment))
+    Err _ -> Err "Write a time such as 2026-03-01T09:30:00Z."
+
+-- | Why an action didn't happen. Nothing has changed then, except perhaps after
+-- `Failed (Unsure …)`.
+data Problem r
+  -- | There's no such row, or none that this person may see.
+  | Missing
+  | Refused
+  -- | Somebody has changed it since. This is how it is now.
+  | Stale (Row r)
+  -- | What's wrong, by the name of the column or link. An empty name is for all of it.
+  | Invalid (List (String, String))
+  -- | Names of values that the action doesn't accept.
+  | Unaccepted (List String)
+  | Failed Failure
+
+-- | What an action is given, by the names of the columns, as values. A new row needs all that
+-- the action accepts, unless the table has a value for it. A change only has to name what it
+-- changes.
+prepared: forall actor r. Resource actor r -> Action actor r -> List (String, String) -> Result (Problem r) (List (Given r))
+prepared about act texts =
+  let
+    accepted = map (\column -> column.name) act.accepts
+    others = filter (\name -> not (elem name accepted)) (map (\(name, _) -> name) texts)
+    results = concat-map (\one -> given-for act texts one) (filter-map (\column -> input-for about column) act.accepts)
+    wrong = filter-map (\(name, outcome) -> (case outcome of
+      Err why -> Some (name, why)
+      Ok _ -> None)) results
+  in case (others, wrong) of
+    (_ : _, _) -> Err (Unaccepted others)
+    (_, _ : _) -> Err (Invalid wrong)
+    _ -> Ok (filter-map (\(_, outcome) -> to-option outcome) results)
+
+given-for: forall actor r. Action actor r -> List (String, String) -> Input actor r -> List (String, Result String (Given r))
+given-for act texts one =
+  let
+    name = one.column.name
+    outcome = \text -> (case parsed one text of
+      Ok cell -> Ok (Given { column = one.column, cell })
+      Err why -> Err why)
+  in case (lookup name texts, act.does) of
+    (Some text, _) -> [(name, outcome text)]
+    (None, Adds) -> if one.column.has-default then [] else [(name, outcome "")]
+    _ -> []
+
+-- Mistakes in a declaration
+
+-- | What's wrong with a resource that its types don't show. Somebody who may do everything,
+-- and any time, are for asking the actions what they set.
+gaps: forall actor r. actor -> Resource actor r -> List String
+gaps actor about =
+  let
+    names = map (\one -> one.name) about.actions
+    without-input = \which columns -> filter-map (\column -> (case input-for about column of
+      None -> Some (string/concat-all [which, " names the column ", column.name, ", which has no input"])
+      Some _ -> None)) columns
+    lists = concat-map identity
+      [without-input "listed" about.listed
+      , without-input "searched" about.searched
+      , without-input "sorted" about.sorted
+      , without-input "narrowed" about.narrowed
+      , without-input "tallied" (maybe [] (\one -> [one]) about.tallied)
+      ]
+    found = concat-map identity
+      [map (\name -> string/concat "there are two actions called " name) (repeated names)
+      , lists
+      , concat-map (\name -> if is-some (link-called about name) then [] else [string/concat "listed-links names a link that isn't there: " name]) about.listed-links
+      , concat-map (\(name, _) -> if is-some (lookup name about.known.table.rules) then [] else [string/concat "explained names a constraint that isn't there: " name]) about.explained
+      , concat-map (\act -> map (\one -> string/concat-all ["the action ", act.name, ": ", one]) (action-gaps actor about act)) about.actions
+      ]
+  in map (\one -> string/concat-all [about.known.name, ": ", one]) found
+
+repeated: List String -> List String
+repeated names = case names of
+  [] -> []
+  name : rest -> if elem name rest then name : repeated rest else repeated rest
+
+action-gaps: forall actor r. actor -> Resource actor r -> Action actor r -> List String
+action-gaps actor about act =
+  let
+    set = map (\one -> one.column.name) (append (act.sets timestamp/epoch actor) (about.stamps timestamp/epoch actor))
+    accepted = map (\one -> one.name) act.accepts
+    automatic = [about.id.column.name, about.version.column.name]
+    without-input = concat-map (\name -> (case input-called about name of
+      None -> [string/concat-all ["it accepts ", name, ", which has no input"]]
+      Some one -> (case one.shape of
+        Clock -> [string/concat-all ["it accepts ", name, ", and forms can't ask for a time"]]
+        _ -> []))) accepted
+    reserved = concat-map (\name -> if elem name automatic then [string/concat-all ["it accepts ", name, ", which only the database sets"]] else []) accepted
+    twice = concat-map (\name -> if elem name set then [string/concat-all ["it accepts ", name, " and also sets it"]] else []) accepted
+    links = concat-map (\name -> if is-some (link-called about name) then [] else [string/concat "it takes a link that isn't there: " name]) act.links
+    missing = case act.does of
+      Adds -> concat-map (\column ->
+        if column.has-default || column.is-optional || elem column.name accepted || elem column.name set then []
+          else [string/concat-all ["a new row needs ", column.name, ", and nothing gives it one"]]) about.known.table.columns
+      _ -> []
+  in concat-map identity [without-input, reserved, twice, links, missing]
