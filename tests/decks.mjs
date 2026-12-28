@@ -518,31 +518,36 @@ const onlyInChrome = {
     }
   },
 
-  async "every slide can be read in the overview, and so can the field for a number"({
+  async "every slide can be read in the overview, and so can the notes and the field for a number"({
     check,
     open,
   }) {
-    for (const scheme of ["light", "dark"])
+    for (const scheme of ["light", "dark"]) {
+      const media = { "prefers-color-scheme": scheme };
+      const readable = async (page, what, selector) => {
+        const end = performance.now() + 5000;
+        let worst;
+        do {
+          const found = await page.run(texts, selector);
+          const behind = await seen(page, ...found.map(({ at }) => at));
+          worst = Math.min(...found.map(({ colour }, i) => contrast(colour, behind[i])));
+        } while (!(worst > 3 && worst <= 21) && performance.now() < end);
+        const on = `${what} in ${scheme} colours`;
+        check(on, worst > 3 && worst <= 21, `a contrast of ${worst}`);
+      };
+      const notes = await open("/castles/?showNotes=true#/1", { media });
+      await readable(notes, "the notes", ".speaker-notes p");
       for (const from of [4, 5]) {
-        const page = await open(`/bread/#/${from}`, { media: { "prefers-color-scheme": scheme } });
-        const readable = async (what, selector) => {
-          const end = performance.now() + 5000;
-          let worst;
-          do {
-            const found = await page.run(texts, selector);
-            const behind = await seen(page, ...found.map(({ at }) => at));
-            worst = Math.min(...found.map(({ colour }, i) => contrast(colour, behind[i])));
-          } while (!(worst > 3 && worst <= 21) && performance.now() < end);
-          const on = `${what} from slide ${from} in ${scheme} colours`;
-          check(on, worst > 3 && worst <= 21, `a contrast of ${worst}`);
-        };
+        const page = await open(`/bread/#/${from}`, { media });
         await page.press("g");
-        await readable("the field", ".jump-to-slide-input");
+        await readable(page, `the field on slide ${from}`, ".jump-to-slide-input");
         await page.press("Escape");
         await page.press("o");
         await page.until(() => document.querySelector(".reveal.overview"));
-        await readable("the others", ".slides > :not(.present) :is(h1, p:not(.picture))");
+        const others = ".slides > :not(.present) :is(h1, p:not(.picture))";
+        await readable(page, `the others from slide ${from}`, others);
       }
+    }
   },
 
   async "a line can leave the window, and D saves the board"({ check, open }) {

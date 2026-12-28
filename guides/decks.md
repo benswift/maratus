@@ -201,8 +201,9 @@ ground of its own, so that it can be read on any picture.
 ### Notes, timers and QR codes
 
 A block of code with the language `notes` is for the speaker, and can have
-Markdown in it. One with the language `comment` is for you, and isn't in the
-page at all.
+Markdown in it. An address like `/everything/?showNotes=true` has the notes
+beside the slides, for somebody who reads them later. A block with the language
+`comment` is for you, and isn't in the page at all.
 
 `<Timer minutes={5} />` counts down once somebody starts it.
 `<Timer minutes={5} overlay />` is in a corner of the slide, for one with
