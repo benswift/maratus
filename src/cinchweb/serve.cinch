@@ -7,11 +7,13 @@
 import crypto/hmac as hmac
 import data/bytes as bytes
 import data/bytes/build as build
+import data/bytes/view as view
 import data/hash-map as table
 import data/json
 import data/list as list
 import data/nat as nat
 import data/string as string
+import data/unicode as unicode
 import effect/clock as clock
 import effect/stm (STM)
 import net/http/web-socket/frame as frame
@@ -42,7 +44,7 @@ import cinchweb/serve/range (in-range)
 import cinchweb/serve/loop as loop
 import cinchweb/serve/web-socket as web-socket
 import cinchweb/terminal (complain)
-import cinchweb/words (replace)
+import cinchweb/words (after, replace)
 
 export App (..), Answer (..), Limits (..), Program, usual-limits, app, run
 export html-response, refusal-response, redirect
@@ -96,7 +98,7 @@ data Limits = {
   waiting: I64,
   -- | Events from one page in ten seconds.
   events: Nat,
-  -- | Fields in an event, with each entry of a list.
+  -- | Fields in an event or in a posted form, with each entry of a list.
   fields: Nat,
   -- | Seconds without a request before the server hangs up.
   idle: U64,
@@ -226,6 +228,7 @@ requests app now connection input since news =
           peer <- upgrade app now connection request
           (peer, news)
         else if is-forged app request then refuse connection 403 news
+        else if is-crowded app.limits.fields request then refuse connection 413 news
         else do
           reply <- respond app request
           case reply of
@@ -430,6 +433,16 @@ is-forged app request =
     (Some _, Some origin) -> not (elem origin app.origins)
     (Some _, None) -> True
     (None, Some _) -> not may
+
+-- | Whether a posted form has more fields than this. That's one more than there are `&` between
+-- them, which are quicker to count than to read the form.
+is-crowded: (limit: Nat) -> WireRequest -> Bool
+is-crowded limit request =
+  let kind = string/pack (map unicode/to-lower (string/unpack (maybe "" identity (http/req-header request "Content-Type"))))
+  in case after "urlencoded" kind of
+    Some _ -> maybe True (\between -> between >= limit)
+      (nat/checked-from-i64 (wrapping-u64-to-i64 (view/byte-count (view/view (http/req-body request)) (string/to-bytes "&"))))
+    None -> False
 
 -- | Whether a page of ours sent this, going by `Origin`, which scripts can't change. It's also
 -- the only thing that keeps other sites from opening a WebSocket with the reader's cookie.
