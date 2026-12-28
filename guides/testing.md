@@ -165,6 +165,8 @@ does, which takes twice as long.
 `explore` uses the real program, up to a number of steps. Cinch also has
 `machine`, which goes through every state of a model while it compiles. A model
 suits rules with many cases and no pages, such as what happens to messages when
-connections come and go.
+connections come and go. Write `#[critical]` above the `machine`. Without it, the
+compiler stops after 4,096 states, or as many as `max_states` says, and doesn't
+tell you that there are more.
 [connection.cinch](../tests/programs/connection.cinch) is the model of how a page
 and the server of CinchWeb talk to each other.
