@@ -78,6 +78,8 @@ OWN = [
     ("components", "a\n\n<A>\n\nb", "page.md:3: <A> has no end. It needs </A>, or a / before its own >"),
     ("components", "<A>\n\nb\n\n</B>\n\n</A>\n\n</A>", "page.md:5: </B> closes nothing here\npage.md:9: </A> closes nothing here"),
     ("components", "<A\n b={x: [}\n/> <C", "page.md:1: the value of b has to be plain data. did not find expected node content\npage.md:3: <C doesn't go on as a tag. Write it as <C name=\"value\" />, or with \\< if it isn't one"),
+    ("components", "- a {/* b */}c\n{/* d */}\n- {/* e */}\n\n{/* f */}", "<ul>\n<li>a c\n</li>\n<li></li>\n</ul>\n"),
+    ("comments", "{/* a: b */}\n\n{/* c\nd */} {/*e*/}\n\nf {/* g */} *{/* h */}i*\n\n- {/* j */}\n\n<A>\n{/* k */}\n</A>", "<p>1: a: b</p>\n<p>3: c\nd</p>\n<p>4: e</p>\n<p>f (g) <em>(h)i</em></p>\n<ul>\n<li>8: j</li>\n</ul>\n<p>11: k</p>\n"),
     ("used", "<A>\n\n- *<B/>*\n\n| a |\n|---|\n| [<C/>](d) |\n\n</A>\n\n> # :::e[<F/>]\n>\n> :::g[<H/>]\n> <I/>[^1]\n> :::\n\n[^1]: <J/>", "A:1 B:3 C:7 F:11 g:13 H:13 I:14 J:17"),
     ("smart", "`a`'s *b*'s **c**'s [d](/d)'s and 'e `f`' it's", '<p><code>a</code>’s <em>b</em>’s <strong>c</strong>’s <a href="/d">d</a>’s and ‘e <code>f</code>’ it’s</p>\n'),
     ("commonmark", "a[^1] ~b~ www.x.org\n\n[^1]: c d\n\n| a |\n|---|\n\n:::tip\ne\n:::", "<p>a[^1] ~b~ www.x.org</p>\n<p>[^1]: c d</p>\n<p>| a |\n|---|</p>\n<p>:::tip\ne\n:::</p>\n"),

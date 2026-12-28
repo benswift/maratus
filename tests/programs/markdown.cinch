@@ -1,8 +1,9 @@
 -- Markdown on standard input, HTML on standard output. Its arguments are options: `smart` for
 -- curly quotes, `commonmark` for nothing else, `components` for the tags of MDX, whose names
--- and attributes come out as text, `used` for only a list of them, `usual` for the directives
--- that every site has, `code` for coloured blocks of code, and `untrusted`. With `many`, the
--- input has several documents with a zero after each one, and so does the output.
+-- and attributes come out as text, `used` for only a list of them, `comments` for those of MDX
+-- as text, `usual` for the directives that every site has, `code` for coloured blocks of code,
+-- and `untrusted`. With `many`, the input has several documents with a zero after each one, and
+-- so does the output.
 import algebra/semigroup
 import data/bytes/build as build
 import data/string as string
@@ -17,7 +18,7 @@ import cinchweb/markdown as markdown
 import cinchweb/markdown/code (with-code)
 import cinchweb/markdown/components (place, used, usual)
 import cinchweb/markdown/html as markdown-html
-import cinchweb/markdown/tree (Document, Use)
+import cinchweb/markdown/tree (Comment, CommentText, Document, Node, Paragraph, Text, Use, each-block, each-inline, in-document)
 import cinchweb/markdown/untrusted (untrusted)
 import cinchweb/problem (Checked, Fine, Wrong, and-then, describe, in-file)
 import cinchweb/words (split)
@@ -51,10 +52,11 @@ each change texts = case texts of
 converted: List String -> String -> [IO] String
 converted words text = do
   read <- markdown/read (markdown/Options
-    { first-line = 1, smart = elem "smart" words, components = elem "components" words || elem "used" words
+    { first-line = 1, smart = elem "smart" words, components = any (elem _ words) ["components", "used", "comments"]
     , additions = not (elem "commonmark" words) }) text
   let
-    safe = if elem "untrusted" words then untrusted else if elem "code" words then with-code else identity
+    safe = if elem "untrusted" words then untrusted else if elem "code" words then with-code
+      else if elem "comments" words then commented else identity
     placed = \document -> if elem "usual" words then place usual document
       else if elem "components" words then place spelt document
       else Fine document
@@ -62,6 +64,14 @@ converted words text = do
     Fine document | elem "used" words -> scan/join " " (map (\use -> use.name <> ":" <> nat-to-string use.given.line) (used document))
     Fine document -> safe-html-raw (markdown-html/document document)
     Wrong problems -> scan/join "\n" (map describe problems)
+
+-- | Comments as text, with the line of those that stand alone.
+commented: Document -> Document
+commented document = in-document (\nodes -> each-block (\node -> case node.block of
+  Comment said -> [Node { line = node.line, block = Paragraph [Text (string/concat-all [nat-to-string node.line, ": ", said])] }]
+  _ -> [node]) (each-inline (\inline -> case inline of
+    CommentText said -> [Text ("(" <> said <> ")")]
+    _ -> [inline]) nodes)) document
 
 -- | A component with its name and its attributes, to see what was read.
 spelt: Use -> SafeHtml -> Checked SafeHtml

@@ -13,7 +13,7 @@ import text/scan as scan
 import text/show (nat-to-string)
 import text/strconv as strconv
 
-import cinchweb/markdown/tree (Block, Code, CodeText, Component, ComponentText, Document, Emphasis, Heading, Html, HtmlText, Image, Inline, Item, Items, LineEnd, Link, Node, Note, Paragraph, Quote, Strong, Struck, Table, Target, Text, Use)
+import cinchweb/markdown/tree (Block, Code, CodeText, Comment, CommentText, Component, ComponentText, Document, Emphasis, Heading, Html, HtmlText, Image, Inline, Item, Items, LineEnd, Link, Node, Note, Paragraph, Quote, Strong, Struck, Table, Target, Text, Use)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, and-then, both, problem)
 import cinchweb/words (after, before, replace, split)
 import cinchweb/yaml (Content, Field, Fields, Flag, Value, Whole, Words)
@@ -37,7 +37,9 @@ data Kind
   | Single String Value
   -- | A space that a formatter wrote as `{" "}`
   | Space
-  -- | An import or a comment
+  -- | A comment, without the spaces around it
+  | Says String
+  -- | An import
   | Dropped
   -- | What's wrong with it, if it isn't in code
   | Broken String
@@ -69,6 +71,7 @@ data Raw
   | RawCloses String
   | RawSingle String (List Given)
   | RawSpace
+  | RawSays String
   | RawDropped
   | RawBroken String
 
@@ -120,7 +123,7 @@ expression-at: String -> Bytes -> Nat -> Option Found
 expression-at source raw at = case () of
   _ | starts source at "{\" \"}" -> Some (Found { from = at, to = at + 5, tag = RawSpace })
   _ | starts source at "{/*" -> case after-mark source (at + 3) "*/}" of
-    Some end -> Some (Found { from = at, to = end, tag = RawDropped })
+    Some end -> Some (Found { from = at, to = end, tag = RawSays (scan/string-strip (string/slice-bytes source (at + 3) (nat/saturating-sub end 3))) })
     None -> None
   _ -> None
 
@@ -216,6 +219,7 @@ known source found at line marked tags = case found of
       RawSingle name given -> with-values given place (Single name _) here
       RawCloses name -> Closes name
       RawSpace -> Space
+      RawSays text -> Says text
       RawDropped -> Dropped
       RawBroken what -> Broken what
     known source rest one.to (here + extra) (marked + before-it)
@@ -347,8 +351,10 @@ line-of tags line = case tags of
 #[diverges]
 in-nodes: Tags -> (Nat -> Nat) -> List Node -> Checked (List Node)
 in-nodes tags line nodes = and-then
-  (\pieces -> nested (\tag name given content closed ->
-    Node { line = tag.line, block = Component (Use { name, label = [], given, closed, content }) }) (concat-map identity pieces))
+  (\pieces -> nested
+    (\tag name given content closed -> Node { line = tag.line, block = Component (Use { name, label = [], given, closed, content }) })
+    (\tag text -> Node { line = tag.line, block = Comment text })
+    (concat-map identity pieces))
   (all-of (map (in-node tags line) nodes))
 
 #[diverges]
@@ -406,7 +412,10 @@ last-tags line pieces = case reverse pieces of
   _ -> map (\content -> [Content (Node { line, block = Paragraph content })]) (text-of pieces)
 
 text-of: List (Piece Inline) -> Checked (List Inline)
-text-of pieces = nested (\_ name given content closed -> ComponentText (Use { name, label = content, given, closed, content = [] })) pieces
+text-of pieces = nested
+  (\_ name given content closed -> ComponentText (Use { name, label = content, given, closed, content = [] }))
+  (\_ text -> CommentText text)
+  pieces
 
 opened: Tag -> Option String
 opened tag = case tag.kind of
@@ -507,30 +516,30 @@ restored tags text = string/concat-all (map (\piece -> case piece of
   Tagged tag -> tag.source) (at-marks tags text))
 
 -- | Put what's between two tags into a component.
-nested: (Tag -> String -> Value -> List a -> Bool -> a) -> List (Piece a) -> Checked (List a)
-nested make pieces =
-  let (found, _, wrong) = until-end make [] pieces
+nested: (Tag -> String -> Value -> List a -> Bool -> a) -> (Tag -> String -> a) -> List (Piece a) -> Checked (List a)
+nested make comment pieces =
+  let (found, _, wrong) = until-end make comment [] pieces
   in if is-empty wrong then Fine found else Wrong wrong
 
 -- `open` has the names of the components around these, starting with the nearest.
 #[diverges]
-until-end: (Tag -> String -> Value -> List a -> Bool -> a) -> (open: List String) -> List (Piece a) -> (List a, List (Piece a), List Problem)
-until-end make open pieces = case pieces of
+until-end: (Tag -> String -> Value -> List a -> Bool -> a) -> (Tag -> String -> a) -> (open: List String) -> List (Piece a) -> (List a, List (Piece a), List Problem)
+until-end make comment open pieces = case pieces of
   [] -> ([], [], [])
   Content one : rest ->
-    let (more, left, wrong) = until-end make open rest
+    let (more, left, wrong) = until-end make comment open rest
     in (one : more, left, wrong)
   Tagged tag : rest ->
     let
       go-on = \first after-it before-it ->
-        let (more, left, wrong) = until-end make open after-it
+        let (more, left, wrong) = until-end make comment open after-it
         in (append first more, left, append before-it wrong)
       wrong-here = \what -> [problem "" tag.line what]
     in case tag.kind of
       Single name given -> go-on [make tag name given [] True] rest []
       Opens name given ->
         let
-          (inside, after-it, wrong) = until-end make (name : open) rest
+          (inside, after-it, wrong) = until-end make comment (name : open) rest
           (closed, others) = case after-it of
             Tagged end : more | closed-by end == Some name -> (True, more)
             _ -> (False, after-it)
@@ -538,4 +547,5 @@ until-end make open pieces = case pieces of
         in go-on [make tag name given inside closed] others (append wrong ends)
       Closes name -> if elem name open then ([], pieces, []) else go-on [] rest (wrong-here ("</" <> name <> "> closes nothing here"))
       Broken what -> go-on [] rest (wrong-here what)
+      Says text -> go-on [comment tag text] rest []
       _ -> go-on [] rest []
