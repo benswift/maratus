@@ -196,6 +196,9 @@ puts a link beside each heading, and `with-wide-tables` lets tables scroll.
 `:::tip` and the like. `place` with a function of your own shows components, such
 as `<Picture file="cat.webp" />` in a file that ends in `.mdx`.
 
+[cinchweb/markdown/source](../src/cinchweb/markdown/source.cinch) writes a
+`Document` as Markdown again, for a site that also has its pages as text.
+
 ## Styles, pictures and fonts
 
 `assets/folder` puts the files from `assets` into the site, each under a name
