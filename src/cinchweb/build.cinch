@@ -19,7 +19,7 @@ import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
 import cinchweb/project (Package, Plugin, absolute, framework, inputs, packages-with, under)
 import cinchweb/words (after, before, split, without-start)
 
-export Order (..), Built (..), Meanwhile (..), build, build-unless, check, check-each, checked-types, compiler
+export Order (..), Built (..), Meanwhile (..), build, build-unless, check, prepared, check-each, checked-types, compiler
 
 -- | What to compile, and how.
 data Order = {
@@ -63,6 +63,15 @@ build-unless meanwhile order = make "build" meanwhile order
 -- | Only look for mistakes. This doesn't run the scripts that compile C parts.
 check: Order -> [IO] Checked Built
 check order = to-its-end "check" order
+
+-- | Only put together what a check compiles, as `check` does before it runs the compiler. If
+-- this fails, no module is to blame for it.
+prepared: Order -> [IO] Checked Unit
+prepared order = do
+  plan <- planned "check" order
+  case plan of
+    Wrong problems -> Wrong problems
+    Fine one -> prepare (under order.work "root") one.needed one.made one.links
 
 to-its-end: (verb: String) -> Order -> [IO] Checked Built
 to-its-end verb order = do
@@ -130,13 +139,23 @@ last-part name = maybe name identity (last (split "/" name))
 link-in: String -> Option (String, String)
 link-in line = map (\real -> (before " " line, real)) (after " " line)
 
-make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
-make verb meanwhile order = do
+-- | What a build has to know before it runs the compiler.
+data Plan = {
+  checkout: String,
+  needed: List Package,
+  made: Native,
+  links: Links,
+  -- | It's another one after a change to anything that counts.
+  stamp: String,
+}
+
+planned: (verb: String) -> Order -> [IO] Checked Plan
+planned verb order = do
   home <- compiler
   found <- packages-with order.optional order.project
   case (home, found) of
-    (None, _) -> Some (Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"])
-    (_, Wrong problems) -> Some (Wrong problems)
+    (None, _) -> Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
+    (_, Wrong problems) -> Wrong problems
     (Some checkout, Fine all-needed) -> do
       -- The compiler brings its own library, so that's not a package to link here.
       own-library <- absolute (checkout <> "/packages/stdlib")
@@ -144,31 +163,36 @@ make verb meanwhile order = do
       native <- (if verb == "check" then Fine (Native { archives = [], libraries = [], stamps = [] })
         else compiled-parts checkout order.work needed)
       sources <- inputs needed
-      case native of
-        Wrong problems -> Some (Wrong problems)
-        Fine made -> do
-          entry <- files/below (files/folder-of order.program)
-          let
-            root = under order.work "root"
-            links = linked order.program sources
-            stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links
-          before-this <- files/read-text (under order.work (verb <> ".stamp"))
-          there <- (if verb == "check" then True else files/exists order.output)
-          if there && before-this == Some stamp then Some (Fine (Built { fresh = False, packages = needed }))
-            else do
-              meanwhile.begin ()
-              placed <- prepare root needed made links
-              case placed of
-                Wrong problems -> Some (Wrong problems)
-                Fine _ -> do
-                  outcome <- compile verb meanwhile.give-up checkout root links made order
-                  case outcome of
-                    None -> None
-                    Some (Wrong problems) -> Some (Wrong problems)
-                    Some (Fine _) -> do
-                      kept <- files/write (under order.work (verb <> ".stamp")) (string/to-bytes stamp)
-                      ignore kept
-                      Some (Fine (Built { fresh = True, packages = needed }))
+      entry <- files/below (files/folder-of order.program)
+      let links = linked order.program sources
+      map (\made -> Plan
+        { checkout, needed, made, links
+        , stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links }) native
+
+make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
+make verb meanwhile order = do
+  plan <- planned verb order
+  case plan of
+    Wrong problems -> Some (Wrong problems)
+    Fine one -> do
+      let root = under order.work "root"
+      before-this <- files/read-text (under order.work (verb <> ".stamp"))
+      there <- (if verb == "check" then True else files/exists order.output)
+      if there && before-this == Some one.stamp then Some (Fine (Built { fresh = False, packages = one.needed }))
+        else do
+          meanwhile.begin ()
+          placed <- prepare root one.needed one.made one.links
+          case placed of
+            Wrong problems -> Some (Wrong problems)
+            Fine _ -> do
+              outcome <- compile verb meanwhile.give-up one.checkout root one.links one.made order
+              case outcome of
+                None -> None
+                Some (Wrong problems) -> Some (Wrong problems)
+                Some (Fine _) -> do
+                  kept <- files/write (under order.work (verb <> ".stamp")) (string/to-bytes one.stamp)
+                  ignore kept
+                  Some (Fine (Built { fresh = True, packages = one.needed }))
 
 -- | The checkout of Cinch, from CINCH_HOME or the program `cinch` on the path.
 compiler: [IO] Option String

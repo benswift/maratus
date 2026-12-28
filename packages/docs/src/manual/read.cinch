@@ -14,7 +14,7 @@ import text/scan as scan
 import text/show (nat-to-string)
 
 import cinchweb/addresses (is-relative, parts, resolve)
-import cinchweb/build (Order, check, check-each, checked-types, compiler)
+import cinchweb/build (Order, check, check-each, checked-types, compiler, prepared)
 import cinchweb/decode (Decoder, list, optional, or-else, required, text, whole)
 import cinchweb/files as files
 import cinchweb/markdown as markdown
@@ -23,7 +23,7 @@ import cinchweb/problem (Checked, Fine, Wrong, Problem, all-of, describe, proble
 import cinchweb/project (Listed, absolute, manifest-name, packages, packages-with, under)
 import cinchweb/project as project
 import cinchweb/site/output (File, write-all)
-import cinchweb/words (after, before, split, without-end, without-start)
+import cinchweb/words (after, before, replace, split, without-end, without-start)
 
 import manual/cinchdoc (Loan, Declaration, Doc, Example, Listing, Member, Module, Other, Package, Remark, Source, array, cinchdoc-json, doc, from-json, object, package-json, remark)
 import manual/examples (Test, run, tests)
@@ -31,7 +31,7 @@ import manual/interface (Interface, Known, declarations, interface)
 import manual/names (is-file, is-module, is-package, is-version)
 import manual/scheme (Name, module-of, pieces, short)
 
-export Reading (..), read
+export Reading (..), read, seen-from
 
 data Reading = {
   -- | The folder of the package.
@@ -117,6 +117,16 @@ each-source folder listed found = case listed of
       None -> wrong ("there's no file " <> one.file)
       Some source -> Fine (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })) : found)
 
+-- | A message with each file as seen from this folder, such as `../kit/src/kit.cinch`. A page
+-- for others doesn't say where anything is on this computer.
+seen-from: (folder: String) -> String -> String
+seen-from folder message = climbing (reverse (filter (_ /= "") (split "/" folder))) "" message
+
+climbing: (folders: List String) -> (up: String) -> String -> String
+climbing folders up message = case folders of
+  [] -> message
+  _ : above -> climbing above (up <> "../") (replace (string/concat-all ["/", scan/join "/" (reverse folders), "/"]) up message)
+
 is-inside: String -> String -> Bool
 is-inside folder place = scan/string-starts-with (folder <> "/") place
 
@@ -143,16 +153,20 @@ check-all order folder given so-far = do
         let (fine, failing) = parted by-itself
         check-all order folder given (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
       (None, None) -> do
-        -- It can be any of them.
-        let names = map (\one -> one.name) left
-        by-themselves <- check-each 6 False (to-check order folder) names
-        case parted by-themselves of
-          (_, []) -> do
-            -- Together they fail, and each one alone doesn't.
-            kept <- check-each 6 True (to-check order folder) names
-            let (fine, failing) = parted kept
-            Fine (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
-          (_, failing) -> check-all order folder given (with-failing given failing so-far)
+        ready <- prepared (to-check order folder)
+        case ready of
+          Wrong unrelated -> Wrong unrelated
+          Fine _ -> do
+            -- It can be any of them.
+            let names = map (\one -> one.name) left
+            by-themselves <- check-each 6 False (to-check order folder) names
+            case parted by-themselves of
+              (_, []) -> do
+                -- Together they fail, and each one alone doesn't.
+                kept <- check-each 6 True (to-check order folder) names
+                let (fine, failing) = parted kept
+                Fine (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
+              (_, failing) -> check-all order folder given (with-failing given failing so-far)
 
 parted: List (String, Checked String) -> (List (String, String), List (String, String))
 parted results =
@@ -400,7 +414,7 @@ gathered order checkout folder one needs given refused borrowed modules = do
     about = Package
       { name = one.name, version = one.version, compiler = scan/string-strip revision, source
       , modules = map (\entry -> Listing
-          { name = entry.name, file = entry.file, exposed = entry.exposed, problem = lookup entry.name refused }) given
+          { name = entry.name, file = entry.file, exposed = entry.exposed, problem = map (seen-from folder) (lookup entry.name refused) }) given
       , guides = filter (scan/string-ends-with ".md") (map (\(name, _) -> name) guides)
       , others = map (\other -> Other
           { name = other.name, version = other.version

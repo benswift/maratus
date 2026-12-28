@@ -284,11 +284,24 @@ async function many() {
     mkdirSync(dirname(join(tree, name)), { recursive: true });
     writeFileSync(join(tree, name), words);
   };
-  const manifest = (name, modules) => `schema = 2\nname = "${name}"\nversion = "0.1.0"\n\nmodules = [\n${modules.map((one) => `  { path = "src/${one}.cinch" },\n`).join("")}]\n`;
+  const manifest = (name, modules, inside = "src/") => `schema = 2\nname = "${name}"\nversion = "0.1.0"\n\nmodules = [\n${modules.map((one) => `  { path = "${inside}${one}.cinch" },\n`).join("")}]\n`;
+  const needs = (...names) => names.map((name) => `\n[[dependencies]]\nname = "test/${name}"\nsource = "path"\npath = "../${name}"\n`).join("");
   put("plain/package.toml", manifest("test/plain", ["other", "plain"]));
   put("plain/src/other.cinch", "-- | Something else.\nexport other\n\nother: Int\nother = 1\n");
   put("plain/src/plain.cinch", "-- | Says one number.\nexport one\n\none: Int\none = 1\n");
   put("plain/examples/inner/package.toml", manifest("test/inner", ["inner"]));
+  // Two packages that have their modules right in their folders, beside files of the same names.
+  for (const name of ["kit", "uses"]) {
+    put(`${name}/README.md`, `# ${name}\n`);
+    put(`${name}/tests/run.cinch`, "main: Int\nmain = 0\n");
+  }
+  put("kit/package.toml", manifest("test/kit", ["kit/tools"], ""));
+  put("kit/kit/tools.cinch", "export more\n\n-- | One more.\nmore: Int -> Int\nmore = (_ + 1)\n");
+  put("uses/package.toml", `${manifest("test/uses", ["two"], "")}${needs("plain", "kit")}\n[[dependencies]]\nname = "cinch/stdlib"\nversion = "0.1.0"\n`);
+  put("uses/two.cinch", "import kit/tools (more)\nimport plain (one)\n\nexport two\n\n-- | One more than `plain.one`.\ntwo: Int\ntwo = more one\n");
+  // A package with a module of the same name as one that it needs.
+  put("again/package.toml", manifest("test/again", ["plain"]) + needs("plain"));
+  put("again/src/plain.cinch", "export one\n\none: Int\none = 1\n");
   // The compiler doesn't say which module has two imports that clash.
   put("clash/package.toml", manifest("test/clash", ["fine", "clashes", "uses"]));
   put("clash/src/fine.cinch", "export two\n\ntwo: Int\ntwo = 2\n");
@@ -300,18 +313,20 @@ async function many() {
   check("some of many packages can't be read", made.status === 1, `${made.status} ${made.said}`);
   const { packages, failed: without } = json(join(result, "results.json"));
   same("the others have manuals", packages.map(({ name, version, at }) => [name, version, at]),
-    [["test/clash", "0.1.0", "/test/clash/0.1.0/index.html"], ["test/plain", "0.1.0", "/test/plain/0.1.0/index.html"]]);
-  same("each failure is told", without.map(({ folder }) => folder), ["torn"]);
+    ["clash", "kit", "plain", "uses"].map((name) => [`test/${name}`, "0.1.0", `/test/${name}/0.1.0/index.html`]));
+  same("each failure is told", without.map(({ folder }) => folder), ["again", "torn"]);
+  same("also one that no module is to blame for", without[0].why, "../plain/src/plain.cinch: there's another module of this name in src/plain.cinch");
   const texts = files(result).map((name) => readFileSync(join(result, name), "utf8"));
   check("no page knows where the packages were", !texts.some((text) => text.includes(folder)));
-  const [clash, plain] = packages.map(({ manual }) => manual);
+  const [clash, , plain, uses] = packages.map(({ manual }) => manual);
   same("a module is found that the compiler didn't name, and what uses it", clash.refused.map(({ module }) => module), ["clashes", "uses"]);
   check("with the compiler's reason", clash.refused[0]?.why.includes("is-err"), clash.refused[0]?.why);
   same("a package without a README has the words of its own module", plain.brief, "Says one number.");
   const page = readFileSync(join(result, "test/plain/0.1.0/source/plain.html"), "utf8");
   check("the address of a tree leads to each package's files", page.includes('href="https://example.org/blob/main/plain/src/plain.cinch"'), /href="https:[^"]*"/.exec(page)?.[0]);
   const index = readFileSync(join(result, "index.html"), "utf8");
-  check("the first page has them all", ["test/clash", "test/plain", "torn"].every((name) => index.includes(name)));
+  check("the first page has them all", ["test/clash", "test/plain", "test/uses", "again", "torn"].every((name) => index.includes(name)));
+  same("a package can use others", uses.refused, []);
   // A repository whose newest revision has been pushed, as far as Git knows.
   const git = (...words) => execFileSync("git", ["-C", tree, "-c", "user.name=Vera", "-c", "user.email=vera@example.org", ...words], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
   git("init", "-q");
@@ -327,7 +342,7 @@ async function many() {
   same("one with changes hasn't", json(join(pushed, "package.json")).source, null);
   await docsIn(tree, "all", "--out", "manuals");
   const again = await docsIn(tree, "all", "--out", "manuals");
-  check("what's made in the tree isn't a package of it", again.said.startsWith("Reading 3 packages"), again.said);
+  check("what's made in the tree isn't a package of it", again.said.startsWith("Reading 6 packages"), again.said);
   const twice = await docs("all", tree, join(tree, "plain"), "--source", "https://example.org/", "--out", join(folder, "never"));
   check("one address can't be for two trees", twice.status !== 0 && !existsSync(join(folder, "never")), twice.said);
 }

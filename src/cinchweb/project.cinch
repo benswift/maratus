@@ -10,7 +10,7 @@ import text/toml as toml
 
 import cinchweb/files as files
 import cinchweb/problem (Checked, Fine, Wrong, problem)
-import cinchweb/words (split, without-end, without-start)
+import cinchweb/words (before, split, without-end, without-start)
 
 export Package (..), Plugin (..), Listed (..), packages, packages-with, framework, inputs, watched, absolute, under, manifest-name
 
@@ -121,8 +121,8 @@ package optional folder = do
       Err (toml/DuplicateKey name) -> Wrong [problem file 0 ("there are two of " <> name)]
       Err _ -> Wrong [problem file 0 "this isn't TOML"]
       Ok manifest -> do
-        let more = if optional then rows (field "optional-dependencies" manifest) else []
-        needs <- dependencies folder file (append (rows (field "dependencies" manifest)) more) []
+        let more = if optional then needs-in (field "optional-dependencies" manifest) else []
+        needs <- dependencies folder file (append (needs-in (field "dependencies" manifest)) more) []
         case needs of
           Wrong problems -> Wrong problems
           Fine folders -> Fine (described folder manifest, folders)
@@ -171,6 +171,13 @@ plugin row = case words-in "module" row of
   None -> None
   Some name -> Some (Plugin { name, allow = concat-map all-words (option-list (field "allow" row)) })
 
+-- | What a package needs, by name. Either `[dependencies]` has a line for each, or each is a
+-- `[[dependencies]]` with its name in it.
+needs-in: Option toml/Value -> List (String, toml/Value)
+needs-in value = filter (\(name, _) -> not (elem name ["cinch/stdlib", "stdlib", "cinch/base", "cinch-base"])) (case value of
+  Some (toml/TArray found) -> filter-map (\one -> map (\name -> (name, one)) (words-in "name" one)) found
+  _ -> rows value)
+
 -- | Only folders count, as nothing is fetched. Packages named by version are CinchWeb itself,
 -- those that it brings along for its databases, and the compiler's own, such as `cinch/web`.
 dependencies: String -> String -> List (String, toml/Value) -> List String -> [IO] Checked (List String)
@@ -185,9 +192,9 @@ dependencies folder file needs found = case needs of
         dependencies folder file rest (real : found)
 
 dependency: (folder: String) -> (name: String) -> toml/Value -> [IO] Result String String
-dependency folder name about = case (words-in "path" about, about) of
+dependency folder name about = case (words-in "path" about, version-in about) of
   (Some path, _) -> Ok (if scan/string-starts-with "/" path then path else under folder path)
-  (None, toml/TString wanted) | name == our-name -> do
+  (None, Some wanted) | name == our-name -> do
     home <- framework
     case home of
       Some (place, version) | fits wanted version -> Ok place
@@ -197,10 +204,16 @@ dependency folder name about = case (words-in "path" about, about) of
     brought <- brought-along name
     home <- env/lookup "CINCH_HOME"
     case (brought, version, home, split "/" name) of
-      (Some (place, there), toml/TString wanted, _, _) -> if fits wanted there then Ok place
+      (Some (place, there), Some wanted, _, _) -> if fits wanted there then Ok place
         else Err ("this project is for " <> name <> " " <> wanted <> ", and CinchWeb brings " <> there)
       (_, _, Ok (Some checkout), "cinch" : short : []) -> Ok (under checkout ("packages/" <> short))
       _ -> Err ("\"" <> name <> "\" needs a path, as in { path = \"../" <> name <> "\" }")
+
+-- | The version stands alone, or among other things.
+version-in: toml/Value -> Option String
+version-in about = case about of
+  toml/TString words -> Some words
+  _ -> words-in "version" about
 
 -- | The folder and the version of a package that CinchWeb's own manifest names as optional.
 brought-along: (name: String) -> [IO] Option (String, String)
@@ -224,6 +237,14 @@ manifest-in folder = do
     Ok manifest -> manifest
     Err _ -> toml/TTable []
 
+-- | Where the modules of a package are. It can have them right in its folder, beside its
+-- manifest and its tests, and then these are the folders and files there that have some.
+places: Package -> List String
+places one = concat-map (\root -> if root == one.folder then map (under root) (tops one) else [root]) one.roots
+
+tops: Package -> List String
+tops one = "snapshots" : nub (map (\entry -> before "/" entry.file) one.modules)
+
 -- | Every file that a build of these packages reads, so that a change can start another one.
 inputs: List Package -> [IO] List (String, files/File)
 inputs found = inputs-of found []
@@ -232,7 +253,10 @@ inputs-of: List Package -> List (List (String, files/File)) -> [IO] List (String
 inputs-of found gathered = case found of
   [] -> concat (reverse gathered)
   one : rest -> do
-    sources <- below-each one.roots []
+    around <- below-each one.roots []
+    let
+      among = tops one
+      sources = filter (\(root, file) -> root /= one.folder || elem (before "/" file.name) among) around
     snapshots <- (if elem one.folder one.roots then [] else below-each [under one.folder "snapshots"] [])
     native <- (case one.native of
       None -> []
@@ -242,7 +266,7 @@ inputs-of found gathered = case found of
 -- | The files and folders to watch for changes in any of these packages.
 watched: List Package -> List String
 watched found = concat-map (\one -> concat
-  [ [under one.folder manifest-name], one.roots
+  [ [under one.folder manifest-name], places one
   , if elem one.folder one.roots then [] else [under one.folder "snapshots"]
   , maybe [] (\script -> nub [files/folder-of script, under one.folder "native"]) one.native
   ]) found
