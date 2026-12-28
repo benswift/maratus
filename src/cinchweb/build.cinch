@@ -17,7 +17,7 @@ import cinchweb/files (File)
 import cinchweb/files as files
 import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
 import cinchweb/project (Package, Plugin, inputs, packages, under)
-import cinchweb/words (before, split, without-start)
+import cinchweb/words (after, before, split, without-start)
 
 export Order (..), Built (..), build, check, compiler
 
@@ -74,7 +74,7 @@ make verb order = do
               case placed of
                 Wrong problems -> Wrong problems
                 Fine _ -> do
-                  outcome <- compile verb checkout root made order
+                  outcome <- compile verb checkout root links made order
                   case outcome of
                     Wrong problems -> Wrong problems
                     Fine _ -> do
@@ -222,8 +222,8 @@ stamp-of file = do
 
 -- Compiling
 
-compile: String -> (checkout: String) -> (root: String) -> Native -> Order -> [IO] Checked Unit
-compile verb checkout root made order = do
+compile: String -> (checkout: String) -> (root: String) -> Links -> Native -> Order -> [IO] Checked Unit
+compile verb checkout root links made order = do
   let
     part = under order.work "program"
     objects = concat-map (\archive -> ["--native-object", archive]) made.archives
@@ -233,7 +233,7 @@ compile verb checkout root made order = do
     , link-options, order.options
     ])
   if status /= 0 then do
-      found <- explained root said
+      found <- explained root links said
       Wrong found
     else if verb /= "build" then Fine ()
     else do
@@ -241,27 +241,101 @@ compile verb checkout root made order = do
       (moved, why) <- files/output-of ["mv", "-f", part, order.output]
       if moved == 0 then Fine () else Wrong [problem order.output 0 why]
 
--- | The compiler's message about the real file, with the line that it's about. It writes
--- `cinch: 3:15: what's wrong (in shapes.cinch)`.
-explained: (root: String) -> String -> [IO] List Problem
-explained root said = do
+-- | The compiler's message about the real file, with the line that it's about.
+explained: (root: String) -> Links -> String -> [IO] List Problem
+explained root links said = do
   let
     words = scan/string-strip said
     text = maybe words identity (without-start "cinch: " words)
-    (what, name) = ending text
-  case (name, split ":" what) of
-    (Some file, line : column : _ : _) | is-some (counted line) && is-some (counted column) -> do
-      real <- files/target (under root file)
-      let
-        at = maybe 0 identity (counted line)
-        across = maybe 0 identity (counted column)
-        message = scan/string-strip (string/slice-bytes what (string/byte-length line + string/byte-length column + 2) (string/byte-length what))
+  case (located text, missing-module text) of
+    (Some found, _) -> do
+      real <- files/target (under root found.file)
       source <- files/read-text real
-      [Problem { file = real, line = at, column = across, what = message <> excerpt at across source }]
-    (Some file, _) -> do
-      real <- files/target (under root file)
-      [problem real 0 what]
+      let nearer = maybe found (in-template found) source
+      [Problem { ..nearer, file = real, what = nearer.what <> maybe "" (excerpt nearer.line nearer.column) source }]
+    (None, Some name) -> do
+      found <- importer name links
+      case found of
+        Some place -> [place]
+        None -> [problem "" 0 ("there's no module called " <> name)]
     _ -> [problem "" 0 text]
+
+-- | Where the compiler says that the mistake is: `3:15: what's wrong (in shapes.cinch)`, or
+-- `shapes.cinch: 3:15: what's wrong` if it's in the syntax.
+located: String -> Option Problem
+located text =
+  let (what, name) = ending text
+  in case (name, positioned what, after ".cinch: " text) of
+    (Some file, Some (line, column, message), _) -> Some (Problem { file, line, column, what = message })
+    (Some file, None, _) -> Some (problem file 0 what)
+    (None, _, Some rest) -> case positioned rest of
+      Some (line, column, message) -> Some (Problem { file = before ".cinch: " text <> ".cinch", line, column, what = message })
+      None -> None
+    _ -> None
+
+positioned: String -> Option (Nat, Nat, String)
+positioned text = case split ":" text of
+  line : column : _ : _ -> case (counted line, counted column) of
+    (Some at, Some across) ->
+      Some (at, across, scan/string-strip (string/slice-bytes text (string/byte-length line + string/byte-length column + 2) (string/byte-length text)))
+    _ -> None
+  _ -> None
+
+-- | A mistake inside `html!{…}` has the line on which that starts, and a column in the code
+-- that it became. Look for the name that the message is about, or say that it's in there.
+in-template: Problem -> String -> Problem
+in-template found source =
+  let lines = scan/string-lines source
+  in case nth (nat/saturating-sub found.line 1) lines of
+    Some first | scan/string-contains "!{" first && found.column > string/byte-length (before "!{" first) + 2 ->
+      case unknown-name found.what of
+        Some name -> case place-of name (drop (nat/saturating-sub found.line 1) lines) found.line of
+          Some (line, column) -> Problem { ..found, line, column }
+          None -> vaguely found
+        None -> vaguely found
+    _ -> found
+
+vaguely: Problem -> Problem
+vaguely found = Problem { ..found, column = 0, what = found.what <> ", somewhere in the template that starts here" }
+
+unknown-name: String -> Option String
+unknown-name what = case scan/string-words what of
+  "unknown" : _ : name : _ -> Some name
+  _ -> None
+
+place-of: String -> List String -> (line: Nat) -> Option (Nat, Nat)
+place-of name lines line = case lines of
+  [] -> None
+  one : rest ->
+    let start = before name one
+    in if start /= one && not (part-of-name (string/slice-bytes one 0 (string/byte-length start)) True)
+          && not (part-of-name (maybe "" identity (after name one)) False)
+      then Some (line, string/byte-length start + 1)
+      else place-of name rest (line + 1)
+
+-- | Whether a text ends, or starts, with a letter that could be part of a name.
+part-of-name: String -> (at-end: Bool) -> Bool
+part-of-name text at-end =
+  let
+    size = string/byte-length text
+    one = if at-end then string/slice-bytes text (nat/saturating-sub size 1) size else string/slice-bytes text 0 1
+  in one /= "" && scan/string-contains one "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+missing-module: String -> Option String
+missing-module text = case without-start "module " text of
+  Some rest | scan/string-contains " is imported, but " rest -> Some (before " " rest)
+  _ -> None
+
+-- | The line that imports a module.
+importer: String -> Links -> [IO] Option Problem
+importer name links = case links of
+  [] -> None
+  (_, real) : rest | not (scan/string-ends-with ".cinch" real) -> importer name rest
+  (_, real) : rest -> do
+    source <- files/read-text real
+    case place-of ("import " <> name) (maybe [] scan/string-lines source) 1 of
+      Some (line, column) -> Some (Problem { file = real, line, column, what = "there's no module called " <> name <> maybe "" (excerpt line column) source })
+      None -> importer name rest
 
 -- | A message, and the file that it names at its end.
 ending: String -> (String, Option String)
@@ -285,15 +359,15 @@ counted digits = case strconv/atoi digits of
   Ok number -> nat/checked-from-i64 number
   Err _ -> None
 
-excerpt: (line: Nat) -> (column: Nat) -> Option String -> String
-excerpt line column source = case source of
-  None -> ""
-  Some text -> case nth line ("" : scan/string-lines text) of
-    None -> ""
-    Some found ->
-      let margin = nat-to-string line
-      in string/concat-all
-        [ "\n\n  ", margin, " | ", found, "\n  ", spaces (string/byte-length margin), " | ", spaces (nat/saturating-sub column 1), "^" ]
+-- | The line, and a mark below the column if there is one.
+excerpt: (line: Nat) -> (column: Nat) -> String -> String
+excerpt line column source = case nth line ("" : scan/string-lines source) of
+  Some found | line > 0 ->
+    let
+      margin = nat-to-string line
+      pointer = if column == 0 then [] else ["\n  ", spaces (string/byte-length margin), " | ", spaces (nat/saturating-sub column 1), "^"]
+    in string/concat-all (append ["\n\n  ", margin, " | ", found] pointer)
+  _ -> ""
 
 spaces: Nat -> String
 spaces count = string/concat-all (replicate count " ")

@@ -12,7 +12,7 @@ import cinchweb/files as files
 import cinchweb/problem (Checked, Fine, Wrong, problem)
 import cinchweb/words (split, without-end)
 
-export Package (..), Plugin (..), packages, inputs, absolute, under, manifest-name
+export Package (..), Plugin (..), packages, framework, inputs, absolute, under, manifest-name
 
 data Package = {
   name: String,
@@ -60,8 +60,33 @@ absolute name = do
     Ok path -> to-string path
     Err _ -> name
 
+-- | A name that starts at a folder. One like `/etc` does too.
 under: (folder: String) -> (name: String) -> String
 under folder name = to-string (join (from-string folder) (from-string name))
+
+-- | The folder of CinchWeb and its version: the one that CINCHWEB_HOME names, or that the
+-- running command belongs to.
+framework: [IO] Option (String, String)
+framework = do
+  given <- env/lookup "CINCHWEB_HOME"
+  itself <- files/program
+  let home = case given of
+        Ok (Some folder) | folder /= "" -> folder
+        _ -> files/folder-of (maybe "" files/folder-of itself)
+  source <- files/read-text (under home manifest-name)
+  case toml/decode (maybe "" identity source) of
+    Ok manifest | words-in "name" manifest == Some our-name -> Some (home, maybe "" identity (words-in "version" manifest))
+    _ -> None
+
+our-name: String
+our-name = "benswift/cinchweb"
+
+-- | Whether one version can stand in for another. Before 1.0 the second number counts too.
+fits: (wanted: String) -> (there: String) -> Bool
+fits wanted there = case (split "." wanted, split "." there) of
+  ("0" : minor : _, "0" : other : _) -> minor == other
+  (major : _, other : _) -> major == other
+  _ -> False
 
 -- | A package, and the folders of those that it needs.
 package: String -> [IO] Checked (Package, List String)
@@ -112,22 +137,33 @@ plugin row = case words-in "module" row of
   None -> None
   Some name -> Some (Plugin { name, allow = concat-map all-words (option-list (field "allow" row)) })
 
--- | Only folders count, as nothing is fetched. The compiler's own packages, such as
--- `cinch/web`, can also be named by version, and are then the ones beside the compiler.
+-- | Only folders count, as nothing is fetched. Packages named by version are the compiler's
+-- own, such as `cinch/web`, and CinchWeb itself.
 dependencies: String -> String -> List (String, toml/Value) -> List String -> [IO] Checked (List String)
 dependencies folder file needs found = case needs of
   [] -> Fine (reverse found)
-  (name, about) : rest -> case words-in "path" about of
-    Some path -> do
-      one <- absolute (under folder path)
-      dependencies folder file rest (one : found)
-    None -> do
-      home <- env/lookup "CINCH_HOME"
-      case (home, split "/" name) of
-        (Ok (Some checkout), "cinch" : short : []) -> do
-          one <- absolute (under checkout ("packages/" <> short))
-          dependencies folder file rest (one : found)
-        _ -> Wrong [problem file 0 ("\"" <> name <> "\" needs a path, as in { path = \"../" <> name <> "\" }")]
+  (name, about) : rest -> do
+    one <- dependency folder name about
+    case one of
+      Err what -> Wrong [problem file 0 what]
+      Ok place -> do
+        real <- absolute place
+        dependencies folder file rest (real : found)
+
+dependency: (folder: String) -> (name: String) -> toml/Value -> [IO] Result String String
+dependency folder name about = case (words-in "path" about, about) of
+  (Some path, _) -> Ok (if scan/string-starts-with "/" path then path else under folder path)
+  (None, toml/TString wanted) | name == our-name -> do
+    home <- framework
+    case home of
+      Some (place, version) | fits wanted version -> Ok place
+      Some (_, version) -> Err ("this project is for CinchWeb " <> wanted <> ", and the command is " <> version)
+      None -> Err "there's no CinchWeb beside this command. Set CINCHWEB_HOME to its folder"
+  _ -> do
+    home <- env/lookup "CINCH_HOME"
+    case (home, split "/" name) of
+      (Ok (Some checkout), "cinch" : short : []) -> Ok (under checkout ("packages/" <> short))
+      _ -> Err ("\"" <> name <> "\" needs a path, as in { path = \"../" <> name <> "\" }")
 
 -- | Every file that a build of these packages reads, so that a change can start another one.
 inputs: List Package -> [IO] List (String, files/File)
