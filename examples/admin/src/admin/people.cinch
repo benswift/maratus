@@ -1,84 +1,65 @@
--- The people of the site: a list, and a page to change one. Written by hand, with plain SQL.
+-- The people of the site: a list, and a page to change one. These screens are written by hand,
+-- on what `cinchweb/resource/store` reads and does.
 import algebra/semigroup
-import data/json
 import data/string as string
 import effect/stm (STM)
-import text/show (nat-to-string)
 import web/live/template as Live
-import web/types (SafeHtml)
 import syntax web/live/template as live
 
-import cinchweb/data (Cell, Db, Empty, Failure, Moment, Moments, Piece, Put, Reads, Say, Sql, Texts, Whole, Wholes, Words, change, explain, reading, rows, transaction, within)
-import cinchweb/live (Elsewhere, Event, Forbidden, Message, NotFound, Page, Refusal, Step, View, field, message, page, stay, tell)
+import cinchweb/data (Db, explain, reading)
+import cinchweb/data/table (Id, give)
+import cinchweb/live (
+  Elsewhere, Event, NotFound, Page, Refusal, Step, View, field, page, stay, tell
+)
+import cinchweb/resource (Invalid, Missing, Refused, Stale, action-called, value)
+import cinchweb/resource/store (Chosen, Seen, Trouble, act, asked, everything, find-rows)
+import cinchweb/resource/store as store
 import cinchweb/terminal (complain)
 
-import admin/session (Actor, now, who)
+import admin/resources (people)
+import admin/rights (Actor)
+import admin/schema (Person, person)
+import admin/session (who)
 
 export list-page, person-page
-
-data Person = { id: I64, version: I64, state: String, name: String, job: String, owner: String }
-
--- | Who may see a person: drafts are for their owner and admins.
-seen-by: Actor -> Sql
-seen-by actor = case actor.role of
-  "admin" -> [Say "1 = 1"]
-  _ -> [Say "(person.state = 'published' OR person.owner_id = ", Put (Whole actor.id), Say ")"]
-
-changed-by: Actor -> Sql
-changed-by actor = case actor.role of
-  "admin" -> [Say "1 = 1"]
-  "editor" -> [Say "person.owner_id = ", Put (Whole actor.id)]
-  _ -> [Say "1 = 0"]
-
-people: forall (r: Region). Reads r -> Sql -> [IO, STM] Result Failure (List Person)
-people reads where-it = do
-  found <- rows reads [Wholes, Wholes, Texts, Texts, Texts, Texts]
-    (append [Say "SELECT person.id, person.version, person.state, person.name, person.job, account.name FROM person JOIN account ON account.id = person.owner_id WHERE "]
-      (append where-it [Say " ORDER BY person.name, person.id"]))
-  case found of
-    Err why -> Err why
-    Ok all -> Ok (filter-map person all)
-
-person: List Cell -> Option Person
-person cells = case cells of
-  [Whole id, Whole version, Words state, Words name, Words job, Words owner] ->
-    Some (Person { id, version, state, name, job, owner })
-  _ -> None
 
 -- | Read again who somebody is, each time that something happens. The session can have ended,
 -- or the role changed, while the page was open.
 as-now: forall (r: Region) a. Db r -> (token: String) -> (Actor -> [IO, STM] Result Refusal a) -> [IO, STM] Result Refusal a
-as-now db token act = do
+as-now db token use = do
   found <- who db token
   case found of
-    Ok (Some actor) -> act actor
+    Ok (Some actor) -> use actor
     Ok None -> Err (Elsewhere "/sign-in")
     Err why -> do
       complain (explain why)
       Err NotFound
 
+number-of: forall r. Id r -> String
+number-of (Id number) = string/from-i64 number
+
 -- The list
 
-data Listed = { actor: Actor, people: List Person, notice: String }
+data Listed = { people: List (Seen Person), notice: String }
 
 list-page: forall (r: Region). Db r -> (token: String) -> Page
 list-page db token = page (View
   { start = \_ -> listed db token
   , event = \_ state -> stay state
   , news = \_ state -> do
-      again <- listed db token
-      case again of
-        Ok after -> after
+      after <- listed db token
+      case after of
+        Ok now -> now
         Err _ -> Listed { ..state, people = [], notice = "You can't see this any more. Reload the page." }
-  , topics = \_ -> ["person"]
+  , topics = \_ -> ["people"]
   , show = show-list
   })
 
 listed: forall (r: Region). Db r -> (token: String) -> [IO, STM] Result Refusal Listed
 listed db token = as-now db token (\actor -> do
-  found <- people (reading db) (seen-by actor)
+  found <- find-rows (reading db) people actor everything
   case found of
-    Ok all -> Ok (Listed { actor, people = all, notice = "" })
+    Ok all -> Ok (Listed { people = all.rows, notice = "" })
     Err why -> do
       complain (explain why)
       Err NotFound)
@@ -89,12 +70,12 @@ show-list state = live!{
     <h1>People</h1>
     <p role="status">#{state.notice}</p>
     <table>
-      <thead><tr><th scope="col">Name</th><th scope="col">Job</th><th scope="col">State</th><th scope="col">Owner</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">Position</th><th scope="col">Owner</th></tr></thead>
       <tbody>
         @for one in {state.people} {
-          <tr phx-key={string/from-i64 one.id}>
-            <th scope="row"><a href={"/people/" <> string/from-i64 one.id}>#{one.name}</a></th>
-            <td>#{one.job}</td><td>#{one.state}</td><td>#{one.owner}</td>
+          <tr phx-key={number-of one.row.id}>
+            <th scope="row"><a href={"/people/" <> number-of one.row.id}>#{one.title}</a></th>
+            <td>#{maybe "" identity (value person.job one.row)}</td><td>#{maybe "" identity (lookup "owner_id" one.names)}</td>
           </tr>
         }
       </tbody>
@@ -105,47 +86,49 @@ show-list state = live!{
 -- One person
 
 data Edited = {
-  actor: Actor,
   -- | As it was when this page last read it.
-  saved: Person,
+  saved: Seen Person,
   name: String,
   job: String,
   notice: String,
 }
 
-person-page: forall (r: Region). Db r -> (token: String) -> (id: I64) -> Page
+person-page: forall (r: Region). Db r -> (token: String) -> (id: Id Person) -> Page
 person-page db token id = page (View
   { start = \_ -> opened db token id
   , event = \event state -> on-event db token event state
   , news = \_ state -> do
-      again <- opened db token id
-      case again of
-        Ok after -> merged state after
+      after <- opened db token id
+      case after of
+        Ok now -> merged state now
         Err _ -> Edited { ..state, notice = "You can't see this any more." }
-  , topics = \_ -> ["person:" <> string/from-i64 id]
+  , topics = \_ -> ["people:" <> number-of id]
   , show = show-person
   })
 
-opened: forall (r: Region). Db r -> (token: String) -> (id: I64) -> [IO, STM] Result Refusal Edited
+opened: forall (r: Region). Db r -> (token: String) -> (id: Id Person) -> [IO, STM] Result Refusal Edited
 opened db token id = as-now db token (\actor -> do
-  found <- people (reading db) (append (seen-by actor) [Say " AND person.id = ", Put (Whole id)])
+  found <- store/one (reading db) people actor id
   case found of
-    Ok [one] -> Ok (Edited { actor, saved = one, name = one.name, job = one.job, notice = "" })
-    Ok _ -> Err NotFound
+    Ok (Some saved) -> Ok (Edited { saved, name = saved.title, job = job-of saved, notice = "" })
+    Ok None -> Err NotFound
     Err why -> do
       complain (explain why)
       Err NotFound)
+
+job-of: Seen Person -> String
+job-of seen = maybe "" identity (value person.job seen.row)
 
 -- | Take over what somebody else has saved, but not where this person has typed something.
 merged: Edited -> Edited -> Edited
 merged mine theirs =
   let
-    name = if mine.name == mine.saved.name then theirs.name else mine.name
-    job = if mine.job == mine.saved.job then theirs.job else mine.job
-    is-new = theirs.saved.version /= mine.saved.version
+    name = if mine.name == mine.saved.title then theirs.name else mine.name
+    job = if mine.job == job-of mine.saved then theirs.job else mine.job
+    is-new = theirs.saved.row.version /= mine.saved.row.version
     lost = is-new && (name /= theirs.name || job /= theirs.job)
   in Edited
-    { actor = theirs.actor, saved = theirs.saved, name, job
+    { saved = theirs.saved, name, job
     , notice = if lost then "Somebody else has saved this as “" <> theirs.name <> "”, “" <> theirs.job <> "”. Saving now replaces that with yours."
         else if is-new then "Updated: somebody else has saved this." else mine.notice
     }
@@ -160,39 +143,31 @@ on-event db token event state =
 
 save: forall (r: Region). Db r -> (token: String) -> Edited -> [IO, STM] Step Edited
 save db token state = do
-  time <- now
-  let id = state.saved.id
+  let row = state.saved.row
   outcome <- as-now db token (\actor -> do
-    done <- transaction identity db (\tx -> change tx (concat-map identity
-      [ [Say "UPDATE person SET name = ", Put (Words state.name), Say ", job = ", Put (Words state.job)]
-      , [Say ", version = version + 1, changed_at = ", Put (Moment time)]
-      , [Say " WHERE id = ", Put (Whole id), Say " AND version = ", Put (Whole state.saved.version), Say " AND "], changed-by actor ]))
+    done <- (case action-called people "edit" of
+      Some edit -> act db people edit actor [Chosen { id = row.id, version = row.version }] (asked [give person.name state.name, give person.job state.job])
+      None -> Err (Trouble { with-row = None, why = Missing }))
     Ok done)
-  case outcome of
-    Ok (Ok 1) -> do
-      again <- opened db token id
-      tell [message "person" JNull, message ("person:" <> string/from-i64 id) JNull]
-        (case again of
-          Ok after -> Edited { ..after, notice = "Saved." }
-          Err _ -> state)
-    Ok (Ok _) -> do
-      again <- opened db token id
-      stay (case again of
-        Ok after | after.saved.version /= state.saved.version -> merged state after
-        Ok _ -> Edited { ..state, notice = "You may not change this." }
-        Err _ -> Edited { ..state, notice = "It isn't there any more." })
-    Ok (Err why) -> stay (Edited { ..state, notice = "Not saved: " <> explain why })
-    Err _ -> stay (Edited { ..state, notice = "You aren't signed in any more." })
+  after <- opened db token row.id
+  case (outcome, after) of
+    (Ok (Ok done), Ok now) -> tell done.news (Edited { ..now, notice = "Saved." })
+    (Ok (Err trouble), Ok now) -> case trouble.why of
+      Stale _ -> stay (merged state now)
+      Refused -> stay (Edited { ..state, notice = "You may not change this." })
+      Invalid wrong -> stay (Edited { ..state, notice = string/join (map (\(_, words) -> words) wrong) " " })
+      _ -> stay (Edited { ..state, notice = "Not saved. Try again." })
+    _ -> stay (Edited { ..state, notice = "You can't change this any more." })
 
 show-person: Edited -> Live/LiveNode
 show-person state = live!{
   <main>
     <p><a href="/">People</a></p>
-    <h1>#{state.saved.name}</h1>
+    <h1>#{state.saved.title}</h1>
     <p role="status" id="notice">#{state.notice}</p>
     <form phx-change="typing" phx-submit="save">
       <p><label for="name">Name</label> <input id="name" name="name" value={state.name}></p>
-      <p><label for="job">Job</label> <input id="job" name="job" value={state.job}></p>
+      <p><label for="job">Position</label> <input id="job" name="job" value={state.job}></p>
       <button>Save</button>
     </form>
   </main>

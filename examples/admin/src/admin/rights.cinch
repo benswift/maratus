@@ -1,0 +1,88 @@
+-- Who may see and change what.
+--
+-- People, publications and everything else with an owner and a state follow the same rules.
+-- Viewers see what's published. Editors also see their own drafts, and can change what they
+-- own. Admins can do everything.
+import data/time/timestamp (Timestamp)
+
+import cinchweb/data/table (
+  Choice, Column, Everything, Field, Given, Id, Nothing, Only, Reach, either-of, give, is, narrowed,
+  same-choice
+)
+import cinchweb/resource (
+  Action, Input, Subject, adding, changing, input, refers, removing
+)
+
+import admin/schema (Account, AccountRole, account-role)
+
+export Role (..), role-of, Actor (..)
+export Ownership (..), seen, changed-by, only-admins, stamps, inputs, actions
+
+data Role
+  | Viewer
+  | Editor
+  | Admin
+
+-- | workaround: enum-from-nested-choice
+#[inline(never)]
+role-of: Choice AccountRole -> Role
+role-of role =
+  if same-choice role account-role.admin then Admin
+    else if same-choice role account-role.editor then Editor
+    else Viewer
+
+-- | Whoever is signed in.
+data Actor = { id: Id Account, name: String, role: Role }
+
+-- | The columns that the rules look at.
+data Ownership r s = {
+  owner: Field r (Id Account),
+  state: Field r (Choice s),
+  draft: Choice s,
+  published: Choice s,
+  changed-at: Field r Timestamp,
+}
+
+seen: forall r s. Ownership r s -> Actor -> Reach r
+seen about actor = case actor.role of
+  Admin -> Everything
+  Editor -> Only (either-of (is about.state about.published) (is about.owner actor.id))
+  Viewer -> Only (is about.state about.published)
+
+changed-by: forall r s. Ownership r s -> Actor -> Reach r
+changed-by about actor = case actor.role of
+  Admin -> Everything
+  Editor -> Only (is about.owner actor.id)
+  Viewer -> Nothing
+
+only-admins: forall r. Actor -> Reach r
+only-admins actor = case actor.role of
+  Admin -> Everything
+  _ -> Nothing
+
+-- | What every change sets.
+stamps: forall r s. Ownership r s -> Timestamp -> Actor -> List (Given r)
+stamps about time _ = [give about.changed-at time]
+
+-- | The inputs of these columns.
+inputs: forall r s. Ownership r s -> Subject Actor Account -> List (Input Actor r)
+inputs about accounts =
+  [input "State" about.state
+  , refers "Owner" about.owner accounts
+  , input "Changed" about.changed-at
+  ]
+
+-- | Add, edit, publish, take back, hand over and delete. The first two accept these columns
+-- and links. Whoever adds something owns it.
+actions: forall r s. Ownership r s -> (accepts: List (Column r)) -> (links: List String) -> List (Action Actor r)
+actions about accepts links =
+  let
+    in-state = \state actor -> narrowed (changed-by about actor) (Only (is about.state state))
+  in
+    [Action { ..adding "new" "Add" "Added.", accepts, links, sets = \_ actor -> [give about.owner actor.id], allows = \actor -> changed-by about actor }
+    , Action { ..changing "edit" "Edit" "Saved.", accepts, links, allows = \actor -> changed-by about actor }
+    , Action { ..changing "publish" "Publish" "Published.", sets = \_ _ -> [give about.state about.published], allows = in-state about.draft }
+    , Action { ..changing "unpublish" "Back to draft" "It's a draft again.", sets = \_ _ -> [give about.state about.draft], allows = in-state about.published }
+    , Action { ..changing "hand-over" "Change owner" "It has a new owner.", accepts = [about.owner.column], allows = only-admins }
+    , Action { ..removing "delete" "Delete" "Deleted.", asks = "This can't be undone.", allows = in-state about.draft }
+    ]

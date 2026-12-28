@@ -6,58 +6,64 @@
 -- way to sign in only has to replace what calls `begin`.
 import data/bytes (sha256-bytes)
 import data/string as string
-import effect/clock as clock
+import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-micros)
 import effect/random as random
 import effect/stm (STM)
 
-import cinchweb/data (
-  Db, Failure, Moment, Moments, Put, Say, Texts, Whole, Wholes, Words, change, reading, rows,
-  transaction
-)
+import cinchweb/data (Db, Failure, Say, reading, transaction, within)
+import cinchweb/data/table (Id, Sees, both, carry-out, count-rows, is, look-up)
+import cinchweb/resource/store (now)
 
-export Actor (..), begin, end, who, now
+import admin/rights (Actor, role-of)
+import admin/schema
 
-data Actor = { id: I64, name: String, role: String }
+export begin, end, who
 
 -- | How long somebody stays signed in, in microseconds.
 lasts: I64
 lasts = 86400000000
 
--- | Microseconds since 1970.
-now: [IO] I64
-now = do
-  nanos <- clock/wall-ns
-  maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000))
+after: I64 -> Timestamp -> Timestamp
+after micros time = maybe epoch identity (from-unix-micros (wrapping-add-i64 (to-unix-micros time) micros))
 
 digest: String -> String
 digest token = random/hex-of-bytes (sha256-bytes (string/to-bytes token))
 
--- | Sign somebody in, and give the token for the cookie.
-begin: forall (r: Region). Db r -> (account: I64) -> [IO, STM] Result Failure String
-begin db account = do
+-- | These statements are about nobody's rows but their own.
+no-policy: Sees
+no-policy _ _ = [Say "(1 = 0)"]
+
+-- | Sign somebody in, and give the token for the cookie. None if there's no such account, or
+-- it isn't active.
+begin: forall (r: Region). Db r -> Id Account -> [IO, STM] Result Failure (Option String)
+begin db id = do
   token <- random/hex 32
   time <- now
-  added <- transaction identity db (\tx -> do
-    old <- change tx [Say "DELETE FROM session WHERE expires_at < ", Put (Moment time)]
-    ignore old
-    change tx
-      [Say "INSERT INTO session (digest, account_id, expires_at) VALUES (", Put (Words (digest token))
-      , Say ", ", Put (Whole account), Say ", ", Put (Moment (wrapping-add-i64 time lasts)), Say ")"])
-  case added of
-    Ok _ -> Ok token
+  transaction identity db (\tx -> do
+    old <- carry-out (within tx) no-policy forget-sessions time
+    good <- count-rows (within tx) account-table (both (is account.id id) (is account.active True))
+    case (old, good) of
+      (Err why, _) -> Err why
+      (_, Err why) -> Err why
+      (_, Ok 0) -> Ok None
+      _ -> do
+        begun <- carry-out (within tx) no-policy begin-session (BeginSessionParams { digest = digest token, account = id, ends = after lasts time })
+        case begun of
+          Err why -> Err why
+          Ok _ -> Ok (Some token))
+
+end: forall (r: Region). Db r -> (token: String) -> [IO, STM] Result Failure Unit
+end db token = transaction identity db (\tx -> do
+  ended <- carry-out (within tx) no-policy end-session (digest token)
+  case ended of
     Err why -> Err why
+    Ok _ -> Ok ())
 
-end: forall (r: Region). Db r -> (token: String) -> [IO, STM] Result Failure I64
-end db token = transaction identity db (\tx -> change tx [Say "DELETE FROM session WHERE digest = ", Put (Words (digest token))])
-
--- | The account that a token stands for, if it's still good and the account is active.
+-- | The account that a token stands for, as it is now.
 who: forall (r: Region). Db r -> (token: String) -> [IO, STM] Result Failure (Option Actor)
 who db token = do
   time <- now
-  found <- rows (reading db) [Wholes, Texts, Texts]
-    [Say "SELECT account.id, account.name, account.role FROM session JOIN account ON account.id = session.account_id WHERE account.active AND session.digest = "
-    , Put (Words (digest token)), Say " AND session.expires_at > ", Put (Moment time)]
+  found <- look-up (reading db) no-policy signed-in (SignedInParams { digest = digest token, now = time })
   case found of
-    Ok [[Whole id, Words name, Words role]] -> Ok (Some (Actor { id, name, role }))
-    Ok _ -> Ok None
     Err why -> Err why
+    Ok all -> Ok (nth 0 (map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) all))

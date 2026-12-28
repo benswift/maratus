@@ -1,0 +1,229 @@
+-- Invented people and what they've done, to try the application with. Accounts come first,
+-- and they add everything else through the actions, so it all passes the same checks as what
+-- somebody types.
+import algebra/semigroup
+import data/string as string
+import effect/stm (STM)
+
+import cinchweb/data (Db, explain, transaction, within)
+import cinchweb/data/table (Id, add-row, all-of, count-rows, give)
+import cinchweb/resource (Failed, Invalid, Refused, Resource, Unaccepted, action-called)
+import cinchweb/resource/store (Asked, Chosen, Trouble, act)
+
+import admin/resources (events, people, publications, tags, talks)
+import admin/rights (Actor, Admin, Editor)
+import admin/schema
+
+export seed, is-empty-yet
+
+-- | Whether nobody has an account.
+is-empty-yet: forall (r: Region). Db r -> [IO, STM] Bool
+is-empty-yet db = do
+  found <- transaction identity db (\tx -> count-rows (within tx) account-table (all-of []))
+  case found of
+    Ok 0 -> True
+    _ -> False
+
+-- | Fill an empty database, or say what went wrong.
+seed: forall (r: Region). Db r -> [IO, STM] Result String Unit
+seed db = do
+  added <- transaction explain db (\tx -> do
+    vera <- add-row tx account-table [give account.name "Vera Viewer", give account.role account-role.viewer]
+    edda <- add-row tx account-table [give account.name "Edda Editor", give account.role account-role.editor]
+    eno <- add-row tx account-table [give account.name "Eno Editor", give account.role account-role.editor]
+    ada <- add-row tx account-table [give account.name "Ada Admin", give account.role account-role.admin]
+    case (vera, edda, eno, ada) of
+      (Ok _, Ok one, Ok other, Ok admin) -> Ok (one, other, admin)
+      (_, _, _, Err why) -> Err (explain why)
+      _ -> Err "the accounts can't be added")
+  case added of
+    Err why -> Err why
+    Ok (edda, eno, ada) -> do
+      let
+        as-edda = Actor { id = edda, name = "Edda Editor", role = Editor }
+        as-eno = Actor { id = eno, name = "Eno Editor", role = Editor }
+        as-ada = Actor { id = ada, name = "Ada Admin", role = Admin }
+      a <- add-all db tags as-ada (map (\name -> plain [("name", name)]) ["cybernetics", "live coding", "ecology", "history of computing", "sound", "design", "education", "robotics"]) []
+      b <- add-all db people as-edda (map somebody (take 12 names)) []
+      c <- add-all db people as-eno (map somebody (drop 12 names)) []
+      d <- add-all db events as-edda (map event-of meetings) []
+      -- Nobody can choose what they can't see, so what others refer to is published first.
+      done <- (case (a, b, c, d) of
+        (Ok known-tags, Ok ours, Ok theirs, Ok meeting-ids) -> do
+          ready <- each-published db people as-ada (append (drop 1 ours) (drop 2 theirs))
+          open <- each-published db events as-edda (take 4 meeting-ids)
+          more <- add-all db publications as-edda (numbered 0 (paper-of (append ours (drop 2 theirs)) known-tags) papers) []
+          shown <- (case more of
+            Ok all -> each-published db publications as-edda (drop 3 all)
+            Err why -> Err why)
+          said <- add-all db talks as-eno (numbered 0 (talk-of theirs known-tags meeting-ids) speeches) []
+          given <- (case said of
+            Ok all -> each-published db talks as-eno (drop 2 all)
+            Err why -> Err why)
+          first-wrong [ready, open, shown, given]
+        _ -> first-wrong [ignore-ids a, ignore-ids b, ignore-ids c, ignore-ids d])
+      done
+
+ignore-ids: Result String (List I64) -> Result String Unit
+ignore-ids outcome = case outcome of
+  Ok _ -> Ok ()
+  Err why -> Err why
+
+first-wrong: List (Result String Unit) -> Result String Unit
+first-wrong outcomes = case outcomes of
+  [] -> Ok ()
+  Err why : _ -> Err why
+  _ : rest -> first-wrong rest
+
+plain: List (String, String) -> Asked
+plain values = Asked { values, links = [] }
+
+numbered: forall a b. Nat -> (Nat -> a -> b) -> List a -> List b
+numbered at make all = case all of
+  [] -> []
+  first : rest -> make at first : numbered (at + 1) make rest
+
+-- | Add these as somebody, and give their ids.
+add-all: forall (r: Region) t. Db r -> Resource Actor t -> Actor -> List Asked -> List I64 -> [IO, STM] Result String (List I64)
+add-all db about actor given ids = case given of
+  [] -> Ok (reverse ids)
+  first : rest -> case action-called about "new" of
+    None -> Err (about.many <> " can't be added")
+    Some new -> do
+      outcome <- act db about new actor [] first
+      case outcome of
+        Ok done -> add-all db about actor rest (append (map (\id -> number id) done.ids) ids)
+        Err trouble -> Err (about.many <> ": " <> in-words trouble)
+
+number: forall t. Id t -> I64
+number (Id value) = value
+
+each-published: forall (r: Region) t. Db r -> Resource Actor t -> Actor -> List I64 -> [IO, STM] Result String Unit
+each-published db about actor ids = case action-called about "publish" of
+  None -> Err (about.many <> " can't be published")
+  Some publish -> do
+    outcome <- act db about publish actor (map (\id -> Chosen { id = Id id, version = 1 }) ids) (plain [])
+    case outcome of
+      Ok _ -> Ok ()
+      Err trouble -> Err (about.many <> ": " <> in-words trouble)
+
+in-words: forall t. Trouble t -> String
+in-words trouble = case trouble.why of
+  Invalid wrong -> string/join (map (\(name, words) -> name <> ": " <> words) wrong) " "
+  Refused -> "this isn't allowed"
+  Unaccepted accepted -> "it doesn't accept " <> string/join accepted ", "
+  Failed failure -> explain failure
+  _ -> "it isn't there, or has changed"
+
+-- The data
+
+names: List (String, String, String)
+names =
+  [("Greta Lindqvist", "Professor of Cybernetics", "2011-02-01"), ("Omar Haddad", "Senior Lecturer", "2018-07-16")
+  , ("Ines Duarte", "Research Fellow", "2022-03-07"), ("Tomasz Wilk", "Lecturer", "2020-01-20")
+  , ("Mei-Ling Tan", "Associate Professor", "2014-08-04"), ("Kofi Asante", "PhD Candidate", "2024-02-12")
+  , ("Saoirse Brennan", "Research Software Engineer", "2019-10-28"), ("Jun Watanabe", "Visiting Fellow", "2025-05-05")
+  , ("Leila Karimi", "Lecturer", "2021-01-18"), ("Mateo Vargas", "PhD Candidate", "2023-07-03")
+  , ("Priya Raman", "Senior Research Fellow", "2016-04-11"), ("Anders Holm", "Technical Officer", "2012-09-17")
+  , ("Nadia Petrova", "Lecturer", "2020-07-13"), ("Tane Rewiti", "Senior Lecturer", "2017-02-06")
+  , ("Amara Nwosu", "PhD Candidate", "2025-02-10"), ("Hugo Laurent", "Research Fellow", "2023-01-30")
+  , ("Sofia Conti", "Associate Lecturer", "2024-07-22"), ("Daniel Okafor", "Professor of Design", "2009-03-02")
+  , ("Yuki Mori", "Postdoctoral Fellow", "2024-09-09"), ("Freya Dahl", "Lecturer", "2022-07-11")
+  , ("Ravi Menon", "PhD Candidate", "2023-02-20"), ("Elena Popescu", "Senior Lecturer", "2015-01-19")
+  , ("Marcus Webb", "Research Officer", "2021-08-23"), ("Zoë Ångström", "Adjunct Professor", "2010-06-14")
+  ]
+
+somebody: (String, String, String) -> Asked
+somebody given =
+  let
+    (name, job, joined) = given
+    first = maybe name identity (nth 0 (words-in name))
+  in plain
+    [("name", name), ("job", job), ("joined_on", joined), ("email", address name)
+    , ("biography", first <> " works on *feedback* in the widest sense.\n\n- teaches in the second semester\n- keeps the [reading list](https://example.org/reading)\n")
+    ]
+
+-- | Only letters from A to Z, so that it's an address.
+address: String -> String
+address name = string/pack (concat-map (\c ->
+  if c == ' ' || c == '-' then ['.'] else if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' then [c] else []) (string/unpack name)) <> "@example.org"
+
+words-in: String -> List String
+words-in text = map (\chars -> string/pack chars) (split-chars (string/unpack text) [])
+
+split-chars: List Char -> List Char -> List (List Char)
+split-chars chars held = case chars of
+  [] -> [reverse held]
+  c : rest -> if c == ' ' then reverse held : split-chars rest [] else split-chars rest (c : held)
+
+papers: List (String, String, String, String)
+papers =
+  [("Loops within loops: a field guide", "article", "2026", "Journal of Invented Results")
+  , ("Teaching machines to wait", "conference-paper", "2026", "Workshop on Patience")
+  , ("A short history of the thermostat", "chapter", "2025", "Handbook of Small Devices")
+  , ("Requisite variety in the garden", "article", "2025", "Ecology and Control")
+  , ("What the orchestra knows", "article", "2024", "Sound and System")
+  , ("Steering by the wake", "book", "2024", "Imaginary University Press")
+  , ("Live coding as conversation", "conference-paper", "2023", "International Conference on Live Coding")
+  , ("Homeostats at home", "article", "2023", "Journal of Invented Results")
+  , ("The tortoise and the light", "chapter", "2022", "Robots Before Robots")
+  , ("Measuring what we meant", "article", "2021", "Second Order Letters")
+  , ("Feedback for beginners", "book", "2020", "Imaginary University Press")
+  , ("Rivers that remember", "thesis", "2019", "")
+  , ("On the conduct of conferences", "article", "2018", "Second Order Letters")
+  , ("Machines for listening", "conference-paper", "2017", "Workshop on Patience")
+  , ("The quiet network", "article", "2016", "Sound and System")
+  , ("Small circuits, large consequences", "article", "2015", "Journal of Invented Results")
+  ]
+
+paper-of: (people: List I64) -> (tags: List I64) -> Nat -> (String, String, String, String) -> Asked
+paper-of authors known at paper =
+  let (title, kind, year, venue) = paper
+  in Asked
+    { values =
+        [("title", title), ("kind", kind), ("year", year), ("venue", venue)
+        , ("doi", "10.5555/invented." <> string/from-nat (at + 1))
+        , ("abstract", "We look at **" <> title <> "** and find that it depends.")
+        ]
+    , links = [("authors", chosen 3 at authors), ("tags", chosen 2 at known)]
+    }
+
+-- | A few of them, others for each number.
+chosen: (count: Nat) -> (at: Nat) -> List I64 -> List I64
+chosen count at all = take count (turned at all)
+
+turned: Nat -> List I64 -> List I64
+turned times all = case all of
+  [] -> []
+  first : rest -> if times == 0 then all else turned (times - 1) (append rest [first])
+
+meetings: List (String, String, String, String)
+meetings =
+  [("Winter school on feedback", "Canberra", "2027-07-05", "2027-07-09")
+  , ("Symposium on slow machines", "Hobart", "2026-11-12", "2026-11-13")
+  , ("Algorave at the lake", "Canberra", "2026-10-03", "")
+  , ("Cybernetics and gardens", "Wellington", "2025-09-22", "2025-09-24")
+  , ("Reading group on patience", "Canberra", "2027-03-01", "")
+  ]
+
+event-of: (String, String, String, String) -> Asked
+event-of meeting =
+  let (title, place, starts, ends) = meeting
+  in plain [("title", title), ("place", place), ("starts_on", starts), ("ends_on", ends), ("description", "Everyone's welcome at **" <> title <> "**.")]
+
+-- | Title, day, and the place of the event in the list above.
+speeches: List (String, String, Nat)
+speeches =
+  [("What a thermostat wants", "2027-07-05", 0), ("Conversation theory in practice", "2027-07-06", 0)
+  , ("Patience as a design material", "2026-11-12", 1), ("The slowest clock", "2026-11-13", 1)
+  , ("Loops for dancing", "2026-10-03", 2), ("Pruning as control", "2025-09-22", 3)
+  , ("Compost and computation", "2025-09-23", 3), ("Weeds are data", "2025-09-24", 3)
+  ]
+
+talk-of: (people: List I64) -> (tags: List I64) -> (events: List I64) -> Nat -> (String, String, Nat) -> Asked
+talk-of speakers known at-events at speech =
+  let (title, given, event) = speech
+  in Asked
+    { values = [("title", title), ("given_on", given), ("event_id", maybe "" string/from-i64 (nth event at-events)), ("abstract", "Notes for *" <> title <> "*.")]
+    , links = [("speakers", chosen 2 at speakers), ("tags", chosen 2 at known)]
+    }
