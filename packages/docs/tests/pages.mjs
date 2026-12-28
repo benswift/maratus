@@ -166,6 +166,14 @@ size <- measured (Square 2)
 \`\`\`cinch
 this isn't Cinch ( at all: "
 \`\`\`
+
+\`\`\`cinch
+import shapes (area)
+
+size <- measured (Square 2)
+
+"é" <> shown size
+\`\`\`
 `);
   const made = await docs("pages", painted, "--out", there);
   check("pages with code of all kinds are made", made.status === 0, made.said);
@@ -185,6 +193,7 @@ this isn't Cinch ( at all: "
   same("an example can be a module, or lines from one", blocks.slice(0, 2).map(marks), [["keyword import", "function main", "keyword do", "constant Ok"], ["constant Square", "number 2", 'string "é"']]);
   same("a guide has to say that something is Cinch", marks(blocks[2]), []);
   same("and what isn't keeps its text", plain(blocks[3]), 'this isn\'t Cinch ( at all: "\n');
+  same("the parts of an example can be of different kinds", marks(blocks[4]), ["keyword import", "constant Square", "number 2", 'string "é"']);
 }
 
 /** Texts of the data that a page shows, each with HTML in it. */

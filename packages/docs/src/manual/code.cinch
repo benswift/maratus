@@ -10,7 +10,7 @@ import web/types (SafeHtml)
 import cinchweb/highlight (Span, highlight, marked)
 import cinchweb/markdown/code (code-in, with-code-by)
 import cinchweb/markdown/tree (Document)
-import cinchweb/words (replace)
+import cinchweb/words (replace, split)
 import manual/grammar (Enter, Event, Leave, Place, Token, Walked, walk)
 import manual/markup (Expression, Known, Part, markup)
 
@@ -35,32 +35,44 @@ each-block: (is-comment: Bool) -> List (String, String) -> table/HashMap String 
 each-block is-comment blocks known = case blocks of
   [] -> known
   (language, code) : rest | language == "cinch" || (language == "" && is-comment) -> do
-    spans <- (if language == "" then guess code else example code)
+    spans <- example (language == "cinch") (without-gaps code)
     each-block is-comment rest (table/insert-str (language <> "\n" <> code) (marked code spans) known)
   _ : rest -> each-block is-comment rest known
 
--- | An example is often an expression, or some lines from a `do`. If it isn't right in any way,
--- it's read as declarations.
-example: (code: String) -> [IO] List Span
-example code = do
-  let whole = without-gaps code
-  found <- first-clean [Declarations, Value, Statements] whole
-  case found of
-    Some (_, spans) -> spans
-    None -> do
-      rough <- read-as Declarations whole deepest
-      rough.spans
+-- | An example can be declarations, an expression or some lines from a `do`. If it isn't all
+-- declarations, each part between empty lines is read by itself, because it can show one of them
+-- and then how to call it. If nothing fits, code that's called Cinch is read as far as it goes.
+example: (is-cinch: Bool) -> (code: String) -> [IO] List Span
+example is-cinch code = do
+  whole <- read-as Declarations code deepest
+  parts <- each-paragraph is-cinch (split "\n\n" code) 0 (Found { spans = [], is-clean = True })
+  other <- first-clean is-cinch [Value, Statements] code
+  case other of
+    _ | whole.is-clean -> whole.spans
+    _ | parts.is-clean -> parts.spans
+    Some spans -> spans
+    None -> if is-cinch then whole.spans else parts.spans
 
--- | Code that nobody has called Cinch. Names and numbers alone can be read as a call, but
--- they're more likely a table or English.
-guess: (code: String) -> [IO] List Span
-guess code = do
-  let whole = without-gaps code
-  found <- first-clean [Declarations, Value, Statements] whole
-  case found of
-    Some (Declarations, spans) -> spans
-    Some (_, spans) | has-signs whole spans -> spans
-    _ -> []
+each-paragraph: (is-cinch: Bool) -> List String -> (at: Nat) -> Found -> [IO] Found
+each-paragraph is-cinch left at found = case left of
+  [] -> found
+  one : rest -> do
+    read <- first-clean is-cinch [Declarations, Value, Statements] one
+    each-paragraph is-cinch rest (at + string/byte-length one + 2) (Found
+      { spans = maybe [] (map (moved at)) read <> found.spans, is-clean = found.is-clean && is-some read })
+
+moved: (by: Nat) -> Span -> Span
+moved by one = Span { ..one, start = by + one.start, stop = by + one.stop }
+
+-- | The parts by the first of these readings that fits all of the code. A table or some English
+-- can be read as a call, so code that nobody has called Cinch needs some signs as well.
+first-clean: (is-cinch: Bool) -> List Reading -> (code: String) -> [IO] Option (List Span)
+first-clean is-cinch readings code = case readings of
+  [] -> None
+  reading : rest -> do
+    found <- read-as reading code deepest
+    let is-likely = is-cinch || is-declarations reading || has-signs code found.spans
+    if found.is-clean && is-likely then Some found.spans else first-clean is-cinch rest code
 
 -- | An example can leave something out. For the parser that's a name with as many bytes.
 without-gaps: String -> String
@@ -86,6 +98,11 @@ data Reading
   | Value
   | Statements
 
+is-declarations: Reading -> Bool
+is-declarations reading = case reading of
+  Declarations -> True
+  _ -> False
+
 -- | The parts of some code from the last to the first, and whether all of it could be read.
 data Found = { spans: List Span, is-clean: Bool }
 
@@ -106,13 +123,6 @@ original reading place = case reading of
 deepest: Nat
 deepest = 12
 
-first-clean: List Reading -> (code: String) -> [IO] Option (Reading, List Span)
-first-clean readings code = case readings of
-  [] -> None
-  reading : rest -> do
-    found <- read-as reading code deepest
-    if found.is-clean then Some (reading, found.spans) else first-clean rest code
-
 read-as: Reading -> (code: String) -> (depth: Nat) -> [IO] Found
 read-as reading code depth = do
   walked <- walk (given reading code) (step reading code) (State { around = [], last = "", parts = [] })
@@ -127,7 +137,7 @@ each-part code parts found depth = case parts of
     if depth == 0 then each-part code rest found depth
       else do
         inner <- read-as Value (string/slice-bytes code start stop) (depth - 1)
-        each-part code rest (map (\one -> Span { ..one, start = start + one.start, stop = start + one.stop }) inner.spans <> found) depth
+        each-part code rest (map (moved start) inner.spans <> found) depth
 
 -- | Parts of one kind that touch are one part.
 joined: Span -> List Span -> List Span
