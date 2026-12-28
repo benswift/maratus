@@ -155,8 +155,6 @@
     },
   };
 
-  // The address has the name of the action that was just done, as in `?did=edit`. The hook
-  // removes it once the page has shown the message, so that a reload doesn't show it again.
   // Without this, a file with too many bytes is only rejected after the browser has sent it.
   hooks["cinchweb-file"] = {
     mounted() {
@@ -169,6 +167,8 @@
     },
   };
 
+  // The address has the name of the action that was just done, as in `?did=edit`. The hook
+  // removes it once the page has shown the message, so that a reload doesn't show it again.
   hooks["cinchweb-notices"] = {
     reconnected() {
       const address = new URL(location.href);
