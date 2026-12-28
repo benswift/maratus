@@ -1,5 +1,6 @@
 -- What one person does to the page that another has open. They do it in every order, and lose
--- their connections at times. The page always has to show what a new one would.
+-- their connections at times. The page always has to show what a new one would. Only a list
+-- keeps the places of its rows: one that's gone says so.
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM)
@@ -14,10 +15,11 @@ import cinchweb/serve (Reply)
 import cinchweb/testing (Test, suite)
 import cinchweb/testing/explore (Exploration, usual)
 import cinchweb/testing/story (
-  Site, Step, answers, choose, click, disconnect, enter, fill, reconnect, untick, up-to-date, visit, within
+  Site, Step, answers, choose, click, disconnect, enter, fill, reconnect, sees-no, tick, untick,
+  up-to-date, visit, within
 )
 
-import admin/resources (people, publications)
+import admin/resources (events, people, publications, talks)
 import admin/rights (Actor, Editor)
 import admin/schema hiding (person, publication)
 import admin/site (answer)
@@ -28,22 +30,34 @@ main = do
     on-publication = [click "Edit", fill "Title" "On loops, again", enter, click "Back to draft", click "Publish", click "Delete"]
     on-person = [click "Edit", fill "Name" "Greta L.", enter, click "Back to draft", click "Publish"]
     on-account = [choose "Role" "Viewer", choose "Role" "Editor", untick "Active", enter]
-  person <- tried "a person, while their publication changes" 4 on-publication ("Vera", "/people/1") ("Edda", "/publications/1")
-  list <- tried "a list of publications, while their author changes" 4 on-person ("Vera", "/publications") ("Edda", "/people/1")
-  paper <- tried "a publication, while its author changes" 4 on-person ("Vera", "/publications/1") ("Edda", "/people/1")
-  account <- tried "a person, while the rights of whoever is looking change" 3 on-account ("Edda", "/people/1") ("Ada", "/accounts/2/edit")
-  tags <- tried "the tags, while the rights of whoever is looking change" 3 on-account ("Edda", "/tags") ("Ada", "/accounts/2/edit")
-  suite [person, list, paper, account, tags]
+    on-rows = [tick "Omar", click "Publish", click "Back to draft"]
+    on-draft = [click "Publish", click "Back to draft", click "Change owner", choose "Owner" "Ada", enter, click "Delete"]
+    on-talk = [click "Edit", choose "Event" "None", fill "Title" "On knots, again", enter, click "Back to draft", click "Publish"]
+    on-programme = [click "Add a talk", fill "Title" "On ropes", enter, click "Publish"]
+    all-parts = [within ".buttons, .facts, .linked, .texts, table" [up-to-date]]
+    left = [within ".tabs, tbody tr:not(.gone)" [up-to-date], within "h1" [sees-no "0 chosen"]]
+    choices = [within ".picks" [up-to-date]]
+    talks-shown = [within ".programme, .empty, .buttons" [up-to-date]]
+  person <- tried "a person, while their publication changes" 4 on-publication all-parts ("Vera", "/people/1") ("Edda", "/publications/1")
+  list <- tried "a list of publications, while their author changes" 4 on-person all-parts ("Vera", "/publications") ("Edda", "/people/1")
+  paper <- tried "a publication, while its author changes" 4 on-person all-parts ("Vera", "/publications/1") ("Edda", "/people/1")
+  account <- tried "a person, while the rights of whoever is looking change" 3 on-account all-parts ("Edda", "/people/1") ("Ada", "/accounts/2/edit")
+  tags <- tried "the tags, while the rights of whoever is looking change" 3 on-account all-parts ("Edda", "/tags") ("Ada", "/accounts/2/edit")
+  changed <- tried "a list, while one of its rows changes" 3 on-rows left ("Edda", "/people") ("Ada", "/people/2")
+  deleted <- tried "a list, while one of its rows is deleted" 4 [tick "Omar", click "Delete"] left ("Edda", "/people") ("Ada", "/people/2/delete")
+  form <- tried "a form, while a person to choose changes" 4 on-draft choices ("Edda", "/publications/1/edit") ("Ada", "/people/2")
+  talk <- tried "a programme, while one of its talks changes" 4 on-talk talks-shown ("Vera", "/events/1/programme") ("Ada", "/talks/1")
+  another <- tried "a programme, while it gets another talk" 5 on-programme talks-shown ("Vera", "/events/1/programme") ("Ada", "/events/1/programme")
+  suite [person, list, paper, account, tags, changed, deleted, form, talk, another]
 
--- The first one only looks, and the second does these things.
-tried: (name: String) -> (longest: Nat) -> List Step -> (String, String) -> (String, String) -> [IO, MVar, STM] Test
-tried name longest steps looks acts = explore-data name (Exploration
-  { ..usual, people = map (\(who, address) -> (who, [visit ("/sign-in?to=" <> address), click who])) [looks, acts]
-  , steps = append steps [disconnect, reconnect], clicks = False, longest
-  , always = [within ".buttons, .facts, .linked, .texts, table" [up-to-date]] }) migrations (\db -> site db)
+-- Two people with a page each do these things, as far as their pages have them.
+tried: (name: String) -> (longest: Nat) -> List Step -> (rules: List Step) -> (String, String) -> (String, String) -> [IO, MVar, STM] Test
+tried name longest steps rules one other = explore-data name (Exploration
+  { ..usual, people = map (\(who, address) -> (who, [visit ("/sign-in?to=" <> address), click who])) [one, other]
+  , steps = append steps [disconnect, reconnect], clicks = False, longest, always = rules }) migrations (\db -> site db)
 
--- The admin with three accounts. Edda has a person and their publication, which everybody can
--- see, and a draft of another person.
+-- The admin with three accounts. Edda has a person, their publication, and their talk at an
+-- event, which everybody can see, and a draft of another person.
 site: forall (r: Region). Db r -> [IO, STM] Site
 site db = do
   ready <- transaction explain db (\tx -> do
@@ -62,7 +76,11 @@ site db = do
       c <- done db publications edda "new" [] (Asked { values = [("title", "On loops"), ("kind", "article"), ("year", "2024")], links = [("authors", [1])] })
       d <- done db publications edda "publish" [Chosen { id = Id 1, version = 1 }] nothing
       e <- done db people edda "new" [] (Asked { values = [("name", "Omar")], links = [] })
-      if a && b && c && d && e then \request -> answer db "build/uploads" request
+      f <- done db events edda "new" [] (Asked { values = [("title", "Ropes and knots"), ("starts_on", "2026-03-02")], links = [] })
+      g <- done db events edda "publish" [Chosen { id = Id 1, version = 1 }] nothing
+      h <- done db talks edda "new" [] (Asked { values = [("title", "On knots"), ("event_id", "1")], links = [("speakers", [1])] })
+      i <- done db talks edda "publish" [Chosen { id = Id 1, version = 1 }] nothing
+      if all identity [a, b, c, d, e, f, g, h, i] then \request -> answer db "build/uploads" request
         else \_ -> Reply (response-text 500 "the rows can't be added")
 
 nothing: Asked
