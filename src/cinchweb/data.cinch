@@ -141,16 +141,28 @@ within (Tx engine failed) = Reads engine (Some failed)
 -- also for a change that has a RETURNING.
 rows: forall (r: Region). Reads r -> List Kind -> Sql -> [IO, STM] Result Failure (List (List Cell))
 rows (Reads engine watched) kinds sql = do
-  let (text, values) = numbered sql
+  let
+    (text, values) = numbered sql
+    ask = \_ -> if any has-null values then Err null-in-text else engine.query kinds text values
   case watched of
-    None -> engine.query kinds text values
-    Some failed -> unless-failed failed (\_ -> engine.query kinds text values)
+    None -> ask ()
+    Some failed -> unless-failed failed ask
 
 -- | Run an INSERT, UPDATE or DELETE, and count the rows that it changed.
 change: forall (r: Region). Tx r -> Sql -> [IO, STM] Result Failure I64
 change (Tx engine failed) sql = do
   let (text, values) = numbered sql
-  unless-failed failed (\_ -> engine.execute text values)
+  unless-failed failed (\_ -> if any has-null values then Err null-in-text else engine.execute text values)
+
+-- | PostgreSQL can't keep the character U+0000, and SQLite's functions take it for the end of
+-- the text. So neither gets one.
+null-in-text: Failure
+null-in-text = Unfit "a text with the character U+0000"
+
+has-null: Cell -> Bool
+has-null value = case value of
+  Words text -> string/find-substring-from text 0 (string/to-bytes "\u{0}") >= 0
+  _ -> False
 
 -- | PostgreSQL aborts a transaction when a statement fails, and SQLite doesn't. With this, no
 -- statement runs after a failure on either of them.
