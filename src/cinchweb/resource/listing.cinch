@@ -8,7 +8,6 @@ import algebra/semigroup
 import data/list (nub)
 import data/string as string
 import effect/stm (STM)
-import text/strconv as strconv
 import web/live/template as Live
 import syntax web/live/template as live
 
@@ -24,11 +23,12 @@ import cinchweb/resource/look (
   Bad, Good, Notice, Quiet, nothing, notice-part, part, shown-cell, shown-references, words
 )
 import cinchweb/resource/store (
-  Asked, Chosen, Search, Seen, act, again, choices, find-rows, news-ids, numbers, page-size
+  Asked, Chosen, Search, Seen, act, again, choices, chosen-in, chosen-text, find-rows, news-ids,
+  numbers, page-size
 )
 import cinchweb/resource/visit (Inner, News, Rights, Rows, later, trouble-text)
 import cinchweb/terminal (complain)
-import cinchweb/words (split, without-end, without-start)
+import cinchweb/words (without-end, without-start)
 
 export Listing (..), listing, submitted
 
@@ -112,8 +112,14 @@ filter-choices db about actor inputs found = case inputs of
       Ok options -> filter-choices db about actor rest ((input.column.name, options) : found)
 
 id-of: forall t. Seen t -> I64
-id-of seen = case seen.row.id of
-  Id number -> number
+id-of seen = number-of seen.row.id
+
+number-of: forall t. Id t -> I64
+number-of (Id number) = number
+
+-- | The row for a form, with the version that the page shows.
+as-chosen: forall t. Seen t -> String
+as-chosen seen = chosen-text (Chosen { id = seen.row.id, version = seen.row.version })
 
 -- Events and news
 
@@ -123,16 +129,10 @@ ticking given state =
     present = filter (\id -> not (elem id state.gone)) (map id-of state.rows)
     all = if lookup "form.all" given == Some "yes" then present else []
   in if lookup "_target" given == Some "form.all" then { ..state, ticked = all }
-    else { ..state, ticked = map (\(id, _) -> id) (chosen-in given) }
+    else { ..state, ticked = ids-of (chosen-in "rows[]" given) }
 
--- | The rows that a form names, each with the version that the person saw.
-chosen-in: List (String, String) -> List (I64, I64)
-chosen-in given = filter-map (\(name, text) -> if name /= "rows[]" then None
-  else case split ":" text of
-    [id, version] -> (case (strconv/atoi id, strconv/atoi version) of
-      (Ok number, Ok seen) -> Some (number, seen)
-      _ -> None)
-    _ -> None) given
+ids-of: forall t. List (Chosen t) -> List I64
+ids-of chosen = map (\one -> number-of one.id) chosen
 
 -- | Read the rows again that an action has changed, those on the page that show one of them,
 -- and those on the page that it touches in another way, such as by a new link. If the rights
@@ -207,8 +207,8 @@ submitted db about actor given state =
   let
     pressed = maybe "" identity (lookup "form.do" given)
     name = maybe pressed identity (without-start "sure:" pressed)
-    chosen = chosen-in given
-    marked = { ..state, ticked = map (\(id, _) -> id) chosen, asks = None, notice = Quiet }
+    chosen = chosen-in "rows[]" given
+    marked = { ..state, ticked = ids-of chosen, asks = None, notice = Quiet }
   in case find (\one -> one.name == name) (for-many about) of
     None -> (marked, [])
     Some doing ->
@@ -216,21 +216,21 @@ submitted db about actor given state =
         else if doing.asks /= "" && name == pressed then ({ ..marked, asks = Some name }, [])
         else done-with db about doing actor chosen marked
 
-done-with: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> List (I64, I64) -> Listing t -> [IO, STM] (Listing t, List Message)
+done-with: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> Listing t -> [IO, STM] (Listing t, List Message)
 done-with db about doing actor chosen state = do
-  now <- again (reading db) about actor (map (\(id, _) -> Id id) chosen)
+  now <- again (reading db) about actor (map (\one -> one.id) chosen)
   case now of
     Err why -> do
       complain (explain why)
       ({ ..state, notice = Bad "The database isn't answering, so nothing has changed. Try again in a moment." }, [])
     Ok some -> do
       let
-        able = filter (\(id, _) -> any (\seen -> id-of seen == id && elem doing.name seen.may) some) chosen
+        able = filter (\one -> any (\seen -> id-of seen == number-of one.id && elem doing.name seen.may) some) chosen
         left-out = wrapping-sub-i64 (count-of chosen) (count-of able)
       if is-empty able then ({ ..state, notice = Bad "This can't be done with any of them." }, [])
         else do
-          outcome <- act db about doing actor (map (\(id, version) -> Chosen { id = Id id, version }) able) (Asked { values = [], links = [] })
-          after <- refreshed db about actor False (map (\(id, _) -> id) chosen) state
+          outcome <- act db about doing actor able (Asked { values = [], links = [] })
+          after <- refreshed db about actor False (ids-of chosen) state
           case outcome of
             Err trouble -> ({ ..after, notice = Bad (trouble-text about trouble <> (if count-of able > 1 then " So nothing has been done with the others either." else "")) }, [])
             Ok done -> ({ ..after, ticked = [], notice = Good (done-text doing (count-of able) left-out) }, done.news)
@@ -379,11 +379,10 @@ table-row about can-tick state seen =
   let
     id = id-of seen
     key = "row-" <> string/from-i64 id
-    text = string/from-i64 id <> ":" <> string/from-i64 seen.row.version
   in if elem id state.gone then live!{<tr id={key} class="gone"><td colspan="99">This isn't here any more.</td></tr>}
     else live!{
       <tr id={key}>
-        {if can-tick then live!{<td class="tick">{if is-empty (filter (\one -> elem one.name seen.may) (for-many about)) then nothing else tick-box "rows[]" text seen.title (elem id state.ticked)}</td>} else nothing}
+        {if can-tick then live!{<td class="tick">{if is-empty (filter (\one -> elem one.name seen.may) (for-many about)) then nothing else tick-box "rows[]" (as-chosen seen) seen.title (elem id state.ticked)}</td>} else nothing}
         <th scope="row"><a href={row-address about.known.name id}>#{seen.title}</a></th>
         {map (\column -> maybe nothing (\input -> live!{<td data-label={input.label}>{shown-cell input seen}</td>}) (input-for about column)) about.listed}
         {map (\(name, rows) -> maybe nothing (\link -> live!{<td data-label={link.label}>{shown-references link.to.name rows}</td>}) (link-called about name)) seen.links}
@@ -412,7 +411,7 @@ question about doing state =
     <p>#{doing.asks}</p>
     <ul>{map (\seen -> live!{<li>#{seen.title}</li>}) chosen}</ul>
     <form method="post" action={list-address about state.search} phx-submit="act">
-      {map (\seen -> live!{<input type="hidden" name="rows[]" value={string/from-i64 (id-of seen) <> ":" <> string/from-i64 seen.row.version}>}) chosen}
+      {map (\seen -> live!{<input type="hidden" name="rows[]" value={as-chosen seen}>}) chosen}
       <p class="buttons">
         <button class={if doing.does == Removes then "main danger" else "main"} name="form.do" value={"sure:" <> doing.name} phx-disable-with="Wait…">#{doing.label}</button>
         <button name="form.do" value="">Cancel</button>
