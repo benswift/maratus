@@ -194,12 +194,12 @@ const parts = {
     check(`${name}: somebody can sign in, find a person and change them without a mouse`, await edda.run(() => document.querySelector(".facts").innerText.includes("Reader") && document.title === "Saved. Kofi A. Asante · People · Admin"), await edda.run(() => document.title));
 
     await edda.visit("/publications/4/edit");
-    const authors = () => edda.run(() => [...document.querySelectorAll("#f-authors .pick > span")].map((one) => one.textContent).join());
+    const authors = () => edda.run(() => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join());
     const before = (await authors()).split(","), at = () => edda.run(() => [document.activeElement.firstChild.textContent, document.activeElement.closest("li")?.innerText.split("\n")[0], document.activeElement.getAttribute("aria-disabled")].join());
     await tabTo("#f-authors li:first-child button[value^='lower:']");
     for (const [order, disabled] of [[[1, 0, 2], "false"], [[1, 2, 0], "true"], [[1, 2, 0], "true"]]) {
       await edda.press("Enter");
-      await edda.until((wanted) => [...document.querySelectorAll("#f-authors .pick > span")].map((one) => one.textContent).join() === wanted, { given: [order.map((i) => before[i]).join()] });
+      await edda.until((wanted) => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join() === wanted, { given: [order.map((i) => before[i]).join()] });
       await pause(50);
       const now = await at();
       check(`${name}: Down moves an author, and the button keeps the focus`, now === `Down,${before[0]},${disabled}`, now);
