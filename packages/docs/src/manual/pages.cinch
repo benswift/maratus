@@ -14,7 +14,7 @@ import cinchweb/addresses (change, relative)
 import cinchweb/markdown/headings (Section)
 import cinchweb/site/links (broken)
 import cinchweb/site/output (Copy, File, Output, Page)
-import cinchweb/words (split)
+import cinchweb/words (before, split)
 
 import manual/chapter (between-commas, chapter-page, instances)
 import manual/cinchdoc (Package, array, object)
@@ -42,18 +42,23 @@ pages files manual =
   let
     about = around manual
     known = instances manual
-    texts = concat-map identity
+    (usual, private) = partition (\text -> is-public manual text || is-some (error-in manual text)) manual.sources
+    known-texts = concat-map identity
       [ [first-page about manual]
       , map (guide-page about) (filter (\one -> one.address /= "/index.html") manual.guides)
       , map (chapter-page manual about known) manual.chapters
-      , map (source-page manual about) manual.sources
+      , map (source-page manual about) usual
       , [names-page about manual]
       ]
     others = append (map (\(address, content) -> File address content) files)
       (File "/search-index.js" (string/to-bytes (search-index manual)) : map (\(name, from) -> Copy ("/files/" <> name) from) manual.pictures)
     -- The page about the manual is there too, whatever will be on it.
+    dead = \pages -> broken (concat-map identity [pages, others, [Page "/report.html" (unsafe-raw-html "<p id=\"Examples\"></p>"), File "/manual.json" (string/to-bytes "")]])
+    -- The source of a private module only gets a page if something links to it.
+    wanted = map (\one -> before "#" one.address) (dead known-texts)
+    texts = append known-texts (map (source-page manual about) (filter (\text -> elem (source-address text.name) wanted) private))
     lost = append manual.lost (filter-map (\one -> if is-elsewhere one.address then None else Some (Lost { at = one.page, line = 0, address = one.address }))
-      (broken (concat-map identity [texts, others, [Page "/report.html" (unsafe-raw-html "<p id=\"Examples\"></p>"), File "/manual.json" (string/to-bytes "")]])))
+      (dead texts))
     refused = filter (\one -> is-some one.problem) manual.about.modules
     failed = filter (\one -> not one.passed) manual.about.examples
     shown = filter (\item -> not (elem item.entry.declaration.kind ["instance", "named instance"])) (concat-map (own-chapter manual.places) manual.chapters)
@@ -124,16 +129,26 @@ contents-of sections = if length-nat sections < 4 then Html/HtmlEmpty
 
 -- Sources
 
+is-public: Manual -> Text -> Bool
+is-public manual text = any (\one -> one.page.name == text.name) manual.chapters
+
+-- | Why the compiler didn't take a module.
+error-in: Manual -> Text -> Option String
+error-in manual text = do
+  one <-? find (\one -> one.name == text.name) manual.about.modules
+  one.problem
+
 source-page: Manual -> Around -> Text -> Output
 source-page manual about text =
   let
     name = text.name
     file = maybe "" (\one -> one.file) (find (\one -> one.name == name) manual.about.modules)
-    public = any (\one -> one.page.name == name) manual.chapters
     there = case manual.about.source of
       Some source -> html!{ <a href={source.address <> "/" <> file}>In the repository</a>}
       None -> Html/HtmlEmpty
-    manual-link = if public then html!{ <a href={module-address name}>Manual</a>} else html!{ <span>Not public</span>}
+    manual-link = case error-in manual text of
+      Some _ -> html!{ <a href="/report.html">Has an error</a>}
+      None -> if is-public manual text then html!{ <a href={module-address name}>Manual</a>} else html!{ <span>Not public</span>}
   in sheet about (Sheet
     { address = source-address name, title = "Source of " <> name, brief = "", names = []
     , content = Html/render-html-safe (html!{<h1>{spaced name}</h1>
@@ -185,7 +200,7 @@ report-page about manual lost shown =
 <h1>About this manual</h1>
 <div class="text">
 {made-from manual.about}
-{section-of "Modules with errors" (map (\(name, why) -> html!{<li><code>{name}</code><pre>{why}</pre></li>}) refused)}
+{section-of "Modules with errors" (map (\(name, why) -> html!{<li>{named-html manual name}<pre>{why}</pre></li>}) refused)}
 {section-of "Links that lead nowhere" (map (lost-html manual) lost)}
 <h2 id="Examples">Examples</h2>
 {if is-empty manual.about.examples then html!{<p>None of the examples have run.</p>} else html!{<p>{nat-to-string passed} of {nat-to-string (length-nat manual.about.examples)} examples work.</p>}}
@@ -196,6 +211,11 @@ report-page about manual lost shown =
 <ul>{map (bare-html manual bare) manual.chapters}</ul>
 </div>
 </article>}) })
+
+-- | The name of a module, which leads to its source.
+named-html: Manual -> String -> Html/HtmlNode
+named-html manual name = if any (\text -> text.name == name) manual.sources
+  then html!{<a href={source-address name}><code>{name}</code></a>} else html!{<code>{name}</code>}
 
 made-from: Package -> Html/HtmlNode
 made-from about =

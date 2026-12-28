@@ -2,8 +2,7 @@
 
 `cinchweb docs` makes the manual of a Cinch package as a static site. It has the
 README and guides, a page for each public module with the types that the compiler
-checked, the source of every module, and a search by name, by type and in the
-text. The pages work from a disk and in any folder of a site. Without JavaScript
+checked and one with its source, and a search by name, by type and in the text. The pages work from a disk and in any folder of a site. Without JavaScript
 they only lack the search, and the search field then leads to a list of all
 names.
 
@@ -22,8 +21,9 @@ one, and the command ends with 1 if a package has no manual.
 
 ## What it reads
 
-- `package.toml` for the name, the version and the modules. Modules with
-  `exposed = false` only get a page if a public one shows something of theirs
+- `package.toml` for the name, the version and the modules. A module with
+  `exposed = false` has no page. Its source has one if something links to it,
+  such as a public module that exports a name from there
 - `README.md`, `CHANGELOG.md`, and the Markdown files in `guides` and `docs`.
   Links between them, to modules and to pictures lead to the right page. A link
   to any other file leads to the package's repository, if the package is a clean

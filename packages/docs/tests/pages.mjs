@@ -105,6 +105,9 @@ async function making() {
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
   const names = files(out);
   check("no file from outside is there", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
+  same("the source of a private module is there if something links to it", ["shapes/hidden", "shapes/alone"].map((name) => names.includes(`source/${name}.html`)), [true, false]);
+  const wrong = readFileSync(join(out, "source/shapes/broken.html"), "utf8");
+  check("an error leads to the source, and back", report.includes('<a href="source/shapes/broken.html">') && wrong.includes('<a href="../../report.html">Has an error</a>'), wrong.slice(0, 2000));
   const again = await docs("pages", data, "--out", out);
   check("making it again takes the same folder", again.status === 0, again.said);
   // The package can be in a folder of its repository, and what's around it is there too.
@@ -179,7 +182,8 @@ size <- measured (Square 2)
   check("pages with code of all kinds are made", made.status === 0, made.said);
   const text = (name) => readFileSync(join(there, name), "utf8");
   const source = (name) => /<pre tabindex="0"><code>(.*)<\/code><\/pre>/s.exec(text(`source/${name}.html`))[1];
-  const sources = globSync("**/*.cinch", { cwd: join(painted, "sources") }).map((name) => name.slice(0, -6));
+  const sources = globSync("**/*.html", { cwd: join(there, "source") }).map((name) => name.slice(0, -5));
+  same("each module that something leads to has a page with its source", sources.sort(), ["shapes", "shapes/above", "shapes/broken", "shapes/hidden", "shapes/plain", "shapes/round"]);
   same("a page of a source has its text", sources.filter((name) => plain(source(name)) !== readFileSync(join(painted, `sources/${name}.cinch`), "utf8")), []);
   same("the parts of a source have colours, also in its HTML", marks(source("shapes/plain")), [
     "comment -- A page", "meta #[inline(never)]",
