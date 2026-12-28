@@ -154,6 +154,17 @@ int64_t cinchweb_loop_listen(int64_t port, int64_t everywhere, int64_t for_one, 
     return ntohs(address.sin_port);
 }
 
+// A port of the loopback interface that nobody uses at the moment, or -1.
+int64_t cinchweb_loop_free_port(void) {
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof address;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int failed = bind(fd, (struct sockaddr *)&address, sizeof address) || getsockname(fd, (struct sockaddr *)&address, &size);
+    close(fd);
+    return failed ? -1 : ntohs(address.sin_port);
+}
+
 static int take_place(int fd) {
     for (int i = 0; i < most; i++) {
         struct connection *c = &table[i];

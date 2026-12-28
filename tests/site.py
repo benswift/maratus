@@ -15,7 +15,6 @@ import http.client
 import json
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -54,11 +53,8 @@ class Server:
     """A command that serves, and the news that a page would get from it."""
 
     def __init__(self, folder: Path, *words: str) -> None:
-        # `dev` starts its program again and again, which has to keep the port.
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            port = free.getsockname()[1]
         self.process = subprocess.Popen(
-            [COMMAND, *words, "--port", str(port)], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            [COMMAND, *words, "--port", "0"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
         )
         self.said: list[str] = []
         self.news: list[tuple[str, object, float]] = []
@@ -353,7 +349,7 @@ def code(home: Path) -> None:
     main = site / "src/main.cinch"
     write(main, main.read_text()
         .replace("import cinchweb/site (Output,", "import cinchweb/sitemap (sitemap-index)\nimport cinchweb/site (File, Output,")
-        .replace("(front-page style posts) :", '(front-page style posts) : File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]) :'))
+        .replace('[Page "/"', '[File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]), Page "/"'))
     mistakes = {
         "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
         "a missing module": (source.replace("import cinchweb/theme", "import cinchweb/themes"), "no module called cinchweb/themes", source.split("import cinchweb/theme")[0].count("\n") + 1),
@@ -386,7 +382,7 @@ def code(home: Path) -> None:
         check("a build with no changes", " 0 changed" in said and time.monotonic() - start < 2, said)
         write(site / "content/posts/lost.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Nowhere](nowhere/)\n")
         status, said = run(site, "build")
-        check("a link that leads nowhere", status == 1 and "/posts/lost/: a link leads nowhere: nowhere/" in said, said)
+        check("a link that leads nowhere", status == 1 and "content/posts/lost.md:6: a link leads nowhere: nowhere/" in said, said)
         (site / "content/posts/lost.md").unlink()
         status, said = tested.result()
         check("its tests", status == 0 and "2 passed" in said, said)
@@ -424,6 +420,9 @@ def code(home: Path) -> None:
     found = server.next("problems", at, 60)
     check("dev: a mistake in the program shows in the page", found and "src/pages.cinch:" in str(found[0]), found)
     check("dev: the last program that worked goes on", server.get("/")[2] == first)
+    said = len(server.said)
+    write(file, source.replace("<main>", '<main class="old">'))
+    time.sleep(5)
     at = time.monotonic()
     write(file, source.replace("<main>", '<main class="new">'))
     while time.monotonic() < at + 90:
@@ -434,6 +433,8 @@ def code(home: Path) -> None:
             pass
         time.sleep(0.1)
     check(f"dev: a new program takes over ({time.monotonic() - at:.0f} s)", time.monotonic() < at + 90)
+    more = [line.split(" in ")[0].strip() for line in server.said[said:]]
+    check("dev: a second change doesn't wait for the first", more[:3] == ["compiling", "compiling", "compiled"], more)
     server.stop()
     time.sleep(0.5)
     left = subprocess.run(["pgrep", "-f", str(home)], capture_output=True, text=True).stdout

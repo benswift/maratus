@@ -203,25 +203,44 @@ int64_t cinchweb_files_program(char *to, int64_t room) {
     return (int64_t)length;
 }
 
+// The children that run. A negative number is a child with a group of its own, which has all
+// that it starts.
+enum { MOST = 64 };
+static volatile sig_atomic_t running[MOST];
+
+static void change(pid_t from, pid_t to) {
+    for (int i = 0; i < MOST; i++) {
+        if (running[i] != from) continue;
+        running[i] = to;
+        return;
+    }
+}
+
+static pid_t with_group(pid_t child) {
+    for (int i = 0; i < MOST; i++)
+        if (running[i] == -child) return -child;
+    return child;
+}
+
+static void pass_on(int signal) {
+    for (int i = 0; i < MOST; i++)
+        if (running[i]) kill((pid_t)running[i], SIGTERM);
+    _exit(128 + signal);
+}
+
 // The exit status of a child, with 128 and the signal if one ended it, or -1 while it runs.
 int64_t cinchweb_files_ended(int64_t child) {
     int status;
     pid_t which = waitpid((pid_t)child, &status, WNOHANG);
     if (which == 0) return -1;
+    change(with_group((pid_t)child), 0);
     if (which < 0) return 0;
     return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 }
 
-static volatile sig_atomic_t started;
-
-static void pass_on(int signal) {
-    if (started > 0) kill((pid_t)started, SIGTERM);
-    _exit(128 + signal);
-}
-
-// Start a program that shares our input and output. The words end with a zero each, and
-// there's one more zero at the end. It ends when we do. Gives its number, or -1.
-int64_t cinchweb_files_start(char *words, const char *folder) {
+// Start a program that shares our input and output, and ends when we do. The words end with a
+// zero each, and there's one more zero at the end. Gives its number, or -1.
+int64_t cinchweb_files_start(char *words, const char *folder, int64_t group) {
     char *arguments[256];
     int count = 0;
     for (char *word = words; *word && count < 255; word += strlen(word) + 1) arguments[count++] = word;
@@ -233,6 +252,7 @@ int64_t cinchweb_files_start(char *words, const char *folder) {
         signal(SIGTERM, SIG_DFL);
         signal(SIGINT, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
+        if (group) setpgid(0, 0);
 #ifdef __linux__
         prctl(PR_SET_PDEATHSIG, SIGTERM);
 #endif
@@ -240,7 +260,8 @@ int64_t cinchweb_files_start(char *words, const char *folder) {
         fprintf(stderr, "%s: %s\n", arguments[0], strerror(errno));
         _exit(127);
     }
-    started = child;
+    if (group) setpgid(child, child);
+    change(0, group ? -child : child);
     signal(SIGTERM, pass_on);
     signal(SIGINT, pass_on);
     signal(SIGHUP, pass_on);
@@ -252,18 +273,17 @@ int64_t cinchweb_files_leave(int64_t status) {
     exit((int)status);
 }
 
-// Ask a program that was started to end, and make it end if it doesn't.
+// Ask a program that was started to end, and make it end if it doesn't. If it has a group,
+// this waits for all of it.
 int64_t cinchweb_files_stop(int64_t child) {
-    kill((pid_t)child, SIGTERM);
-    for (int i = 0; i < 300; i++) {
-        if (waitpid((pid_t)child, NULL, WNOHANG)) {
-            started = 0;
-            return 0;
-        }
+    pid_t whom = with_group((pid_t)child);
+    int ended = 0;
+    kill(whom, SIGTERM);
+    for (int i = 0; !ended || (whom < 0 && !kill(whom, 0)); i++) {
+        if (i == 300) kill(whom, SIGKILL);
         nanosleep(&(struct timespec){0, 10000000}, NULL);
+        ended = ended || waitpid((pid_t)child, NULL, WNOHANG);
     }
-    kill((pid_t)child, SIGKILL);
-    waitpid((pid_t)child, NULL, 0);
-    started = 0;
+    change(whom, 0);
     return 0;
 }

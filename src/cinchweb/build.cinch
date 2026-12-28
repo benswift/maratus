@@ -19,7 +19,7 @@ import cinchweb/problem (Checked, Fine, Wrong, Problem, problem)
 import cinchweb/project (Package, Plugin, absolute, framework, inputs, packages-with, under)
 import cinchweb/words (after, before, split, without-start)
 
-export Order (..), Built (..), build, check, check-each, checked-types, compiler
+export Order (..), Built (..), Meanwhile (..), build, build-unless, check, check-each, checked-types, compiler
 
 data Order = {
   -- | The folder of the project, with its manifest.
@@ -44,11 +44,28 @@ data Built = {
 
 -- | Build a program, unless nothing that it's made of has changed.
 build: Order -> [IO] Checked Built
-build order = make "build" order
+build order = to-its-end "build" order
+
+-- | What to do while the compiler works on a program.
+data Meanwhile = {
+  -- | When it starts. If there's nothing to compile, it doesn't.
+  begin: Unit -> [IO] Unit,
+  -- | Every 50 ms. The compiler stops if this says yes.
+  give-up: Unit -> [IO] Bool,
+}
+
+-- | The same, but None if it gave up.
+build-unless: Meanwhile -> Order -> [IO] Option (Checked Built)
+build-unless meanwhile order = make "build" meanwhile order
 
 -- | Only look for mistakes. This doesn't run the scripts that compile C parts.
 check: Order -> [IO] Checked Built
-check order = make "check" order
+check order = to-its-end "check" order
+
+to-its-end: (verb: String) -> Order -> [IO] Checked Built
+to-its-end verb order = do
+  made <- make verb (Meanwhile { begin = \_ -> (), give-up = \_ -> False }) order
+  maybe (Wrong []) identity made
 
 -- | Where a check leaves the types of all modules that the program uses, for `cinch-bootstrap
 -- inspect-package`.
@@ -111,13 +128,13 @@ last-part name = maybe name identity (last (split "/" name))
 link-in: String -> Option (String, String)
 link-in line = map (\real -> (before " " line, real)) (after " " line)
 
-make: (verb: String) -> Order -> [IO] Checked Built
-make verb order = do
+make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
+make verb meanwhile order = do
   home <- compiler
   found <- packages-with order.optional order.project
   case (home, found) of
-    (None, _) -> Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
-    (_, Wrong problems) -> Wrong problems
+    (None, _) -> Some (Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"])
+    (_, Wrong problems) -> Some (Wrong problems)
     (Some checkout, Fine all-needed) -> do
       -- The compiler brings its own library, so that's not a package to link here.
       own-library <- absolute (checkout <> "/packages/stdlib")
@@ -126,7 +143,7 @@ make verb order = do
         else compiled-parts checkout order.work needed)
       sources <- inputs needed
       case native of
-        Wrong problems -> Wrong problems
+        Wrong problems -> Some (Wrong problems)
         Fine made -> do
           entry <- files/below (files/folder-of order.program)
           let
@@ -135,19 +152,21 @@ make verb order = do
             stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links
           before-this <- files/read-text (under order.work (verb <> ".stamp"))
           there <- (if verb == "check" then True else files/exists order.output)
-          if there && before-this == Some stamp then Fine (Built { fresh = False, packages = needed })
+          if there && before-this == Some stamp then Some (Fine (Built { fresh = False, packages = needed }))
             else do
+              meanwhile.begin ()
               placed <- prepare root needed made links
               case placed of
-                Wrong problems -> Wrong problems
+                Wrong problems -> Some (Wrong problems)
                 Fine _ -> do
-                  outcome <- compile verb checkout root links made order
+                  outcome <- compile verb meanwhile.give-up checkout root links made order
                   case outcome of
-                    Wrong problems -> Wrong problems
-                    Fine _ -> do
+                    None -> None
+                    Some (Wrong problems) -> Some (Wrong problems)
+                    Some (Fine _) -> do
                       kept <- files/write (under order.work (verb <> ".stamp")) (string/to-bytes stamp)
                       ignore kept
-                      Fine (Built { fresh = True, packages = needed })
+                      Some (Fine (Built { fresh = True, packages = needed }))
 
 -- | The checkout of Cinch, from CINCH_HOME or the program `cinch` on the path.
 compiler: [IO] Option String
@@ -329,23 +348,40 @@ stamp-of file = do
 
 -- Compiling
 
-compile: String -> (checkout: String) -> (root: String) -> Links -> Native -> Order -> [IO] Checked Unit
-compile verb checkout root links made order = do
+compile: String -> (give-up: Unit -> [IO] Bool) -> (checkout: String) -> (root: String) -> Links -> Native -> Order -> [IO] Option (Checked Unit)
+compile verb give-up checkout root links made order = do
   let
     -- The library that's compiled already would stay as it is, so a release leaves it out.
     (settings, options) = if order.release then (["CINCH_BASE_ARTIFACT=0"], ["--opt-level", "3"]) else ([], [])
     part = under order.work "program"
     objects = concat-map (\archive -> ["--native-object", archive]) made.archives
     link-options = if verb == "build" then append objects ["-o", part] else []
-  (status, said) <- files/output-of (cinch-in root checkout settings (concat [[verb, "main.cinch"], link-options, options]))
-  if status /= 0 then do
-      found <- explained root links said
-      Wrong found
-    else if verb /= "build" then Fine ()
-    else do
-      files/make-folder (files/folder-of order.output)
-      (moved, why) <- files/output-of ["mv", "-f", part, order.output]
-      if moved == 0 then Fine () else Wrong [problem order.output 0 why]
+    unfinished = under order.work "unfinished"
+  -- What a compiler that was stopped has written may be half of a file.
+  cut-short <- files/exists unfinished
+  if cut-short then each-removed (map (\end -> part <> ".ll" <> end) ["", ".query-cache.json", ".query-cache.json.instantiations"]) else ()
+  noted <- files/write unfinished (string/to-bytes "")
+  ignore noted
+  outcome <- files/output-unless give-up (under order.work "said") (cinch-in root checkout settings (concat [[verb, "main.cinch"], link-options, options]))
+  case outcome of
+    None -> None
+    Some (status, said) -> do
+      files/remove unfinished
+      if status /= 0 then do
+          found <- explained root links said
+          Some (Wrong found)
+        else if verb /= "build" then Some (Fine ())
+        else do
+          files/make-folder (files/folder-of order.output)
+          (moved, why) <- files/output-of ["mv", "-f", part, order.output]
+          Some (if moved == 0 then Fine () else Wrong [problem order.output 0 why])
+
+each-removed: List String -> [IO] Unit
+each-removed names = case names of
+  [] -> ()
+  name : rest -> do
+    files/remove name
+    each-removed rest
 
 -- | The compiler's message about the real file, with the line that it's about.
 explained: (root: String) -> Links -> String -> [IO] List Problem

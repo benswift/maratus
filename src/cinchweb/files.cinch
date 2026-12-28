@@ -19,7 +19,7 @@ import cinchweb/stream (Read, byte, number, text)
 
 export File (..), below, marks, about, exists, read, read-text, write, copy, remove, remove-empty, make-folder, link, target
 export folder-of, beside
-export start, stop, ended, pause, program, output-of, outputs-of
+export start, stop, ended, pause, program, output-of, output-unless, outputs-of
 
 -- | A file, by its name below the folder that was asked for.
 data File = {
@@ -36,7 +36,7 @@ foreign import ccall "cinchweb_files_copy" raw-copy: I64 -> I64 -> [IO] I64
 foreign import ccall "cinchweb_files_pause" raw-pause: I64 -> [IO] I64
 foreign import ccall "cinchweb_files_program" raw-program: I64 -> I64 -> [IO] I64
 foreign import ccall "cinchweb_files_ended" raw-ended: I64 -> [IO] I64
-foreign import ccall "cinchweb_files_start" raw-start: I64 -> I64 -> [IO] I64
+foreign import ccall "cinchweb_files_start" raw-start: I64 -> I64 -> I64 -> [IO] I64
 
 -- | Every file below a folder, however deep, sorted by name. Hidden files are left out, apart
 -- from `.well-known`. A folder that isn't there has none.
@@ -212,13 +212,17 @@ beside: (file: String) -> (name: String) -> String
 beside file name = path/to-string (path/join (path/from-string (folder-of file)) (path/from-string name))
 
 -- | Start a program that shares our input and output, in a folder. Gives its number.
-#[inline(never)]
 start: (folder: String) -> List String -> [IO] Option I64
-start folder words = do
+start folder words = started folder words 0
+
+-- | With a group, `stop` also ends all that the program has started.
+#[inline(never)]
+started: (folder: String) -> List String -> (group: I64) -> [IO] Option I64
+started folder words group = do
   let
     listed = build/concat (append (map with-end words) [bytes/from-u8s [0]])
     place = with-end folder
-  child <- with-alive listed (with-alive place (raw-start (bytes-data listed) (bytes-data place)))
+  child <- with-alive listed (with-alive place (raw-start (bytes-data listed) (bytes-data place) group))
   if child < 0 then None else Some child
 
 foreign import ccall "cinchweb_files_stop" raw-stop: I64 -> [IO] I64
@@ -256,6 +260,34 @@ output-of words = do
   case ran of
     Ok (status, said) -> (u64-to-count status, maybe "" identity (string/from-bytes said))
     Err _ -> (127, "can't start " <> maybe "" identity (head words))
+
+-- | The same, but ask every 50 ms whether to give up. If so, the program ends, with all that it
+-- has started, and there's no output. `log` is a file that this needs meanwhile.
+output-unless: (give-up: Unit -> [IO] Bool) -> (log: String) -> List String -> [IO] Option (Nat, String)
+output-unless give-up log words = do
+  make-folder (folder-of log)
+  child <- started "" (append ["sh", "-c", "exec \"$@\" >\"$0\" 2>&1", log] words) 1
+  case child of
+    None -> Some (127, "can't start " <> maybe "" identity (head words))
+    Some number -> do
+      outcome <- ended-unless give-up number
+      said <- read-text log
+      map (\status -> (maybe 1 identity (nat/checked-from-i64 status), maybe "" identity said)) outcome
+
+#[diverges]
+ended-unless: (give-up: Unit -> [IO] Bool) -> I64 -> [IO] Option I64
+ended-unless give-up child = do
+  outcome <- ended child
+  case outcome of
+    Some status -> Some status
+    None -> do
+      enough <- give-up ()
+      if enough then do
+          stop child
+          None
+        else do
+          pause 50
+          ended-unless give-up child
 
 -- | A program that runs: its place in a list, and the file with what it says.
 data Running = { place: Nat, child: I64, log: String }

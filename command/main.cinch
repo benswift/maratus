@@ -10,13 +10,14 @@ import text/scan as scan
 import text/show (nat-to-string)
 import text/time/iso as iso
 
-import cinchweb/build (Built, Order, build, check)
+import cinchweb/build (Built, Meanwhile, Order, build-unless)
 import cinchweb/files as files
 import cinchweb/plain (plain)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, describe, problem)
 import cinchweb/program (problems-setting)
 import cinchweb/project (Package, absolute, framework, inputs, manifest-name, packages, under, watched)
 import cinchweb/serve (Program)
+import cinchweb/serve/loop (free-port)
 import cinchweb/site (program-with)
 import cinchweb/terminal (arguments, complain, complain-of, has, misused, say, understood)
 import cinchweb/words (replace, split, without-end)
@@ -280,11 +281,17 @@ order project kind = Order
 -- | Compile, and say how long it took.
 compiled: Order -> [IO] Checked Built
 compiled wanted = do
+  made <- compiled-unless (\_ -> False) wanted
+  maybe (Wrong []) identity made
+
+-- | The same, but it can give up, and then there's nothing.
+compiled-unless: (give-up: Unit -> [IO] Bool) -> Order -> [IO] Option (Checked Built)
+compiled-unless give-up wanted = do
   start <- clock/monotonic-ns
-  made <- build wanted
+  made <- build-unless (Meanwhile { begin = \_ -> say "compiling", give-up }) wanted
   end <- clock/monotonic-ns
   case made of
-    Fine done | done.fresh -> say ("compiled in " <> seconds (saturating-sub-u64 end start))
+    Some (Fine done) | done.fresh -> say ("compiled in " <> seconds (saturating-sub-u64 end start))
     _ -> ()
   made
 
@@ -416,8 +423,18 @@ develop words project = do
   files/remove problems-file
   _ <- told-by problems-file
   now <- stamp project
-  watch (Running { words = "dev" : words, project, problems-file, marks = [], stamp = "", child = None }) now
+  port <- free-port
+  let given = maybe words (\free -> with-port (string/from-i64 free) words) port
+  watch (Running { words = "dev" : given, project, problems-file, marks = [], stamp = "", child = None }) now
 
+-- | Open pages look for the next program where the last one was. So if the system should choose
+-- a port, it does that here, once.
+with-port: (free: String) -> List String -> List String
+with-port free words = case words of
+  "--port" : "0" : rest -> "--port" : free : rest
+  "--port=0" : rest -> "--port" : free : rest
+  one : rest -> one : with-port free rest
+  [] -> []
 -- | Tell the program that we start where to look for what's wrong with it.
 told-by: String -> [IO] Bool
 told-by file = do
@@ -456,19 +473,21 @@ watch running now =
       let project = case found of
             Fine changed -> changed
             Wrong _ -> running.project
+      marks <- files/marks (watched project.needs)
       made <- (case found of
-        Wrong problems -> Wrong problems
-        Fine changed -> compiled (order changed "dev"))
+        Wrong problems -> Some (Wrong problems)
+        Fine changed -> compiled-unless (\_ -> has-changed marks now changed) (order changed "dev"))
       here <- absolute "."
       let started = Running { ..running, project, stamp = now }
       case made of
-        Wrong problems -> do
+        None -> again (Running { ..running, project, marks = [] })
+        Some (Wrong problems) -> do
           let shown = map (shorter here) problems
           complain-of shown
           noted <- files/write running.problems-file (string/to-bytes (scan/join "\n\n" (map describe shown)))
           ignore noted
           again started
-        Fine done -> do
+        Some (Fine done) -> do
           files/remove running.problems-file
           if is-some running.child && not done.fresh then again started
             else do
@@ -485,6 +504,14 @@ again running = do
   marks <- files/marks (watched running.project.needs)
   now <- (if marks == running.marks then running.stamp else stamp running.project)
   watch (Running { ..running, marks }) now
+
+-- | Whether a file is different by now. What's compiled then would be out of date already.
+has-changed: (marks: List I64) -> (stamp: String) -> Project -> [IO] Bool
+has-changed marks before project = do
+  others <- files/marks (watched project.needs)
+  if others == marks then False else do
+    now <- stamp project
+    now /= before
 
 stamp: Project -> [IO] String
 stamp project = do
