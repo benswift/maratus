@@ -1,15 +1,15 @@
 -- Statements of the admin's own, for what its resources don't cover. `cinchweb schema` checks
 -- them on both databases. `may_see(talk.id)` stands for the policy of whoever asks.
 
--- The programme of an event has its talks by day, each with its first speaker.
+-- The programme of an event has its talks by day, with a row for each speaker of a talk.
 -- name: programme
 -- open: speaker
 SELECT talk.id, talk.version, talk.title, talk.given_on, talk.state, person.id AS speaker_id, person.name AS speaker
 FROM talk
-LEFT JOIN speaker AS first ON first.talk_id = talk.id AND first.position = 1
-LEFT JOIN person ON person.id = first.person_id AND may_see(person.id)
+LEFT JOIN speaker ON speaker.talk_id = talk.id
+LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
 WHERE talk.event_id = :event AND may_see(talk.id)
-ORDER BY talk.given_on, talk.id;
+ORDER BY talk.given_on NULLS LAST, talk.id, speaker.position;
 
 -- The account of a session token, if the session hasn't expired and the account is active.
 -- name: signed-in

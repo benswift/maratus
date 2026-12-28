@@ -222,6 +222,34 @@ const parts = {
     await Promise.all([edda.close(), eno.close(), vera.close()]);
   },
 
+  async "the programme"(browser, server, name) {
+    const [eno, vera] = await Promise.all([person(browser, server, 3), person(browser, server, 1)]);
+    const lines = () => document.querySelector("main").innerText.split("\n").map((line) => line.trim()).filter(Boolean);
+    await vera.visit("/events/1/programme");
+    check(`${name}: a viewer sees no drafts and no buttons in the programme`, await vera.run(() => document.querySelector("main").innerText.includes("no talks yet") && !document.querySelector("main button, main .button")));
+    await eno.visit("/events/1");
+    await eno.click('main a[href="/events/1/programme"]');
+    await eno.until(() => location.pathname === "/events/1/programme" && document.documentElement.dataset.live === "connected");
+    const seen = (await eno.run(lines)).join(" | ");
+    check(`${name}: the programme has the talks by day`, seen.includes("Monday, 5 July 2027 | What a thermostat wants Draft") && seen.includes("Tuesday, 6 July 2027 | Conversation theory in practice Draft"), seen);
+
+    await eno.click('main a[href="/talks/new?event_id=1"]');
+    await eno.until(() => location.pathname === "/talks/new" && document.documentElement.dataset.live === "connected");
+    await eno.fill("#f-title", "First of two");
+    await eno.push("Add and start another");
+    await eno.says(".notices", "Added.");
+    check(`${name}: another talk starts with the same event`, await eno.run(() => document.querySelector("#f-event_id").value === "1" && document.querySelector("#f-title").value === ""));
+
+    await eno.visit("/events/1/programme");
+    await eno.push("Publish all drafts");
+    await eno.says(".notices", "Published.");
+    const took = await vera.until(() => document.querySelectorAll(".programme li[id]").length === 3);
+    const others = (await vera.run(lines)).join(" | ");
+    check(`${name}: all drafts appear in the viewer's open programme`, others.includes("Without a day | First of two") && !others.includes("Draft"), took);
+    check(`${name}: nothing is left to publish`, await eno.run(() => !document.querySelector("main form")));
+    await Promise.all([eno.close(), vera.close()]);
+  },
+
   async "rights that change"(browser, server, name) {
     const [eno, ada] = await Promise.all([person(browser, server, 3), person(browser, server, 4)]);
     const draft = await eno.another("/people/14/edit");

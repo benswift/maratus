@@ -19,13 +19,15 @@ import cinchweb/data (Db, explain)
 import cinchweb/data/table (Id, Nothing)
 import cinchweb/live (Later, message, refused)
 import cinchweb/resource (Resource)
+import cinchweb/resource/addresses (id-in)
 import cinchweb/resource/pages (pages)
 import cinchweb/resource/record (More, nothing-more)
-import cinchweb/resource/visit (Around, Visit)
+import cinchweb/resource/visit (Around, Visit, posted, visited)
 import cinchweb/serve (Answer, Live, Reply, Telling, html-response, refusal-response)
 import cinchweb/terminal (complain)
 import cinchweb/words (split)
 
+import admin/programme (programme-link, programme-page)
 import admin/resources as resources
 import admin/rights (Actor, Admin, Editor, Role, Viewer)
 import admin/session as session
@@ -38,7 +40,7 @@ each-resource: forall a. (forall t. Resource Actor t -> More Actor t -> a) -> Li
 each-resource use =
   [ use resources/people nothing-more
   , use resources/publications nothing-more
-  , use resources/events nothing-more
+  , use resources/events programme-link
   , use resources/talks nothing-more
   , use resources/tags nothing-more
   , use resources/accounts nothing-more
@@ -76,10 +78,21 @@ page-for db token actor request path =
   in case path of
     [""] -> Reply (http/response-redirect 303 "/people")
     name : rest -> do
-      found <- first-of (each-resource (\about more ->
+      found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about more ->
         if about.known.name == name then \_ -> pages db visit about more (around actor name) request rest else \_ -> None))
       maybe (Reply (http/response-text 404 "Not found")) identity found
     [] -> Reply (http/response-text 404 "Not found")
+
+-- | The pages that the admin has besides those of its resources.
+by-hand: forall (r: Region). Db r -> Visit Actor -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
+by-hand db visit around-it request path = case path of
+  ["events", event, "programme"] -> case (id-in event, http/req-method request) of
+    (Some id, "GET") -> Some (Live (visited visit (programme-page db id)) around-it)
+    (Some id, "POST") -> do
+      answered <- posted visit (programme-page db id) "publish" around-it request
+      Some answered
+    _ -> None
+  _ -> None
 
 first-of: forall a. List (Unit -> [IO, STM] Option a) -> [IO, STM] Option a
 first-of tries = case tries of
@@ -226,6 +239,9 @@ style = """
   main.narrow { width: min(100% - 2.5rem, 36rem); }
   .page-head { padding-block: .8rem .5rem; }
   .who { display: flex; gap: .75rem; align-items: center; color: var(--quiet); font-size: .95rem; }
+  .programme h2 { margin: 1.5rem 0 .25rem; font-size: 1.15rem; }
+  .programme ol { margin: 0; padding: 0; list-style: none; }
+  .programme ol > li { margin: 0; padding-block: .5rem; border-bottom: 1px solid var(--line); }
   .accounts p { margin-block: .5rem; }
   .accounts button { min-width: 10rem; margin-inline-end: .75rem; }
   .option[data-option=published] { color: var(--good); border-color: currentColor; }

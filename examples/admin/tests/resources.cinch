@@ -8,7 +8,7 @@ import effect/test (Case, Check, assert, assert-eq)
 import text/scan as scan
 
 import cinchweb/data (Db, Failure, explain, reading, transaction)
-import cinchweb/data/table (Id, add-row, give)
+import cinchweb/data/table (Id, add-row, give, look-up)
 import cinchweb/data/testing (on-both)
 import cinchweb/resource (
   Action, Failed, Invalid, Missing, Problem, Refused, Resource, Stale, Unaccepted, action-called, gaps,
@@ -22,7 +22,10 @@ import cinchweb/testing (suite)
 
 import admin/resources (events, people, publications, tags, talks)
 import admin/rights (Actor, Admin, Editor, Viewer)
-import admin/schema (Person, account, account-role, account-table, migrations, person)
+import admin/schema (
+  Event, Person, account, account-role, account-table, migrations, person, programme
+)
+import admin/subjects (sees)
 import admin/subjects as subjects
 
 main: [IO, MVar, STM] Int
@@ -63,7 +66,8 @@ all-cases db = do
       e <- linking db cast
       f <- many-at-once db cast
       g <- removing-people db cast
-      concat-map identity [a, b, c, d, e, f, g]
+      h <- own-statement db cast
+      concat-map identity [a, b, c, d, e, f, g, h]
 
 -- Declarations that can't work, which the compiler doesn't see
 
@@ -539,3 +543,39 @@ removing-people db cast = do
       , assert-eq "it's gone there too" "" (links-in "tags" left)
       ])
   ]
+
+-- | The statement `programme`, which has the policies of talks and people in it.
+own-statement: forall (r: Region). Db r -> Cast -> [IO, STM] List (String, List Check)
+own-statement db cast = do
+  open <- person-called db cast.eno "Speaker Open"
+  _ <- doing-quietly db people "publish" cast.eno open
+  hidden <- person-called db cast.eno "Speaker Hidden"
+  made <- doing db events "new" cast.eno [] (plain [("title", "Fair"), ("starts_on", "2026-05-01")])
+  _ <- doing-quietly db events "publish" cast.eno (first-id made)
+  let
+    event = first-id made
+    talk = \title day -> [("title", title), ("given_on", day), ("event_id", string/from-i64 (number event))]
+    by = \ids -> [("speakers", map (\id -> number id) ids)]
+  undated <- doing db talks "new" cast.eno [] (plain (talk "Undated" ""))
+  second <- doing db talks "new" cast.eno [] (Asked { values = talk "Second" "2026-05-02", links = by [hidden, open] })
+  first <- doing db talks "new" cast.eno [] (Asked { values = talk "First" "2026-05-01", links = by [hidden] })
+  draft <- doing db talks "new" cast.eno [] (plain (talk "Draft" "2026-05-01"))
+  shown <- doing db talks "publish" cast.eno (map (\done -> at (first-id done) 1) [undated, second, first]) (plain [])
+  for-vera <- programme-for db cast.vera event
+  for-eno <- programme-for db cast.eno event
+  elsewhere <- programme-for db cast.ada (Id 999999)
+  [("a statement of the admin's own has the same policies",
+      [assert-eq "there's a draft" "done" (told draft)
+      , assert-eq "and three others" "done" (told shown)
+      , assert-eq "a viewer sees no draft and no hidden speaker" "First: nobody, Second: nobody, Second: Speaker Open, Undated: nobody" for-vera
+      , assert-eq "the owner sees all, with the talks without a day last" "First: Speaker Hidden, Draft: nobody, Second: Speaker Hidden, Second: Speaker Open, Undated: nobody" for-eno
+      , assert-eq "an event that isn't there has none" "" elsewhere
+      ])
+  ]
+
+programme-for: forall (r: Region). Db r -> Actor -> Id Event -> [IO, STM] String
+programme-for db actor event = do
+  found <- look-up (reading db) (sees actor) programme event
+  case found of
+    Err why -> explain why
+    Ok rows -> string/join (map (\row -> row.title <> ": " <> maybe "nobody" identity row.speaker) rows) ", "

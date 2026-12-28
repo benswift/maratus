@@ -1,0 +1,186 @@
+-- The programme of an event: its talks by day, with their speakers.
+--
+-- This page is written by hand, as an example of what an application can add to the pages that
+-- it gets from the framework. It reads the talks with a statement of its own from
+-- statements.sql, and can publish several of them at once. The policies and the action are the
+-- same as on the other pages.
+import algebra/semigroup
+import data/list (nub)
+import data/string as string
+import data/time/date (Date)
+import effect/stm (STM)
+import text/time/strtime (date-strftime)
+import web/live/template as Live
+import syntax web/live/template as live
+
+import cinchweb/data (Db, Failure, explain, reading)
+import cinchweb/data/table (Id, look-up, same-choice, same-id)
+import cinchweb/live (Message, NotFound, fields, stay, tell)
+import cinchweb/resource (action-called, may-ever)
+import cinchweb/resource/addresses (everything-address, new-address, row-address)
+import cinchweb/resource/look (
+  Bad, Good, Notice, Quiet, gone, nothing, notice-part, part, shown-references, words
+)
+import cinchweb/resource/record (More)
+import cinchweb/resource/store (
+  Asked, Chosen, Seen, act, chosen-in, chosen-text, one, topic-of
+)
+import cinchweb/resource/visit (Inner, later, trouble-text)
+import cinchweb/terminal (complain)
+
+import admin/resources (events, talks)
+import admin/rights (Actor)
+import admin/schema (Event, ProgrammeRow, Talk, programme, talk-state)
+import admin/subjects (sees)
+
+export Programme, programme-page, programme-link
+
+data Programme = {
+  event: Seen Event,
+  talks: List Speech,
+  notice: Notice,
+  -- | Whether this person can't see the event any more.
+  is-gone: Bool,
+}
+
+data Speech = {
+  chosen: Chosen Talk,
+  title: String,
+  day: Option Date,
+  is-draft: Bool,
+  speakers: List (I64, String),
+}
+
+programme-page: forall (r: Region). Db r -> Id Event -> Inner Actor Programme
+programme-page db id = Inner
+  { start = \actor -> do
+      found <- read db actor id
+      case found of
+        Err why -> later why
+        Ok None -> Err NotFound
+        Ok (Some (event, speeches)) -> Ok (Programme { event, talks = speeches, notice = Quiet, is-gone = False })
+  , event = \actor happened state ->
+      if happened.name /= "publish" then stay state
+        else do
+          (after, news) <- published db actor (chosen-in "talks[]" (fields happened)) state
+          tell news after
+  , news = \actor _ state -> read-again db actor state
+  , topics = topics-of
+  , title = \state -> "Programme of " <> state.event.title
+  , show = show-programme
+  }
+
+-- | The event and its talks, as far as this person may see them.
+read: forall (r: Region). Db r -> Actor -> Id Event -> [IO, STM] Result Failure (Option (Seen Event, List Speech))
+read db actor id = do
+  found <- one (reading db) events actor id
+  case found of
+    Err why -> Err why
+    Ok None -> Ok None
+    Ok (Some seen) -> do
+      rows <- look-up (reading db) (sees actor) programme id
+      case rows of
+        Err why -> Err why
+        Ok all -> Ok (Some (seen, foldr with-row [] all))
+
+-- | The rows of one talk follow each other, one for each speaker. A row without a speaker is
+-- for a talk that has none, or for a speaker whom this person can't see.
+with-row: ProgrammeRow -> List Speech -> List Speech
+with-row row after =
+  let speaker = case (row.speaker-id, row.speaker) of
+        (Some id, Some name) -> [(number id, name)]
+        _ -> []
+  in case after of
+    next : rest | same-id next.chosen.id row.id -> Speech { ..next, speakers = append speaker next.speakers } : rest
+    _ -> Speech
+      { chosen = Chosen { id = row.id, version = row.version }, title = row.title, day = row.given-on
+      , is-draft = same-choice row.state talk-state.draft, speakers = speaker } : after
+
+number: forall t. Id t -> I64
+number (Id value) = value
+
+read-again: forall (r: Region). Db r -> Actor -> Programme -> [IO, STM] Programme
+read-again db actor state = do
+  found <- read db actor state.event.row.id
+  case found of
+    Err why -> do
+      complain (explain why)
+      { ..state, notice = Bad "The database isn't answering, so this may be out of date." }
+    Ok None -> { ..state, talks = [], notice = Quiet, is-gone = True }
+    Ok (Some (event, speeches)) -> { ..state, event, talks = speeches, is-gone = False }
+
+topics-of: Programme -> List String
+topics-of state = nub (topic-of "events" (number state.event.row.id) : concat-map (\talk ->
+  topic-of "talks" (number talk.chosen.id) : map (\(id, _) -> topic-of "people" id) talk.speakers) state.talks)
+
+-- | Publish these talks, all or none.
+published: forall (r: Region). Db r -> Actor -> List (Chosen Talk) -> Programme -> [IO, STM] (Programme, List Message)
+published db actor chosen state = case (action-called talks "publish", chosen) of
+  (Some publish, _ : _) -> do
+    outcome <- act db talks publish actor chosen (Asked { values = [], links = [] })
+    after <- read-again db actor state
+    case outcome of
+      Ok done -> ({ ..after, notice = Good publish.done }, done.news)
+      Err trouble -> ({ ..after, notice = Bad (trouble-text talks trouble) }, [])
+  _ -> ({ ..state, notice = Bad "There's no draft here that you can publish." }, [])
+
+-- Rendering
+
+-- | What the page of an event links to.
+programme-link: More Actor Event
+programme-link _ event = live!{<p><a class="button" href={address-of event}>Programme</a></p>}
+
+address-of: Seen Event -> String
+address-of event = row-address "events" (number event.row.id) <> "/programme"
+
+show-programme: Actor -> Programme -> Live/LiveNode
+show-programme actor state =
+  let event = state.event
+  in live!{
+    <nav class="trail" aria-label="Back"><a href={everything-address events}>Events</a>{part (if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={row-address "events" (number event.row.id)}>#{event.title}</a>})}</nav>
+    {part (if state.is-gone then gone "event" else live!{
+      <header class="head">
+        <h1>Programme</h1>
+        <div class="buttons">{part (adding event actor)}{part (publishing state)}</div>
+      </header>
+      {notice-part state.notice}
+      {part (if is-empty state.talks then live!{<p class="empty">There are no talks yet that you can see.</p>}
+        else live!{<div class="programme">{map (\(day, speeches) -> part (day-part day speeches)) (by-day state.talks)}</div>})}
+    })}
+  }
+
+adding: Seen Event -> Actor -> Live/LiveNode
+adding event actor =
+  if maybe False (\doing -> may-ever doing actor) (action-called talks "new")
+    then live!{<a class="button" href={new-address "talks" "new" [("event_id", string/from-i64 (number event.row.id))]}>Add a talk</a>}
+    else nothing
+
+-- | A button for all drafts on the page. Whoever can see a draft can publish it.
+publishing: Programme -> Live/LiveNode
+publishing state = case filter (\talk -> talk.is-draft) state.talks of
+  [] -> nothing
+  drafts -> live!{
+    <form method="post" action={address-of state.event} phx-submit="publish">
+      {map (\talk -> live!{<input type="hidden" name="talks[]" value={chosen-text talk.chosen}>}) drafts}
+      <button phx-disable-with="Wait…">#{if is-empty (drop 1 drafts) then "Publish the draft" else "Publish all drafts"}</button>
+    </form>}
+
+-- | The talks of each day, in the order of the list.
+by-day: List Speech -> List (Option Date, List Speech)
+by-day speeches = foldr (\talk after -> (case after of
+  (day, others) : rest | day == talk.day -> (day, talk : others) : rest
+  _ -> (talk.day, [talk]) : after)) [] speeches
+
+day-part: Option Date -> List Speech -> Live/LiveNode
+day-part day speeches = live!{
+  <section>
+    <h2>#{maybe "Without a day" day-text day}</h2>
+    <ol>{map (\talk -> live!{
+      <li id={"talk-" <> string/from-i64 (number talk.chosen.id)}>
+        <a href={row-address "talks" (number talk.chosen.id)}>#{talk.title}</a>{part (if talk.is-draft then Live/live-frag [words " ", live!{<span class="option" data-option="draft">Draft</span>}] else nothing)}
+        {part (shown-references "people" talk.speakers)}
+      </li>}) speeches}</ol>
+  </section>}
+
+day-text: Date -> String
+day-text day = maybe "" identity (to-option (date-strftime "%A, %-d %B %Y" day))
