@@ -2,18 +2,18 @@
 import algebra/semigroup
 import data/bytes as bytes
 import data/string as string
+import effect/clock (monotonic-ns)
 import effect/process as process
-import foreign/managed (with-alive)
 import text/scan as scan
+import text/xx-hash (xxh64)
 
+import cinchweb/files (write-open)
+import cinchweb/memory (kept, set-word, word-at)
 import cinchweb/problem (Problem, describe)
+import cinchweb/process (leave)
 import cinchweb/words (after, before, without-start)
 
 export say, complain, complain-of, log, arguments, Words (..), Known, sorted, understood, misused, option, has
-
-foreign import ccall "cinchweb_files_say" raw-say: I64 -> I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_files_log" raw-log: I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_files_leave" raw-leave: I64 -> [IO] I64
 
 -- | Write a line.
 say: String -> [IO] Unit
@@ -23,21 +23,35 @@ say line = write 1 (line <> "\n")
 complain: String -> [IO] Unit
 complain line = write 2 (line <> "\n")
 
-#[inline(never)]
-write: I64 -> String -> [IO] Unit
-write where-to words = do
+write: (output: I64) -> String -> [IO] Unit
+write output words = do
   let content = string/to-bytes words
-  _ <- with-alive content (raw-say where-to (bytes-data content) (bytes/len-i64 content))
+  _ <- write-open output content (bytes/len-i64 content)
   ()
 
 -- | Write a line about something that's wrong in a program that goes on, such as a server. If
--- the same line comes again within ten seconds, it's only counted.
-#[inline(never)]
+-- the same line comes again within ten seconds, it's only counted, because a thousand open pages
+-- can have the same trouble.
 log: String -> [IO] Unit
 log line = do
-  let content = string/to-bytes (line <> "\n")
-  _ <- with-alive content (raw-log (bytes-data content) (bytes/len-i64 content))
-  ()
+  -- The last line, as a number that no other line has, then when it was and how often it came since.
+  last <- kept 8 24
+  now <- monotonic-ns
+  let
+    seconds = wrapping-u64-to-i64 (div-u64 now 1000000000)
+    this = wrapping-u64-to-i64 (xxh64 (string/to-bytes line))
+  before <- word-at last 0
+  since <- word-at last 8
+  more <- word-at last 16
+  if this == before && wrapping-sub-i64 seconds since < 10 then do
+      _ <- set-word last 16 (wrapping-add-i64 more 1)
+      ()
+    else do
+      if more > 0 then complain ("(" <> string/from-i64 more <> " more like this)") else ()
+      _ <- set-word last 0 this
+      _ <- set-word last 8 seconds
+      _ <- set-word last 16 0
+      complain line
 
 -- | Write problems to standard error, each on a line that starts with its place.
 complain-of: List Problem -> [IO] Unit
@@ -85,20 +99,17 @@ understood known words =
   if elem "--help" words then do
       say (if is-empty known then "There are no options here" else "Options: " <> listed known)
       leave 0
+      Words { plain = [], options = [] }
     else case sorted known words of
       Ok asked -> asked
       Err what -> do
         complain what
         leave 64
+        Words { plain = [], options = [] }
 
 -- | What a program ends with if it can't make sense of what it was asked for.
 misused: Int
 misused = 64
-
-leave: I64 -> [IO] Words
-leave status = do
-  _ <- raw-leave status
-  Words { plain = [], options = [] }
 
 -- | The value of an option, such as `4000` for `--port 4000` and `port`.
 option: (name: String) -> Words -> Option String

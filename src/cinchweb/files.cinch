@@ -1,25 +1,22 @@
--- Files, folders and other programs, as far as a build needs them.
+-- Files and folders, as far as a build needs them.
 import algebra/semigroup
 import data/bytes as bytes
-import data/bytes/build as build
-import data/list (length-nat, sort-by)
+import data/list (sort)
 import data/nat as nat
 import data/option as option
-import data/path (Path)
 import data/path as path
 import data/string as string
-import effect/file (fs-readlink, fs-stat, fs-symlink, stat-kind, stat-mtime-ns, StatFile, stat-size)
+import effect/file (Stat, fs-readlink, fs-stat, fs-symlink, stat-kind, stat-mtime-ns, StatDir, StatFile, stat-size)
 import effect/file-utils as file-utils
 import effect/fs as fs
-import effect/process as process
-import foreign/managed (with-alive)
-import text/show (nat-to-string)
+import prim/sys as sys
+import text/scan (string-starts-with)
+import text/xx-hash (xxh64-seeded)
 
-import cinchweb/stream (Read, byte, number, text)
+import cinchweb/memory (free, set-word, text-at, with-text, zeroed)
 
-export File (..), below, marks, about, exists, read, read-text, write, copy, remove, remove-empty, make-folder, link, target
+export File (..), below, marks, about, exists, read, read-text, write, write-open, copy, remove, remove-empty, make-folder, link, target
 export folder-of, beside
-export start, stop, ended, pause, program, output-of, output-unless, outputs-of
 
 -- | A file, by its name below the folder that was asked for.
 data File = {
@@ -29,65 +26,103 @@ data File = {
   changed: Nat,
 }
 
-foreign import ccall "cinchweb_files_scan" raw-scan: I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_files_take" raw-take: I64 -> [IO] I64
-foreign import ccall "cinchweb_files_mark" raw-mark: I64 -> [IO] I64
-foreign import ccall "cinchweb_files_copy" raw-copy: I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_files_pause" raw-pause: I64 -> [IO] I64
-foreign import ccall "cinchweb_files_program" raw-program: I64 -> I64 -> [IO] I64
-foreign import ccall "cinchweb_files_ended" raw-ended: I64 -> [IO] I64
-foreign import ccall "cinchweb_files_start" raw-start: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "opendir" open-folder: (name: I64) -> [IO] I64
+foreign import ccall "readdir" next-entry: (folder: I64) -> [IO] I64
+foreign import ccall "closedir" close-folder: (folder: I64) -> [IO] I32
 
 -- | Every file below a folder, however deep, sorted by name. Hidden files are left out, apart
 -- from `.well-known`. A folder that isn't there has none.
-#[inline(never)]
 below: (folder: String) -> [IO] List File
 below folder = do
-  let input = string/to-bytes folder
-  size <- with-alive input (raw-scan (bytes-data input) (bytes/len-i64 input))
-  case nat/checked-from-i64 size of
-    None -> []
-    Some count -> do
-      let output = bytes/new count
-      _ <- with-alive output (raw-take (bytes-data output))
-      files output 0 []
+  found <- inside sort folder "" most-folders []
+  reverse found
 
--- | A number for each of these files and folders, which is another one after a change. It's
--- much faster than `below`.
-marks: List String -> [IO] List I64
-marks names = marks-of names []
+-- | How deep `below` looks. A link can lead to a folder that it's in.
+most-folders: Nat
+most-folders = 64
 
-marks-of: List String -> List I64 -> [IO] List I64
-marks-of names found = case names of
+inside: (order: List String -> List String) -> (folder: String) -> (start: String) -> (left: Nat) -> List File -> [IO] List File
+inside order folder start left found = do
+  names <- names-in folder
+  each-inside order folder start left (order names) found
+
+each-inside: (order: List String -> List String) -> (folder: String) -> (start: String) -> (left: Nat) -> List String -> List File -> [IO] List File
+each-inside order folder start left names found = case names of
   [] -> found
-  name : rest -> do
-    one <- mark name
-    marks-of rest (one : found)
+  one : rest -> do
+    let
+      name = start <> one
+      whole = folder <> "/" <> one
+    about <- fs-stat (path/from-string whole)
+    more <- (case about of
+      Ok stat -> case stat-kind stat of
+        StatFile -> (file name stat : found)
+        StatDir | left > 0 -> inside order whole (name <> "/") (left - 1) found
+        _ -> found
+      Err _ -> found)
+    each-inside order folder start left rest more
 
-#[inline(never)]
-mark: String -> [IO] I64
-mark name = do
-  let place = with-end name
-  with-alive place (raw-mark (bytes-data place))
+file: (name: String) -> Stat -> File
+file name stat = File
+  { name
+  , size = u64-to-count (stat-size stat)
+  , changed = option/from 0 (nat/checked-from-i64 (stat-mtime-ns stat))
+  }
+
+-- | The names in a folder, in no order, without the hidden ones and those that aren't UTF-8. The
+-- library's `list` gives up at one of those, and takes long to sort thousands of names.
+names-in: (folder: String) -> [IO] List String
+names-in folder = do
+  opened <- with-text folder (\name -> open-folder name)
+  if opened == 0 then [] else do
+      names <- names-from opened []
+      _ <- close-folder opened
+      names
 
 #[diverges]
-files: Bytes -> Nat -> List File -> List File
-files input at found =
-  let kind = byte input at
-  in if kind.found == 0 then reverse found
-    else
-      let
-        name = text input kind.next
-        size = wide input name.next
-        changed = wide input size.next
-      in files input changed.next (File { name = name.found, size = size.found, changed = changed.found } : found)
+names-from: (folder: I64) -> List String -> [IO] List String
+names-from folder found = do
+  entry <- next-entry folder
+  if entry == 0 then found else do
+      name <- text-at (wrapping-add-i64 entry before-name)
+      names-from folder (if is-hidden name then found else name : found)
 
-wide: Bytes -> Nat -> Read Nat
-wide input at =
-  let
-    low = number input at
-    high = number input low.next
-  in Read { found = low.found + high.found * 4294967296, next = high.next }
+is-hidden: String -> Bool
+is-hidden name = name == "" || string-starts-with "." name && name /= ".well-known" && name /= ".nojekyll"
+
+-- | Where the name is in what `readdir` gives, which is a `struct dirent`.
+#[when(target/os == Linux)]
+before-name: I64
+#[when(target/os == Linux)]
+before-name = 19
+
+#[when(target/os == Darwin)]
+before-name: I64
+#[when(target/os == Darwin)]
+before-name = 21
+
+-- | A number for each of these files and folders, which is another one after a change.
+marks: List String -> [IO] List I64
+marks names = case names of
+  [] -> []
+  name : rest -> do
+    one <- mark name
+    others <- marks rest
+    one : others
+
+mark: String -> [IO] I64
+mark name = do
+  found <- inside identity name "" most-folders []
+  case found of
+    [] -> do
+      alone <- about name
+      maybe 0 (\one -> file-mark one) alone
+    _ -> foldl (\sum one -> wrapping-add-i64 sum (file-mark one)) 0 found
+
+file-mark: File -> I64
+file-mark one =
+  let seed = wrapping-add-i64 (wrapping-mul-i64 (word one.size) 1000003) (word one.changed)
+  in wrapping-u64-to-i64 (xxh64-seeded (wrapping-i64-to-u64 seed) (string/to-bytes one.name))
 
 -- | One file, or None if there's no file of this name.
 about: String -> [IO] Option File
@@ -96,11 +131,7 @@ about name = do
   case found of
     Err _ -> None
     Ok stat -> case stat-kind stat of
-      StatFile -> Some (File
-        { name
-        , size = u64-to-count (stat-size stat)
-        , changed = option/from 0 (nat/checked-from-i64 (stat-mtime-ns stat))
-        })
+      StatFile -> Some (file name stat)
       _ -> None
 
 -- | Whether there's a file or a folder with this name.
@@ -150,19 +181,82 @@ write name content = do
       remove part
       Err ("can't write " <> name)
 
--- | Copy a file with the time of its last change.
-#[inline(never)]
+-- | Copy a file with the time of its last change. It appears complete or not at all.
 copy: (from: String) -> (to: String) -> [IO] Result String Unit
 copy from to = do
-  made <- make-folder (folder-of to)
-  let
-    source = with-end from
-    target = with-end to
-  result <- with-alive source (with-alive target (raw-copy (bytes-data source) (bytes-data target)))
-  if result == 0 then Ok () else Err ("can't copy " <> from <> " to " <> to)
+  make-folder (folder-of to)
+  let part = to <> ".part"
+  copied <- copy-part from part
+  moved <- (if copied then fs/rename (path/from-string part) (path/from-string to) else Err fs/IoError)
+  case moved of
+    Ok _ -> Ok ()
+    Err _ -> do
+      remove part
+      Err ("can't copy " <> from <> " to " <> to)
 
-with-end: String -> Bytes
-with-end words = build/concat [string/to-bytes words, bytes/from-u8s [0]]
+copy-part: (from: String) -> (part: String) -> [IO] Bool
+copy-part from part = do
+  original <- about from
+  case original of
+    None -> False
+    Some known -> do
+      source <- sys/open-read from
+      with-open source (\input -> do
+        target <- sys/create part
+        with-open target (\output -> do
+          copied <- copy-rest input output (bytes/new 65536)
+          timed <- set-time output known.changed
+          copied && timed))
+
+-- | Use an open file and close it. Says whether all of that worked.
+with-open: Result sys/Error I64 -> ((file: I64) -> [IO] Bool) -> [IO] Bool
+with-open opened use = case opened of
+  Err _ -> False
+  Ok file -> do
+    done <- use file
+    closed <- sys/close file
+    done && is-ok closed
+
+#[diverges]
+copy-rest: (from: I64) -> (to: I64) -> (room: Bytes) -> [IO] Bool
+copy-rest from to room = do
+  got <- sys/read from room 0 (bytes/len-i64 room)
+  case got of
+    Ok 0 -> True
+    Ok size -> do
+      written <- write-open to room size
+      if written then copy-rest from to room else False
+    Err _ -> False
+
+-- | Write as many bytes from the start of these to an open file, and say whether that worked.
+write-open: (file: I64) -> Bytes -> (size: I64) -> [IO] Bool
+write-open file content size = write-from file content 0 size
+
+#[diverges]
+write-from: (file: I64) -> Bytes -> (at: I64) -> (end: I64) -> [IO] Bool
+write-from file content at end = if at >= end then True else do
+  written <- sys/write file content at (wrapping-sub-i64 end at)
+  case written of
+    Ok size | size > 0 -> write-from file content (wrapping-add-i64 at size) end
+    _ -> False
+
+foreign import ccall "futimens" set-times: (file: I32) -> (times: I64) -> [IO] I32
+
+-- | Say when an open file was last used and changed, in nanoseconds since 1970.
+set-time: (file: I64) -> (at: Nat) -> [IO] Bool
+set-time file at = do
+  let
+    seconds = word (nat/div at 1000000000)
+    rest = word (nat/rem at 1000000000)
+  -- It takes two of C's `struct timespec`.
+  times <- zeroed 32
+  _ <- set-word times 0 seconds
+  _ <- set-word times 8 rest
+  _ <- set-word times 16 seconds
+  _ <- set-word times 24 rest
+  status <- set-times (wrapping-i64-to-i32 file) times
+  free times
+  status == 0
 
 -- | Remove a file, or a folder with all that's in it.
 remove: String -> [IO] Unit
@@ -171,14 +265,12 @@ remove name = do
   ignore gone
   ()
 
-foreign import ccall "cinchweb_files_remove_empty" raw-remove-empty: I64 -> [IO] I64
+foreign import ccall "rmdir" remove-folder: (name: I64) -> [IO] I32
 
 -- | Remove a folder if nothing is in it, and say whether it was.
-#[inline(never)]
 remove-empty: String -> [IO] Bool
 remove-empty name = do
-  let place = with-end name
-  status <- with-alive place (raw-remove-empty (bytes-data place))
+  status <- with-text name (\place -> remove-folder place)
   status == 0
 
 -- | Make a folder and those above it, unless they're there. It doesn't say so if that fails,
@@ -215,117 +307,8 @@ folder-of name = path/dirname (path/from-string name)
 beside: (file: String) -> (name: String) -> String
 beside file name = path/to-string (path/join (path/from-string (folder-of file)) (path/from-string name))
 
--- | Start a program that shares our input and output, in a folder. Gives its number.
-start: (folder: String) -> List String -> [IO] Option I64
-start folder words = started folder words 0
-
--- | With a group, `stop` also ends all that the program has started.
-#[inline(never)]
-started: (folder: String) -> List String -> (group: I64) -> [IO] Option I64
-started folder words group = do
-  let
-    listed = build/concat (append (map with-end words) [bytes/from-u8s [0]])
-    place = with-end folder
-  child <- with-alive listed (with-alive place (raw-start (bytes-data listed) (bytes-data place) group))
-  if child < 0 then None else Some child
-
-foreign import ccall "cinchweb_files_stop" raw-stop: I64 -> [IO] I64
-
--- | Ask a program that was started to end, and wait until it has. After three seconds it's
--- made to.
-stop: I64 -> [IO] Unit
-stop child = do
-  _ <- raw-stop child
-  ()
-
--- | The exit status of a program that was started, or None while it runs.
-ended: I64 -> [IO] Option I64
-ended child = do
-  status <- raw-ended child
-  if status < 0 then None else Some status
-
--- | Wait. Everything else in this program waits too.
-pause: (millis: I64) -> [IO] Unit
-pause millis = do
-  _ <- raw-pause millis
-  ()
-
--- | Where the program that's running is, with its links followed.
-#[inline(never)]
-program: [IO] Option String
-program = do
-  let room = bytes/new 4096
-  size <- with-alive room (raw-program (bytes-data room) 4096)
-  case nat/checked-from-i64 size of
-    None -> None
-    Some count -> string/from-bytes-range room 0 count
-
--- | Run a program to its end, and give its status and all that it said.
-output-of: List String -> [IO] (Nat, String)
-output-of words = do
-  ran <- process/run (process/command (path/from-string "sh") ("-c" : "exec \"$@\" 2>&1" : "sh" : words)) ""
-  case ran of
-    Ok (status, said) -> (u64-to-count status, maybe "" identity (string/from-bytes said))
-    Err _ -> (127, "can't start " <> maybe "" identity (head words))
-
--- | The same, but ask every 50 ms whether to give up. If so, the program ends, with all that it
--- has started, and there's no output. `log` is a file that this needs meanwhile.
-output-unless: (give-up: Unit -> [IO] Bool) -> (log: String) -> List String -> [IO] Option (Nat, String)
-output-unless give-up log words = do
-  make-folder (folder-of log)
-  child <- started "" (append ["sh", "-c", "exec \"$@\" >\"$0\" 2>&1", log] words) 1
-  case child of
-    None -> Some (127, "can't start " <> maybe "" identity (head words))
-    Some number -> do
-      outcome <- ended-unless give-up number
-      said <- read-text log
-      map (\status -> (maybe 1 identity (nat/checked-from-i64 status), maybe "" identity said)) outcome
-
-#[diverges]
-ended-unless: (give-up: Unit -> [IO] Bool) -> I64 -> [IO] Option I64
-ended-unless give-up child = do
-  outcome <- ended child
-  case outcome of
-    Some status -> Some status
-    None -> do
-      enough <- give-up ()
-      if enough then do
-          stop child
-          None
-        else do
-          pause 50
-          ended-unless give-up child
-
--- | A program that runs: its place in a list, and the file with what it says.
-data Running = { place: Nat, child: I64, log: String }
-
--- | Run programs to their end, at most `most` of them at a time, and give the status of each
--- and all that it said, in the same order. `logs` is a folder that they need meanwhile.
-outputs-of: (most: Nat) -> (logs: String) -> List (List String) -> [IO] List (Nat, String)
-outputs-of most logs programs = do
-  make-folder logs
-  found <- outputs-after most logs programs 0 [] []
-  map (\(_, output) -> output) (sort-by (\(a, _) (b, _) -> if a < b then LT else if b < a then GT else EQ) found)
-
-#[diverges]
-outputs-after: (most: Nat) -> (logs: String) -> List (List String) -> (at: Nat) -> List Running -> List (Nat, (Nat, String)) -> [IO] List (Nat, (Nat, String))
-outputs-after most logs waiting at running found = case (waiting, running) of
-  (words : rest, _) | length-nat running < most -> do
-    let log = logs <> "/" <> nat-to-string at
-    child <- start "" (append ["sh", "-c", "exec \"$@\" >\"$0\" 2>&1", log] words)
-    case child of
-      Some number -> outputs-after most logs rest (at + 1) (append running [Running { place = at, child = number, log }]) found
-      None -> outputs-after most logs rest (at + 1) running ((at, (127, "can't start " <> maybe "" identity (head words))) : found)
-  (_, first : rest) -> do
-    outcome <- ended first.child
-    case outcome of
-      None -> do
-        pause 10
-        outputs-after most logs waiting at (append rest [first]) found
-      Some status -> do
-        said <- read-text first.log
-        outputs-after most logs waiting at rest ((first.place, (maybe 1 identity (nat/checked-from-i64 status), maybe "" identity said)) : found)
-  _ -> found
+word: Nat -> I64
+word number = maybe 0 identity (nat/checked-to-i64 number)
 
 u64-to-count: U64 -> Nat
 u64-to-count number = case checked-u64-to-i64 number of

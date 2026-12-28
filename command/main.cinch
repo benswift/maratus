@@ -14,6 +14,7 @@ import cinchweb/build (Built, Meanwhile, Order, build-unless)
 import cinchweb/files as files
 import cinchweb/plain (plain)
 import cinchweb/problem (Checked, Fine, Wrong, Problem, describe, problem)
+import cinchweb/process as process
 import cinchweb/program (problems-setting)
 import cinchweb/project (Package, absolute, framework, inputs, manifest-name, packages, under, watched)
 import cinchweb/serve (Program)
@@ -164,31 +165,31 @@ helps =
 -- | Any other command is a program of its own, called `cinchweb-NAME`.
 other: String -> List String -> [IO] Int
 other name words = do
-  itself <- files/program
+  itself <- process/itself
   let beside = maybe "" files/folder-of itself <> "/cinchweb-" <> name
   there <- files/exists beside
-  (known, _) <- files/output-of ["sh", "-c", "command -v \"$0\"", if there then beside else "cinchweb-" <> name]
+  (known, _) <- process/output-of ["sh", "-c", "command -v \"$0\"", if there then beside else "cinchweb-" <> name]
   if known /= 0 then do
       complain ("There's no command called " <> name <> ". `cinchweb help` lists them")
       misused
     else do
-      child <- files/start "" ((if there then beside else "cinchweb-" <> name) : words)
+      child <- process/start "" ((if there then beside else "cinchweb-" <> name) : words)
       maybe-waited child
 
 -- | Wait for a program, if it started, and end as it does.
-maybe-waited: Option I64 -> [IO] Int
+maybe-waited: Option process/Child -> [IO] Int
 maybe-waited child = case child of
   None -> 1
-  Some number -> waited number
+  Some running -> waited running
 
 #[diverges]
-waited: I64 -> [IO] Int
+waited: process/Child -> [IO] Int
 waited child = do
-  status <- files/ended child
+  status <- process/ended child
   case status of
-    Some code -> maybe 1 to-int (nat/checked-from-i64 code)
+    Some code -> to-int code
     None -> do
-      files/pause 20
+      process/pause 20
       waited child
 
 -- | A folder of Markdown is a site as it is.
@@ -364,7 +365,7 @@ test given = do
       1
     ([one], _) -> test-one folder release one
     _ -> do
-      itself <- files/program
+      itself <- process/itself
       files/make-folder "build/tests"
       test-each (maybe "cinchweb" identity itself : (if release then ["--release"] else [])) wanted [] 0
 
@@ -377,11 +378,11 @@ test-one folder release name = do
   case made of
     Wrong problems -> failed problems
     Fine _ -> do
-      child <- files/start folder [output]
+      child <- process/start folder [output]
       maybe-waited child
 
 -- | A test that runs, and its start.
-data Test = { name: String, child: I64, start: U64 }
+data Test = { name: String, child: process/Child, start: U64 }
 
 -- | Run a few at a time, as the compiler needs about 1 GB for each.
 #[diverges]
@@ -389,15 +390,15 @@ test-each: (command: List String) -> List String -> List Test -> (failures: Nat)
 test-each command waiting running failures = case (waiting, running) of
   (name : rest, _) | length-nat running < 4 -> do
     start <- clock/monotonic-ns
-    child <- files/start "" (append ["sh", "-c", "name=$0 command=$1; shift; exec \"$command\" test \"$@\" \"$name\" >\"build/tests/$name.log\" 2>&1", name] command)
+    child <- process/start "" (append ["sh", "-c", "name=$0 command=$1; shift; exec \"$command\" test \"$@\" \"$name\" >\"build/tests/$name.log\" 2>&1", name] command)
     case child of
-      Some number -> test-each command rest (append running [Test { name, child = number, start }]) failures
+      Some begun -> test-each command rest (append running [Test { name, child = begun, start }]) failures
       None -> test-each command rest running (failures + 1)
   (_, first : rest) -> do
-    outcome <- files/ended first.child
+    outcome <- process/ended first.child
     case outcome of
       None -> do
-        files/pause 20
+        process/pause 20
         test-each command waiting (append rest [first]) failures
       Some status -> do
         end <- clock/monotonic-ns
@@ -425,7 +426,7 @@ shorter here found =
 
 run-program: Project -> String -> List String -> [IO] Int
 run-program project kind words = do
-  child <- files/start project.folder ((order project kind).output : words)
+  child <- process/start project.folder ((order project kind).output : words)
   maybe-waited child
 
 -- Development
@@ -464,7 +465,7 @@ data Running = {
   marks: List I64,
   -- | What the files were like when the last build started.
   stamp: String,
-  child: Option I64,
+  child: Option process/Child,
 }
 
 #[diverges]
@@ -472,14 +473,14 @@ watch: Running -> (now: String) -> [IO] Int
 watch running now =
   if now == running.stamp then do
       ended <- (case running.child of
-        Some child -> files/ended child
+        Some child -> process/ended child
         None -> None)
       case ended of
         Some 98 -> 1
         Some 64 -> misused
         Some 0 -> 0
         Some status -> do
-          complain ("the program ended with " <> string/from-i64 status <> ". Waiting for a change")
+          complain ("the program ended with " <> nat-to-string status <> ". Waiting for a change")
           again ({ ..running, child = None })
         None -> again running
     else do
@@ -507,15 +508,15 @@ watch running now =
           if is-some running.child && not done.fresh then again started
             else do
               case running.child of
-                Some child -> files/stop child
+                Some child -> process/stop child
                 None -> ()
-              child <- files/start project.folder ((order project "dev").output : running.words)
+              child <- process/start project.folder ((order project "dev").output : running.words)
               again (Running { ..started, child })
 
 #[diverges]
 again: Running -> [IO] Int
 again running = do
-  files/pause 200
+  process/pause 200
   marks <- files/marks (watched running.project.needs)
   now <- (if marks == running.marks then running.stamp else stamp running.project)
   watch (Running { ..running, marks }) now
