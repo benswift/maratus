@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fill this folder with the packages that the framework and the pilots use, at the revisions
-# in pins.env. `cinch-web` and `cinch-postgres` are the compiler's, with the patches from here.
+# in pins.env. `cinch-web`, `cinch-postgres` and `tree-sitter-cinch` are the compiler's, with the
+# patches from here.
 #
 #     upstream/setup.sh           what a build needs
 #     upstream/setup.sh site      and the baseline of benswift.me, with its built output
@@ -22,21 +23,26 @@ clone() {
 
 clone cinch-sqlite "$CINCH_SQLITE_URL" "$CINCH_SQLITE_REVISION" "$HOME/projects/cinch-sqlite"
 
-# patched NAME: one of the compiler's packages, with our patches
+# patched NAME FROM TO: a folder of the compiler's checkout, with our patches
 patched() {
     stamp=$(cat "patches/$1"/*.patch | cksum)-$(basename "$home")
-    [ "$(cat "cinch-$1/.stamp" 2>/dev/null || true)" != "$stamp" ] || return 0
-    rm -rf "cinch-$1"
-    cp -R "$home/packages/$1" "cinch-$1"
-    chmod -R u+w "cinch-$1"
+    [ "$(cat "$3/.stamp" 2>/dev/null || true)" != "$stamp" ] || return 0
+    rm -rf "$3"
+    cp -R "$home/$2" "$3"
+    chmod -R u+w "$3"
     for patch in "patches/$1"/*.patch; do
-        patch -s -p1 -d "cinch-$1" <"$patch"
+        patch -s -p1 -d "$3" <"$patch"
     done
-    echo "$stamp" >"cinch-$1/.stamp"
+    echo "$stamp" >"$3/.stamp"
 }
 
-patched postgres
-patched web
+patched postgres packages/postgres cinch-postgres
+patched web packages/web cinch-web
+patched tree-sitter-cinch tooling/tree-sitter-cinch tree-sitter-cinch
+# The parser for the grammar has 43 MB. What this says only matters if it fails.
+if [ ! -e tree-sitter-cinch/src/parser.c ]; then
+    (cd tree-sitter-cinch && tree-sitter generate >generate.log 2>&1) || { cat tree-sitter-cinch/generate.log && exit 1; }
+fi
 
 if [ "${1:-}" = site ]; then
     # The built baseline is 1 GB with its packages, so worktrees share the main one's.
