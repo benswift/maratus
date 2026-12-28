@@ -447,6 +447,18 @@ tags: [first]
     server.stop()
 
 
+CRASH = """import cinchweb/memory (word-at)
+import cinchweb/serve (Program)
+import cinchweb/terminal (say)
+
+main: Program Int
+main = do
+  say "before"
+  nowhere <- word-at 0 0
+  if nowhere == 0 then 0 else 1
+"""
+
+
 def code(home: Path) -> None:
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
@@ -464,6 +476,9 @@ def code(home: Path) -> None:
     with ThreadPoolExecutor() as pool:
         shutil.copytree(site, home / "tested")
         tested = pool.submit(run, home / "tested", "test")
+        shutil.copytree(site, home / "crashed")
+        write(home / "crashed/tests/crash.cinch", CRASH)
+        crashed = pool.submit(run, home / "crashed", "test", "crash")
         run(home, "new", "lunch", "--live")
         # It can name a package that CinchWeb brings along, and gets the same one.
         manifest = home / "lunch/package.toml"
@@ -498,6 +513,8 @@ def code(home: Path) -> None:
             (site / f"content/posts/{name}.md").unlink()
         status, said = tested.result()
         check("its tests", status == 0 and "2 passed" in said, said)
+        status, said = crashed.result()
+        check("a test that crashes", status == 139 and "before\n" in said and said.endswith("The program crashed\n"), said)
         status, said = live_tested.result()
         check("a live application: its tests", status == 0 and "2 passed" in said, said)
         status, said = live.result()
