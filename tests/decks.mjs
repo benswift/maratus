@@ -224,6 +224,13 @@ const tests = {
       sentence.size > 60 && Math.abs(sentence.middle - 360) < 2,
       sentence,
     );
+    await press(page, "ArrowRight");
+    await page.until(isAt, { given: [4] });
+    const loaded = () =>
+      performance.getEntriesByType("resource").some(({ name }) => name.endsWith("%27s%20plan.svg"));
+    await page.until(loaded);
+    const [behind] = await seen(page, [1200, 100]);
+    check("a background has the whole slide", behind.join() === "29,111,214,255", behind);
   },
 
   async "the speaker has notes in a window of their own"({ check, open }) {
