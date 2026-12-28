@@ -138,7 +138,7 @@ async function living(browser) {
   await ben.until(text, { given: ["#shown", "Ada and what I haven't saved"] });
   check("live: and what was typed can be saved", true);
   await ada.click("#more");
-  await ben.until(() => document.querySelector("#heard").textContent === "1");
+  await Promise.all([ada.until(() => document.querySelector("#count").textContent === "2"), ben.until(() => document.querySelector("#heard").textContent === "1")]);
   check("live: news arrive again", true);
 
   // tests/programs/connection.cinch is a model of these two.
