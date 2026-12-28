@@ -213,6 +213,57 @@ The board shows its own keys at the bottom. One of them, <kbd>D</kbd>, saves the
 drawing as a picture. On a slide, the browser first asks whether the page may
 see its own tab, because a script can't copy a slide in any other way.
 
+## Too much on a slide
+
+`cinchweb slides check` opens every slide of the finished site, and says what
+doesn't fit. A long line of code is easily too much:
+
+````mdx title="content/prices.deck.mdx"
+## What flour costs
+
+```sh
+curl --silent https://example.org/prices/flour-by-the-tonne.csv | sort --numeric-sort | tail --lines 3
+```
+````
+
+```sh fails
+cinchweb build
+cinchweb slides check
+```
+
+```text
+/prices/#/1 (What flour costs): a block of code goes … px too far to the right
+/prices/: 1 slide, and one thing doesn't fit
+```
+
+`cinchweb slides check short` only looks at one deck, and
+`cinchweb slides check http://localhost:4000/short/` at what `cinchweb dev` shows.
+
+## On paper
+
+```sh
+cinchweb slides print everything
+cinchweb slides print everything --handout
+```
+
+```text
+everything.pdf: 10 pages, … kB
+everything-handout.pdf: 9 slides, … kB
+```
+
+| Option | What's on the pages |
+| --- | --- |
+| none | a slide, once for each of its steps |
+| `--notes` | the same, with a page for the notes after each slide that has some |
+| `--handout` | three slides on a sheet of A4, with their notes beside them |
+
+`cinchweb slides print everything talk.pdf` gives the file another name. Links
+work in it, headings are its outline, and large photos become smaller ones.
+
+These commands need Chrome or Chromium. If it isn't where they look, `CHROME` can
+say where it is. Some systems don't allow its sandbox, such as Ubuntu. There it
+runs without one, so only open slides that you trust.
+
 ## A look of your own
 
 `public/deck.css` comes after the usual look, and can change some of it or all:

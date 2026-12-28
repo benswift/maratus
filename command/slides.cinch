@@ -1,0 +1,265 @@
+-- The command `cinchweb slides`, which looks for slides that are too full, and prints slides as
+-- a PDF. It opens them in a Chrome of its own, from the finished site. main.cinch has its help.
+import algebra/semigroup
+import data/bytes as bytes
+import data/int as int
+import data/json (Json, JArr, JBool, JNum, JObj, JStr)
+import data/list (length-nat)
+import data/nat as nat
+import data/string as string
+import foreign/managed (with-alive)
+import text/scan as scan
+import text/show (nat-to-string)
+
+import cinchweb/addresses (link-to)
+import cinchweb/chrome (Chrome, ask, listed, object, open, run, text-in, within)
+import cinchweb/chrome as chrome
+import cinchweb/files as files
+import cinchweb/project (under)
+import cinchweb/terminal (Words, arguments, complain, has, misused, option, say, understood)
+import cinchweb/words (after, before, split, without-end)
+
+main: [IO] Int
+main = do
+  words <- arguments
+  case words of
+    "check" : rest -> check rest
+    "print" : rest -> print rest
+    _ -> do
+      complain "Say what to do with the slides: cinchweb slides check, or cinchweb slides print"
+      misused
+
+-- | Slides that somebody asks for: what to call them, and where Chrome finds them.
+data Deck = { name: String, address: String }
+
+-- Which slides
+
+folder-in: Words -> String
+folder-in asked = maybe "dist" identity (option "out" asked)
+
+-- | The decks that somebody names, or all that are in the finished site.
+decks-for: (folder: String) -> List String -> [IO] Result String (List Deck)
+decks-for folder words =
+  if not (is-empty words) && all is-elsewhere words then Ok (map elsewhere words) else do
+    there <- files/exists folder
+    pages <- files/below folder
+    all-decks <- with-slides folder (filter-map (\file -> if scan/string-ends-with ".html" file.name then Some file.name else None) pages) []
+    let missing = filter (\word -> not (is-elsewhere word) && is-none (named all-decks word)) words
+    case (all-decks, missing) of
+      _ | not there -> Err ("There's no finished site in " <> folder <> ". `cinchweb build` makes it")
+      ([], _) -> Err ("There are no slides in " <> folder)
+      (_, word : _) -> Err ("There are no slides at " <> word <> " in " <> folder <> ", but at " <> scan/join ", " all-decks)
+      (_, []) | is-empty words -> Ok (filter-map (named all-decks) all-decks)
+      _ -> Ok (filter-map (\word -> if is-elsewhere word then Some (elsewhere word) else named all-decks word) words)
+
+-- | The addresses of the pages that are slides.
+with-slides: (folder: String) -> List String -> List String -> [IO] List String
+with-slides folder pages found = case pages of
+  [] -> reverse found
+  name : rest -> do
+    page <- files/read (under folder name)
+    let has-some = maybe False (\text -> 0 <= bytes/find-substring-from text 0 (string/to-bytes "<div class=\"reveal\"")) page
+    with-slides folder rest (if has-some then ("/" <> maybe name identity (without-end "index.html" name)) : found else found)
+
+-- | A place on a server, such as that of `cinchweb dev`.
+is-elsewhere: String -> Bool
+is-elsewhere word = scan/string-starts-with "http://" word || scan/string-starts-with "https://" word
+
+elsewhere: String -> Deck
+elsewhere word = Deck { name = before "#" word, address = before "#" word }
+
+-- | `2026/talk`, `/2026/talk/` and `/2026/talk/?long` all mean the slides at `/2026/talk/`, and so
+-- does `talk` if no others end like that.
+named: (all: List String) -> String -> Option Deck
+named all word =
+  let
+    whole = before "#" word
+    query = maybe "" ("?" <> _) (after "?" whole)
+    place = "/" <> scan/join "/" (filter (\part -> part /= "") (split "/" (before "?" whole)))
+    exact = find (\address -> address == place || address == place <> "/") all
+    found = case (exact, filter (scan/string-ends-with (place <> "/")) all) of
+      (None, [one]) -> Some one
+      _ -> exact
+  in map (\address -> Deck { name = address <> query, address = string/concat-all [chrome/site, link-to address, query] }) found
+
+-- | Do something with a Chrome that shows a window of the size of a slide.
+with-chrome: (folder: String) -> (Chrome -> [IO] Int) -> [IO] Int
+with-chrome folder act = do
+  started <- chrome/start (Some folder)
+  case started of
+    Err what -> do
+      complain what
+      1
+    Ok browser -> do
+      sized <- ask browser "Emulation.setDeviceMetricsOverride"
+        [("width", JNum 1280), ("height", JNum 720), ("deviceScaleFactor", JNum 1), ("mobile", JBool False)]
+      -- A site can forbid scripts and pictures from elsewhere, which ours would be.
+      free <- ask browser "Page.setBypassCSP" [("enabled", JBool True)]
+      ignore sized
+      ignore free
+      status <- act browser
+      chrome/end browser
+      status
+
+-- | Open slides, and run one of our scripts there. Each of them says what's wrong if it can't do
+-- its work.
+within-page: Chrome -> (address: String) -> (number: I64) -> List Json -> [IO] Result String Json
+within-page browser address number values = do
+  opened <- open browser address
+  case opened of
+    Err what -> Err what
+    Ok _ -> do
+      function <- script number
+      ran <- run browser function values
+      case ran of
+        Err what -> Err what
+        Ok found -> case text-in "problem" found of
+          "" -> Ok found
+          what -> Err what
+
+foreign import ccall "cinchweb_slides_size" raw-size: I64 -> [IO] I64
+foreign import ccall "cinchweb_slides_copy" raw-copy: I64 -> I64 -> [IO] I64
+
+#[inline(never)]
+script: (number: I64) -> [IO] String
+script number = do
+  size <- raw-size number
+  let room = bytes/new (maybe 0 identity (nat/checked-from-i64 size))
+  _ <- with-alive room (raw-copy number (bytes-data room))
+  maybe "" identity (string/from-bytes room)
+
+-- What doesn't fit
+
+check: List String -> [IO] Int
+check given = do
+  asked <- understood [("out", "FOLDER")] given
+  let folder = folder-in asked
+  found <- decks-for folder asked.plain
+  case found of
+    Err what -> do
+      complain what
+      1
+    Ok decks -> with-chrome folder (\browser -> check-each browser decks (Seen { decks = 0, slides = 0, wrong = 0, unseen = 0 }))
+
+-- | What has been looked at so far, and how many decks didn't open.
+data Seen = { decks: Nat, slides: Nat, wrong: Nat, unseen: Nat }
+
+check-each: Chrome -> List Deck -> Seen -> [IO] Int
+check-each browser decks seen = case decks of
+  [] -> do
+    if seen.decks > 1 then say (counted seen.decks "deck" <> " with " <> verdict seen.slides seen.wrong) else ()
+    if seen.wrong + seen.unseen == 0 then 0 else 1
+  deck : rest -> do
+    looked <- within-page browser deck.address 0 []
+    case looked of
+      Err what -> do
+        complain (deck.name <> ": " <> what)
+        check-each browser rest ({ ..seen, unseen = seen.unseen + 1 })
+      Ok found -> do
+        let
+          slides = number-in "slides" found
+          wrong = map (described deck) (maybe [] items (within "wrong" found))
+        if is-empty wrong then () else say (scan/join "\n" wrong)
+        say (deck.name <> ": " <> verdict slides (length-nat wrong))
+        check-each browser rest (Seen { decks = seen.decks + 1, slides = seen.slides + slides, wrong = seen.wrong + length-nat wrong, unseen = seen.unseen })
+
+described: Deck -> Json -> String
+described deck found =
+  let title = text-in "title" found
+  in string/concat-all
+    [ deck.name, "#/", nat-to-string (number-in "slide" found), if title == "" then "" else " (" <> title <> ")"
+    , ": ", text-in "what" found ]
+
+verdict: (slides: Nat) -> (wrong: Nat) -> String
+verdict slides wrong = counted slides "slide" <> ", and " <> (case wrong of
+  0 -> "everything fits"
+  1 -> "one thing doesn't fit"
+  _ -> nat-to-string wrong <> " things don't fit")
+
+counted: Nat -> String -> String
+counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
+
+items: Json -> List Json
+items found = case found of
+  JArr one rest -> one : items rest
+  _ -> []
+
+number-in: (name: String) -> Json -> Nat
+number-in name found = case within name found of
+  Some (JNum number) -> whole number
+  _ -> 0
+
+whole: Int -> Nat
+whole number = case int/checked-to-i64 number of
+  Some size -> maybe 0 identity (nat/checked-from-i64 size)
+  None -> 0
+
+-- On paper
+
+print: List String -> [IO] Int
+print given = do
+  asked <- understood [("notes", ""), ("handout", ""), ("out", "FOLDER")] given
+  let folder = folder-in asked
+  found <- decks-for folder (take 1 asked.plain)
+  case (found, drop 1 asked.plain) of
+    (Err what, _) -> do
+      complain what
+      1
+    (Ok [deck], []) -> with-chrome folder (print-one asked deck (usual-name asked deck))
+    (Ok [deck], [file]) | scan/string-ends-with ".pdf" file -> with-chrome folder (print-one asked deck file)
+    (Ok [_], [file]) -> do
+      complain (file <> " would be the name of the PDF, and has to end in .pdf")
+      misused
+    (Ok (_ : _ : _), _) -> do
+      complain ("Say which slides: cinchweb slides print ADDRESS. There are some at " <> either (\_ -> "") (\decks -> scan/join ", " (map (\deck -> deck.name) decks)) found)
+      misused
+    _ -> do
+      complain "That's too much: cinchweb slides print ADDRESS FILE"
+      misused
+
+-- | `talk.pdf` for the slides at `/2026/talk/`.
+usual-name: Words -> Deck -> String
+usual-name asked deck =
+  let
+    parts = filter (\part -> part /= "" && part /= "index.html") (split "/" (before "?" deck.address))
+    name = if is-elsewhere deck.address && length-nat parts < 3 then "slides" else maybe "slides" identity (last parts)
+  in string/concat-all [name, if has "handout" asked then "-handout" else if has "notes" asked then "-notes" else "", ".pdf"]
+
+print-one: Words -> Deck -> (file: String) -> Chrome -> [IO] Int
+print-one asked deck file browser = do
+  let
+    handout = has "handout" asked
+    notes = handout || has "notes" asked
+    -- Reveal takes its options from the address. Its pages are a pixel lower than a slide if nobody
+    -- says otherwise, which leaves a light line below dark ones.
+    address = string/concat-all
+      [ deck.address, if scan/string-contains "?" deck.address then "&" else "?", "print-pdf&pdfPageHeightOffset=0"
+      , if notes then "&showNotes=separate-page" else "", if handout then "&pdfSeparateFragments=false" else "" ]
+  still <- ask browser "Emulation.setEmulatedMedia"
+    [("features", listed (map (\(name, value) -> object [("name", JStr name), ("value", JStr value)]) [("prefers-color-scheme", "light"), ("prefers-reduced-motion", "reduce")]))]
+  ignore still
+  ready <- within-page browser address 1 [JBool handout]
+  let count = case ready of
+        Ok found -> Ok (number-in "count" found)
+        Err what -> Err what
+  printed <- (case count of
+    Err what -> Err what
+    Ok _ -> chrome/print browser)
+  written <- (case printed of
+    Err what -> Err what
+    Ok content -> files/write file content)
+  case (count, printed, written) of
+    (Ok pages, Ok content, Ok _) -> do
+      say (string/concat-all [file, ": ", counted pages (if handout then "slide" else "page"), ", ", size-of (bytes/len content)])
+      0
+    (_, _, Err what) -> do
+      complain (deck.name <> ": " <> what)
+      1
+    _ -> 1
+
+size-of: Nat -> String
+size-of size =
+  if size < 1000000 then nat-to-string (nat/div (size + 999) 1000) <> " kB"
+    else
+      let tenths = nat/div (size + 50000) 100000
+      in string/concat-all [nat-to-string (nat/div tenths 10), ".", nat-to-string (nat/rem tenths 10), " MB"]
