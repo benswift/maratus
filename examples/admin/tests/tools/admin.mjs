@@ -1,8 +1,9 @@
 // Starts the built admin for a test, on a database with the invented people.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { resolve } from "node:path";
 
-export const program = resolve("build/dev/admin");
+/** The one for tests. Set ADMIN to try another, such as build/release/admin. */
+const program = resolve(process.env.ADMIN ?? "build/dev/admin");
 export const pause = (time) => new Promise((done) => setTimeout(done, time));
 
 const ended = (child) => new Promise((done) => child.once("exit", done));
@@ -39,6 +40,8 @@ export async function admin(database, folder, { seeded = true, uploads = `${fold
   return {
     get address() { return address; },
     get pid() { return child.pid; },
+    /** How much it holds, in megabytes. */
+    memory: () => Number(execFileSync("ps", ["-o", "rss=", "-p", child.pid])) / 1024,
     said: () => said,
     start,
     stop,
