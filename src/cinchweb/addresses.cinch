@@ -10,7 +10,7 @@ import text/uri as uri
 
 import cinchweb/words (before, split)
 
-export is-relative, is-local, parts, resolve, absolute, relative, encoded, link-to
+export is-relative, is-local, parts, resolve, absolute, relative, decoded, encoded, link-to
 export Attribute (..), attributes, in-html, shown-in, with-lines, ids, change
 
 -- | Whether an address from somebody else stays on this site, as `/people?page=2` does.
@@ -44,7 +44,7 @@ parts address =
 
 -- | The file that a relative address in another file stands for.
 resolve: (file: String) -> (address: String) -> String
-resolve file address = joined file (maybe address identity (to-option (uri/decode address)))
+resolve file address = joined file (decoded address)
 
 -- | A relative address together with the file or the page that it's in, without `.` and `..`.
 joined: (from: String) -> (address: String) -> String
@@ -107,17 +107,28 @@ from-common page address = case (page, address) of
 -- | The address in a link to an output, whose own address is as people read it: `/f%C3%BCr/`
 -- for `/für/`.
 link-to: (output: String) -> String
-link-to output = scan/join "/" (map uri/encode (split "/" output))
+link-to output =
+  if all-from is-plain (string/to-bytes output) 0 then output else scan/join "/" (map uri/encode (split "/" output))
+
+-- What stays as it is in the name of a file or a folder, and the slash between them
+is-plain: Nat -> Bool
+is-plain byte = byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 45 && byte <= 57 || byte == 95 || byte == 126
+
+-- | An address as people read it, `/für/` for `/f%C3%BCr/`. It stays as it is if a `%` in it
+-- escapes nothing.
+decoded: String -> String
+decoded address =
+  if is-none (next-byte address 0 37) then address else maybe address identity (to-option (uri/decode address))
 
 -- | An address in which whatever can't be there is escaped. What's escaped already stays as
 -- it is.
 encoded: String -> String
 encoded address =
   let raw = string/to-bytes address
-  in if safe-from raw 0 then address else string/concat-all (escaped-from address raw 0 0)
+  in if all-from is-safe raw 0 then address else string/concat-all (escaped-from address raw 0 0)
 
-safe-from: Bytes -> Nat -> Bool
-safe-from raw at = if at < bytes/len raw then is-safe (bytes/get raw at) && safe-from raw (at + 1) else True
+all-from: (Nat -> Bool) -> Bytes -> Nat -> Bool
+all-from fits raw at = if at < bytes/len raw then fits (bytes/get raw at) && all-from fits raw (at + 1) else True
 
 -- The runs of safe bytes, and what stands for the others
 escaped-from: String -> Bytes -> (start: Nat) -> (at: Nat) -> List String
