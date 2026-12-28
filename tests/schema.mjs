@@ -20,6 +20,12 @@ const loans = { sqlite: 'migrations/sqlite/0002-loans.sql', postgres: 'migration
 const own = 'statements.sql'
 const made = 'src/schema.cinch'
 
+// Another statement in place of `latest-loan`, and a view on both databases
+const instead = (sql) => [own, 'SELECT max(lent_at) AS latest FROM loan WHERE may_see(loan.id);', sql]
+const view = ['sqlite', 'postgres'].map((engine) => [`migrations/${engine}/0004-view.sql`, null, 'CREATE VIEW named AS SELECT id, name FROM thing;\n'])
+// A changed statement that's right only makes the module out of date.
+const fine = /^src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `cinchweb schema`\s*$/
+
 const cases = [
   ['nothing changed', [], null],
   ['a module that is out of date', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,'], [postgres, 'email text,', 'email text, phone text,']], /src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `cinchweb schema`/],
@@ -46,6 +52,21 @@ const cases = [
   ['a statement without a policy', [[own, 'FROM loan WHERE may_see(loan.id);', 'FROM loan;']], /latest-loan doesn't say who may see loan\. Add may_see\(loan\.id\)/],
   ['one that forgets the second table', [[own, 'may_see(loan.id) AND may_see(thing.id)', 'may_see(loan.id)']], /loans-of doesn't say who may see thing\. Add may_see\(thing\.id\)/],
   ['a policy about no table', [[own, 'may_see(thing.id)', 'may_see(other.id)']], /other/],
+  ['a table after a comma', [instead('SELECT max(loan.lent_at) AS latest FROM loan, thing WHERE may_see(loan.id);')], /latest-loan doesn't say who may see thing\./],
+  ['a table in quotes, with a short name', [instead('SELECT max(loan.lent_at) AS latest FROM loan JOIN "thing" t ON t.id = loan.thing_id WHERE may_see(loan.id);')], /latest-loan doesn't say who may see t\. Add may_see\(t\.id\) to its conditions, or the line "-- open: thing"/],
+  ['a table after a comment', [instead('SELECT max(loan.lent_at) AS latest FROM loan JOIN /* here */ thing ON thing.id = loan.thing_id WHERE may_see(loan.id);')], /latest-loan doesn't say who may see thing\./],
+  ['a table twice', [instead('SELECT max(loan.lent_at) AS latest FROM loan, loan AS other WHERE may_see(loan.id);')], /latest-loan doesn't say who may see other\. .* "-- open: loan"/],
+  ['a table again in a subquery', [instead("SELECT max(lent_at) AS latest FROM loan WHERE may_see(loan.id) AND EXISTS (SELECT 1 FROM loan WHERE state = 'out');")], /latest-loan doesn't say who may see loan\./],
+  ['a table that an update reads', [[own, "SET state = 'back' WHERE may_see(loan.id) AND id = :loan RETURNING id", "SET state = 'back' FROM thing WHERE may_see(loan.id) AND loan.id = :loan RETURNING loan.id"]], /bring-back doesn't say who may see thing\./],
+  ['a view', [...view, instead('SELECT max(id) AS latest FROM named;')], /latest-loan uses the view named/],
+  ['a view that everybody may see', [...view, instead('-- open: named\nSELECT max(id) AS latest FROM named;')], fine],
+  ['a policy that OR makes useless', [instead("SELECT max(lent_at) AS latest FROM loan WHERE may_see(loan.id) OR state = 'out';")], /latest-loan: may_see\(loan\.id\) keeps no rows out where it is/],
+  ['a policy only for the wrong side of a join', [instead('SELECT max(loan.lent_at) AS latest FROM loan LEFT JOIN thing ON thing.id = loan.thing_id AND may_see(thing.id) AND may_see(loan.id);')], /^statements\.sql: latest-loan: may_see\(loan\.id\) keeps no rows out where it is.*\s*$/],
+  ['a policy that is only a result', [instead('SELECT lent_at AS latest, may_see(loan.id) AS seen FROM loan;')], /latest-loan: may_see\(loan\.id\) keeps no rows out where it is/],
+  ['a policy about a subquery', [instead('SELECT max(l.lent_at) AS latest FROM (SELECT id, lent_at FROM loan) l WHERE may_see(l.id);')], /may_see\(l\.id\) is about no table of the statement[^]*doesn't say who may see loan\./],
+  ['a table with a policy in each place', [instead('SELECT max(loan.lent_at) AS latest FROM loan LEFT JOIN thing ON thing.id = loan.thing_id AND may_see(thing.id), loan AS other WHERE may_see(other.id) AND (may_see(loan.id) AND other.id <> loan.id);')], fine],
+  ['a subquery with the name of a table', [instead('WITH thing AS (SELECT lent_at FROM loan WHERE may_see(id)) SELECT max(lent_at) AS latest FROM thing;')], fine],
+  ['an open table that the statement has no use for', [[own, '-- open: loan\n', '-- open: loan, thing\n']], /forget-loans has the line "-- open: thing", and doesn't use thing/],
   ['a statement with a wrong column', [[own, 'loan.due_on, loan.lent_at', 'loan.due_on, loan.lent']], /lent/],
   ['one that only SQLite knows', [[own, 'max(lent_at) AS latest', "CAST(strftime('%s', 'now') AS INTEGER) AS latest"]], /latest-loan: PostgreSQL says function strftime/],
   ['one with other types on PostgreSQL', [[own, 'max(lent_at) AS latest', 'sum(id) AS latest']], /latest is numeric on PostgreSQL, and has to be bigint/],

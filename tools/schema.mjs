@@ -12,6 +12,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { moduleOf, pascal } from "./schema-module.mjs";
+import { usesIn } from "./schema-uses.mjs";
 
 const [checker, mode] = process.argv.slice(2);
 const problems = [];
@@ -501,15 +502,6 @@ function parts(sql, parameters) {
   return found;
 }
 
-// The tables that a statement names, with the names that it gives them.
-function reads(sql) {
-  const words =
-    /\b(?:from|join|update|into)\s+(\w+)(?:\s+(?:as\s+)?(?!on\b|where\b|join\b|left\b|inner\b|cross\b|group\b|order\b|set\b|limit\b|union\b|using\b|natural\b|values\b|returning\b)(\w+))?/gi;
-  return [...sql.matchAll(words)]
-    .map(([, table, alias]) => ({ table, alias: alias ?? table }))
-    .filter((one) => tables.includes(one.table));
-}
-
 // `-- open: account` above a statement says that anybody may see all of a table there. The other
 // comments there are for the module.
 const open = new Map();
@@ -545,50 +537,55 @@ const statements = sqlite.SqliteStatementFact.map((statement) => {
       .filter((one) => one.statement_name === statement.statement_name)
       .sort((a, b) => a.ordinal - b.ordinal);
   const parameters = mine(sqlite.SqliteParameterFact);
-  const results = mine(sqlite.SqliteResultFact);
-  const pieces = parts(statement.sql, parameters);
-  const named = reads(statement.sql.replace(/--[^\n]*/g, ""));
-  const seen = pieces.filter((one) => one.part === "seen");
-  for (const one of seen) {
-    const table = one.alias ? named.find((other) => other.alias === one.alias) : named[0];
-    if (!table)
-      wrong(
-        `statements.sql: ${statement.statement_name}: may_see(${one.alias}.id) is about no table of the statement`,
-      );
-    else Object.assign(one, { alias: table.alias, text: table.table });
-  }
-  for (const one of named) {
-    if (
-      !seen.some((other) => other.alias === one.alias) &&
-      !open.get(statement.statement_name)?.includes(one.table)
-    ) {
-      wrong(
-        `statements.sql: ${statement.statement_name} doesn't say who may see ${one.alias}. Add may_see(${one.alias}.id) to its conditions, or the line "-- open: ${one.table}" if everybody may`,
-      );
-    }
-  }
-  return { ...statement, parameters, results, pieces };
+  return {
+    ...statement,
+    parameters,
+    results: mine(sqlite.SqliteResultFact),
+    pieces: parts(statement.sql, parameters),
+  };
 });
-finish();
+const policiesIn = (statement) => statement.pieces.filter((one) => one.part === "seen");
+const asWritten = (policy) => `may_see(${policy.alias && `${policy.alias}.`}id)`;
 
-if (statements.length > 0) {
-  const asked = statements.map((statement) => {
+// PostgreSQL gets each statement twice: as a prepared one, which has the types of its results,
+// and as the body of a function, which has its tree. Each `may_see` in it has a number there.
+function onPostgres() {
+  const most = Math.max(...statements.map((statement) => policiesIn(statement).length));
+  const marks = Array.from(
+    { length: most },
+    (_, number) =>
+      `CREATE FUNCTION may_see_${number}(anyelement) RETURNS boolean LANGUAGE sql AS 'SELECT true';`,
+  );
+  const asked = statements.map((statement, number) => {
+    const policies = policiesIn(statement);
     const text = statement.pieces
-      .map((one) =>
-        one.part === "text" ? one.text : one.part === "seen" ? "true" : `$${one.at + 1}`,
-      )
+      .map((one) => {
+        if (one.part === "text") return one.text;
+        return one.part === "given"
+          ? `$${one.at + 1}`
+          : asWritten(one).replace("may_see", `may_see_${policies.indexOf(one)}`);
+      })
       .join("");
-    const types = statement.parameters.map((one) => typeOf[kindOf(one)]);
-    return `\\echo -- ${statement.statement_name}\nPREPARE "${statement.statement_name}"${types.length ? ` (${types.join(", ")})` : ""} AS ${text};`;
+    const types = statement.parameters.map((one) => typeOf[kindOf(one)]).join(", ");
+    return `\\echo -- ${statement.statement_name}
+PREPARE statement_${number}${types && ` (${types})`} AS ${text};
+CREATE FUNCTION statement_${number}(${types}) RETURNS void LANGUAGE sql BEGIN ATOMIC ${text}; END;`;
   });
-  const script = join(scratch, "prepare.sql");
+  const script = join(scratch, "statements-on-postgres.sql");
   writeFileSync(
     script,
-    `${asked.join("\n")}\nSELECT jsonb_agg(p) FROM (SELECT name, result_types::text[] AS types FROM pg_prepared_statements) p;\n`,
+    [
+      ...marks,
+      ...asked,
+      `SELECT json_build_object(
+    'types', (SELECT json_object_agg(name, result_types::text[]) FROM pg_prepared_statements),
+    'trees', (SELECT json_object_agg(proname, prosqlbody::text) FROM pg_proc WHERE proname ~ '^statement_[0-9]+$'),
+    'marks', (SELECT coalesce(json_object_agg(oid::text, substr(proname, 9)::int), '{}') FROM pg_proc WHERE proname ~ '^may_see_[0-9]+$'),
+    'relations', (SELECT json_object_agg(oid::text, relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace));`,
+    ].join("\n"),
   );
-  let prepared;
   try {
-    prepared = execFileSync(
+    const said = execFileSync(
       join(process.env.POSTGRES_BIN, "psql"),
       [
         "-X",
@@ -606,8 +603,9 @@ if (statements.length > 0) {
         "-f",
         script,
       ],
-      { encoding: "utf8", stdio: "pipe" },
+      { encoding: "utf8", stdio: "pipe", maxBuffer: 2 ** 28 },
     );
+    return JSON.parse(said.trim().split("\n").at(-1));
   } catch (failed) {
     const name = failed.stdout.trim().split("\n").at(-1).replace("-- ", "");
     console.error(
@@ -615,19 +613,54 @@ if (statements.length > 0) {
     );
     process.exit(1);
   }
-  for (const { name, types } of JSON.parse(prepared.trim().split("\n").at(-1))) {
-    const statement = statements.find((one) => one.statement_name === name);
-    statement.results.forEach((result, at) => {
-      const wanted = typeOf[kindOf(result)];
-      if (types?.[at] !== wanted)
+}
+
+if (statements.length > 0) {
+  const { types, trees, marks, relations } = onPostgres();
+  for (const [number, statement] of statements.entries()) {
+    const name = `statements.sql: ${statement.statement_name}`;
+    const { uses, about } = usesIn(
+      trees[`statement_${number}`],
+      relations,
+      new Map(Object.entries(marks)),
+    );
+    for (const [at, policy] of policiesIn(statement).entries()) {
+      const use = about.get(at);
+      if (!use || use.isView)
+        wrong(`${name}: ${asWritten(policy)} is about no table of the statement`);
+      else Object.assign(policy, { alias: use.alias, text: use.name });
+    }
+    const free = open.get(statement.statement_name) ?? [];
+    for (const table of free) {
+      if (!uses.some((use) => use.name === table))
+        wrong(`${name} has the line "-- open: ${table}", and doesn't use ${table}`);
+    }
+    for (const use of uses.filter((one) => !one.isSeen && !free.includes(one.name))) {
+      const line = `the line "-- open: ${use.name}" if everybody may`;
+      if (use.isView)
         wrong(
-          `statements.sql: ${name}: ${result.field_name || result.sql_name || `column ${at + 1}`} is ${types?.[at]} on PostgreSQL, and has to be ${wanted ?? "of another type. " + usable}`,
+          `${name} uses the view ${use.name}, and may_see can only be about a table. Use the tables themselves, or add ${line} see all of it`,
+        );
+      else if ([...about.values()].includes(use))
+        wrong(
+          `${name}: may_see(${use.alias}.id) keeps no rows out where it is. Put it after WHERE, or after the ON of the join that adds ${use.alias}, with AND between it and the other conditions`,
+        );
+      else
+        wrong(
+          `${name} doesn't say who may see ${use.alias}. Add may_see(${use.alias}.id) to its conditions, or ${line}`,
+        );
+    }
+    statement.results.forEach((result, at) => {
+      const type = types[`statement_${number}`]?.[at];
+      const wanted = typeOf[kindOf(result)];
+      if (type !== wanted)
+        wrong(
+          `${name}: ${result.field_name || result.sql_name || `column ${at + 1}`} is ${type} on PostgreSQL, and has to be ${wanted ?? `of another type. ${usable}`}`,
         );
     });
   }
 }
 finish();
-
 // The module
 
 const optionsOf = (column) => {
