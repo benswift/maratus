@@ -37,8 +37,10 @@ let failed = 0; const check = (name, ok, more = "") => { if (!ok) failed++; cons
 const slow = Promise.all([
   new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = "", sent = 0; s.on("error", () => {}); s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("\r\n")[0] || "nothing"));
     s.write("POST /both HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 918000\r\n\r\n"); const each = setInterval(() => { s.write(Buffer.alloc(5400, "a")); if (++sent === 170) clearInterval(each); }, 100); }),
-  new Promise((done) => { const s = net.connect(port, "127.0.0.1"), t = Date.now(); s.on("error", () => {}); s.on("close", () => done((Date.now() - t) / 1000)); s.resume(); s.write("POST /both HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nab"); }),
-]).then(([steady, stopped]) => ({ steady, stopped }));
+  ...[[1000, 2], [5_000_000, 4_000_000]].map(([whole, part]) => new Promise((done) => { const s = net.connect(port, "127.0.0.1"), t = Date.now(); s.on("error", () => {}); s.on("close", () => done((Date.now() - t) / 1000)); s.resume(); s.write(`POST /both HTTP/1.1\r\nHost: x\r\nContent-Length: ${whole}\r\n\r\n`); s.write(Buffer.alloc(part, "a")); })),
+  // A message that stops halfway, with pings after it
+  (async () => { const c = await connect(), t = Date.now(); c.send("[1,", { fin: false }); const ping = setInterval(() => c.send("", { op: 9 }), 1000); while (!c.socket.closedByPeer && Date.now() - t < 25_000) await pause(50); clearInterval(ping); c.end(); return (Date.now() - t) / 1000; })(),
+]).then(([steady, ...stopped]) => ({ steady, stopped }));
 
 // A page that's called again every few seconds, until it doesn't want to be
 const patient = (async () => { const c = await connect(), note = await page("/patient"); c.send(JSON.stringify(["1", "1", "lv:live", "phx_join", { url: origin + "/patient", session: note, params: {} }])); await c.next();
@@ -119,6 +121,6 @@ check("a body in chunks", (await raw("POST /both HTTP/1.1\r\nHost: x\r\nTransfer
   const d = await connect(); check("and can", (await join(d, note)).text.includes('"rendered"')); d.end(); }
 { const c = await connect(); await join(c, note); const first = Buffer.from([0x01, 0x81, 0, 0, 0, 0, 0x5b]), more = Buffer.from([0x00, 0x81, 0, 0, 0, 0, 0x31]), t = Date.now();
   c.raw(Buffer.concat([first, ...Array(100_000).fill(more)])); const f = await c.next(), took = Date.now() - t; check("a message in 100,000 frames", f?.op === 8 && took < 500, `close ${c.code()} after ${took} ms`); }
-{ const got = await slow; check("a body of 900 kB that takes 17 seconds arrives", got.steady.includes("303"), got.steady); check("one that stops is given up after 15", got.stopped > 14 && got.stopped < 18, `${got.stopped.toFixed(1)} s`); }
+{ const got = await slow; check("a body of 900 kB that takes 17 seconds arrives", got.steady.includes("303"), got.steady); check("bodies and a message that stop are given up after 15", got.stopped.every((one) => one > 14 && one < 18), `${got.stopped.map((one) => one.toFixed(1))} s`); }
 { const got = await patient; check("a page can be called again every few seconds", got.texts[0].includes('"0":"1"') && got.texts[1].includes('"0":"2"') && got.took < 7000 && got.more === 0, `${got.took} ms, ${got.more} more, ${got.texts}`); }
 check("still serving", (await fetch(origin + "/")).status === 200); a.end(); console.log(failed ? `${failed} FAILED` : "all passed"); process.exit(failed ? 1 : 0);

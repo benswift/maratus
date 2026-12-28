@@ -106,8 +106,9 @@ data Limits = {
   message: Nat,
   -- | Bytes that wait for a browser that's slow to read, before the server drops it.
   waiting: I64,
-  -- | Bytes that wait for all browsers, with what has arrived of requests and messages that
-  -- aren't whole yet. The server turns away whoever needs more.
+  -- | Bytes that wait for all browsers, and as many again that have arrived of requests and
+  -- messages which aren't whole yet. The server turns away whoever needs more, but always takes
+  -- requests of up to 16 kB.
   waiting-for-all: I64,
   -- | Messages from one page in ten seconds.
   events: Nat,
@@ -128,7 +129,7 @@ usual-limits = Limits
   , body = 10485760
   , message = 1048576
   , waiting = 4194304
-  , waiting-for-all = 134217728
+  , waiting-for-all = 67108864
   , events = 400
   , news = 1000
   , fields = 1000
@@ -162,8 +163,9 @@ data Room = {
 }
 
 data Peer
-  -- | What has arrived of a request, and since when the server has waited.
-  | Asking Connection Arriving U64
+  -- | What has arrived of a request, the second since which the server has waited for it, and
+  -- the one in which something last arrived.
+  | Asking Connection Arriving U64 U64
   | Following Follower
   -- | Topics that a browser listens to, and the second in which the server last wrote.
   | Listening Connection (List String) U64
@@ -182,8 +184,10 @@ data Follower = {
   -- | The connection ends with this code once nothing is left in `asked`. Somebody who saves
   -- and closes the page at once still wants it saved.
   ends: Option U16,
-  -- | The second in which something last arrived.
+  -- | The second in which something last arrived, and the one in which the message began that
+  -- isn't whole yet, if there's one.
   heard: U64,
+  begun: U64,
   -- | Messages since the second `counted-from`.
   events: Nat,
   counted-from: U64,
@@ -224,7 +228,7 @@ turn app room swept called = do
     Stopped -> say-goodbye (table/to-list told.peers)
     _ -> do
       after <- (case happened of
-        Opened connection -> with-peer connection (Some (Asking connection nothing-yet now)) told
+        Opened connection -> with-peer connection (Some (Asking connection nothing-yet now now)) told
         Closed connection -> without-connection connection told
         Received connection input -> receive next now connection input told
         _ -> told)
@@ -256,10 +260,10 @@ without-connection connection room = case peer-at connection room of
 
 receive: App s -> U64 -> Connection -> Bytes -> Room -> [IO, MVar, STM] Room
 receive app now connection input room = case peer-at connection room of
-  Some (Asking _ before since) -> case with-part app.limits.headers app.limits.body before input of
+  Some (Asking _ before since _) -> case with-part app.limits.headers app.limits.body before input of
     Partly after -> do
       may <- loop/keep connection (arriving/size after)
-      if may then with-peer connection (Some (Asking connection after (if arriving/size before == 0 then now else since))) room
+      if may then with-peer connection (Some (Asking connection after (if arriving/size before == 0 then now else since) now)) room
         else do
           peer <- turned-away connection 503
           with-peer connection peer room
@@ -374,7 +378,7 @@ send-answer now connection request given more = do
   if is-empty broken then () else log (string/concat-all
     ["The answer to ", http/req-path request, " isn't sent, because of a line break in ", string/join broken ", "])
   sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
-  if sent && not last then Some (Asking connection nothing-yet now) else do
+  if sent && not last then Some (Asking connection nothing-yet now now) else do
     loop/close connection
     None
 
@@ -595,6 +599,7 @@ upgrade app now connection request =
         , news-count = 0
         , ends = None
         , heard = now
+        , begun = now
         , events = 0
         , counted-from = now
         }))
@@ -608,7 +613,8 @@ take-in app now follower input room = do
   if not may then hang-up follower.connection frame/close-going-away room
     else if events > app.limits.events then hang-up follower.connection frame/close-policy-violation room
     else do
-      after <- sorted-in ({ ..follower, reader, events, heard = now }) inputs
+      let begun = if web-socket/waiting follower.reader == 0 || any is-message inputs then now else follower.begun
+      after <- sorted-in ({ ..follower, reader, events, heard = now, begun }) inputs
       let
         kept = with-peer follower.connection (Some (Following after)) room
         key = loop/number follower.connection
@@ -616,6 +622,11 @@ take-in app now follower input room = do
         (None, Some _, _) -> { ..kept, asking = and-last kept.asking key }
         (None, None, Some code) -> hang-up follower.connection code kept
         _ -> kept
+
+is-message: web-socket/Input -> Bool
+is-message input = case input of
+  web-socket/Text _ -> True
+  _ -> False
 
 -- | Answer pings, and keep messages up to the end of the connection, if that has come.
 sorted-in: Follower -> List web-socket/Input -> [IO] Follower
@@ -792,11 +803,14 @@ follows named open = is-some (shared named (live/topics open.session))
 
 -- Time
 
--- | How long part of a request may take to become a whole one, in seconds. There's one more for
--- each 10,000 bytes that have arrived, so that a big file can come over a slow connection.
-patience-with: Arriving -> U64
-patience-with so-far = wrapping-add-u64 15
-  (maybe 0 wrapping-i64-to-u64 (nat/checked-to-i64 (nat/div (arriving/size so-far) 10000)))
+-- | How long the rest of a request may take to begin, in seconds.
+pause: U64
+pause = 15
+
+-- | How long a request or a message may take to arrive as a whole, in seconds, if this many
+-- bytes have come. A big file can come over a slow connection, with 10,000 bytes a second.
+patience-with: Nat -> U64
+patience-with size = wrapping-add-u64 pause (maybe 0 wrapping-i64-to-u64 (nat/checked-to-i64 (nat/div size 10000)))
 
 -- | With more connections than this, one without a request only stays for a few seconds, so that
 -- there's room for others.
@@ -837,9 +851,13 @@ swept-each idle now listed room = case listed of
 
 swept: (idle: U64) -> U64 -> Peer -> Room -> [IO] Room
 swept idle now peer room = case peer of
-  Asking connection so-far since -> do
-    let patience = if arriving/size so-far == 0 then idle else patience-with so-far
-    if le-u64 (saturating-sub-u64 now since) patience then room else do
+  Asking connection so-far since heard -> do
+    let
+      size = arriving/size so-far
+      waited = saturating-sub-u64 now since
+      is-late = if size == 0 then gt-u64 waited idle
+        else gt-u64 waited (patience-with size) || gt-u64 (saturating-sub-u64 now heard) pause
+    if not is-late then room else do
       loop/close connection
       with-peer connection None room
   Listening connection topics wrote ->
@@ -847,11 +865,17 @@ swept idle now peer room = case peer of
       _ <- loop/send connection (string/to-bytes ":\n\n")
       with-peer connection (Some (Listening connection topics now)) room
   Following follower ->
-    if gt-u64 (saturating-sub-u64 now follower.heard) live-patience then
+    if gt-u64 (saturating-sub-u64 now follower.heard) live-patience || is-unfinished now follower then
       hang-up follower.connection frame/close-going-away room
     else if ge-u64 (saturating-sub-u64 now follower.counted-from) counting then
       with-peer follower.connection (Some (Following ({ ..follower, events = 0, counted-from = now }))) room
     else room
+
+-- | Whether a message takes too long to arrive as a whole.
+is-unfinished: U64 -> Follower -> Bool
+is-unfinished now follower =
+  let size = web-socket/waiting follower.reader
+  in size > 0 && gt-u64 (saturating-sub-u64 now follower.begun) (patience-with size)
 
 -- | Tell live pages that the server is going away, so that they connect to the next one.
 say-goodbye: List (Nat, Peer) -> [IO] Unit

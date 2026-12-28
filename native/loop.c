@@ -1,8 +1,8 @@
 // The sockets of a server that runs on one thread. Cinch gets the next event, and
 // handles it before it gets another. Input is passed on as it arrives. Output waits
 // here until the peer takes it, up to a limit, so a slow peer doesn't delay the others.
-// Another limit is for all that waits, with the input that the program keeps because a
-// request or a message isn't whole yet.
+// Another limit is for the output of all peers together, and for the input that the program
+// keeps because a request or a message isn't whole yet.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -25,7 +25,7 @@
 
 // SPARE is how many files the program can still open for itself, such as those of a
 // database, when there are as many connections as possible.
-enum { MAX_CONNECTIONS = 4096, SPARE = 64, CHUNK = 65536, LINGER = 2000, PAUSE = 200 };
+enum { MAX_CONNECTIONS = 4096, SPARE = 64, CHUNK = 65536, SMALL = 16384, LINGER = 2000, PAUSE = 200 };
 enum event { FAILED = -1, TICK, OPENED, RECEIVED, CLOSED, STOPPED };
 
 struct connection {
@@ -43,7 +43,7 @@ static struct connection table[MAX_CONNECTIONS];
 static struct pollfd polled[MAX_CONNECTIONS + 2];
 static int places[MAX_CONNECTIONS + 2];
 static int listener = -1, wake[2] = {-1, -1}, most = MAX_CONNECTIONS, used, ready, cursor;
-static int64_t limit, limit_for_all, waiting_for_all, event_id, event_size, accept_after;
+static int64_t limit, limit_for_all, waiting_for_all, kept_for_all, event_id, event_size, accept_after;
 static char chunk[CHUNK];
 static volatile sig_atomic_t stopped;
 
@@ -79,11 +79,18 @@ static void drop_output(struct connection *c) {
     c->start = c->end = c->room = 0;
 }
 
+// Small requests are always taken, also when others have used up the room for big ones.
+static int64_t counted(int64_t size) { return size > SMALL ? size : 0; }
+
+static void keep(struct connection *c, int64_t size) {
+    kept_for_all += counted(size) - counted(c->kept);
+    c->kept = size;
+}
+
 static void release(struct connection *c) {
     close(c->fd);
     drop_output(c);
-    waiting_for_all -= c->kept;
-    c->kept = 0;
+    keep(c, 0);
     c->fd = -1;
 }
 
@@ -112,8 +119,8 @@ static void make_room(void) {
 }
 
 // Listen on a port of the loopback interface, or of every one. The limits are bytes that
-// wait for one connection, and for all. Gives the port, which the system chooses if it's
-// zero, or a negative errno.
+// wait for one connection, and for all, in each direction. Gives the port, which the system
+// chooses if it's zero, or a negative errno.
 int64_t cinchweb_loop_listen(int64_t port, int64_t everywhere, int64_t for_one, int64_t for_all) {
     struct sockaddr_in address = {0};
     socklen_t size = sizeof address;
@@ -313,9 +320,8 @@ int64_t cinchweb_loop_send(int64_t id, const char *data, int64_t size) {
 int64_t cinchweb_loop_keep(int64_t id, int64_t size) {
     struct connection *c = find(id);
     if (!c) return -1;
-    if (size > c->kept && waiting_for_all + size - c->kept > limit_for_all) return -1;
-    waiting_for_all += size - c->kept;
-    c->kept = size;
+    if (size > c->kept && kept_for_all + counted(size) - counted(c->kept) > limit_for_all) return -1;
+    keep(c, size);
     return 0;
 }
 
@@ -324,8 +330,7 @@ int64_t cinchweb_loop_close(int64_t id) {
     struct connection *c = find(id);
     if (!c) return -1;
     if (c->state == OPEN) c->state = CLOSING;
-    waiting_for_all -= c->kept;
-    c->kept = 0;
+    keep(c, 0);
     return 0;
 }
 
