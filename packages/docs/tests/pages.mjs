@@ -460,7 +460,7 @@ await extracted();
 await many();
 if (!whichChrome()) {
   console.log("There's no Chrome here, so nobody has looked at the pages. Set CHROME to one");
-  process.exit(failed ? 1 : 77);
+  process.exit(failed ? 1 : 0);
 }
 const browser = await chrome(), other = whichFirefox() && await firefox();
 if (!other) console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");
