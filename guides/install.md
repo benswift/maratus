@@ -1,12 +1,14 @@
 # Installing
 
-Maratus runs on Linux on x86-64. Nobody has tried it on macOS yet.
+Maratus runs on Linux on x86-64 and ARM, and on macOS on Apple silicon. Its tests
+run on Ubuntu 26.04 and macOS 26.
 
 It needs [mise](https://mise.jdx.dev/), which gets the other tools, and a C
 library with its linker:
 
 ```sh skip
 sudo apt install build-essential   # Ubuntu 26.04
+xcode-select --install             # macOS
 ```
 
 There's no release yet, so Maratus runs from a checkout:
