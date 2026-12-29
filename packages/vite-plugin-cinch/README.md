@@ -13,7 +13,8 @@ const field = radiance.create(64, 36, 1);
 It needs `CINCH_HOME`, the folder of the Cinch compiler's checkout, and Clang
 and `wasm-ld` from LLVM 21 or newer. It finds those two beside `CINCH_HOME` or
 on the `PATH`, and `CINCH_CLANG` and `CINCH_WASM_LD` can say where else they
-are.
+are. On macOS, Apple's Clang can't make WebAssembly, and `brew install llvm lld`
+gets both.
 
 ```js
 // vite.config.mjs

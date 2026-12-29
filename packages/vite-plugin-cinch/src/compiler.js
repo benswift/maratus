@@ -67,7 +67,9 @@ export function findTools(env = process.env) {
       .map((folder) => join(folder, name))
       .find(existsSync);
   const beside = join(home, "../llvm/bin");
-  const clang = [env.CINCH_CLANG, join(beside, "clang"), onPath("clang")].find(
+  // Apple's Clang can't make WebAssembly, and Homebrew's isn't on the PATH.
+  const homebrew = "/opt/homebrew/opt/llvm/bin/clang";
+  const clang = [env.CINCH_CLANG, join(beside, "clang"), homebrew, onPath("clang")].find(
     (path) => path && existsSync(path),
   );
   if (!clang) {

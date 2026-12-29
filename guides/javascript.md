@@ -25,7 +25,8 @@ element comes and goes.
 and packages from npm, and with a plugin from Cinch too. It needs Node, and pnpm
 or another package manager, so keep it in a folder of its own. Then the rest of
 the project still needs neither. The plugin also needs `wasm-ld`, which Ubuntu
-has in the package `lld`.
+has in the package `lld`. On macOS, `brew install llvm lld` gets it, and a Clang
+that can make WebAssembly.
 
 ```sh
 maratus new garden
