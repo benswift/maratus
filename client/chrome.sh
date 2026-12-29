@@ -33,7 +33,8 @@ command -v "$found" >/dev/null || exit 127
 
 # Chrome also puts a socket there, and ends at once if its name has more than 107 characters.
 [ ${#TMPDIR} -lt 60 ] || TMPDIR=/tmp
-profile=$(mktemp -d)
+# Without a name, the one of macOS doesn't look at TMPDIR.
+profile=$(mktemp -d "${TMPDIR%/}/chrome.XXXXXX")
 trap 'rm -rf "$profile"' EXIT
 # Ctrl-C also reaches Chrome, and its profile can only go after it.
 trap : INT TERM
