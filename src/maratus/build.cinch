@@ -52,6 +52,8 @@ build order = to-its-end "build" order
 
 -- | What to do while the compiler works on a program.
 data Meanwhile = {
+  -- | When another build of the program has to end first.
+  wait: Unit -> [IO] Unit,
   -- | When it starts. If there's nothing to compile, it doesn't.
   begin: Unit -> [IO] Unit,
   -- | Every 50 ms. The compiler stops if this says yes.
@@ -77,7 +79,7 @@ prepared order = do
 
 to-its-end: (verb: String) -> Order -> [IO] Checked Built
 to-its-end verb order = do
-  made <- make verb (Meanwhile { begin = \_ -> (), give-up = \_ -> False }) order
+  made <- make verb (Meanwhile { wait = \_ -> (), begin = \_ -> (), give-up = \_ -> False }) order
   maybe (Err []) identity made
 
 -- | Where a check leaves the types of all modules that the program uses, for `cinch-bootstrap
@@ -171,8 +173,29 @@ planned verb order = do
         { checkout, needed, made, links
         , stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links }) native
 
+-- | Two builds of a program would write to the same files, so the second waits for the first.
 make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
 make verb meanwhile order = do
+  held <- alone meanwhile (under order.work "lock") False
+  case held of
+    None -> None
+    Some lock -> do
+      made <- make-alone verb meanwhile order
+      files/let-go lock
+      made
+
+#[diverges]
+alone: Meanwhile -> (lock: String) -> (has-said: Bool) -> [IO] Option files/Held
+alone meanwhile lock has-said = do
+  held <- files/hold lock
+  enough <- (if is-some held then True else meanwhile.give-up ())
+  if enough then held else do
+    if has-said then () else meanwhile.wait ()
+    process/pause 50
+    alone meanwhile lock True
+
+make-alone: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
+make-alone verb meanwhile order = do
   plan <- planned verb order
   case plan of
     Err problems -> Some (Err problems)

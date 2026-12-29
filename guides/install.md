@@ -46,8 +46,9 @@ The commands are the same for all of them:
 | `maratus check` | looks for mistakes, and writes nothing |
 | `maratus test` | runs the programs in `tests` |
 
-`maratus COMMAND --help` lists the options. `--release` makes `build`, `serve`
-and `test` compile a faster program, which takes a minute or two.
+`maratus dev` can keep running while you use the others. `maratus COMMAND --help`
+lists the options. `--release` makes `build`, `serve` and `test` compile a faster
+program, which takes a minute or two.
 
 There are four more for particular jobs: `maratus slides` for [slides](decks.md),
 `maratus schema` and `maratus postgres` for [databases](databases.md), and

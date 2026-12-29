@@ -16,11 +16,12 @@ import prim/sys as sys
 import text/fnv (fnv64a-update)
 import text/scan (join, string-starts-with)
 
-import maratus/memory (free, set-word, text-at, with-text, zeroed)
+import maratus/memory (free, last-error, set-word, text-at, with-text, zeroed)
 import maratus/words (split)
 
 export File (..), below, marks, about, exists, read, read-text, write, write-open, copy, remove,
   remove-empty, make-folder, link, link-target
+export Held, hold, let-go
 export folder-of, under, absolute
 
 -- | A file, by its name below the folder that was asked for.
@@ -284,6 +285,36 @@ make-folder: String -> [IO] Unit
 make-folder name = do
   made <- file-utils/mkdir-p (path/from-string name)
   ignore made
+  ()
+
+foreign import ccall "flock" lock: (file: I32) -> (how: I32) -> [IO] I32
+
+-- | A file that this program holds.
+data Held
+  | Held I64
+
+-- | Hold a file that's there for nothing else, unless somebody holds it already. The system lets
+-- go of it when the program ends, however that happens.
+hold: String -> [IO] Option Held
+hold name = do
+  make-folder (folder-of name)
+  opened <- sys/create name
+  case opened of
+    -- What comes next will say why nothing can be written here.
+    Err _ -> Some (Held (-1))
+    Ok file -> do
+      status <- lock (wrapping-i64-to-i32 file) 6
+      error <- (if status == 0 then 0 else last-error ())
+      -- The number for "it would have to wait" on Linux and on macOS. After any other, such as on a
+      -- disk without locks, it goes on.
+      if error /= 11 && error /= 35 then Some (Held file) else do
+        let-go (Held file)
+        None
+
+let-go: Held -> [IO] Unit
+let-go (Held file) = do
+  closed <- sys/close file
+  ignore closed
   ()
 
 -- | Make a symbolic link, in place of whatever has that name.

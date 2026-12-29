@@ -702,6 +702,42 @@ everything = live!{
 }
 
 
+def lunch(project: Path) -> None:
+    server = Server(project, "serve")
+    page = server.get("/")[2]
+    check("a live application: its page", '<div id="live"' in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
+    style = project / "public/app.css"
+    check("a live application: its own files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
+    server.stop()
+    server = Server(project, "dev")
+    server.listen()
+    time.sleep(0.5)
+    check("a live application: no news at the start", not [one for one in server.news if one[0] == "changed"], server.news)
+    at = time.monotonic()
+    write(style, style.read_text() + "li { color: teal; }\n")
+    found = server.next("changed", at)
+    check("a live application: a change in its style sheet", found and found[0] == ["/app.css"] and found[1] < 1 and "teal" in server.get("/app.css")[2], found)
+
+    def shows(words: str) -> bool:
+        # There's no answer while one program takes over from another.
+        try:
+            return words in server.get("/")[2]
+        except OSError:
+            return False
+
+    # Two commands build the same program. It doesn't matter which of them is first.
+    poll = project / "src/poll.cinch"
+    before = poll.read_text()
+    assert "What's for lunch?" in before
+    write(poll, before.replace("What's for lunch?", "What's for dinner?"))
+    status, said = run(project, "check")
+    until = time.monotonic() + 60
+    while not shows("dinner") and time.monotonic() < until:
+        time.sleep(0.2)
+    check("a live application: a check beside dev", status == 0 and shows("dinner") and not (project / "build/data.db").exists(), (said, server.said))
+    server.stop()
+
+
 def code(home: Path) -> None:
     run(home, "new", "same")
     everything(home / "same")
@@ -827,21 +863,8 @@ def code(home: Path) -> None:
     server.stop()
     write(site / "src/pages.cinch", source)
 
-    server = Server(home / "lunch", "serve")
-    page = server.get("/")[2]
-    check("a live application: its page", '<div id="live"' in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
-    style = home / "lunch/public/app.css"
-    check("a live application: its own files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
-    server.stop()
-    server = Server(home / "lunch", "dev")
-    server.listen()
-    time.sleep(0.5)
-    check("a live application: no news at the start", not [one for one in server.news if one[0] == "changed"], server.news)
-    at = time.monotonic()
-    write(style, style.read_text() + "li { color: teal; }\n")
-    found = server.next("changed", at)
-    check("a live application: a change in its style sheet", found and found[0] == ["/app.css"] and found[1] < 1 and "teal" in server.get("/app.css")[2], found)
-    server.stop()
+    beside = ThreadPoolExecutor(1)
+    application = beside.submit(lunch, home / "lunch")
     server = Server(site, "dev")
     server.listen()
     time.sleep(0.3)
@@ -877,6 +900,7 @@ def code(home: Path) -> None:
     more = [line.split(" in ")[0].strip() for line in server.said[said:] if line.startswith("compil")]
     check("dev: a second change doesn't wait for the first", more[:3] == ["compiling", "compiling", "compiled"], more)
     server.stop()
+    application.result()
     time.sleep(0.5)
     left = subprocess.run(["pgrep", "-f", str(home)], capture_output=True, text=True).stdout
     check("nothing keeps running", not left, left)
