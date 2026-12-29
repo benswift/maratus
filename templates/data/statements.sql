@@ -1,4 +1,4 @@
--- `maratus schema` runs these on both databases, and gives each one a type.
+-- The module src/schema.cinch has a type for each of these.
 
 -- name: all-choices
 -- open: choice

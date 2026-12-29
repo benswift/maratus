@@ -36,7 +36,7 @@ finish() {
 }
 
 start schema maratus schema --check
-start suite maratus postgres run maratus test "$@"
+start suite maratus test "$@"
 start build maratus build "$@"
 finish schema suite build
 next() { [ "$(getconf _NPROCESSORS_ONLN)" -ge 12 ] || wait; }

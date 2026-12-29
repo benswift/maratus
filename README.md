@@ -8,7 +8,8 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
 - A site can have a program, for types, layouts and pages of its own.
 - An application can have pages that stay connected to the server and change when
   the data does. It needs no JavaScript of its own for that.
-- SQLite and PostgreSQL work the same way, and the compiler knows their tables.
+- An application keeps its data in SQLite or PostgreSQL, and the compiler knows
+  the tables and what each statement gives.
 - A declaration of a table's labels, links and rights gives it lists and forms.
 
 It's an experiment, and there's no release yet. Cinch changes every day, so each
@@ -76,9 +77,9 @@ the code for one.
 | Markdown | [maratus/markdown](src/maratus/markdown.cinch) | [tree](src/maratus/markdown/tree.cinch), [html](src/maratus/markdown/html.cinch), [source](src/maratus/markdown/source.cinch), [headings](src/maratus/markdown/headings.cinch), [code](src/maratus/markdown/code.cinch), [links](src/maratus/markdown/links.cinch), [components](src/maratus/markdown/components.cinch), [untrusted](src/maratus/markdown/untrusted.cinch) |
 | slides | [maratus/decks](src/maratus/decks.cinch) | [player](src/maratus/decks/player.cinch) for the browser, [slides](src/maratus/decks/slides.cinch), [as-text](src/maratus/decks/as-text.cinch), [qr](src/maratus/qr.cinch) |
 | live pages | [maratus/live](src/maratus/live.cinch) | [serve](src/maratus/serve.cinch) and [program](src/maratus/program.cinch) for the server around them, [serve/folder](src/maratus/serve/folder.cinch), [action](src/maratus/live/action.cinch) for events with types, [uploads](src/maratus/uploads.cinch) |
-| databases | [maratus/data](src/maratus/data.cinch) | [open](src/maratus/data/open.cinch), [table](src/maratus/data/table.cinch) |
+| databases | [maratus/data](src/maratus/data.cinch) | [sqlite](src/maratus/data/sqlite.cinch), [postgres](src/maratus/data/postgres.cinch), or [open](src/maratus/data/open.cinch) for a program with both, [table](src/maratus/data/table.cinch) |
 | resources | [maratus/resource](src/maratus/resource.cinch) | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch), [visit](src/maratus/resource/visit.cinch), [look](src/maratus/resource/look.cinch) |
-| tests | [maratus/testing](src/maratus/testing.cinch) | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [data/testing](src/maratus/data/testing.cinch) |
+| tests | [maratus/testing](src/maratus/testing.cinch) | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [testing/sqlite](src/maratus/testing/sqlite.cinch) or [testing/postgres](src/maratus/testing/postgres.cinch) |
 
 ## Examples
 

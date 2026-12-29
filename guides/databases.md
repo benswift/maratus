@@ -1,9 +1,9 @@
 # Databases
 
-An application with a database runs on SQLite and on PostgreSQL. You write the
-SQL: migrations make the tables, and statements read and change them.
-`maratus schema` tries all of it on both databases, and writes a Cinch module
-with a type for each table and statement.
+An application keeps its data in SQLite, or in [PostgreSQL](#postgresql). You
+write the SQL: migrations make the tables, and statements read and change them.
+Maratus tries all of it on a new database, and writes a Cinch module with a type
+for each table and statement.
 
 ```sh
 maratus new votes --data
@@ -12,34 +12,29 @@ maratus dev
 ```
 
 This is the poll from [A live application](live-application.md), but it keeps
-its votes in `build/data.db`.
+its votes in `build/data.db`, a file of SQLite.
 
 | File | What's in it |
 | --- | --- |
-| `migrations/sqlite`, `migrations/postgres` | the steps that make the tables, in the order of their numbers |
+| `migrations/sqlite` | the steps that make the tables, in the order of their numbers |
 | `statements.sql` | the statements of the application, each with a name |
-| `src/schema.cinch` | what `maratus schema` makes of them. Keep it in git, and don't edit it. It can also be in a folder of `src` |
+| `src/schema.cinch` | what Maratus makes of them. Keep it in git, and don't edit it. It can also be in a folder of `src` |
 
 ## More columns
 
 Say that people should be able to add something to the list, with a note, and that
 one person can offer to fetch it. The table needs two new columns, so there's a
-new migration for each database:
+new migration:
 
 ```sql title="migrations/sqlite/0002-notes.sql"
 ALTER TABLE choice ADD COLUMN note TEXT NOT NULL DEFAULT '';
 ALTER TABLE choice ADD COLUMN is_fetched INTEGER NOT NULL DEFAULT 0 CHECK (is_fetched IN (0, 1));
 ```
 
-```sql title="migrations/postgres/0002-notes.sql"
-ALTER TABLE choice ADD COLUMN note text NOT NULL DEFAULT '';
-ALTER TABLE choice ADD COLUMN is_fetched boolean NOT NULL DEFAULT false;
-```
-
-The statements are written once, for both. A name after a colon is a parameter:
+In a statement, a name after a colon is a parameter:
 
 ```sql title="statements.sql"
--- `maratus schema` runs these on both databases, and gives each one a type.
+-- The module src/schema.cinch has a type for each of these.
 
 -- name: all-choices
 -- open: choice
@@ -59,15 +54,18 @@ INSERT INTO choice (name, note) VALUES (:name, :note);
 UPDATE choice SET is_fetched = true WHERE id = :choice AND NOT is_fetched RETURNING id;
 ```
 
+`maratus dev` writes the module again when the SQL has changed, and so does every
+other command that compiles the project. `maratus schema` only does that:
+
 ```sh
 maratus schema
 ```
 
 ```text
-src/schema.cinch: 1 table and 4 statements, the same on SQLite and PostgreSQL
+src/schema.cinch: 1 table and 4 statements
 ```
 
-It uses new databases for this and never touches yours. The program runs the
+It uses a new database for this and never touches yours. The program runs the
 migrations that its own database lacks when it starts, and stops if one has
 changed since it ran there. So a change to a table is always another migration.
 
@@ -236,19 +234,17 @@ A change can fail for these reasons:
 `Taken` and `Unfit` have the name of the constraint, or of a column that can't
 be `NULL`, such as `choice.name`. `Dangling` only has a name on PostgreSQL.
 
-A rule between rows, such as bookings that can't overlap, is an `EXCLUDE` on
-PostgreSQL and a trigger on SQLite. If the trigger says
-`RAISE(ABORT, 'booking_overlap')` and the constraint has the same name, both are
-an `Unfit "booking_overlap"`. On PostgreSQL, a trigger's text comes from
-`RAISE EXCEPTION`.
+A rule between rows, such as bookings that can't overlap, is a trigger on SQLite.
+If that says `RAISE(ABORT, 'booking_overlap')`, the change is an
+`Unfit "booking_overlap"`. On PostgreSQL the same comes from an `EXCLUDE` with
+this name, or from a trigger that says `RAISE EXCEPTION 'booking_overlap'`.
 
 `explain` is for the log: its text can have values from the statement in it, so
 don't show it on a page.
 
 ## Mistakes
 
-Columns that aren't there, tables that differ between the two databases and SQL
-that only works on one of them are found before the program is compiled:
+A mistake in the SQL is found before the program is compiled:
 
 ```sh fails
 perl -pi -e 's/SET votes = votes \+ 1/SET vote = votes + 1/' statements.sql
@@ -286,9 +282,8 @@ WHERE talk.event_id = :event AND may_see(talk.id)
 `may_see` has to be a condition that every row of its table has to pass. So it
 goes after `WHERE`, or after the `ON` of the join that adds the table, with
 `AND` between it and the rest. It's an error if a table has neither that nor an
-`-- open:` line. `maratus schema` takes the tables from the tree that PostgreSQL
-makes of a statement, so it also finds those in a subquery, and a table that's
-there twice. A view can only have the line.
+`-- open:` line. That goes for the tables in a subquery too, and for each place of
+a table that's there twice. A view can only have the line.
 
 The program then passes a function in place of `no-policy`, which gives the
 condition for each table. With [resources](resources.md), `policies` makes that
@@ -323,50 +318,36 @@ so a text that the database would reject doesn't compile.
 | `Id Choice` | `INTEGER PRIMARY KEY AUTOINCREMENT`, or a reference to one | `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, or a reference to one |
 | a type of its own | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
 
-`maratus schema` reports any other type, and tables of SQLite that aren't
-`STRICT`, because those would also take a text for a number. Constraints need
-the same names on both. The names that PostgreSQL gives by itself work, such as
-`choice_name_key` for the `UNIQUE` of the column `name`.
+Maratus reports any other type, and tables of SQLite that aren't `STRICT`,
+because those would also take a text for a number.
 
-## PostgreSQL
+## The database file
 
-`maratus postgres` runs a server for development. It only listens on a socket
-in the file system, and its user `admin` has no password:
+The program keeps everything in `build/data.db`, or in another file that you name:
 
 ```sh skip
-maratus postgres start build/postgres
-maratus dev --database "postgres:$PWD/build/postgres/.s.PGSQL.5432"
-maratus postgres stop build/postgres
+maratus serve --database /srv/votes/data.db
 ```
 
-`with-database` in `src/main.cinch` opens the one that the option names. For
-another server, the setting can be
-`postgres:/run/postgresql/.s.PGSQL.5432?user=votes&database=votes`. A program
-reaches PostgreSQL through a socket on the same machine, and not over a network.
-The setting can also have a `password`. Other users of the machine can read the
-arguments of a program, so keep the password in a variable or a file, and let
-the program put the setting together.
-
-The program uses one connection and does one thing after the other. For SQLite
-that's how it writes anyway. To copy an SQLite database while the program runs,
-use `VACUUM INTO` or the `.backup` of `sqlite3`, because the newest changes can
-be in a second file beside it.
+It uses one connection and does one thing after the other, which is how SQLite
+writes anyway. To copy the file while the program runs, use `VACUUM INTO` or the
+`.backup` of `sqlite3`, because the newest changes can be in a second file beside
+it.
 
 ## Tests
 
-`on-both` runs stories on SQLite and on PostgreSQL, and `explore-data` tries
-every order with a database in memory. [Testing](testing.md) has more about
-both. In the second story here, Edda offers to fetch the soup while Vera's page
-still has the button for it:
+`on-sqlite` gives a new database in memory to stories, and `explore-data` tries
+every order, each with a new database. [Testing](testing.md) has more about both.
+In the second story here, Edda offers to fetch the soup while Vera's page still
+has the button for it:
 
 ```cinch title="tests/poll.cinch"
--- Run this with `maratus postgres run maratus test`.
 import effect/stm (STM)
 
 import maratus/data/table (Id)
-import maratus/data/testing (explore-data, on-both)
 import maratus/testing (suite)
 import maratus/testing/explore (Exploration, usual)
+import maratus/testing/sqlite (explore-data, on-sqlite)
 import maratus/testing/story (
   beside, click, enter, fill, meanwhile, person, reads, sees, story, up-to-date, visit, within
 )
@@ -377,7 +358,7 @@ import site (answer)
 
 main: [IO, MVar, STM] Int
 main = do
-  stories <- on-both migrations (\db -> do
+  stories <- on-sqlite migrations (\db -> do
     lunch <- story "everybody can vote and add something" (answer db)
       [person "Vera" [visit "/"]
       , person "Edda" [visit "/", click "Salad", fill "Something else" "Pizza", fill "A note" "with olives", enter]
@@ -399,14 +380,75 @@ main = do
 ```
 
 ```sh
-maratus postgres run maratus test
+maratus test
 ```
 
 ```text
-ok      SQLite: everybody can vote and add something
-ok      SQLite: only one of two people fetches the soup
-ok      PostgreSQL: everybody can vote and add something
-ok      PostgreSQL: only one of two people fetches the soup
+ok      everybody can vote and add something
+ok      only one of two people fetches the soup
 ok      every list is up to date (all … states up to 3 steps)
-5 passed
+3 passed
 ```
+
+## PostgreSQL
+
+The folder with the migrations says which database a project has. The same poll on
+PostgreSQL needs its own types in the migrations. The statements stay as they are:
+
+```sh
+rm -r migrations/sqlite
+```
+
+```sql title="migrations/postgres/0001-choices.sql"
+CREATE TABLE choice (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL UNIQUE,
+    note text NOT NULL DEFAULT '',
+    votes bigint NOT NULL DEFAULT 0,
+    is_fetched boolean NOT NULL DEFAULT false
+);
+
+INSERT INTO choice (name) VALUES ('Soup'), ('Salad'), ('Sandwich');
+```
+
+The program needs Cinch's package for PostgreSQL in place of the one for SQLite,
+and another import in `src/main.cinch` and in the tests:
+
+```sh
+perl -pi -e 's|"benswift/sqlite"|"cinch/postgres"|' package.toml
+perl -pi -e 's|data/sqlite|data/postgres|; s|build/data.db|build/postgres/.s.PGSQL.5432|; s|"FILE"|"SOCKET"|' src/main.cinch
+perl -pi -e 's|testing/sqlite|testing/postgres|; s|on-sqlite|on-postgres|' tests/poll.cinch
+maratus test
+```
+
+`maratus test` starts a new server for the tests, and `maratus schema` one for the
+module. `maratus postgres` runs one for development. It only listens on a socket
+in the file system, and its user `admin` has no password:
+
+```sh skip
+maratus postgres start build/postgres
+maratus dev
+maratus postgres stop build/postgres
+```
+
+For another server, the setting that `with-database` takes can be
+`/run/postgresql/.s.PGSQL.5432?user=votes&database=votes`. A program reaches
+PostgreSQL through a socket on the same machine, and not over a network. The
+setting can also have a `password`. Other users of the machine can read the
+arguments of a program, so keep the password in a variable or a file, and let the
+program put the setting together.
+
+With PostgreSQL too, a program uses one connection and does one thing after the
+other.
+
+## Both databases
+
+A program that others install can leave the choice to them. It has migrations in
+both folders, and Maratus makes sure that they give the same tables, and that each
+statement works on both and gives the same types. Constraints need the same names
+too. The names that PostgreSQL gives by itself work, such as `choice_name_key` for
+the `UNIQUE` of the column `name`.
+
+`with-database` from [maratus/data/open](../src/maratus/data/open.cinch) then takes
+`sqlite:FILE` or `postgres:SOCKET`. The [admin](../examples/admin) does this, and
+runs its tests on both.

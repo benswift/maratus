@@ -1,38 +1,23 @@
--- The database that a setting names, so that one program runs on SQLite and on PostgreSQL:
+-- For a program that runs on SQLite and on PostgreSQL, whichever a setting names:
 --
 --     sqlite:FILE
---     postgres:SOCKET
 --     postgres:SOCKET?user=NAME&database=NAME&password=WORDS
 --
--- Other users of a computer can read the arguments of a program. So a password belongs in a
--- variable or a file, and the program puts the setting together.
+-- A program with only one of them imports `maratus/data/sqlite` or `maratus/data/postgres`.
 import algebra/semigroup
 import effect/stm (STM)
 
 import maratus/data (Db, Failure, Fault)
-import maratus/data/postgres (Server, with-server)
 import maratus/data/postgres as postgres
-import maratus/data/sqlite (with-file)
 import maratus/data/sqlite as sqlite
 import maratus/data/table (Migrations)
-import maratus/words (split, without-start)
+import maratus/words (without-start)
 
-export with-database, server-in
+export with-database
 
--- | Lend the database to a function, once it has all the migrations. Several programs can do
--- this at the same time.
+-- | Lend the database to a function, once it has all the migrations.
 with-database: forall a. (setting: String) -> Migrations -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
-with-database setting migrations use = case (without-start "sqlite:" setting, server-in setting) of
-  (Some file, _) -> with-file file (\conn -> sqlite/migrate migrations conn) (\db -> use db)
-  (_, Some server) -> with-server server (\conn -> postgres/migrate migrations conn) (\db -> use db)
+with-database setting migrations use = case (without-start "sqlite:" setting, without-start "postgres:" setting) of
+  (Some file, _) -> sqlite/with-database file migrations (\db -> use db)
+  (_, Some server) -> postgres/with-database server migrations (\db -> use db)
   _ -> Err (Fault ("There's no database called “" <> setting <> "”. Write sqlite:FILE or postgres:SOCKET"))
-
--- | The server in a setting that starts with `postgres:`.
-server-in: (setting: String) -> Option Server
-server-in setting = do
-  rest <-? without-start "postgres:" setting
-  let
-    socket = maybe "" identity (nth 0 (split "?" rest))
-    options = split "&" (maybe "" identity (nth 1 (split "?" rest)))
-    option-called = \name other -> maybe other identity (nth 0 (filter-map (\one -> without-start (name <> "=") one) options))
-  Some (Server { socket, user = option-called "user" "admin", password = option-called "password" "", database = option-called "database" "postgres" })

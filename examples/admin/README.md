@@ -43,8 +43,8 @@ the application over TLS with `Secure` on the cookie.
 ## Where things are
 
 - `migrations/sqlite` and `migrations/postgres` have the tables. After a change
-  there or in `statements.sql`, `maratus schema` compares both databases,
-  checks the statements on both, and writes `src/admin/schema.cinch`
+  there or in `statements.sql`, the next build compares both databases, checks
+  the statements on both, and writes `src/admin/schema.cinch`
 - `src/admin/resources.cinch` declares what the tables don't say: labels,
   checks, links between tables, what a list shows, and the actions
 - `src/admin/subjects.cinch` says which rows of a table somebody may see, and
@@ -67,7 +67,7 @@ minutes. With `--release` after it, they run against optimised builds. After
 in their name:
 
 ```sh
-maratus postgres run maratus test                      # policies and actions, without a server
+maratus test                                           # policies and actions, without a server
 maratus postgres run node tests/http.mjs [WORD]...      # what each role gets, and forged requests
 maratus postgres run node tests/browser.mjs [WORD]...   # several people in Chrome
 maratus postgres run node tests/failures.mjs [WORD]...  # databases and disks that fail

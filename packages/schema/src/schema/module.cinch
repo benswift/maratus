@@ -16,15 +16,16 @@ import schema/facts (
   Table, Value, Whole, Words
 )
 
-export module-of, same-options, type-in, is-made
+export module-of, same-options, type-in, is-made, is-from
 
--- | The text of the module, and the names that would be in it twice.
-module-of: Facts -> (String, List String)
-module-of facts =
+-- | The text of the module, and the names that would be in it twice. The checksum is that of the
+-- SQL that it's made from.
+module-of: (checksum: String) -> Facts -> (String, List String)
+module-of checksum facts =
   let
     names = concat-map (\block -> filter-map defined block) (body [] facts)
     blocks = body names facts
-  in (written names blocks, nub (repeated names))
+  in (written checksum names blocks, nub (repeated names))
 
 repeated: List String -> List String
 repeated names = case names of
@@ -40,14 +41,22 @@ defined line = case scan/string-words line of
     _ -> None
   _ -> None
 
--- | The first lines of the module. They also tell it from one that's written by hand.
-heading: List String
-heading =
-  ["-- The tables and statements of the database, with their types. `maratus schema` writes this"
-  , "-- file, so change the migrations or statements.sql and run it again."]
+-- | The first lines of the module.
+heading: (checksum: String) -> List String
+heading checksum =
+  ["-- The tables and statements of the database, with their types. " <> by-us <> " when the"
+  , "-- migrations or statements.sql change, so edit those. Their checksum is " <> checksum <> "."]
 
+by-us: String
+by-us = "Maratus writes this file"
+
+-- | Whether a module is from here, and not written by hand.
 is-made: (text: String) -> Bool
-is-made text = any (\line -> scan/string-contains "`maratus schema`" line) (take 2 (scan/string-lines text))
+is-made text = any (scan/string-contains by-us) (take 1 (scan/string-lines text))
+
+-- | Whether it's from SQL with this checksum.
+is-from: (checksum: String) -> (text: String) -> Bool
+is-from checksum text = take 2 (scan/string-lines text) == heading checksum
 
 -- | What the module can import. If a table or a statement has one of these names, the module uses
 -- the other one through the alias.
@@ -65,14 +74,15 @@ the: (ours: List String) -> String -> String
 the ours name = if not (elem name ours) then name
   else maybe name (\(_, alias, _) -> alias <> "/" <> name) (find (\(_, _, names) -> elem name names) library)
 
-written: (ours: List String) -> (body: List (List String)) -> String
-written ours blocks =
+written: (checksum: String) -> (ours: List String) -> (body: List (List String)) -> String
+written checksum ours blocks =
   let
     text = scan/join "\n\n" (map (\block -> scan/join "\n" block) blocks)
     imports = map (\one -> imported ours text one) library
     of-cinch = concat (take 2 imports)
     of-maratus = concat (drop 2 imports)
-    first = if is-empty of-cinch then [append heading of-maratus] else [append heading of-cinch, of-maratus]
+    first = if is-empty of-cinch then [append (heading checksum) of-maratus]
+      else [append (heading checksum) of-cinch, of-maratus]
   in scan/join "\n\n" (append (map (\block -> scan/join "\n" block) first) [text]) <> "\n"
 
 imported: (ours: List String) -> (text: String) -> (String, String, List String) -> List String

@@ -1,0 +1,93 @@
+-- Tests with a database of PostgreSQL. They need a server, whose socket is in $POSTGRES_SOCKET.
+-- `maratus test` starts one for a project that has migrations for PostgreSQL.
+import algebra/semigroup
+import data/string as string
+import effect/env as env
+import effect/stm (STM)
+import effect/test (assert)
+import postgres/conn (simple-exec)
+
+import maratus/data (Db, Failure, Fault, explain)
+import maratus/data/postgres (Server, with-database, with-server)
+import maratus/data/table (Migrations)
+import maratus/process as process
+import maratus/testing (Test)
+import maratus/testing/explore (Exploration, broken, explore)
+import maratus/testing/story (Site)
+import maratus/words (split)
+
+export on-postgres, explore-data
+
+-- | The tests that this function makes with a new database. They share it, so each finds what the
+-- ones before it have added.
+on-postgres: Migrations -> (forall (r: Region). Db r -> [IO, MVar, STM] List Test) -> [IO, MVar, STM] List Test
+on-postgres migrations tests = do
+  outcome <- (do
+    found <- server ()
+    case found of
+      Err why -> Err why
+      Ok (socket, name) -> do
+        made <- remade socket name ""
+        case made of
+          Err why -> Err why
+          Ok _ -> with-database (socket <> "?database=" <> name) migrations (\db -> tests db))
+  case outcome of
+    Ok all -> all
+    Err why -> [("PostgreSQL opens a database", [assert (explain why) False])]
+
+-- | `explore` for a site with a database. Each try gets a copy of one that has the migrations.
+-- The function can add rows before it gives the site.
+explore-data: (name: String) -> Exploration -> Migrations -> (forall (r: Region). Db r -> [IO, STM] Site) -> [IO, MVar, STM] Test
+explore-data name plan migrations site = do
+  ready <- (do
+    found <- server ()
+    case found of
+      Err why -> Err why
+      Ok (socket, base) -> do
+        made <- remade socket (base <> "_empty") ""
+        case made of
+          Err why -> Err why
+          Ok _ -> do
+            filled <- with-database (socket <> "?database=" <> base <> "_empty") migrations (\_ -> ())
+            case filled of
+              Err why -> Err why
+              Ok _ -> Ok (socket, base))
+  explore name plan (\run -> case ready of
+    Err why -> broken (explain why)
+    Ok (socket, base) -> do
+      let copy = base <> "_copy"
+      made <- remade socket copy (" TEMPLATE " <> base <> "_empty")
+      ran <- (case made of
+        Err why -> Err why
+        Ok _ -> with-database (socket <> "?database=" <> copy) migrations (\db -> do
+          open <- site db
+          run open))
+      case ran of
+        Ok outcome -> outcome
+        Err why -> broken (explain why))
+
+-- | The server's socket, and a name for databases that no other program has at the same time.
+server: Unit -> [IO] Result Failure (String, String)
+server _ = do
+  found <- process/itself
+  socket <- env/lookup "POSTGRES_SOCKET"
+  let
+    program = last (split "/" (maybe "" identity found))
+    name = string/pack (map (\c -> if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') then c else '_') (string/unpack (maybe "" identity program)))
+  case socket of
+    Ok (Some place) -> Ok (place, "test_" <> name)
+    _ -> Err (Fault "there's no server in $POSTGRES_SOCKET. `maratus test` starts one if there's a folder migrations/postgres")
+
+-- | Make a database, in place of the one that had this name.
+remade: (socket: String) -> (name: String) -> (more: String) -> [IO, MVar, STM] Result Failure Unit
+remade socket name more = with-server (Server { socket, user = "admin", password = "", database = "postgres" })
+  (\conn -> do
+    dropped <- simple-exec conn ("DROP DATABASE IF EXISTS " <> name)
+    case dropped of
+      Err why -> Err why
+      Ok _ -> do
+        made <- simple-exec conn ("CREATE DATABASE " <> name <> more)
+        case made of
+          Err why -> Err why
+          Ok _ -> Ok ())
+  (\_ -> ())

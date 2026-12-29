@@ -41,9 +41,9 @@ import maratus/data (
 
 import maratus/data/table (Migrations)
 import maratus/signals (on-signal)
-import maratus/words (before, without-start)
+import maratus/words (before, split, without-start)
 
-export Server (..), with-server, migrate
+export with-database, Server (..), with-server, migrate
 
 -- | Where a PostgreSQL server is, and who asks.
 data Server = {
@@ -92,6 +92,26 @@ ready-limit = 600000
 -- Everyone waits during a try, so with a server that hangs it's at most a tenth of the time.
 rest: U64
 rest = 10
+
+-- | Lend a database to a function, once it has all the migrations. Several programs can use one
+-- at the same time. The setting is the server's socket, and can say more after it:
+--
+--     /run/postgresql/.s.PGSQL.5432?user=NAME&database=NAME&password=WORDS
+--
+-- Other users of a computer can read the arguments of a program. So a password belongs in a
+-- variable or a file, and the program puts the setting together.
+with-database: forall a. (setting: String) -> Migrations -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
+with-database setting migrations use = if is-empty migrations.postgres then Err (Fault "this program has no migrations for PostgreSQL. They go into migrations/postgres, and then `maratus schema` puts them into its module")
+  else with-server (server-in setting) (\conn -> migrate migrations conn) (\db -> use db)
+
+server-in: (setting: String) -> Server
+server-in setting =
+  let
+    (socket, options) = case split "?" setting of
+      place : rest -> (place, concat-map (split "&") rest)
+      [] -> (setting, [])
+    option-called = \name other -> maybe other identity (head (filter-map (without-start (name <> "=")) options))
+  in Server { socket, user = option-called "user" "admin", password = option-called "password" "", database = option-called "database" "postgres" }
 
 -- | Use a server. The first function gets the database ready on a connection of its own, which
 -- is where migrations run.

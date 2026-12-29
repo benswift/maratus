@@ -30,19 +30,6 @@ CREATE TABLE book (
 ) STRICT;
 ```
 
-```sql title="migrations/postgres/0001-books.sql"
-CREATE TABLE book (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    version bigint NOT NULL DEFAULT 1,
-    title text NOT NULL,
-    author text NOT NULL,
-    year bigint CONSTRAINT book_year_check CHECK (year BETWEEN 1400 AND 2200),
-    state text NOT NULL CONSTRAINT book_state_check CHECK (state IN ('wanted', 'here', 'lent')),
-    notes text NOT NULL DEFAULT '',
-    CONSTRAINT book_title_author_key UNIQUE (title, author)
-);
-```
-
 ```sh
 maratus schema
 ```
@@ -370,13 +357,12 @@ with `tell` from a live page.
 without a column that it needs. Stories use the pages like people do:
 
 ```cinch title="tests/books.cinch"
--- Run this with `maratus postgres run maratus test`.
 import effect/stm (STM)
 import effect/test (assert)
 
-import maratus/data/testing (on-both)
 import maratus/resource (gaps)
 import maratus/testing (suite)
+import maratus/testing/sqlite (on-sqlite)
 import maratus/testing/story (
   Step, choose, click, fill, person, sees, sees-no, story, visit, within
 )
@@ -387,7 +373,7 @@ import site (answer)
 
 main: [IO, MVar, STM] Int
 main = do
-  stories <- on-both migrations (\db -> do
+  stories <- on-sqlite migrations (\db -> do
     twice <- story "a book is only there once" (answer db)
       [person "Vera" [visit "/"]
       , person "Edda" (added "Middlemarch")
@@ -408,14 +394,12 @@ added title = [visit "/books/new", fill "Title" title, fill "Author" "George Eli
 ```
 
 ```sh
-maratus postgres run maratus test
+maratus test
 ```
 
 ```text
 ok      the declaration has no gaps
-ok      SQLite: a book is only there once
-ok      SQLite: only a book that's here can be lent
-ok      PostgreSQL: a book is only there once
-ok      PostgreSQL: only a book that's here can be lent
-5 passed
+ok      a book is only there once
+ok      only a book that's here can be lent
+3 passed
 ```

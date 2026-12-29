@@ -1,17 +1,22 @@
 // What `maratus schema` says about migrations and statements that are wrong. Each case makes
 // one change to those of tests/data, and names what the tool has to say about it. It's tried in a
 // project with SQLite, in one with PostgreSQL, and in one that has both. Then there's where the
-// tool writes the module, and how that's laid out.
+// tool writes the module, when it does, and how that's laid out:
+//
+//     node tests/schema.mjs COMMAND
+//
+// COMMAND is maratus, which calls the tool before it compiles a project.
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const here = import.meta.dirname
 const base = join(here, 'data')
 const tool = join(here, '..', 'tools', 'schema.sh')
+const command = resolve(process.argv[2])
 mkdirSync(join(here, '..', 'build'), { recursive: true })
 const scratch = mkdtempSync(join(here, '..', 'build', 'schema.'))
 
@@ -36,8 +41,8 @@ const fine = /^src\/schema\.cinch doesn't fit the migrations and statements any 
 const cases = [
   ['nothing changed', [], null],
   ['a module that is out of date', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,'], [postgres, 'email text,', 'email text, phone text,']], /src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `maratus schema`/],
-  ['a module that somebody has written', [[made, 'maratus schema', 'hand']], /src\/schema\.cinch isn't from this command, which would replace it/],
-  ['two modules', [['src/other/schema.cinch', null, '-- `maratus schema` writes this']], /src\/(other\/)?schema\.cinch and src\/(other\/)?schema\.cinch are both from this command/],
+  ['a module that somebody has written', [[made, 'Maratus writes this file', 'By hand']], /src\/schema\.cinch isn't from this command, which would replace it/],
+  ['two modules', [['src/other/schema.cinch', null, '-- Maratus writes this file']], /src\/(other\/)?schema\.cinch and src\/(other\/)?schema\.cinch are both from this command/],
   ['a column that only SQLite has', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,']], /there's no thing\.phone, which SQLite has/, 'both'],
   ['a column that only PostgreSQL has', [[postgres, 'email text,', 'email text, phone text,']], /there's no thing\.phone, which PostgreSQL has/, 'both'],
   ['a table on one side', [['migrations/sqlite/0005-note.sql', null, 'CREATE TABLE note (body TEXT NOT NULL) STRICT;\n']], /^migrations\/postgres: there's no note, which SQLite has\s*$/, 'both'],
@@ -103,12 +108,24 @@ function copied(project, name, from = base) {
   return folder
 }
 
-// The module that a project has to get. It only has the migrations of its own databases.
+// The module that a project has to get. It only has the migrations of its own databases, and so
+// another checksum.
 const whole = readFileSync(join(base, made), 'utf8')
+const checksum = /(?<=Their checksum is )[0-9a-f]{16}(?=\.\n)/
 const modules = {
   both: whole,
   sqlite: whole.replace(/( {2}, postgres =)\n[^]*\n {6}\]\n/, '$1 []\n'),
   postgres: whole.replace(/( {2}\{ sqlite =)\n[^]*?\n {6}\]\n {2}, shape = [^]*?\n {6}JSON\n/, '$1 []\n  , shape = ""\n'),
+}
+async function sums() {
+  const all = await Promise.all(Object.keys(projects).map(async (project) => {
+    const folder = copied(project, 'sum')
+    await run('sh', [tool], { cwd: folder })
+    const [sum] = readFileSync(join(folder, made), 'utf8').match(checksum)
+    modules[project] = modules[project].replace(checksum, sum)
+    return sum
+  }))
+  assert.equal(new Set(all).size, all.length)
 }
 
 // Copy the project, make the change, and see what the tool says. A file that isn't there yet has
@@ -136,11 +153,81 @@ async function places() {
   for (const project of Object.keys(projects)) {
     const [first, moved] = [copied(project, 'first'), copied(project, 'moved')]
     mkdirSync(join(moved, 'src/shop'))
-    writeFileSync(join(moved, 'src/shop/schema.cinch'), '-- `maratus schema` writes this\n')
+    writeFileSync(join(moved, 'src/shop/schema.cinch'), '-- Maratus writes this file\n')
     await Promise.all([first, moved].map((folder) => run('sh', [tool], { cwd: folder })))
     assert.equal(readFileSync(join(first, made), 'utf8'), modules[project])
     assert.equal(readFileSync(join(moved, 'src/shop/schema.cinch'), 'utf8'), modules[project])
     assert(!existsSync(join(moved, made)), 'there are two modules')
+  }
+}
+
+// Every command that compiles calls the tool with --if-changed. As long as the SQL is the same, it
+// needs no server and leaves the module alone.
+async function changes() {
+  for (const project of Object.keys(projects)) {
+    const folder = copied(project, 'changes')
+    const file = join(folder, made)
+    const update = (env) => run('sh', [tool, '--if-changed'], { cwd: folder, env: { ...process.env, ...env } })
+    const same = async () => assert.equal((await update({ POSTGRES_BIN: '/nowhere' })).stdout, '')
+    assert.match((await update()).stdout, /^src\/schema\.cinch: 8 tables and 8 statements/)
+    assert.equal(readFileSync(file, 'utf8'), modules[project])
+    await same()
+
+    const statements = readFileSync(join(folder, own), 'utf8')
+    writeFileSync(join(folder, own), statements.replace('name: latest-loan', 'name: last-loan'))
+    await update()
+    assert.match(readFileSync(file, 'utf8'), /^last-loan: /m)
+    await same()
+
+    const migrations = join(folder, 'migrations', projects[project][0])
+    writeFileSync(join(migrations, '0005-more.sql'), 'ALTER TABLE thing ADD COLUMN more bigin;\n')
+    const before = readFileSync(file, 'utf8')
+    for (let again = 0; again < 2; again++) {
+      await assert.rejects(update(), (error) => error.code === 1 && error.stderr.startsWith(`migrations/${projects[project][0]}`))
+    }
+    assert.equal(readFileSync(file, 'utf8'), before)
+
+    writeFileSync(file, `${before}-- by hand\n`)
+    rmSync(join(migrations, '0005-more.sql'))
+    await same()
+    await assert.rejects(run('sh', [tool, '--check'], { cwd: folder }), (error) => fine.test(error.stderr))
+  }
+}
+
+// Each command that compiles says what's wrong with the SQL. `dev` then waits for a change, and
+// goes on once the module is right. The compiler never gets to end here.
+async function commands() {
+  const folder = join(scratch, 'votes')
+  await run(command, ['new', folder, '--data'])
+  const file = join(folder, own)
+  const right = readFileSync(file, 'utf8')
+  const mistake = /statements\.sql:9: vote-for: no such column: vote\n/
+  writeFileSync(file, right.replace('SET votes', 'SET vote'))
+  for (const word of ['build', 'serve', 'check', 'test']) {
+    await assert.rejects(run(command, [word], { cwd: folder }), (error) => error.code === 1 && mistake.test(error.stderr) && !error.stdout.includes('compiling'))
+  }
+
+  const server = spawn(command, ['dev', '--port', '0'], { cwd: folder, stdio: ['ignore', 'pipe', 'pipe'] })
+  let said = ''
+  for (const stream of [server.stdout, server.stderr]) stream.setEncoding('utf8').on('data', (more) => { said += more })
+  const says = async (wanted) => {
+    const end = Date.now() + 10_000
+    while (!wanted.test(said)) {
+      assert(Date.now() < end, `dev hasn't said ${wanted} after 10 s, but ${said}`)
+      await new Promise((done) => setTimeout(done, 20))
+    }
+    said = ''
+  }
+  try {
+    await says(mistake)
+    writeFileSync(file, `${right}\n-- name: votes-so-far\n-- open: choice\nSELECT votes FROM choice WHERE id = :choice;\n`)
+    await says(/^src\/schema\.cinch: 1 table and 3 statements\ncompiling\n$/)
+    writeFileSync(join(folder, 'migrations/sqlite/0002-more.sql'), 'ALTER TABLE choices ADD COLUMN more TEXT;\n')
+    await says(/migrations\/sqlite\/0002-more\.sql:1: no such table: choices\n/)
+  } finally {
+    const gone = new Promise((done) => server.once('exit', done))
+    server.kill()
+    await gone
   }
 }
 
@@ -153,8 +240,8 @@ async function library() {
     return readFileSync(join(folder, made), 'utf8').split('\nmigrations: ')
   }))
   assert.equal(sqlite.length, 2)
-  assert.equal(postgres[0], sqlite[0])
-  assert.equal(both[0], sqlite[0])
+  assert.equal(postgres[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
+  assert.equal(both[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
 }
 
 // The module of `maratus new --data` is up to date.
@@ -176,8 +263,9 @@ async function layout() {
 try {
   const waiting = cases.flatMap((one, number) => [one[3] ?? Object.keys(projects)].flat()
     .map((project) => [project, one, number]))
-  const count = waiting.length + 4
+  const count = waiting.length + 6
   const wrong = []
+  await sums()
   const worker = async () => {
     for (let next = waiting.shift(); next; next = waiting.shift()) {
       const problem = await check(...next)
@@ -185,7 +273,7 @@ try {
     }
   }
   const alone = (one) => one().catch((error) => wrong.push(`${one.name}: ${error.message}`))
-  await Promise.all([...Array.from({ length: 6 }, worker), alone(fresh), alone(places), alone(library), alone(layout)])
+  await Promise.all([...Array.from({ length: 6 }, worker), alone(fresh), alone(places), alone(changes), alone(commands), alone(library), alone(layout)])
   for (const one of wrong) console.error(one)
   console.log(`${count - wrong.length} of ${count} cases are as they should be`)
   process.exitCode = wrong.length ? 1 : 0

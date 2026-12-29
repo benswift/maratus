@@ -77,7 +77,7 @@ run() {
         slides) built command && built maratus-slides && alone uv run tests/slides.py bin/maratus ;;
         data) built command && alone sh tests/data/run.sh ;;
         refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
-        schema) alone node tests/schema.mjs ;;
+        schema) built command && alone node tests/schema.mjs bin/maratus ;;
         guides) built command && built maratus-slides && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
@@ -110,7 +110,7 @@ case "$*" in
     pages) set -- $pages ;;
 esac
 rm -f "$bin/command.result" "$bin/maratus-slides.result" "$bin/counter.result"
-case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
+case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
 case " $* " in *" slides "* | *" guides "*) start maratus-slides ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they build at the same time.

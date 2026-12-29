@@ -7,7 +7,8 @@
 - **Slides** in Markdown, with speaker notes, a whiteboard and a timer.
 - **Live pages** over a WebSocket, tested in Chrome and Firefox. A model of the
   messages is checked in every order whenever the tests run.
-- **Data** in SQLite and PostgreSQL, with statements that are checked on both.
+- **Data** in SQLite or PostgreSQL. Each statement in a project gets a type before
+  the program is compiled.
 - **Resources**: lists, forms, links, actions and rights from a declaration.
 - **Tests without a browser**: stories, and random walks through an application.
 - **Manuals** of Cinch packages, and Cinch as WebAssembly in a Vite project.
@@ -17,22 +18,19 @@
 A review in December 2026 found that several parts are more complicated than
 they need to be. In this order:
 
-1. **One database for each project.** `maratus schema` needs migrations for both
-   and a PostgreSQL server, even for a project that only uses SQLite. A project
-   will pick one, and having both stays possible.
-2. **A page with a database** in fewer lines. The poll that `maratus new --data`
+1. **A page with a database** in fewer lines. The poll that `maratus new --data`
    starts with should get from 84 lines to under 60.
-3. **From Markdown to code in smaller steps.** A Markdown site gets a layout of
+2. **From Markdown to code in smaller steps.** A Markdown site gets a layout of
    its own as an HTML file, without a compiler. A site that needs more gets the
    usual one written out as code that it owns.
-4. **No web server inside static sites.** The command shows the site, and the
+3. **No web server inside static sites.** The command shows the site, and the
    site's program only makes files, which saves 10 of 33 seconds for each build.
-5. **Resources that name a column once**, and the usual add, edit and delete in
+4. **Resources that name a column once**, and the usual add, edit and delete in
    one call.
-6. **Saving compares versions.** Merging what two people type into the same form
+5. **Saving compares versions.** Merging what two people type into the same form
    takes 600 lines now. Text that isn't saved will still survive, and conflicts
    will still show.
-7. **Fewer commands and names.** The applications so far use two thirds of what
+6. **Fewer commands and names.** The applications so far use two thirds of what
    the modules for sites export.
 
 ## Later

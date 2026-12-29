@@ -1,12 +1,16 @@
--- Writes a Cinch module with the tables and statements of a project. `maratus schema` runs this.
+-- Writes a Cinch module with the tables and statements of a project. `maratus schema` runs this,
+-- and so does every build, with --if-changed.
 --
 -- It runs the migrations in migrations/sqlite on a database in memory, and those in
--- migrations/postgres on the server in $POSTGRES_SOCKET. Then it checks the project's
+-- migrations/postgres on the new server in $POSTGRES_SOCKET. Then it checks the project's
 -- statements.sql on the tables that they make. The module is src/schema.cinch, or another
 -- schema.cinch below src if this has written it before.
 import algebra/semigroup
-import data/list (length-nat)
+import data/bytes as bytes
+import data/list (concat, length-nat)
 import data/string as string
+import effect/env as env
+import text/hex as hex
 import text/scan as scan
 
 import maratus/files (below, read-text, write)
@@ -17,7 +21,7 @@ import maratus/terminal (
 )
 
 import schema/facts (Facts)
-import schema/module (is-made, module-of, same-options)
+import schema/module (is-from, is-made, module-of, same-options)
 import schema/postgres as postgres
 import schema/sqlite as sqlite
 
@@ -28,40 +32,76 @@ main = do
     -- `maratus build` ends with this, and there's nothing left to do.
     "build" : _ -> 0
     _ -> do
-      asked <- understood [("check", "")] words
+      asked <- understood [("check", ""), ("if-changed", "")] words
       update asked
 
 update: Words -> [IO] Int
 update asked = case asked.plain of
   word : _ -> do
-    complain ("There's nothing here called " <> word <> ", only --check")
+    complain ("There's nothing here called " <> word <> ", only --check and --if-changed")
     misused
   [] -> do
-    outcome <- made
-    case outcome of
-      Err problems -> do
-        complain-of problems
-        1
-      Ok wanted -> finish (has "check" asked) wanted
+    found <- output
+    source <- sources
+    server <- env/lookup "POSTGRES_SOCKET"
+    case found of
+      Err problems -> failed problems
+      Ok name -> do
+        before <- read-text name
+        case server of
+          _ | has "if-changed" asked && any (is-from source.checksum) before -> 0
+          Ok None | not (is-empty source.for-postgres) -> needs-server
+          _ -> do
+            outcome <- made name source
+            case outcome of
+              Err problems -> failed problems
+              Ok wanted -> finish (has "check" asked) wanted
+
+failed: List Problem -> [IO] Int
+failed problems = do
+  complain-of problems
+  1
+
+-- | tools/schema.sh starts a server after this status, and then this program again.
+needs-server: Int
+needs-server = 75
+
+-- | The SQL of a project: the names and texts of its migrations, and its statements.
+data Sources = {
+  for-sqlite: List (String, String),
+  for-postgres: List (String, String),
+  statements: String,
+  checksum: String,
+}
+
+sources: [IO] Sources
+sources = do
+  for-sqlite <- scripts "migrations/sqlite"
+  for-postgres <- scripts "migrations/postgres"
+  stated <- read-text "statements.sql"
+  let
+    statements = maybe "" identity stated
+    parts = concat [[form], concat-map (\(name, text) -> [name, text]) (append for-sqlite for-postgres), [statements]]
+    digest = bytes/sha256-bytes (string/to-bytes (scan/join "\u{0}" parts))
+  Sources { for-sqlite, for-postgres, statements, checksum = string/slice-bytes (hex/encode digest) 0 16 }
+
+-- | What a module looks like. Count this up after a change, so that projects get a new one.
+form: String
+form = "1"
 
 -- | The module as it should be: its file, its text, and what's in it.
 data Made = { name: String, text: String, count: String }
 
-made: [IO] Result (List Problem) Made
-made = do
-  name <-? output
-  for-sqlite <- scripts "migrations/sqlite"
-  for-postgres <- scripts "migrations/postgres"
-  stated <- read-text "statements.sql"
-  let statements = maybe "" identity stated
-  facts <-? (case (for-sqlite, for-postgres) of
+made: (name: String) -> Sources -> [IO] Result (List Problem) Made
+made name source = do
+  facts <-? (case (source.for-sqlite, source.for-postgres) of
     ([], []) -> Err [problem "" 0 "There have to be migrations in migrations/sqlite or migrations/postgres"]
-    ([], _) -> postgres/facts-of for-postgres statements
-    (_, []) -> sqlite/facts-of for-sqlite statements
-    _ -> do
-      on-sqlite <-? sqlite/facts-of for-sqlite statements
-      postgres/facts-beside on-sqlite for-postgres statements)
-  let (text, twice) = module-of facts
+    ([], files) -> postgres/facts-of files source.statements
+    (files, []) -> sqlite/facts-of files source.statements
+    (files, others) -> do
+      on-sqlite <-? sqlite/facts-of files source.statements
+      postgres/facts-beside on-sqlite others source.statements)
+  let (text, twice) = module-of source.checksum facts
   case append (map (same name) twice) (same-options facts) of
     [] -> Ok (Made { name, text, count = counted facts })
     problems -> Err problems

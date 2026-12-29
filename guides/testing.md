@@ -149,23 +149,19 @@ come from Cinch's `effect/test`:
 
 ## Databases
 
-`on-both` does the same tests on SQLite and then on PostgreSQL. On each there's
-one new database for all tests in its function, so a story finds the rows that
-the ones before it have added. A second `on-both` starts with new databases.
-`explore-data` explores with SQLite in memory, and makes a new database for each
-order:
+`on-sqlite` makes one new database in memory for all tests in its function, so a
+story finds the rows that the ones before it have added. A second `on-sqlite`
+starts with a new database. `explore-data` makes a new one for each order:
 
 ```cinch
-  stories <- on-both migrations (\db -> do
+  stories <- on-sqlite migrations (\db -> do
     lunch <- story "everybody sees a vote" (answer db)
 ```
 
-```sh skip
-maratus postgres run maratus test
-```
-
-`maratus postgres run` starts a PostgreSQL server for one command. See
-[Databases](databases.md).
+Both are in [maratus/testing/sqlite](../src/maratus/testing/sqlite.cinch). For a
+project with PostgreSQL, `on-postgres` and another `explore-data` are in
+[maratus/testing/postgres](../src/maratus/testing/postgres.cinch), and
+`maratus test` starts a server for them.
 
 ## In a browser
 

@@ -13,7 +13,7 @@ import maratus/build (Built, Meanwhile, Order, build-unless)
 import maratus/files as files
 import maratus/memory (free, set-word, word-at, zeroed)
 import maratus/plain (plain)
-import maratus/problem (Checked, Fine, Problem, Wrong, describe, problem)
+import maratus/problem (Checked, Fine, Problem, Wrong, and-then, describe, problem)
 import maratus/process as process
 import maratus/program (problems-setting)
 import maratus/project (
@@ -60,7 +60,7 @@ usage = """
     maratus serve         show the finished site, or run the program
     maratus check         look for mistakes
     maratus test          run its tests
-    maratus schema        read the migrations and statements of its database
+    maratus schema        check the migrations and statements of its database
     maratus postgres      start a PostgreSQL server to try things with
     maratus slides        look for slides that are too full, print them, or get their text
     maratus docs          make the manual of a Cinch package
@@ -78,7 +78,7 @@ helps =
 
       --code  a site with a layout and types of its own, in Cinch
       --live  an application whose pages stay connected to it
-      --data  such an application with a database, which is SQLite or PostgreSQL
+      --data  such an application with a database of SQLite
     """)
   , ("dev", """
     maratus dev [OPTION]...
@@ -125,18 +125,21 @@ helps =
     maratus test [--release] [NAME]...
 
     Runs tests/NAME.cinch, or all of them. Each one is a program, and passes if it ends
-    with 0.
+    with 0. For a project with PostgreSQL they get a new server, whose socket is in
+    $POSTGRES_SOCKET, unless that has one already.
 
       --release  compile them as for a release
     """)
   , ("schema", """
-    maratus schema [--check]
+    maratus schema [--check | --if-changed]
 
-    Runs the migrations of a project on SQLite and on PostgreSQL, makes sure that both give
-    the same tables, tries what's in statements.sql on both, and writes a module with their
-    types. That's src/schema.cinch, unless the module is in another folder of src already.
+    Runs the migrations of a project on a new database, tries what's in statements.sql there,
+    and writes a module with their types. That's src/schema.cinch, unless the module is in
+    another folder of src already. A project with migrations for SQLite and for PostgreSQL has
+    to get the same tables and types from both.
 
-      --check  only say whether the module is up to date
+      --check       only say whether the module is up to date
+      --if-changed  only do it if the SQL has changed, as every command does that compiles
     """)
   , ("postgres", """
     maratus postgres run COMMAND...
@@ -172,19 +175,25 @@ helps =
     """)
   ]
 
--- | Any other command is a program of its own, called `maratus-NAME`.
+-- | Any other command is a program of its own.
 other: String -> List String -> [IO] Int
 other name words = do
-  itself <- process/itself
-  let beside = maybe "" files/folder-of itself <> "/maratus-" <> name
-  there <- files/exists beside
-  (known, _) <- process/output-of ["sh", "-c", "command -v \"$0\"", if there then beside else "maratus-" <> name]
+  program <- program-of name
+  (known, _) <- process/output-of ["sh", "-c", "command -v \"$0\"", program]
   if known /= 0 then do
       complain ("There's no command called " <> name <> ". `maratus help` lists them")
       misused
     else do
-      child <- process/start "" ((if there then beside else "maratus-" <> name) : words)
+      child <- process/start "" (program : words)
       maybe-waited False child
+
+-- | It's called `maratus-NAME`, and is beside this one or where the shell looks for programs.
+program-of: (command: String) -> [IO] String
+program-of command = do
+  itself <- process/itself
+  let beside = maybe "" files/folder-of itself <> "/maratus-" <> command
+  there <- files/exists beside
+  if there then beside else "maratus-" <> command
 
 -- | Wait for a program, if it started, and end as it does.
 maybe-waited: (release: Bool) -> Option process/Child -> [IO] Int
@@ -323,11 +332,30 @@ order project kind = Order
   , optional = False
   }
 
--- | Compile, and say how long it took.
+-- | Compile, and say how long it took. If the project has a database, its module comes first.
 compiled: Order -> [IO] Checked Built
 compiled wanted = do
-  made <- compiled-unless (\_ -> False) wanted
-  maybe (Wrong []) identity made
+  typed <- with-schema
+  case typed of
+    Wrong problems -> Wrong problems
+    Fine _ -> do
+      made <- compiled-unless (\_ -> False) wanted
+      maybe (Wrong []) identity made
+
+-- | Write the module with the tables and statements again, if their SQL has changed.
+with-schema: [IO] Checked Unit
+with-schema = do
+  there <- files/exists "migrations"
+  if not there then Fine () else do
+      program <- program-of "schema"
+      (status, said) <- process/output-of [program, "--if-changed"]
+      if status /= 0 then Wrong [problem "" 0 (scan/string-strip said)] else do
+          if said == "" then () else say (scan/string-strip said)
+          Fine ()
+
+-- | The files that this module comes from.
+sql-in: Project -> List String
+sql-in project = map (under project.folder) ["migrations", "statements.sql"]
 
 -- | The same, but it can give up, and then there's nothing.
 compiled-unless: (give-up: Unit -> [IO] Bool) -> Order -> [IO] Option (Checked Built)
@@ -374,9 +402,19 @@ check-only project = do
 
 -- Tests
 
--- | Each `tests/NAME.cinch` is a program, and passes if it ends with 0.
+-- | Tests with PostgreSQL need a server, and get a new one unless there's one already.
 test: List String -> [IO] Int
 test given = do
+  there <- files/exists "migrations/postgres"
+  server <- env/lookup "POSTGRES_SOCKET"
+  itself <- process/itself
+  case server of
+    Ok None | there -> other "postgres" ("run" : maybe "maratus" identity itself : "test" : given)
+    _ -> test-here given
+
+-- | Each `tests/NAME.cinch` is a program, and passes if it ends with 0.
+test-here: List String -> [IO] Int
+test-here given = do
   asked <- understood [("release", "")] given
   folder <- absolute "."
   found <- files/below "tests"
@@ -395,8 +433,12 @@ test given = do
     ([one], _) -> test-one folder release one
     _ -> do
       itself <- process/itself
-      files/make-folder "build/tests"
-      test-each (maybe "maratus" identity itself : (if release then ["--release"] else [])) wanted [] 0
+      typed <- with-schema
+      case typed of
+        Wrong problems -> failed problems
+        Fine _ -> do
+          files/make-folder "build/tests"
+          test-each (maybe "maratus" identity itself : (if release then ["--release"] else [])) wanted [] 0
 
 test-one: (folder: String) -> (release: Bool) -> String -> [IO] Int
 test-one folder release name = do
@@ -517,17 +559,19 @@ watch running now =
           again ({ ..running, child = None })
         None -> again running
     else do
-      -- The manifest may be what has changed.
+      -- What has changed may be the manifest, or the SQL that a module comes from.
       found <- project-here
+      typed <- with-schema
       let project = case found of
             Fine changed -> changed
             Wrong _ -> running.project
-      marks <- files/marks (watched project.needs)
-      made <- (case found of
+      marks <- marks-of project
+      new <- stamp project
+      made <- (case and-then (\changed -> map (\_ -> changed) typed) found of
         Wrong problems -> Some (Wrong problems)
-        Fine changed -> compiled-unless (\_ -> has-changed marks now changed) (order changed "dev"))
+        Fine changed -> compiled-unless (\_ -> has-changed marks new changed) (order changed "dev"))
       here <- absolute "."
-      let started = Running { ..running, project, stamp = now }
+      let started = Running { ..running, project, stamp = new }
       case made of
         None -> again (Running { ..running, project, marks = [] })
         Some (Wrong problems) -> do
@@ -551,21 +595,24 @@ watch running now =
 again: Running -> [IO] Int
 again running = do
   process/pause 200
-  marks <- files/marks (watched running.project.needs)
+  marks <- marks-of running.project
   now <- (if marks == running.marks then running.stamp else stamp running.project)
   watch (Running { ..running, marks }) now
 
 -- | Whether a file is different by now. What's compiled then would be out of date already.
 has-changed: (marks: List I64) -> (stamp: String) -> Project -> [IO] Bool
 has-changed marks before project = do
-  others <- files/marks (watched project.needs)
+  others <- marks-of project
   if others == marks then False else do
     now <- stamp project
     now /= before
 
+marks-of: Project -> [IO] List I64
+marks-of project = files/marks (append (sql-in project) (watched project.needs))
+
 stamp: Project -> [IO] String
 stamp project = do
   found <- inputs project.needs
-  manifests <- files/marks (map (\one -> under one.folder manifest-name) project.needs)
-  scan/join "\n" (append (map string/from-i64 manifests)
+  others <- files/marks (append (sql-in project) (map (\one -> under one.folder manifest-name) project.needs))
+  scan/join "\n" (append (map string/from-i64 others)
     (map (\(folder, file) -> folder <> "/" <> file.name <> " " <> nat-to-string file.size <> " " <> nat-to-string file.changed) found))
