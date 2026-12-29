@@ -1,5 +1,5 @@
 #!/bin/sh
-# Get the compiler that this workspace is pinned to, unless it's here already: in the folder
+# Get the compiler that this workspace uses, unless it's here already: in the folder
 # CINCH_TOOLCHAINS, ~/.cache/cinch-toolchains by default. The first time takes some minutes
 # and needs Rust, and Clang 21 from the system. JOBS is the number of jobs, 12 unless it's set.
 set -eu

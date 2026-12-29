@@ -1,6 +1,6 @@
 Cinch's own grammar stops at forms that its library and packages use, such as `using`,
 `try` and block arguments, and has no node for comments. This is the branch
-fix/tree-sitter-surface-gaps of https://github.com/benswift/cinch at 005bee27c, without its
+fix/tree-sitter-surface-gaps of https://github.com/benswift/cinch at f41867b6e, without its
 tests.
 
 diff --git a/grammar.js b/grammar.js
@@ -706,7 +706,7 @@ index ce9721fb1..4d98a2e59 100644
          $.rbracket,
        ),
 diff --git a/src/scanner.c b/src/scanner.c
-index 4dadc2c19..e89ec842c 100644
+index 4dadc2c19..5a51964d9 100644
 --- a/src/scanner.c
 +++ b/src/scanner.c
 @@ -87,6 +87,8 @@ enum TokenType {
@@ -955,7 +955,144 @@ index 4dadc2c19..e89ec842c 100644
  /* The balanced raw capture of a `prim` fragment; the opening `{` is
     consumed. */
  static bool scan_fragment(Scanner *s, TSLexer *lexer) {
-@@ -1039,7 +1138,7 @@ static void scan_percent(Scanner *s, TSLexer *lexer, char *run,
+@@ -819,84 +918,83 @@ static bool scan_fragment(Scanner *s, TSLexer *lexer) {
+   return false;
+ }
+ 
+-/* The balanced raw capture of a macro token tree (`name!(...)`); the
+-   opening delimiter is consumed and `depth` starts at one. Comments are
+-   trivia inside. */
++/* Take the next character if it's this one. */
++static bool take_if(Scanner *s, TSLexer *lexer, char wanted) {
++  if (peekc(s, lexer) != wanted) return false;
++  take(s, lexer, false);
++  return true;
++}
++
++/* The balanced raw capture of a macro token tree (`name!(...)`) or a
++   syntax island (`name!{...}`); the opening delimiter is consumed and
++   `depth` starts at one. Comments are trivia inside. An island can hold
++   any text, so only its braces count, as in seed/src/island.rs. */
+ static bool scan_token_tree(Scanner *s, TSLexer *lexer, unsigned depth,
+                             char close) {
+   bool in_str = false;
+   while (!at_eof(s, lexer)) {
+     char c = peekc(s, lexer);
++    take(s, lexer, false);
+     if (in_str) {
+       if (c == '\\') {
+-        take(s, lexer, false);
+         if (!at_eof(s, lexer)) take(s, lexer, false);
+       } else if (c == '"') {
+         in_str = false;
+-        take(s, lexer, false);
+-      } else {
+-        take(s, lexer, false);
+       }
+       continue;
+     }
++    if (c == '\'') {
++      /* Tick, one character, tick is a `Char`, so the brace in `'}'` closes
++         nothing. After any other tick, as in `'name` or the text of a page,
++         the character that follows counts as usual. */
++      if (take_if(s, lexer, '\\')) {
++        if (!at_eof(s, lexer)) take(s, lexer, false);
++        while (peekc(s, lexer) != '\'' && peekc(s, lexer) != '\n' &&
++               !at_eof(s, lexer))
++          take(s, lexer, false);
++        take_if(s, lexer, '\'');
++        continue;
++      }
++      if (at_eof(s, lexer)) break;
++      c = peekc(s, lexer);
++      take(s, lexer, false);
++      if (take_if(s, lexer, '\'')) continue;
++    }
+     if (c == '"') {
+       in_str = true;
+-      take(s, lexer, false);
+-      continue;
+-    }
+-    if (c == '-') {
+-      take(s, lexer, false);
+-      if (peekc(s, lexer) == '-') {
+-        while (peekc(s, lexer) != '\n' && !at_eof(s, lexer))
+-          take(s, lexer, false);
+-        continue;
+-      }
+-      continue;
+-    }
+-    if (c == '{') {
+-      take(s, lexer, false);
+-      if (peekc(s, lexer) == '-') {
++    } else if (c == '<' && take_if(s, lexer, '!') &&
++               take_if(s, lexer, '-') && take_if(s, lexer, '-')) {
++      /* A comment in markup ends at `-->`, not with the line. */
++      unsigned dashes = 0;
++      while (!at_eof(s, lexer)) {
++        char e = peekc(s, lexer);
+         take(s, lexer, false);
+-        unsigned d2 = 1;
+-        while (d2 > 0 && !at_eof(s, lexer)) {
+-          char e = peekc(s, lexer);
+-          if (e == '{') {
+-            take(s, lexer, false);
+-            if (peekc(s, lexer) == '-') {
+-              take(s, lexer, false);
+-              d2++;
+-            }
+-          } else if (e == '-') {
+-            take(s, lexer, false);
+-            if (peekc(s, lexer) == '}') {
+-              take(s, lexer, false);
+-              d2--;
+-            }
+-          } else {
+-            take(s, lexer, false);
+-          }
+-        }
+-        continue;
++        if (e == '>' && dashes >= 2) break;
++        dashes = e == '-' ? dashes + 1 : 0;
+       }
++    } else if (c == '-' && peekc(s, lexer) == '-') {
++      while (peekc(s, lexer) != '\n' && !at_eof(s, lexer))
++        take(s, lexer, false);
++    } else if (c == '{' && take_if(s, lexer, '-')) {
++      unsigned d2 = 1;
++      while (d2 > 0 && !at_eof(s, lexer)) {
++        char e = peekc(s, lexer);
++        take(s, lexer, false);
++        if (e == '{' && take_if(s, lexer, '-'))
++          d2++;
++        else if (e == '-' && take_if(s, lexer, '}'))
++          d2--;
++      }
++    } else if (c == '{' || (close != '}' && (c == '(' || c == '['))) {
+       depth++;
+-      continue;
+-    }
+-    if (c == '(' || c == '[') {
+-      depth++;
+-      take(s, lexer, false);
+-      continue;
+-    }
+-    if (c == ')' || c == ']' || c == '}') {
++    } else if (c == '}' || (close != '}' && (c == ')' || c == ']'))) {
+       depth--;
+-      take(s, lexer, false);
+       if (depth == 0) {
+         if (c != close) return false;
+         mark(s, lexer);
+         return true;
+       }
+-      continue;
+     }
+-    take(s, lexer, false);
+   }
+   return false;
+ }
+@@ -1039,7 +1137,7 @@ static void scan_percent(Scanner *s, TSLexer *lexer, char *run,
     the contextual words are accepted only where the parser can use them. */
  static int word_symbol(const bool *valid, const char *word,
                         const TokenClass *next, bool after_qual_slash,
@@ -964,7 +1101,7 @@ index 4dadc2c19..e89ec842c 100644
    /* A keyword spelling in path position is a path segment (`data/list`,
       `crypto/type`). */
    if (!after_qual_slash && !followed_by_qual_slash) {
-@@ -1068,6 +1167,13 @@ static int word_symbol(const bool *valid, const char *word,
+@@ -1068,6 +1166,13 @@ static int word_symbol(const bool *valid, const char *word,
          return KW_HANDLER;
        }
        break;
@@ -978,7 +1115,7 @@ index 4dadc2c19..e89ec842c 100644
      case KW_UNSAFE:
        /* The prefix only appears before `prim` or a registered family. */
        if (valid[KW_UNSAFE] && next && next->kind == KIND_WORD &&
-@@ -1080,12 +1186,28 @@ static int word_symbol(const bool *valid, const char *word,
+@@ -1080,12 +1185,28 @@ static int word_symbol(const bool *valid, const char *word,
        if (valid[KW_HIDING] && next && next->kind == KIND_LPAREN) return KW_HIDING;
        break;
      case KW_NAMED:
@@ -1009,7 +1146,7 @@ index 4dadc2c19..e89ec842c 100644
      case KW_SCOPED:
        if (valid[KW_SCOPED] && next && next->kind == KIND_WORD &&
            (strcmp(next->word, "meta") == 0 || strcmp(next->word, "fact") == 0)) {
-@@ -1157,6 +1279,19 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
+@@ -1157,6 +1278,19 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
  
    char c0 = peekc(s, lexer);
  
@@ -1029,7 +1166,7 @@ index 4dadc2c19..e89ec842c 100644
    if (c0 == ')') {
      take(s, lexer, false);
      mark(s, lexer);
-@@ -1396,7 +1531,8 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
+@@ -1396,7 +1530,8 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
        if (!is_word_start(peekc(s, lexer))) return false;
        size_t len = 0;
        scan_word_rest(s, lexer, out->word, &len);
@@ -1039,7 +1176,7 @@ index 4dadc2c19..e89ec842c 100644
        out->symbol = TYPE_NAME_LITERAL;
        return true;
      }
-@@ -1413,6 +1549,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
+@@ -1413,6 +1548,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
      if (len + 1 < MAX_WORD) out->word[len++] = c1;
      mark(s, lexer);
      scan_word_rest(s, lexer, out->word, &len);
@@ -1047,7 +1184,7 @@ index 4dadc2c19..e89ec842c 100644
      out->word[len] = 0;
      out->symbol = SYMBOL_LITERAL;
      return true;
-@@ -1541,23 +1678,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
+@@ -1541,23 +1677,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
    return false;
  }
  
@@ -1071,7 +1208,7 @@ index 4dadc2c19..e89ec842c 100644
  /* ------------------------------------------------------------ layout */
  
  static bool frame_is_block(uint8_t kind) {
-@@ -1588,41 +1708,19 @@ static uint32_t enclosing_block_col(const Scanner *s) {
+@@ -1588,41 +1707,19 @@ static uint32_t enclosing_block_col(const Scanner *s) {
    return 0;
  }
  
@@ -1121,7 +1258,7 @@ index 4dadc2c19..e89ec842c 100644
      /* Inside a header's own `(...)`/`[...]`: the body cannot start. */
    } else if (s->header_pending) {
      if (tc->kind == KIND_EOF) {
-@@ -1648,10 +1746,11 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
+@@ -1648,10 +1745,11 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
        queue_push(s, LAYOUT_OPEN);
        queue_push(s, LAYOUT_CLOSE);
        s->header_pending = false;
@@ -1137,7 +1274,7 @@ index 4dadc2c19..e89ec842c 100644
          uint32_t enc = enclosing_block_col(s);
          if (enc != 0 && tok_col <= enc) {
            /* Must indent farther than the enclosing block; refuse to open so
-@@ -1679,7 +1778,8 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
+@@ -1679,7 +1777,8 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
        queue_push(s, LAYOUT_OPEN);
        queue_push(s, LAYOUT_CLOSE);
      } else if (tc->kind == KIND_LBRACE) {
@@ -1147,7 +1284,7 @@ index 4dadc2c19..e89ec842c 100644
        s->prev_tok_line = tok_line;
        s->prev_tok_valid = true;
        return;
-@@ -1720,21 +1820,28 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
+@@ -1720,21 +1819,28 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
      if (s->n_frames > 0 && s->frames[s->n_frames - 1].kind == want) {
        uint16_t flag = s->frames[s->n_frames - 1].col;
        s->n_frames--;
@@ -1182,7 +1319,7 @@ index 4dadc2c19..e89ec842c 100644
        s->prev_tok_line = tok_line;
        s->prev_tok_valid = true;
        return;
-@@ -1758,8 +1865,16 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
+@@ -1758,8 +1864,16 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
      return;
    }
  
@@ -1201,7 +1338,7 @@ index 4dadc2c19..e89ec842c 100644
    }
  
    if (check && s->prev_tok_valid && tok_line != s->prev_tok_line) {
-@@ -1777,10 +1892,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
+@@ -1777,10 +1891,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
                         : (tc->kind == KIND_LBRACE ? FRAME_BRACE : FRAME_PAREN);
      /* `with ( ... ) in body`: the `in` belongs to the clause, so it must
         not close an enclosing `let` block. */
@@ -1215,7 +1352,7 @@ index 4dadc2c19..e89ec842c 100644
      s->do_provider_pending = false;
      push_frame(s, kind, flag);
    }
-@@ -1789,9 +1903,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
+@@ -1789,9 +1902,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
    s->prev_tok_valid = true;
  }
  
@@ -1227,7 +1364,7 @@ index 4dadc2c19..e89ec842c 100644
    bool is_word = tc->kind == KIND_WORD;
  
    if (is_word) {
-@@ -1808,7 +1922,8 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
+@@ -1808,7 +1921,8 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
      /* `prim` starts fragment capture once its body begins. */
      if (strcmp(w, "prim") == 0 && is_kw) {
        s->prim_active = true;
@@ -1237,7 +1374,7 @@ index 4dadc2c19..e89ec842c 100644
        s->prim_seen_colon = false;
        s->prim_in_body = false;
      }
-@@ -1838,117 +1953,118 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
+@@ -1838,117 +1952,118 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
    }
  
    s->bang_pending = tc->symbol == BANG;
@@ -1457,7 +1594,7 @@ index 4dadc2c19..e89ec842c 100644
  }
  
  /* Classify the next real token mark-free (comments are trivia; end of
-@@ -2023,8 +2139,11 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
+@@ -2023,8 +2138,11 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
       otherwise an implicit block opens zero-width at the first declaration's
       column. Inner attributes are ordinary block items. */
    if (!s->root_open) {
@@ -1471,7 +1608,7 @@ index 4dadc2c19..e89ec842c 100644
        push_frame(s, FRAME_BLOCK, (uint16_t)s->cur_col);
        s->bang_pending = false;
        s->marks.on = true;
-@@ -2040,7 +2159,7 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
+@@ -2040,7 +2158,7 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
        memset(&eof_tc, 0, sizeof(eof_tc));
        eof_tc.kind = KIND_EOF;
        s->marks.on = false;
@@ -1480,7 +1617,7 @@ index 4dadc2c19..e89ec842c 100644
        s->marks.on = true;
        s->machine_done = true;
      }
-@@ -2090,12 +2209,17 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
+@@ -2090,12 +2208,17 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
      return true;
    }
  
@@ -1501,7 +1638,7 @@ index 4dadc2c19..e89ec842c 100644
    s->machine_done = false;
  
    /* Classify the next real token mark-free; its class feeds both the
-@@ -2113,10 +2237,19 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
+@@ -2113,10 +2236,19 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
    if (tc.kind == KIND_WORD) {
      symbol = word_symbol(valid_symbols, tc.word,
                           next_tc.kind == KIND_EOF ? NULL : &next_tc,
