@@ -1,12 +1,12 @@
 #!/bin/sh
-# A PostgreSQL server for tests and for trying things, which only listens on a Unix socket.
+# maratus postgres run COMMAND...
+#   starts a new and empty PostgreSQL server for this command, which is gone when it ends
+# maratus postgres start FOLDER
+#   starts one that keeps its data in this folder, and prints its socket
+# maratus postgres stop FOLDER
 #
-#     postgres.sh run COMMAND...    a new and empty one for this command, gone when it ends
-#     postgres.sh start FOLDER      one that stays, with its data in this folder
-#     postgres.sh stop FOLDER
-#
-# The command finds the socket in $POSTGRES_SOCKET and the server's data in $POSTGRES_DATA.
-# `start` prints the socket. The user is admin, without a password.
+# The server only listens on a Unix socket, which the command finds in $POSTGRES_SOCKET. Its
+# data is in $POSTGRES_DATA. The user is admin, without a password.
 set -eu
 
 local=$(cd "$(dirname "$0")/.." && pwd)/.local
@@ -26,6 +26,8 @@ start() {
         return 1
     }
 }
+
+help() { sed -n '2,9s/^# \{0,1\}//p' "$0"; }
 
 stop() { "$bin/pg_ctl" -D "$1/data" -m "$2" -w stop >/dev/null; }
 
@@ -49,5 +51,6 @@ case "${1:-}" in
         echo "$folder/.s.PGSQL.5432"
         ;;
     stop) stop "${2:?which folder}" fast ;;
-    *) sed -n '2,9s/^# \{0,1\}//p' "$0" >&2 && exit 64 ;;
+    --help) help ;;
+    *) help >&2 && exit 64 ;;
 esac

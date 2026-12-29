@@ -45,10 +45,13 @@ The commands are the same for all of them:
 | `maratus serve` | shows the finished site, or runs the application |
 | `maratus check` | looks for mistakes, and writes nothing |
 | `maratus test` | runs the programs in `tests` |
-| `maratus docs` | makes the manual of a Cinch package |
 
 `maratus COMMAND --help` lists the options. `--release` makes `build`, `serve`
 and `test` compile a faster program, which takes a minute or two.
+
+There are four more for particular jobs: `maratus slides` for [slides](decks.md),
+`maratus schema` and `maratus postgres` for [databases](databases.md), and
+`maratus docs`, which makes the manual of a Cinch package.
 
 ## package.toml
 

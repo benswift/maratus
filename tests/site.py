@@ -398,7 +398,9 @@ tags: [first]
     check("a command that ends", server.stop() is not None)
     check("no project", "maratus new" in run(home, "build")[1])
 
-    helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test")}
+    code, said = run(site)
+    check("the commands", code == 0 and re.findall(r"^  maratus (\w+)", said, re.M) == ["new", "dev", "build", "serve", "check", "test"], said)
+    helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test", "slides", "schema", "postgres", "docs")}
     check("help", all(code == 0 and said.startswith(f"maratus {name}") for name, (code, said) in helps.items()), helps)
     wrong = {
         ("build", "--nonsense"): "There's no option --nonsense here, only --out FOLDER, --drafts",
