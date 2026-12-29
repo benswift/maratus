@@ -219,8 +219,8 @@ known source found at line marked tags = case found of
       here = line + before-it
       place = \from -> here + line-breaks (string/slice-bytes source one.from from)
     kind <- case one.tag of
-      RawOpens name given -> with-values given place (Opens name _) here
-      RawSingle name given -> with-values given place (Single name _) here
+      RawOpens name given -> with-values given place (\values -> Opens name values) here
+      RawSingle name given -> with-values given place (\values -> Single name values) here
       RawCloses name -> Closes name
       RawSpace -> Space
       RawSays text -> Says text
@@ -326,7 +326,7 @@ type Tags = table/HashMap String Tag
 
 -- | Something from the text, or a tag between such things.
 data Piece a
-  | Content a
+  | Inside a
   | Tagged Tag
 
 -- | The document with components in place of the marks.
@@ -366,7 +366,7 @@ in-node: Tags -> (Nat -> Nat) -> Node -> Checked (List (Piece Node))
 in-node tags line node =
   let
     here = line node.line
-    as-block = \block -> [Content (Node { line = here, block })]
+    as-block = \block -> [Inside (Node { line = here, block })]
   in case node.block of
     Paragraph content -> and-then (paragraph here) (in-text tags line content)
     Heading level id content -> map (\inside -> as-block (Heading level id inside)) (in-inlines tags line content)
@@ -376,7 +376,7 @@ in-node tags line node =
       (all-of (map (\item -> map (\content -> Item { ..item, content }) (in-nodes tags line item.content)) items))
     Html source -> Fine (if is-closed-off source then as-block (Html (restored tags source))
       else map (\piece -> case piece of
-        Content text -> Content (Node { line = here, block = Html text })
+        Inside text -> Inside (Node { line = here, block = Html text })
         Tagged tag -> Tagged tag) (at-marks tags source))
     Table alignments rows -> map (\inside -> as-block (Table alignments inside)) (all-of (map (\row -> all-of (map (in-inlines tags line) row)) rows))
     Component use -> both
@@ -402,7 +402,7 @@ paragraph line found =
   in case pieces of
     _ | all (\piece -> is-tag piece || is-blank piece) pieces -> Fine (filter-map (\piece -> case piece of
       Tagged tag -> Some (Tagged tag)
-      Content _ -> None) pieces)
+      Inside _ -> None) pieces)
     Tagged tag : rest | is-some (opened tag) -> case until-closed (maybe "" identity (opened tag)) rest 0 [] of
       None -> map (Tagged tag : _) (paragraph line rest)
       Some (inside, close, []) -> map (\blocks -> append (Tagged tag : blocks) [Tagged close]) (paragraph line inside)
@@ -413,7 +413,7 @@ paragraph line found =
 last-tags: Nat -> List (Piece Inline) -> Checked (List (Piece Node))
 last-tags line pieces = case reverse pieces of
   Tagged tag : earlier | closes-alone tag earlier -> map (\blocks -> append blocks [Tagged tag]) (paragraph line (reverse earlier))
-  _ -> map (\content -> [Content (Node { line, block = Paragraph content })]) (text-of pieces)
+  _ -> map (\content -> [Inside (Node { line, block = Paragraph content })]) (text-of pieces)
 
 text-of: List (Piece Inline) -> Checked (List Inline)
 text-of pieces = nested
@@ -456,12 +456,12 @@ unopened name earlier depth = case earlier of
 is-tag: Piece a -> Bool
 is-tag piece = case piece of
   Tagged _ -> True
-  Content _ -> False
+  Inside _ -> False
 
 is-blank: Piece Inline -> Bool
 is-blank piece = case piece of
-  Content LineEnd -> True
-  Content (Text text) -> scan/string-strip text == ""
+  Inside LineEnd -> True
+  Inside (Text text) -> scan/string-strip text == ""
   _ -> False
 
 trimmed: List (Piece Inline) -> List (Piece Inline)
@@ -484,23 +484,23 @@ in-text tags line content = map (concat-map identity) (all-of (map (in-inline ta
 in-inline: Tags -> (Nat -> Nat) -> Inline -> Checked (List (Piece Inline))
 in-inline tags line inline =
   let
-    within = \make content -> map (\inside -> [Content (make inside)]) (in-inlines tags line content)
+    within = \make content -> map (\inside -> [Inside (make inside)]) (in-inlines tags line content)
     leads = \target -> Target { address = restored tags target.address, title = restored tags target.title, line = line target.line }
   in case inline of
     Text text -> Fine (concat-map (\piece -> case piece of
-      Content words -> [Content (Text words)]
+      Inside words -> [Inside (Text words)]
       Tagged tag -> case tag.kind of
-        Space -> [Content (Text " ")]
+        Space -> [Inside (Text " ")]
         Dropped -> []
         _ -> [Tagged tag]) (at-marks tags text))
-    CodeText code -> Fine [Content (CodeText (restored tags code))]
-    HtmlText source -> Fine [Content (HtmlText (restored tags source))]
+    CodeText code -> Fine [Inside (CodeText (restored tags code))]
+    HtmlText source -> Fine [Inside (HtmlText (restored tags source))]
     Emphasis content -> within Emphasis content
     Strong content -> within Strong content
     Struck content -> within Struck content
     Link target content -> within (Link (leads target)) content
     Image target content -> within (Image (leads target)) content
-    _ -> Fine [Content inline]
+    _ -> Fine [Inside inline]
 
 -- | What's between the marks, and the tags.
 at-marks: Tags -> String -> List (Piece String)
@@ -511,12 +511,12 @@ at-marks tags text = case split mark-start text of
   [] -> []
 
 words-of: String -> List (Piece String)
-words-of text = if text == "" then [] else [Content text]
+words-of text = if text == "" then [] else [Inside text]
 
 -- | The text as it was before `taken`.
 restored: Tags -> String -> String
 restored tags text = string/concat-all (map (\piece -> case piece of
-  Content words -> words
+  Inside words -> words
   Tagged tag -> tag.source) (at-marks tags text))
 
 -- | Put what's between two tags into a component.
@@ -530,7 +530,7 @@ nested make comment pieces =
 until-end: (Tag -> String -> Value -> List a -> Bool -> a) -> (Tag -> String -> a) -> (open: List String) -> List (Piece a) -> (List a, List (Piece a), List Problem)
 until-end make comment open pieces = case pieces of
   [] -> ([], [], [])
-  Content one : rest ->
+  Inside one : rest ->
     let (more, left, wrong) = until-end make comment open rest
     in (one : more, left, wrong)
   Tagged tag : rest ->

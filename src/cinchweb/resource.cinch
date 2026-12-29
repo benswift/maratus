@@ -22,7 +22,7 @@ import cinchweb/data/table (
   Column, Field, Given, Id, Nothing, Reach, Sees, Table, has-words, scoped, written
 )
 
-export Subject (..), subject, Target (..), target, policies
+export Subject (..), subject, Target (..), as-target, policies
 export Input (..), Shape (..), input, refers, may-refer
 export needed, with-help, starting, shaped, up-to, that, email, labelled
 export Link (..), linked, found-by
@@ -68,8 +68,8 @@ data Target actor = {
 }
 
 -- | Rows of this kind, as something that others can link to.
-target: forall actor r. Subject actor r -> Target actor
-target known = Target
+as-target: forall actor r. Subject actor r -> Target actor
+as-target known = Target
   { name = known.name
   , one = known.one
   , table = known.table.name
@@ -159,11 +159,11 @@ must-have column = not column.is-optional && (case (column.kind, column.options)
 
 -- | A column with the id of another row.
 refers: forall actor r t. (label: String) -> Field r (Id t) -> Subject actor t -> Input actor r
-refers label field to = Input { ..input label field, shape = Refers (target to) }
+refers label field to = Input { ..input label field, shape = Refers (as-target to) }
 
 -- | The same for one that can be NULL.
 may-refer: forall actor r t. (label: String) -> Field r (Option (Id t)) -> Subject actor t -> Input actor r
-may-refer label field to = Input { ..input label field, shape = Refers (target to) }
+may-refer label field to = Input { ..input label field, shape = Refers (as-target to) }
 
 -- | It has to be filled in, whatever the column says.
 needed: forall actor r. Input actor r -> Input actor r
@@ -243,7 +243,7 @@ linked name label through mine theirs place to = Link
   , place = (case place of
       Some field -> Some field.column.name
       None -> None)
-  , to = target to
+  , to = as-target to
   , by = None
   }
 
@@ -357,7 +357,7 @@ shown-to actor about =
     inputs = filter is-open about.inputs
     links = filter (\link -> not (link.to.is-closed actor)) about.links
     is-link = \name -> any (\link -> link.name == name) links
-    has-input = \column -> any (\one -> one.column.name == column.name) inputs || is-empty (filter (\one -> one.column.name == column.name) about.inputs)
+    has-input = \column -> any (takes column) inputs || is-empty (filter (takes column) about.inputs)
   in Resource
     { ..about, inputs, links
     , listed = filter has-input about.listed
@@ -534,8 +534,8 @@ given-for act texts one =
 gaps: forall actor r. actor -> Resource actor r -> List String
 gaps actor about =
   let
-    names = map (\one -> one.name) about.actions
-    fields = append (map (\one -> one.column.name) about.inputs) (map (\one -> one.name) about.links)
+    names = map action-name about.actions
+    fields = append (map input-name about.inputs) (map link-name about.links)
     without-link = \which links -> filter-map (\name ->
       if is-some (link-called about name) then None else Some (string/concat-all [which, " names a link that isn't there: ", name])) links
     without-input = \which columns -> filter-map (\column -> (case input-for about column of
@@ -553,14 +553,20 @@ gaps actor about =
       , map (\name -> string/concat "there are two columns or links called " name) (repeated fields)
       , lists
       , filter-map (\name -> if elem name reserved-names then Some (string/concat-all ["a list can't be narrowed by ", name, ", because its address uses the name for something else"]) else None)
-          (append (map (\column -> column.name) about.narrowed) about.narrowed-links)
-      , filter-map (\column -> maybe None (\one -> if is-choice one then None else Some (string/concat-all ["a list can't be narrowed by ", column.name, ", because it has no values to choose from"])) (input-for about column)) about.narrowed
+          (append (map accepted-name about.narrowed) about.narrowed-links)
+      , filter-map (without-choices about) about.narrowed
       , without-link "listed-links" about.listed-links
       , without-link "narrowed-links" about.narrowed-links
       , concat-map (\(name, _) -> if is-some (lookup name about.known.table.rules) then [] else [string/concat "explained names a constraint that isn't there: " name]) about.explained
-      , concat-map (\act -> map (\one -> string/concat-all ["the action ", act.name, ": ", one]) (action-gaps actor about act)) about.actions
+      , concat-map (action-gaps actor about) about.actions
       ]
   in map (\one -> string/concat-all [about.known.name, ": ", one]) found
+
+without-choices: forall actor r. Resource actor r -> Column r -> Option String
+without-choices about column = case input-for about column of
+  Some one | not (is-choice one) ->
+    Some (string/concat-all ["a list can't be narrowed by ", column.name, ", because it has no values to choose from"])
+  _ -> None
 
 is-choice: forall actor r. Input actor r -> Bool
 is-choice one = case one.shape of
@@ -582,8 +588,8 @@ repeated names = case names of
 action-gaps: forall actor r. actor -> Resource actor r -> Action actor r -> List String
 action-gaps actor about act =
   let
-    set = map (\one -> one.column.name) (append (act.sets timestamp/epoch actor) (about.stamps timestamp/epoch actor))
-    accepted = map (\one -> one.name) act.accepts
+    set = map set-name (append (act.sets timestamp/epoch actor) (about.stamps timestamp/epoch actor))
+    accepted = map accepted-name act.accepts
     automatic = [about.id.column.name, about.version.column.name]
     without-input = concat-map (\name -> (case input-called about name of
       None -> [string/concat-all ["it accepts ", name, ", which has no input"]]
@@ -604,4 +610,23 @@ action-gaps actor about act =
         if column.has-default || column.is-optional || elem column.name accepted || elem column.name set then []
           else [string/concat-all ["a new row needs ", column.name, ", and nothing gives it one"]]) about.known.table.columns
       _ -> []
-  in concat-map identity [without-input, reserved, twice, links, missing]
+    found = concat-map identity [without-input, reserved, twice, links, missing]
+  in map (\one -> string/concat-all ["the action ", act.name, ": ", one]) found
+
+takes: forall actor r. Column r -> Input actor r -> Bool
+takes column input = input.column.name == column.name
+
+set-name: forall r. Given r -> String
+set-name one = one.column.name
+
+accepted-name: forall r. Column r -> String
+accepted-name column = column.name
+
+action-name: forall actor r. Action actor r -> String
+action-name one = one.name
+
+input-name: forall actor r. Input actor r -> String
+input-name one = one.column.name
+
+link-name: forall actor r. Link actor r -> String
+link-name one = one.name
