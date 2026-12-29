@@ -11,6 +11,29 @@ import cinchweb/data/table as table
 
 -- Tables
 
+-- | Rules that a CHECK can't have: one between rows, and one about a change.
+data Booking
+
+data BookingFields = {
+  id: table/Field Booking (Id Booking),
+  starts-on: table/Field Booking date/Date,
+  ends-on: table/Field Booking date/Date,
+}
+
+booking: BookingFields
+booking = BookingFields
+  { id = table/field "booking" "id" table/id |> with-default
+  , starts-on = table/field "booking" "starts_on" table/day
+  , ends-on = table/field "booking" "ends_on" table/day
+  }
+
+booking-table: Table Booking
+booking-table = Table
+  { name = "booking"
+  , columns = [booking.id.column, booking.starts-on.column, booking.ends-on.column]
+  , rules = [("booking_pkey", "id")]
+  }
+
 data Date
 
 data DateFields = {
@@ -387,9 +410,34 @@ migrations = Migrations
             date TEXT CONSTRAINT date_date_check CHECK (date IS date(date))
         ) STRICT;
         SQL
+      , Step { number = 4, name = "0004-bookings", checksum = "e05f5f6ede83ee34", fingerprint = "65c81d96303061d7", sql = <<~'SQL' }
+        -- Rules that a CHECK can't have: one between rows, and one about a change.
+        CREATE TABLE booking (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            starts_on TEXT NOT NULL CONSTRAINT booking_starts_on_check CHECK (starts_on IS date(starts_on)),
+            ends_on TEXT NOT NULL CONSTRAINT booking_ends_on_check CHECK (ends_on IS date(ends_on))
+        ) STRICT;
+
+        CREATE TRIGGER booking_overlap BEFORE INSERT ON booking
+        WHEN EXISTS (SELECT 1 FROM booking WHERE starts_on < NEW.ends_on AND NEW.starts_on < ends_on)
+        BEGIN
+            SELECT RAISE(ABORT, 'booking_overlap');
+        END;
+
+        CREATE TRIGGER booking_is_kept BEFORE DELETE ON booking
+        BEGIN
+            SELECT RAISE(ABORT, 'booking_is_kept');
+        END;
+        SQL
       ]
   , shape = <<~'JSON'
-      [["date","column 1: id INTEGER, key 1"],
+      [["booking","column 1: id INTEGER, key 1"],
+      ["booking","column 2: starts_on TEXT NOT NULL"],
+      ["booking","column 3: ends_on TEXT NOT NULL"],
+      ["booking","table AUTOINCREMENT STRICT"],
+      ["booking_is_kept","trigger on booking"],
+      ["booking_overlap","trigger on booking"],
+      ["date","column 1: id INTEGER, key 1"],
       ["date","column 2: date TEXT"],
       ["date","table AUTOINCREMENT STRICT"],
       ["field","column 1: id INTEGER, key 1"],
@@ -477,6 +525,24 @@ migrations = Migrations
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
             date date
         );
+        SQL
+      , Step { number = 4, name = "0004-bookings", checksum = "", fingerprint = "", sql = <<~'SQL' }
+        -- Rules that a CHECK can't have: one between rows, and one about a change.
+        CREATE TABLE booking (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            starts_on date NOT NULL,
+            ends_on date NOT NULL,
+            CONSTRAINT booking_overlap EXCLUDE USING gist (daterange(starts_on, ends_on) WITH &&)
+        );
+
+        CREATE FUNCTION keep_bookings() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'booking_is_kept';
+        END;
+        $$;
+
+        CREATE TRIGGER booking_is_kept BEFORE DELETE ON booking
+        FOR EACH ROW EXECUTE FUNCTION keep_bookings();
         SQL
       ]
   }

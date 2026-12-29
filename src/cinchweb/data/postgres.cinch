@@ -35,7 +35,8 @@ import text/show (show)
 
 import cinchweb/data (
   Away, Busy, Cell, Dangling, Day, Days, Db, Empty, Engine, Failure, Fault, Flag, Flags, Kind,
-  Moment, Moments, PostgreSQL, Taken, Texts, Unfit, Unsure, Whole, Wholes, Words, lend
+  Moment, Moments, PostgreSQL, Taken, Texts, Unfit, Unsure, Whole, Wholes, Words, changed-migration,
+  lend
 )
 
 import cinchweb/data/table (Migrations)
@@ -118,7 +119,7 @@ migrate wanted conn = do
   let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
   report <- run-pg-migrations "cinchweb" conn steps
   case report of
-    Err why -> Err (as-on-sqlite why)
+    Err why -> Err why
     Ok _ -> do
       known <- query conn "SELECT name FROM _cinch_schema_migrations ORDER BY version" [] (row-of [Texts])
       case known of
@@ -126,15 +127,6 @@ migrate wanted conn = do
         Ok names -> case drop (list/length-nat steps) names of
           [Words newer] : _ -> Err (ProtocolError ("a newer version of this program has used the database, and it has run the migration " <> newer))
           _ -> Ok ()
-
--- | The package only gives the two checksums of a migration that has changed. This is the
--- sentence of cinch-sqlite.
-as-on-sqlite: Error PgError -> Error PgError
-as-on-sqlite why = case why of
-  ProtocolError text -> case without-start "pg migration checksum mismatch on version " text of
-    Some rest -> ProtocolError (string/concat-all ["the database has run a migration ", before ":" rest, " with other SQL than this program's"])
-    None -> why
-  _ -> why
 
 get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
 get-ready server prepare = do
@@ -440,6 +432,9 @@ failure problem = case problem of
   ServerError said -> from-server said
   BadConn why -> Away why
   Cancelled -> Away "PostgreSQL doesn't answer"
+  ProtocolError why -> case without-start "pg migration checksum mismatch on version " why of
+    Some rest -> changed-migration (before ":" rest)
+    None -> Fault why
   _ -> Fault (show-problem problem)
 
 show-problem: Error PgError -> String
@@ -456,6 +451,8 @@ from-server said = case said.sqlstate of
   "23505" -> Taken (named said.constraint-name)
   "23503" -> Dangling (named said.constraint-name)
   "23514" -> Unfit (named said.constraint-name)
+  "23P01" -> Unfit (named said.constraint-name)
+  "P0001" -> Unfit said.message
   "23502" -> Unfit (string/concat-all [named said.table-name, ".", named said.column-name])
   "40001" -> Busy said.message
   "40P01" -> Busy said.message

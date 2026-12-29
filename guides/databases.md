@@ -227,7 +227,7 @@ A change can fail for these reasons:
 | --- | --- |
 | `Taken` | another row has this value, which a `UNIQUE` or the primary key doesn't allow |
 | `Dangling` | there's no row that it refers to, or others still refer to this one |
-| `Unfit` | a `CHECK` or `NOT NULL` doesn't allow a value |
+| `Unfit` | a `CHECK`, a `NOT NULL`, an `EXCLUDE` or a trigger doesn't allow a value |
 | `Busy` | others are changing the same, or it took more than a second or two. Trying again can work |
 | `Away` | the database can't be reached, or its disk is full |
 | `Unsure` | the connection broke at the very end, so the change is there or it isn't |
@@ -235,6 +235,13 @@ A change can fail for these reasons:
 
 `Taken` and `Unfit` have the name of the constraint, or of a column that can't
 be `NULL`, such as `choice.name`. `Dangling` only has a name on PostgreSQL.
+
+A rule between rows, such as bookings that can't overlap, is an `EXCLUDE` on
+PostgreSQL and a trigger on SQLite. If the trigger says
+`RAISE(ABORT, 'booking_overlap')` and the constraint has the same name, both are
+an `Unfit "booking_overlap"`. On PostgreSQL, a trigger's text comes from
+`RAISE EXCEPTION`.
+
 `explain` is for the log: its text can have values from the statement in it, so
 don't show it on a page.
 
