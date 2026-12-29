@@ -12,8 +12,8 @@ import maratus/problem (Checked, problem)
 import maratus/process as process
 import maratus/words (before, split, without-end, without-start)
 
-export Package (..), Plugin (..), Listed (..), packages, packages-with, framework, inputs, watched,
-  manifest-name
+export Package (..), Plugin (..), Listed (..), packages, packages-with, framework, compiler, inputs,
+  watched, manifest-name
 
 -- | What the manifest of a package says, as far as a build needs it.
 data Package = {
@@ -190,12 +190,27 @@ dependency folder name about = case (words-in "path" about, version-in about) of
       None -> Err "there's no Maratus beside this command. Set MARATUS_HOME to its folder"
   (_, version) -> do
     brought <- brought-along name
-    home <- env/lookup "CINCH_HOME"
+    home <- compiler
     case (brought, version, home, split "/" name) of
       (Some (place, there), Some wanted, _, _) -> if fits wanted there then Ok place
         else Err ("this project is for " <> name <> " " <> wanted <> ", and Maratus brings " <> there)
-      (_, _, Ok (Some checkout), "cinch" : short : []) -> Ok (under checkout ("packages/" <> short))
+      (_, _, Ok checkout, "cinch" : short : []) -> Ok (under checkout ("packages/" <> short))
+      (_, _, Err _, "cinch" : _) -> Err no-compiler
       _ -> Err ("\"" <> name <> "\" needs a path, as in { path = \"../" <> name <> "\" }")
+
+-- | The checkout of Cinch, from CINCH_HOME or the program `cinch` on the path.
+compiler: [IO] Checked String
+compiler = do
+  home <- env/lookup "CINCH_HOME"
+  case home of
+    Ok (Some checkout) | checkout /= "" -> Ok checkout
+    _ -> do
+      (status, said) <- process/output-of ["sh", "-c", "readlink -f \"$(command -v cinch)\""]
+      let end = "/seed/target/release/cinch"
+      if status == 0 && scan/string-contains end said then Ok (before end said) else Err [problem "" 0 no-compiler]
+
+no-compiler: String
+no-compiler = "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"
 
 -- | The version stands alone, or among other things.
 version-in: toml/Value -> Option String

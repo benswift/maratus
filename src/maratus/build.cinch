@@ -18,11 +18,11 @@ import maratus/files as files
 import maratus/markup as markup
 import maratus/problem (Checked, Problem, problem)
 import maratus/process as process
-import maratus/project (Package, Plugin, framework, inputs, packages-with)
+import maratus/project (Package, Plugin, compiler, framework, inputs, packages-with)
 import maratus/words (after, before, split, without-start)
 
 export Order (..), Built (..), Meanwhile (..), build, build-unless, check, prepared, check-each,
-  checked-types, compiler
+  checked-types
 
 -- | What to compile, and how.
 data Order = {
@@ -94,8 +94,8 @@ check-each: (most: Nat) -> (keep: Bool) -> Order -> (names: List String) -> [IO]
 check-each most keep order names = do
   home <- compiler
   case home of
-    None -> []
-    Some checkout -> do
+    Err _ -> []
+    Ok checkout -> do
       programs <- each-program checkout order names []
       outputs <- process/outputs-of most (under order.work "logs") (map (\(words, place) ->
         if keep then words else append ["sh", "-c", "\"$@\" && rm -f \"$0\"", place] words) programs)
@@ -157,9 +157,9 @@ planned verb order = do
   home <- compiler
   found <- packages-with order.optional order.project
   case (home, found) of
-    (None, _) -> Err [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
+    (Err problems, _) -> Err problems
     (_, Err problems) -> Err problems
-    (Some checkout, Ok all-needed) -> do
+    (Ok checkout, Ok all-needed) -> do
       -- The compiler brings its own library, so that's not a package to link here.
       own-library <- absolute (checkout <> "/packages/stdlib")
       let needed = filter (\one -> one.folder /= own-library) all-needed
@@ -196,17 +196,6 @@ make verb meanwhile order = do
                   kept <- files/write (under order.work (verb <> ".stamp")) (string/to-bytes one.stamp)
                   ignore kept
                   Some (Ok (Built { fresh = True, packages = one.needed }))
-
--- | The checkout of Cinch, from CINCH_HOME or the program `cinch` on the path.
-compiler: [IO] Option String
-compiler = do
-  home <- env/lookup "CINCH_HOME"
-  case home of
-    Ok (Some checkout) | checkout /= "" -> Some checkout
-    _ -> do
-      (status, said) <- process/output-of ["sh", "-c", "readlink -f \"$(command -v cinch)\""]
-      let end = "/seed/target/release/cinch"
-      if status == 0 && scan/string-contains end said then Some (before end said) else None
 
 -- What a program is made of
 
@@ -425,7 +414,7 @@ explained root links said = do
       home <- compiler
       real <- files/link-target (case (without-start "cinch/stdlib/" found.file, home) of
         -- A file of the compiler's own library, which isn't in the folder of the program
-        (Some name, Some checkout) -> checkout <> "/packages/stdlib/" <> name
+        (Some name, Ok checkout) -> checkout <> "/packages/stdlib/" <> name
         _ -> under root found.file)
       source <- files/read-text real
       let nearer = maybe found (\source -> if found.line == 0 then by-name found source else markup/nearer source found) source

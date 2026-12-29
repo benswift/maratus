@@ -713,6 +713,8 @@ def code(home: Path) -> None:
     check("a program doesn't replace one", status == 1 and said == "package.toml is there already\n", said)
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
+    status, said = run(site, "check", CINCH_HOME="", PATH="/usr/bin:/bin")
+    check("no compiler", status == 1 and "there's no Cinch compiler. Set CINCH_HOME" in said, said)
     source = (site / "src/pages.cinch").read_text()
     around = (site / "src/layout.cinch").read_text()
     edit(
