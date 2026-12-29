@@ -7,19 +7,21 @@ import data/option as option
 import data/path as path
 import data/string as string
 import effect/file (
-  Stat, StatDir, StatFile, fs-readlink, fs-stat, fs-symlink, stat-kind, stat-mtime-ns, stat-size
+  Stat, StatDir, StatFile, fs-canonicalize, fs-readlink, fs-stat, fs-symlink, stat-kind,
+  stat-mtime-ns, stat-size
 )
 import effect/file-utils as file-utils
 import effect/fs as fs
 import prim/sys as sys
-import text/scan (string-starts-with)
+import text/scan (join, string-starts-with)
 import text/xx-hash (xxh64-seeded)
 
 import maratus/memory (free, set-word, text-at, with-text, zeroed)
+import maratus/words (split)
 
 export File (..), below, marks, about, exists, read, read-text, write, write-open, copy, remove,
   remove-empty, make-folder, link, link-target
-export folder-of
+export folder-of, under, absolute
 
 -- | A file, by its name below the folder that was asked for.
 data File = {
@@ -305,6 +307,25 @@ link-target name = do
 -- | The folder that a file is in, as `a/b` for `a/b/c.md`.
 folder-of: String -> String
 folder-of name = path/dirname (path/from-string name)
+
+-- | A name that starts at a folder. One like `/etc` does too.
+under: (folder: String) -> (name: String) -> String
+under folder name = path/to-string (path/join (path/from-string folder) (path/from-string name))
+
+-- | The whole path of a file or folder, without links. It doesn't have to be there yet.
+absolute: String -> [IO] String
+absolute name = from-the-top (reverse (split "/" name)) name ""
+
+-- | `after` is what comes after `name`, whose own parts are in `parts` from its end.
+from-the-top: (parts: List String) -> (name: String) -> (after: String) -> [IO] String
+from-the-top parts name after = do
+  found <- fs-canonicalize (path/from-string (if name == "" then "." else name))
+  case (found, parts) of
+    (Ok place, _) -> path/to-string place <> after
+    (_, last : rest) ->
+      let above = join "/" (reverse rest)
+      in from-the-top rest (if above == "" && not (is-empty rest) then "/" else above) ("/" <> last <> after)
+    _ -> name <> after
 
 word: Nat -> I64
 word number = maybe 0 identity (nat/checked-to-i64 number)

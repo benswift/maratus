@@ -1,5 +1,5 @@
 -- A static site: a function that makes all of its pages, and the program around it, which
--- `maratus build`, `maratus dev` and `maratus serve` run.
+-- `maratus build`, `maratus dev` and `maratus check` run.
 --
 -- Every build makes every page, and then only writes those that differ. So a page can use
 -- anything that it needs, and there's nothing to keep track of.
@@ -7,30 +7,18 @@ import algebra/semigroup
 import data/list (length-nat)
 import data/string as string
 import effect/clock as clock
-import effect/stm (STM)
-import text/http (WireRequest)
 import text/show (nat-to-string)
 
-import maratus/live (Message)
-import maratus/problem (Checked, Problem)
-import maratus/program (serving, start-with)
-import maratus/serve (Answer, App, Program, app-with)
-import maratus/serve/folder (from-folder)
+import maratus/problem (Checked)
 import maratus/site/output (Copy, File, Moved, Output, Page, distinct, faults, write-all)
-import maratus/site/preview as preview
 import maratus/terminal (
   Words, arguments, complain, complain-of, has, misused, option, say, understood
 )
 
 export Site (..), Setting (..), Output, Page, File, Copy, Moved, site, program, program-with
 
--- | How to make a site, and where it goes.
+-- | How to make a site.
 data Site = {
-  -- | The folder for the finished files.
-  out: String,
-  -- | Folders and files that pages are made from. While somebody works on the site, a change
-  -- in them makes it again.
-  watches: List String,
   make: Setting -> [IO] Checked (List Output),
   -- | What to do in the folder of the finished files after a build, such as an index for search.
   finish: (folder: String) -> [IO] Checked Unit,
@@ -44,93 +32,80 @@ data Setting = {
   developing: Bool,
 }
 
--- | A site with the usual folders.
+-- | A site that's finished once its files are there.
 site: (make: Setting -> [IO] Checked (List Output)) -> Site
-site make = Site
-  { out = "dist"
-  , watches = ["content", "assets", "public", "data", "site.toml"]
-  , make
-  , finish = \_ -> Ok ()
-  }
+site make = Site { make, finish = \_ -> Ok () }
 
 -- | The program of a site. Its first argument says what to do.
-program: Site -> Program Int
+program: Site -> [IO] Int
 program given = do
   words <- arguments
   program-with given words
 
 -- | The same for a program that has looked at its arguments.
-program-with: Site -> List String -> Program Int
+program-with: Site -> List String -> [IO] Int
 program-with given words = do
-  asked <- understood (append serving [("out", "FOLDER"), ("drafts", ""), ("no-drafts", "")]) words
-  case asked.plain of
-    "build" : _ -> build given asked
-    "dev" : _ -> work-on given asked
-    "serve" : _ -> show-finished given asked
-    "check" : _ -> look-over given
-    _ -> do
-      complain "This is the program of a site. It takes build, dev, serve or check"
+  done <- (case words of
+    "build" : rest -> do
+      asked <- understood [folder, ("drafts", "")] rest
+      build given (has "drafts" asked) (out-of asked)
+    "dev" : rest -> do
+      asked <- understood [folder, ("no-drafts", "")] rest
+      for-work given (not (has "no-drafts" asked)) (out-of asked)
+    "check" : rest -> do
+      _ <- understood [] rest
+      look-over given
+    _ -> Ok None)
+  case done of
+    Err found -> do
+      complain-of found
+      1
+    Ok (Some "") -> 0
+    Ok (Some words) -> do
+      say words
+      0
+    Ok None -> do
+      complain "This is the program of a site. It takes build, dev or check"
       misused
+
+folder: (String, String)
+folder = ("out", "FOLDER")
+
+out-of: Words -> String
+out-of asked = maybe "dist" identity (option "out" asked)
 
 made-by: Site -> Setting -> [IO] Checked (List Output)
 made-by given setting = do
   made <- given.make setting
   map distinct made
 
-build: Site -> Words -> [IO] Int
-build given asked = do
+-- | Make the finished site, and tell how much that was.
+build: Site -> (drafts: Bool) -> (out: String) -> [IO] Checked (Option String)
+build given drafts out = do
   start <- clock/monotonic-ns
-  made <- made-by given (Setting { drafts = has "drafts" asked, developing = False })
-  let out = maybe given.out identity (option "out" asked)
-  written <- (case made of
-    Err found -> Err found
-    Ok outputs -> write-all out outputs)
-  finished <- (case written of
-    Err found -> Err found
-    Ok _ -> given.finish out)
+  outputs <-? made-by given (Setting { drafts, developing = False })
+  done <-? write-all out outputs
+  _ <-? given.finish out
   end <- clock/monotonic-ns
-  case (written, finished) of
-    (Err found, _) -> failed found
-    (_, Err found) -> failed found
-    (Ok done, Ok _) -> do
-      say (string/concat-all
-        [out, ": ", counted done.pages "page", " and ", counted done.others "other file"
-        , ", ", nat-to-string done.changed, " changed, ", nat-to-string done.removed, " removed, in "
-        , string/from-u64 (div-u64 (saturating-sub-u64 end start) 1000000), " ms"])
-      0
+  Ok (Some (string/concat-all
+    [out, ": ", counted done.pages "page", " and ", counted done.others "other file"
+    , ", ", nat-to-string done.changed, " changed, ", nat-to-string done.removed, " removed, in "
+    , string/from-u64 (div-u64 (saturating-sub-u64 end start) 1000000), " ms"]))
+
+-- | Make it for somebody who works on it. `maratus dev` shows this folder.
+for-work: Site -> (drafts: Bool) -> (out: String) -> [IO] Checked (Option String)
+for-work given drafts out = do
+  outputs <-? made-by given (Setting { drafts, developing = True })
+  _ <-? write-all out outputs
+  Ok (Some "")
 
 -- | Make every page, and write none.
-look-over: Site -> [IO] Int
+look-over: Site -> [IO] Checked (Option String)
 look-over given = do
-  made <- made-by given (Setting { drafts = True, developing = False })
-  case made of
-    Err found -> failed found
-    Ok outputs -> case faults outputs of
-      [] -> do
-        say (counted (length-nat outputs) "file" <> " to make, and nothing wrong")
-        0
-      found -> failed found
-
-failed: List Problem -> [IO] Int
-failed found = do
-  complain-of found
-  1
+  outputs <-? made-by given (Setting { drafts = True, developing = False })
+  case faults outputs of
+    [] -> Ok (Some (counted (length-nat outputs) "file" <> " to make, and nothing wrong"))
+    found -> Err found
 
 counted: Nat -> String -> String
 counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
-
-work-on: Site -> Words -> Program Int
-work-on given asked = do
-  let make = \_ -> made-by given (Setting { drafts = not (has "no-drafts" asked), developing = True })
-  now <- preview/first given.watches make
-  start-with [] asked (local now
-    (\state request -> preview/answer state request)
-    (\state -> preview/renew make state))
-
-show-finished: Site -> Words -> Program Int
-show-finished given asked =
-  let out = maybe given.out identity (option "out" asked)
-  in start-with [] asked (local () (\_ request -> from-folder out request) (\state -> (state, [])))
-
-local: s -> (s -> WireRequest -> [IO, STM] Answer) -> (s -> [IO, STM] (s, List Message)) -> App s
-local state answer every = App { ..app-with state answer, every }

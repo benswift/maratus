@@ -6,13 +6,14 @@ import text/json as json
 import text/scan as scan
 import text/show (nat-to-string)
 
+import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/problem (Checked, Problem, all-of, describe, problem)
 import maratus/process as process
-import maratus/project (absolute, under)
+import maratus/program (serving)
 import maratus/serve (Program)
-import maratus/site (Site, program-with)
-import maratus/site/output (Output, write-all)
+import maratus/site/output (write-all)
+import maratus/site/preview (show-folder, work-on)
 import maratus/terminal (
   Words, arguments, complain, complain-of, has, misused, option, say, understood
 )
@@ -35,8 +36,8 @@ main = do
       0
     "read" : rest -> only-read rest
     "pages" : rest -> only-pages rest
-    "dev" : rest -> as-site "dev" rest
-    "serve" : rest -> as-site "serve" rest
+    "dev" : rest -> develop rest
+    "serve" : rest -> serve rest
     "check" : rest -> check rest
     "all" : rest -> all-in rest
     -- `maratus build` ends with this, and there's nothing left to do.
@@ -241,25 +242,21 @@ each-manual asked abouts folders found lost = case folders of
       Ok (about, result) -> each-manual asked abouts rest (Volume { about, result } : found) lost
       Err problems -> each-manual asked abouts rest found (Lost { folder = last-name (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) } : lost)
 
--- | The server of a site shows the manual while somebody works on the package.
-as-site: String -> List String -> Program Int
-as-site word words = do
-  asked <- understood (append known [("port", "NUMBER"), ("everywhere", "")]) words
+-- | Show the manual while somebody works on the package.
+develop: List String -> Program Int
+develop words = do
+  asked <- understood (append known serving) words
   folder <- absolute (first-of asked)
-  let
-    port = maybe [] (\number -> ["--port", number]) (option "port" asked)
-    everywhere = if has "everywhere" asked then ["--everywhere"] else []
-  program-with (Site
-    { out = under folder "build/docs"
-    , watches = map (under folder _) ["package.toml", "src", "guides", "docs", "README.md", "CHANGELOG.md"]
-    , make = \_ -> map-outputs (made-from asked folder (under folder "build/docs.work"))
-    , finish = \_ -> Ok ()
-    }) (word : append port everywhere)
+  let sources = map (under folder _) ["package.toml", "src", "guides", "docs", "README.md", "CHANGELOG.md"]
+  work-on sources (\_ -> do
+    result <-? made-from asked folder (under folder "build/docs.work")
+    Ok result.outputs) asked
 
-map-outputs: [IO] Checked Result -> [IO] Checked (List Output)
-map-outputs made = do
-  result <- made
-  map (\one -> one.outputs) result
+-- | Show the manual as it was made.
+serve: List String -> Program Int
+serve words = do
+  asked <- understood (append known serving) words
+  show-folder (maybe (under (first-of asked) "build/docs") identity (option "out" asked)) asked
 
 first-of: Words -> String
 first-of asked = maybe "." identity (head asked.plain)

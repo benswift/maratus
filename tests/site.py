@@ -387,7 +387,8 @@ tags: [first]
     helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test")}
     check("help", all(code == 0 and said.startswith(f"maratus {name}") for name, (code, said) in helps.items()), helps)
     wrong = {
-        ("build", "--nonsense"): "There's no option --nonsense here, only --port NUMBER, ",
+        ("build", "--nonsense"): "There's no option --nonsense here, only --out FOLDER, --drafts",
+        ("dev", "--out", "x"): "There's no option --out here, only --port NUMBER, --everywhere, --no-drafts",
         ("build", "--drafts=3"): "--drafts stands alone",
         ("build", "--out"): "Say more: --out FOLDER",
         ("dev", "--port", "--everywhere"): "Say more: --port NUMBER",
@@ -488,10 +489,9 @@ tags: [first]
 
 
 CRASH = """import maratus/memory (word-at)
-import maratus/serve (Program)
 import maratus/terminal (say)
 
-main: Program Int
+main: [IO] Int
 main = do
   say "before"
   nowhere <- word-at 0 0
@@ -506,11 +506,10 @@ import syntax web/html as html
 import maratus/decode (number, required, text)
 import maratus/markdown/components (usual)
 import maratus/plain (Changes, Kind, Look, kind, link, neighbours, plain-with, unchanged, usual-look)
-import maratus/serve (Program)
 import maratus/site (Copy, program)
 import maratus/theme (Frame, frame, shown-number)
 
-main: Program Int
+main: [IO] Int
 main = program (plain-with (\\setting -> Ok (Changes
   { kinds = [walks, talks]
   , around = if setting.drafts then (\\_ content -> content)
@@ -592,8 +591,11 @@ def code(home: Path) -> None:
     source = (site / "src/pages.cinch").read_text()
     main = site / "src/main.cinch"
     write(main, main.read_text()
-        .replace("import maratus/site (Output,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (File, Output,")
-        .replace('[Page "/"', '[File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]), Page "/"'))
+        .replace("import maratus/site (Output,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (Copy, File, Output,")
+        .replace('[Page "/"', '[Copy "/notes.txt" "elsewhere/notes.txt", File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]), Page "/"'))
+    manifest = site / "package.toml"
+    write(manifest, manifest.read_text() + 'watches = ["elsewhere"]\n')
+    write(site / "elsewhere/notes.txt", "one")
     mistakes = {
         "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
         "a field that isn't there": (source.replace("entry.front.title}</a>", "entry.front.titel}</a>"), "titel", source.split("entry.front.title}</a>")[0].count("\n") + 1),
@@ -664,6 +666,20 @@ def code(home: Path) -> None:
             found = re.search(r"^src/pages\.cinch:(\d+)", said, re.M)
             check(name, status == 1 and found and abs(int(found[1]) - line) <= 1 and words in said, said)
 
+    # Its program can't be compiled, and that never worked before.
+    at = time.monotonic()
+    server = Server(home / "a-missing-module", "dev")
+    server.listen()
+    page = server.get("/")
+    found = server.next("problems", at, 60)
+    check("dev: before there's a program", page[0] == 404 and "Not yet" in page[2] and found and "src/pages.cinch:" in str(found[0]), (page, found))
+    server.stop()
+    write(site / "src/pages.cinch", mistakes["a mistake in the syntax"][0])
+    server = Server(site, "serve")
+    check("serve: the finished site, whatever its program is like", server.get("/posts/hello/")[0] == 200 and "compiling" not in "".join(server.said), server.said)
+    server.stop()
+    write(site / "src/pages.cinch", source)
+
     server = Server(home / "lunch", "serve")
     page = server.get("/")[2]
     check("a live application: its page", '<div id="live"' in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
@@ -691,24 +707,27 @@ def code(home: Path) -> None:
     first = server.get("/")[2]
     file = site / "src/pages.cinch"
     at = time.monotonic()
+    write(site / "elsewhere/notes.txt", "two")
+    found = server.next("changed", at)
+    check("dev: a change outside the usual folders", found and found[0] == ["/notes.txt"] and server.get("/notes.txt")[2] == "two", found)
+    at = time.monotonic()
     write(file, source.replace("<main>", "<main nope={gone}>"))
     found = server.next("problems", at, 60)
     check("dev: a mistake in the program shows in the page", found and "src/pages.cinch:" in str(found[0]), found)
     check("dev: the last program that worked goes on", server.get("/")[2] == first)
     said = len(server.said)
     write(file, source.replace("<main>", '<main class="old">'))
-    time.sleep(5)
+    time.sleep(3)
+    at = time.monotonic()
+    write(site / "content/posts/hello.md", "---\ntitle: Meanwhile\ndate: 2026-12-27\n---\n\nHello\n")
+    found = server.next("changed", at)
+    check("dev: a text can change while the program is compiled", found and found[0] == ["/", "/posts/hello/"] and "Meanwhile" in server.get("/")[2], found)
+    time.sleep(1)
     at = time.monotonic()
     write(file, source.replace("<main>", '<main class="new">'))
-    while time.monotonic() < at + 90:
-        try:
-            if 'class="new"' in server.get("/")[2]:
-                break
-        except OSError:
-            pass
-        time.sleep(0.1)
-    check(f"dev: a new program takes over ({time.monotonic() - at:.0f} s)", time.monotonic() < at + 90)
-    more = [line.split(" in ")[0].strip() for line in server.said[said:]]
+    found = server.next("changed", at, 90)
+    check(f"dev: a new program takes over ({found[1] if found else 99:.0f} s), and pages hear what's different", found and found[0] == ["/", "/posts/hello/"] and 'class="new"' in server.get("/")[2], found)
+    more = [line.split(" in ")[0].strip() for line in server.said[said:] if line.startswith("compil")]
     check("dev: a second change doesn't wait for the first", more[:3] == ["compiling", "compiling", "compiled"], more)
     server.stop()
     time.sleep(0.5)

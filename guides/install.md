@@ -64,8 +64,12 @@ modules = [{ name = "main", path = "src/main.cinch" }]
 "benswift/maratus" = "0.1.0"
 
 [maratus]
-main = "src/main.cinch"
+# The program that makes the site
+site = "src/main.cinch"
 ```
+
+The last line names the program. `site` is for one that makes a site, and `main`
+for an application.
 
 This finds the Maratus that the command belongs to. `MARATUS_HOME` can name
 the folder of another one. These also work with a version alone:

@@ -22,16 +22,15 @@ modules = [{ name = "main", path = "src/main.cinch" }]
 "benswift/maratus" = "0.1.0"
 
 [maratus]
-main = "src/main.cinch"
+site = "src/main.cinch"
 ```
 
 ```cinch title="src/main.cinch"
 -- The site from the folder, as it is without a program.
 import maratus/plain (plain)
-import maratus/serve (Program)
 import maratus/site (program)
 
-main: Program Int
+main: [IO] Int
 main = program plain
 ```
 
@@ -111,12 +110,11 @@ The program takes the usual site, and changes one thing in it:
 ```cinch title="src/main.cinch"
 -- The site from the folder, with recipes.
 import maratus/plain (Changes, plain-with, unchanged)
-import maratus/serve (Program)
 import maratus/site (program)
 
 import recipes (recipes)
 
-main: Program Int
+main: [IO] Int
 main = program (plain-with (\_ -> Ok (Changes { ..unchanged, kinds = [recipes] })))
 ```
 
@@ -223,13 +221,12 @@ import web/html as Html
 import syntax web/html as html
 
 import maratus/plain (Changes, plain-with, unchanged)
-import maratus/serve (Program)
 import maratus/site (program)
 
 import look (look)
 import recipes (recipes)
 
-main: Program Int
+main: [IO] Int
 main = program (plain-with (\_ -> Ok (Changes
   { ..unchanged
   , kinds = [recipes]
@@ -367,17 +364,20 @@ those of a sitemap:
 
 ## Other folders
 
-`maratus dev` makes the site again when something changes in `content`,
-`assets`, `public`, `data` or `site.toml`. `site` and `plain-with` give a record,
-so a program can watch other folders, or do something in the finished folder at
-the end. The import from `maratus/site` needs `Site` for this, the type of the
-record:
+`maratus dev` runs the program again when something changes in `content`,
+`assets`, `public`, `data` or `site.toml`. The manifest can name more:
+
+```toml skip
+[maratus]
+site = "src/main.cinch"
+watches = ["../recipes"]
+```
+
+`site` and `plain-with` give a record, which also says what to do in the folder
+of the finished site after a build. This runs a program for it:
 
 ```cinch skip
-main = program (
-  { ..site make
-  , watches = ["content", "assets", "public", "../recipes"]
-  , finish = index })
+main = program ({ ..site make, finish = \folder -> index folder })
 ```
 
 ## Tests

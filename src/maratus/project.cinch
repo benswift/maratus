@@ -2,19 +2,18 @@
 import algebra/semigroup
 import data/hash-map as table
 import data/list (concat, nub)
-import data/path (from-string, join, to-string)
 import effect/env as env
-import effect/file (fs-canonicalize)
 import text/scan as scan
 import text/toml as toml
 
+import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/problem (Checked, problem)
 import maratus/process as process
 import maratus/words (before, split, without-end, without-start)
 
 export Package (..), Plugin (..), Listed (..), packages, packages-with, framework, inputs, watched,
-  absolute, under, manifest-name
+  manifest-name
 
 -- | What the manifest of a package says, as far as a build needs it.
 data Package = {
@@ -34,8 +33,12 @@ data Package = {
   -- | Scripts that make a library which this package or another one links with, by its name:
   -- `sh SCRIPT CLANG FOLDER` leaves `libNAME.a` in the folder.
   makes: List (String, String),
-  -- | The program, if it's one.
+  -- | The program, if it's one that runs.
   main: Option String,
+  -- | The program, if it's one that makes a static site.
+  site: Option String,
+  -- | Files and folders that the site is made from, beside the usual ones.
+  watches: List String,
 }
 
 -- | A module, its file below the folder of the package, and whether others may use it.
@@ -69,25 +72,6 @@ gathered optional waiting seen found = case waiting of
     case read of
       Err problems -> Err problems
       Ok (one, needs) -> gathered optional (append rest needs) (table/insert-str folder () seen) (one : found)
-
--- | The whole path of a file or folder, without links. It doesn't have to be there yet.
-absolute: String -> [IO] String
-absolute name = below (reverse (split "/" name)) name ""
-
--- | `after` is what comes after `name`, whose own parts are in `parts` from its end.
-below: (parts: List String) -> (name: String) -> (after: String) -> [IO] String
-below parts name after = do
-  found <- fs-canonicalize (from-string (if name == "" then "." else name))
-  case (found, parts) of
-    (Ok path, _) -> to-string path <> after
-    (_, last : rest) ->
-      let above = scan/join "/" (reverse rest)
-      in below rest (if above == "" && not (is-empty rest) then "/" else above) ("/" <> last <> after)
-    _ -> name <> after
-
--- | A name that starts at a folder. One like `/etc` does too.
-under: (folder: String) -> (name: String) -> String
-under folder name = to-string (join (from-string folder) (from-string name))
 
 -- | The folder of Maratus and its version: the one that MARATUS_HOME names, or that the
 -- running command belongs to.
@@ -147,6 +131,8 @@ described folder manifest =
         toml/TString file -> Some (name, under folder file)
         _ -> None) (rows (and-in "libraries" ours))
     , main = map (under folder) (and-in-words "main" ours)
+    , site = map (under folder) (and-in-words "site" ours)
+    , watches = map (under folder) (maybe [] all-words (and-in "watches" ours))
     }
 
 -- | A module without a name of its own has that of its file, without the folder `src`.
