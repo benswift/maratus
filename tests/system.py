@@ -175,9 +175,11 @@ def programs(home: Path) -> None:
     check("some programs at a time: what each of them said", said == "0 one/\n2 two/\n0 three/\n0 four/\n137 \n", said)
 
 
-SLOW = 'echo $$ > "$0"; exec sleep 60'
-STUBBORN = 'trap "" TERM; echo $$ > "$0"; while :; do sleep 0.05; done'
-FAMILY = '(trap "" TERM; echo $(exec sh -c "echo \\$PPID") > "$0"; sleep 60; sleep 60) & wait'
+# Each puts the number of its process into a file. The number is there as soon as the file is,
+# because some tests end the script at that moment.
+SLOW = 'echo $$ > "$0.new"; mv "$0.new" "$0"; exec sleep 60'
+STUBBORN = 'trap "" TERM; echo $$ > "$0.new"; mv "$0.new" "$0"; while :; do sleep 0.05; done'
+FAMILY = '(trap "" TERM; echo $(exec sh -c "echo \\$PPID") > "$0.new"; mv "$0.new" "$0"; sleep 60; sleep 60) & wait'
 
 
 def signals(home: Path) -> None:
