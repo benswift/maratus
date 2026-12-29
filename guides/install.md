@@ -44,7 +44,7 @@ The commands are the same for all of them:
 | `cinchweb docs` | makes the manual of a Cinch package |
 
 `cinchweb COMMAND --help` lists the options. `--release` makes `build`, `serve`
-and `test` compile a faster program, which takes about a minute.
+and `test` compile a faster program, which takes a minute or two.
 
 ## package.toml
 
