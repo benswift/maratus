@@ -45,9 +45,13 @@ if [ ! -e tree-sitter-cinch/src/parser.c ]; then
 fi
 
 if [ "${1:-}" = site ]; then
-    # The built baseline is 1 GB with its packages, so worktrees share the main one's.
-    if [ "$main" != "$(cd .. && pwd)" ] && [ -d "$main/upstream/benswift.me-baseline/dist" ]; then
-        ln -sfn "$main/upstream/benswift.me-baseline" benswift.me-baseline
+    # The built baseline is 1 GB with its packages, so worktrees share the main one's if it's at
+    # the same revision.
+    shared=$main/upstream/benswift.me-baseline
+    if [ "$main" != "$(cd .. && pwd)" ] && [ -d "$shared/dist" ] && [ "$(git -C "$shared" rev-parse HEAD)" = "$SITE_REVISION" ]; then
+        [ "$(readlink benswift.me-baseline)" != "$shared" ] || exit 0
+        rm -rf benswift.me-baseline
+        ln -s "$shared" benswift.me-baseline
         exit
     fi
     clone benswift.me-baseline "$SITE_URL" "$SITE_REVISION" "$HOME/projects/benswift-me"
