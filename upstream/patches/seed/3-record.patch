@@ -1,0 +1,152 @@
+seed: record C functions, optional classes and aliases in a package
+
+A package couldn't be used if one of its functions calls a C function, takes an optional class, or
+has an alias in its signature: "has no resolved scheme in its interface".
+
+--- a/seed/src/check_interface.rs
++++ b/seed/src/check_interface.rs
+@@ -52,6 +52,19 @@
+             Some(format!("{} ->{eff}", usage.spelling()?))
+         }
+     }
++}
++
++/// A closed row of built-in effects that take no argument, as a signature
++/// writes it. Empty for a pure function.
++fn plain_effects(row: &EffRow) -> Option<String> {
++    if row.is_pure() { return Some(String::new()) }
++    if row.tail != crate::types::RowTail::Closed { return None }
++    let mut names = row.labels.iter().map(|label| {
++        let name = label.to_string();
++        matches!(name.as_str(), "IO" | "Blocking" | "MVar" | "Channel" | "STM").then_some(name)
++    }).collect::<Option<Vec<_>>>()?;
++    names.sort();
++    Some(format!("[{}]", names.join(", ")))
+ }
+ 
+ impl Checker {
+@@ -1068,6 +1081,14 @@
+                     vars, references, arguments, display);
+             }
+         }
++        // A plain alias stands for its checked type, so the consumer needs to
++        // know nothing of the alias.
++        if let ast::Type::Con(path, _) = head {
++            let is_variable = matches!(path.parts().as_slice(), [name] if vars.iter().any(|v| v == name));
++            if !is_variable && self.lookup_type_alias_path(path).is_some() {
++                return self.resolved_plain_type(checked, vars, references, display);
++            }
++        }
+         match (source, checked) {
+             (ast::Type::Fun { arg, res, mult, .. }, Ty::Fun(domain, usage, actual_row, codomain)) => {
+                 let domain_text = self.resolved_checked_source_type(arg, domain, scheme, vars, references, arguments, display)?;
+@@ -1179,6 +1200,40 @@
+             _ if Self::interface_type_mentions_cell_effect(checked) => None,
+             _ => self.resolved_source_type(source, scheme, vars, references, display),
+         }
++    }
++
++    /// The portable form of a checked type that's made of nominal types,
++    /// tuples, parameters and functions with plain effects. Anything else
++    /// needs its source beside it.
++    #[crate::grows_stack]
++    fn resolved_plain_type(
++        &self, checked: &Ty, vars: &[String],
++        references: &mut std::collections::BTreeSet<(String, String)>, display: bool,
++    ) -> Option<String> {
++        Some(match checked {
++            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) => checked.to_string(),
++            Ty::Param(name) if vars.iter().any(|v| **v == **name) => name.to_string(),
++            Ty::Tuple(items) => format!("({})", items.iter()
++                .map(|item| self.resolved_plain_type(item, vars, references, display))
++                .collect::<Option<Vec<_>>>()?.join(", ")),
++            Ty::Fun(domain, usage, effects, result) => format!("({} {} {})",
++                self.resolved_plain_type(domain, vars, references, display)?,
++                interface_arrow(None, Some(*usage), &plain_effects(effects)?)?,
++                self.resolved_plain_type(result, vars, references, display)?),
++            Ty::Adt(identity, args) => {
++                let info = self.known_type(identity)?;
++                if info.module == "<builtin>" || info.refine.is_some() { return None }
++                references.insert((info.module.clone(), info.name.clone()));
++                let head = format!("{}.{}", info.module, info.name);
++                let args = args.iter()
++                    .map(|arg| self.resolved_plain_type(arg, vars, references, display))
++                    .collect::<Option<Vec<_>>>()?;
++                if args.is_empty() { head }
++                else if display { format!("({head} {})", args.join(" ")) }
++                else { args.into_iter().fold(head, |out, arg| format!("({out} {arg})")) }
++            }
++            _ => return None,
++        })
+     }
+ 
+     fn resolved_refinement_use(
+--- a/seed/src/native_wire.rs
++++ b/seed/src/native_wire.rs
+@@ -554,8 +554,12 @@
+             self.at(use_site.span);
+             self.at(use_site.name.span);
+             let path = ast::ConPath { segments: vec![use_site.name.clone()] };
+-            let identity = self.global(RefKind::Value, &path)?;
+-            raw(&identity)?;
++            // A symbol of the runtime or of a C library is no declaration of
++            // any module, so it has no identity. Its name says which it is.
++            let identity = match self.global(RefKind::Value, &path) {
++                Ok(identity) if raw(&identity).is_ok() => identity,
++                _ => local(&use_site.name.text)?.to_string(),
++            };
+             Ok(J::Arr(vec![identity.into(), self.ty(&use_site.ty)?]))
+         }).collect::<R<Vec<_>>>()?;
+         Ok(node("PrimBody", [
+@@ -911,7 +915,8 @@
+     let mut names = BTreeSet::new();
+     for use_site in array(uses)? {
+         let [identity, annotation] = array(use_site)? else { return Err(err("malformed primitive uses entry")) };
+-        let identity = raw(text(identity)?)?;
++        let identity = text(identity)?;
++        let identity = if identity.starts_with("i.") { raw(identity)? } else { local(identity)?.to_string() };
+         if !names.insert(identity) { return Err(err("duplicate primitive uses binding")); }
+         type_syntax(annotation)?;
+     }
+--- a/seed/src/native_wire/headers.rs
++++ b/seed/src/native_wire/headers.rs
+@@ -784,7 +784,11 @@
+         let uses = array(uses)?.iter().map(|item| {
+             let [symbol, ty] = array(item)? else { return Err(err("invalid primitive use")); };
+             let span = self.span()?;
+-            let name = super::types::bound_name(ast::RefKind::Value, text(symbol)?, self.span()?)?;
++            let name = if text(symbol)?.starts_with("i.") {
++                super::types::bound_name(ast::RefKind::Value, text(symbol)?, self.span()?)?
++            } else {
++                self.name(symbol)?
++            };
+             Ok(ast::PrimUse { name, ty: self.ty(ty)?, span })
+         }).collect::<R<_>>()?;
+         let immarg = array(immediate)?.iter().map(|n| {
+--- a/seed/src/repr.rs
++++ b/seed/src/repr.rs
+@@ -137,7 +137,7 @@
+ }
+ 
+ /// Parse a class vector encoded by [`letters`]. Accepts `R`, `O`, `T`, `W`,
+-/// `V<size>a<align>`, and (when `allow_param` is true) `P<idx>_`.
++/// `V<size>a<align>`, and (when `allow_param` is true) `P<idx>_` and `N<mask>_`.
+ pub fn parse_classes(s: &str, allow_param: bool) -> Option<Vec<Class>> {
+     let b = s.as_bytes();
+     let mut i = 0;
+@@ -169,6 +169,15 @@
+                 let idx: u16 = s[p_start..i].parse().ok()?;
+                 i += 1;
+                 out.push(Class::Param(idx));
++            }
++            b'N' if allow_param => {
++                i += 1;
++                let n_start = i;
++                while i < b.len() && b[i].is_ascii_digit() { i += 1; }
++                if i == n_start || i >= b.len() || b[i] != b'_' { return None; }
++                let mask: u16 = s[n_start..i].parse().ok()?;
++                i += 1;
++                out.push(Class::PolyNiche(mask));
+             }
+             _ => return None,
+         }

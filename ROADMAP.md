@@ -17,10 +17,12 @@
 
 ## Next
 
-**Faster builds.** After each change, Cinch's older compiler compiles the whole
-program. The one that's written in Cinch can build module by module, but not
-Maratus yet. In a trial, a change took 6 seconds with it, and 1.5 seconds when it
-stayed in memory. The missing parts belong in Cinch itself.
+**Faster builds.** A program links Maratus as a library that's compiled already.
+Its own modules, and those of Maratus for databases, are compiled after each
+change. Cinch's older compiler only does that with our patches. The one that's
+written in Cinch can build module by module, but not Maratus yet. In a trial, a
+change took 1.5 seconds with it when it stayed in memory. The missing parts belong
+in Cinch itself.
 
 ## Later
 

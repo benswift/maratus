@@ -1,0 +1,72 @@
+seed: compare instance names in place, and read a package's modules once
+
+Two loops made a string of each name for each comparison, and a package's list of modules was read
+again for each of them.
+
+--- a/seed/src/check_decls.rs
++++ b/seed/src/check_decls.rs
+@@ -14208,10 +14208,7 @@
+             .runtime_call_sites
+             .keys()
+             .chain(self.runtime_refs.keys())
+-            .filter(|(m, n)| {
+-                let key = (m.clone(), n.clone());
+-                !self.logical.contains(&key) && !self.corec.contains(&key)
+-            })
++            .filter(|key| !self.logical.contains(*key) && !self.corec.contains(*key))
+             .cloned()
+             .collect();
+         names.sort();
+@@ -23553,9 +23550,16 @@
+     fn method_unit_arity(&self, unit: &(String, String)) -> Option<usize> {
+         let class_and_instance = format!("{}.{}", unit.0, unit.1);
+         for info in &self.instance_list {
+-            let prefix = format!("{}.{}", info.module, info.name);
+-            let Some(method) = class_and_instance.strip_prefix(&prefix) else { continue };
+-            let Some(method) = method.strip_prefix('.') else { continue };
++            // `<module>.<name>.<method>`, compared in place: this runs over
++            // every instance for each call of the program.
++            let Some(method) = class_and_instance
++                .strip_prefix(info.module.as_str())
++                .and_then(|rest| rest.strip_prefix('.'))
++                .and_then(|rest| rest.strip_prefix(info.name.as_str()))
++                .and_then(|rest| rest.strip_prefix('.'))
++            else {
++                continue;
++            };
+             let class = info.target.class.rsplit_once('.')?;
+             let sig = self.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+             let Some((_, scheme)) = sig.methods.iter().find(|(name, _)| name == method) else { continue };
+--- a/seed/src/driver.rs
++++ b/seed/src/driver.rs
+@@ -8369,6 +8369,30 @@
+ }
+ 
+ pub(crate) fn package_object_modules(path: &Path) -> Result<Vec<String>> {
++    // One build asks for the same package several times, and the answer takes
++    // its whole object and every interface, so keep it while neither file changes.
++    type Stamp = (u64, Option<std::time::SystemTime>);
++    type Memo = HashMap<PathBuf, ([Stamp; 2], Vec<String>)>;
++    static MEMO: std::sync::LazyLock<std::sync::Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
++    let stamp = |file: &Path| {
++        std::fs::metadata(file).ok().map(|meta| (meta.len(), meta.modified().ok()))
++    };
++    let stamps = stamp(path).zip(stamp(&package_execution_path(path))).map(|(object, abi)| [object, abi]);
++    if let Some(stamps) = stamps {
++        if let Some((known, modules)) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
++            if *known == stamps {
++                return Ok(modules.clone());
++            }
++        }
++    }
++    let modules = read_package_object_modules(path)?;
++    if let Some(stamps) = stamps {
++        MEMO.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (stamps, modules.clone()));
++    }
++    Ok(modules)
++}
++
++fn read_package_object_modules(path: &Path) -> Result<Vec<String>> {
+     let abi_path = package_execution_path(path);
+     let (document, mut packed) = crate::package_interfaces::read_abi_and_identities(&abi_path)?;
+     let abi = checked_package_execution(path, &abi_path, document)?;

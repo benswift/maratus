@@ -1,0 +1,98 @@
+seed: let only a package say what its functions do with arguments
+
+A value can stay on the stack if the function that gets it uses it up once. The compiler read that
+from the copy of a package's function that a program can keep for inlining, but the package's own
+code can use the value twice, and then its second use reads freed memory. Now what the package says
+about its function counts, and without a word from it the value goes on the heap. The same goes for
+a result that the caller frees without a look at its count.
+
+--- a/seed/src/rc.rs
++++ b/seed/src/rc.rs
+@@ -3461,12 +3461,10 @@
+         .filter(|fp| fp.export)
+         .map(|fp| fp.unit.as_str())
+         .collect();
+-    let foreign_imports: HashSet<&str> = program
+-        .foreigns
+-        .values()
+-        .filter(|fp| !fp.export)
+-        .map(|fp| fp.unit.as_str())
+-        .collect();
++    // Another object's unit can have a body here, to inline. The code that a
++    // call runs may return a block that something else holds, where this body
++    // builds a new one.
++    let opaque: HashSet<String> = crate::stack::opaque_units(program).into_iter().map(str::to_string).collect();
+     let instance_methods: HashSet<&str> = program
+         .instances
+         .iter()
+@@ -3532,7 +3530,7 @@
+         f.prim.is_none()
+             && f.ctor.is_none()
+             && !f.meta.prim_body
+-            && !foreign_imports.contains(f.id.as_str())
++            && !opaque.contains(f.id.as_str())
+             && !matches!(
+                 program.lent_entries.get(f.id.as_str()),
+                 Some(crate::core::LentEntry::Imported { .. })
+--- a/seed/src/stack.rs
++++ b/seed/src/stack.rs
+@@ -101,7 +101,7 @@
+ 
+ use crate::core::{Core, FnDef, GlobalId, LocalId, PrimOp, Program};
+ use crate::repr::Class;
+-use std::collections::{BTreeMap, BTreeSet, HashMap};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ 
+ /// The largest payload a frame block may have: a very large object
+ /// belongs on the heap, where the frame is not grown for every call.
+@@ -822,8 +822,7 @@
+             }
+             collect_frame_primitives(&f.body, &mut primitives);
+         }
+-        let opaque: BTreeSet<&str> = p.foreigns.values().filter(|plan| !plan.export)
+-            .map(|plan| plan.unit.as_str()).collect();
++        let opaque = opaque_units(p);
+         let units: Vec<&FnDef> = p.fns.iter()
+             .filter(|f| frame_body_available(f, &opaque, &p.lent_entries)).collect();
+         let index: HashMap<&str, usize> = units.iter().enumerate().map(|(i, f)| (f.id.as_str(), i)).collect();
+@@ -897,8 +896,7 @@
+     /// a greatest fixed point over the call graph so multi-hop consuming
+     /// wrappers (including caller-frame tail forwarding) propagate safely.
+     fn with_summaries(mut self, p: &Program, widen: Widen) -> Facts {
+-        let opaque: BTreeSet<&str> = p.foreigns.values().filter(|plan| !plan.export)
+-            .map(|plan| plan.unit.as_str()).collect();
++        let opaque = opaque_units(p);
+         let units: Vec<&FnDef> = p.fns.iter()
+             .filter(|f| frame_body_available(f, &opaque, &p.lent_entries))
+             .collect();
+@@ -1020,15 +1018,28 @@
+     out
+ }
+ 
++/// Units whose code is somewhere else: foreign imports, and what a linked
++/// object defines. For the second kind the program may keep a body to
++/// inline, which says nothing about the code that a call runs. The object's
++/// own compile can have duplicated an argument that this body only reads,
++/// so only what the object published counts (`Program::imported_non_escape`).
++pub(crate) fn opaque_units(p: &Program) -> BTreeSet<&str> {
++    let private: HashSet<&str> = p.private_modules.iter().map(String::as_str).collect();
++    p.foreigns.values().filter(|plan| !plan.export).map(|plan| plan.unit.as_str())
++        .chain(p.imported_units.keys().map(String::as_str)
++            .filter(|unit| !crate::core::symbol_in_modules(unit, &private)))
++        .collect()
++}
++
+ /// Whether a function has an actual local Core body that can prove either
+ /// borrowed noncapture or owned consumption, rather than an imported cleanup stub.
+ fn frame_body_available(
+     f: &FnDef,
+-    foreign_imports: &BTreeSet<&str>,
++    opaque: &BTreeSet<&str>,
+     lent_entries: &BTreeMap<String, crate::core::LentEntry>,
+ ) -> bool {
+     f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body
+-        && !foreign_imports.contains(f.id.as_str())
++        && !opaque.contains(f.id.as_str())
+         && !matches!(lent_entries.get(f.id.as_str()), Some(crate::core::LentEntry::Imported { .. }))
+ }
+ 

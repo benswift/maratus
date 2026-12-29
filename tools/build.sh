@@ -6,8 +6,8 @@
 #
 # If the program is called main.cinch, the modules beside it belong to it. Options go to the
 # compiler. CINCH_HOME is the compiler's checkout. With RELEASE=1, it's built
-# like `maratus build --release`. If nothing that the program is made of has changed, there's
-# nothing to do.
+# like `maratus build --release`, and else it links the library of tools/library.sh, if there's
+# one. If nothing that the program is made of has changed, there's nothing to do.
 set -eu
 main=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 case $2 in /*) output=$2 ;; *) output=$PWD/$2 ;; esac
@@ -40,6 +40,11 @@ else
     for entry in "$beside"/*.cinch; do ln -s "$entry" "$root/"; done
 fi
 printf 'schema = 2\nname = "maratus/build"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
+library=$([ "${RELEASE:-}" = 1 ] || sh tools/library.sh --folder)
+if [ -n "$library" ]; then
+    mkdir -p "$root/vendor/maratus/library"
+    ln -s "$library" "$root/vendor/maratus/library/0.1.0"
+fi
 
 sh tools/native.sh "$clang" "$work/native" "$work/native.a"
 "$CINCH_HOME/seed/target/release/cinch" build "$root/main.cinch" --no-specialise-arguments \

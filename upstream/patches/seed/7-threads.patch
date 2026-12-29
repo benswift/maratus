@@ -1,0 +1,239 @@
+seed: decode a package once, and use several processors
+
+It decoded each package four times, one module after the other, and then made the program's copies of
+polymorphic functions one by one. Now it decodes twice, and does both on eight threads at most. They
+share one table of positions, so more of them mostly wait.
+
+--- a/seed/src/driver.rs
++++ b/seed/src/driver.rs
+@@ -2243,7 +2243,22 @@
+     // Link-only metadata in the archive, never a second copy of an
+     // admitted module. Even an empty entry means the archive was read.
+     companions: HashMap<PathBuf, Vec<crate::interface::Iface>>,
+-    templates: HashMap<PathBuf, Vec<crate::core::FnDef>>,
++    unfoldings: Unfoldings,
++}
++
++/// The optional unfoldings of each package, decoded together with its
++/// contracts, or at their first use.
++#[derive(Default)]
++struct Unfoldings(HashMap<PathBuf, crate::ifaceopt::ForeignTable>);
++
++impl Unfoldings {
++    fn of(&mut self, cpk: &Path) -> Result<&mut crate::ifaceopt::ForeignTable> {
++        use std::collections::hash_map::Entry;
++        Ok(match self.0.entry(cpk.to_owned()) {
++            Entry::Occupied(known) => known.into_mut(),
++            Entry::Vacant(place) => place.insert(crate::ifaceopt::load_package(cpk)?),
++        })
++    }
+ }
+ 
+ impl ImportedPackages {
+@@ -2271,7 +2286,7 @@
+         self.discovered.push(object.to_owned());
+         self.headers.extend(loaded.headers);
+         self.ifaces.extend(loaded.ifaces);
+-        self.templates.extend(loaded.templates);
++        self.unfoldings.0.extend(loaded.unfoldings.0);
+         self.companions.extend(loaded.companions);
+         Ok(imports)
+     }
+@@ -2386,7 +2401,7 @@
+         }
+         let (interfaces, abi) = crate::package_interfaces::read_interfaces_with_abi(&cpk)?;
+         let table = crate::ifaceopt::from_verified_package(&cpk, &interfaces, abi.as_ref())?;
+-        imported.templates.insert(cpk.clone(), table.templates);
++        imported.unfoldings.0.insert(cpk.clone(), table);
+         let companions = imported.companions.entry(cpk.clone()).or_default();
+         for (iface, _) in interfaces {
+             if !provided.contains(&iface.module) {
+@@ -8292,12 +8307,10 @@
+ /// An entry is reused while the interface file keeps its length and
+ /// modification time.
+ fn read_package_execution_shared(path: &Path) -> Result<std::sync::Arc<serde_json::Value>> {
+-    type Memo = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, std::sync::Arc<serde_json::Value>)>;
+-    static MEMO: std::sync::LazyLock<std::sync::Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
+     let abi_path = package_execution_path(path);
+     let stamp = std::fs::metadata(&abi_path).ok().map(|meta| (meta.len(), meta.modified().ok()));
+     if let Some((len, modified)) = stamp {
+-        if let Some((l, m, abi)) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
++        if let Some((l, m, abi)) = EXECUTIONS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+             if *l == len && *m == modified {
+                 return Ok(abi.clone());
+             }
+@@ -8305,10 +8318,18 @@
+     }
+     let document = crate::package_interfaces::read_abi(&abi_path)?;
+     let abi = std::sync::Arc::new(checked_package_execution(path, &abi_path, document)?);
++    remember_package_execution(path, stamp, &abi);
++    Ok(abi)
++}
++
++type FileStamp = (u64, Option<std::time::SystemTime>);
++type Executions = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, std::sync::Arc<serde_json::Value>)>;
++static EXECUTIONS: std::sync::LazyLock<std::sync::Mutex<Executions>> = std::sync::LazyLock::new(Default::default);
++
++fn remember_package_execution(path: &Path, stamp: Option<FileStamp>, abi: &std::sync::Arc<serde_json::Value>) {
+     if let Some((len, modified)) = stamp {
+-        MEMO.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (len, modified, abi.clone()));
+-    }
+-    Ok(abi)
++        EXECUTIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (len, modified, abi.clone()));
++    }
+ }
+ 
+ fn checked_package_execution(
+@@ -8394,8 +8415,10 @@
+ 
+ fn read_package_object_modules(path: &Path) -> Result<Vec<String>> {
+     let abi_path = package_execution_path(path);
++    let stamp = std::fs::metadata(&abi_path).ok().map(|meta| (meta.len(), meta.modified().ok()));
+     let (document, mut packed) = crate::package_interfaces::read_abi_and_identities(&abi_path)?;
+-    let abi = checked_package_execution(path, &abi_path, document)?;
++    let abi = std::sync::Arc::new(checked_package_execution(path, &abi_path, document)?);
++    remember_package_execution(path, stamp, &abi);
+     let expected_runtime_abi = crate::interface::RUNTIME_ABI_VERSION;
+     let object_bytes =
+         std::fs::read(path).map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
+@@ -9084,6 +9107,7 @@
+     let sarif_cap = Some(std::sync::Arc::new(std::sync::Mutex::new(Vec::<
+         crate::meta_driver::MetaDiagnosticRecord,
+     >::new())));
++    let mut unfoldings = imported.unfoldings;
+     let scx = StagingCx {
+         fixities: module_fixities,
+         files,
+@@ -9455,10 +9479,7 @@
+         let mut templates = Vec::new();
+         for object in &opts.package_objects {
+             let path = package_execution_path(object);
+-            let units = match imported.templates.remove(&path) {
+-                Some(units) => units,
+-                None => crate::ifaceopt::load_package(&path)?.templates,
+-            };
++            let units = std::mem::take(&mut unfoldings.of(&path)?.templates);
+             templates.extend(units.into_iter().filter(|t| {
+                 crate::core::symbol_has_module_prefix(&t.id.symbol(), &packages) && seen.insert(t.id.to_string())
+             }));
+@@ -9536,7 +9557,7 @@
+             for object in &opts.package_objects {
+                 let cpk_path = package_execution_path(object);
+                 if cpk_path.exists() {
+-                    if let Ok(table) = crate::ifaceopt::load_package(&cpk_path) {
++                    if let Ok(table) = unfoldings.of(&cpk_path).map(std::mem::take) {
+                         for b in table.bodies {
+                             if present_fns.insert(b.id.to_string()) {
+                                 foreign.push(b);
+@@ -9838,14 +9859,16 @@
+     if let Some(inst) = &instantiator {
+         // A copy a linked object defines is canonical for its key: a package
+         // that demanded it before that object was built is not served twice.
+-        let linked: std::collections::BTreeSet<&crate::instantiate::Demand> = demands
++        let linked: Vec<&crate::instantiate::Demand> = demands
+             .iter()
+             .chain(package_demands.iter().filter(|(unit, classes)| {
+                 !program.imported_units.contains_key(&crate::repr::spec_name(unit, classes))
+             }))
++            .collect::<std::collections::BTreeSet<_>>()
++            .into_iter()
+             .collect();
+-        for demand in linked {
+-            instantiations.push(inst.ensure(demand, profile, opts)?);
++        for object in crate::package_interfaces::on_few_threads(&linked, |demand| inst.ensure(demand, profile, opts)) {
++            instantiations.push(object?);
+         }
+         if !instantiations.is_empty() {
+             let (lss, units) = package_lss_and_units(&instantiations)?;
+--- a/seed/src/driver/installed_base.rs
++++ b/seed/src/driver/installed_base.rs
+@@ -114,7 +114,7 @@
+                 return Err(Error::plain(format!("a dependency also provides base module {name}")));
+             }
+         }
+-        packages.templates.extend(imported.templates);
++        packages.unfoldings.0.extend(imported.unfoldings.0);
+         let facade = &self.package.modules[self.package.facade_index()].name;
+         let base = tables[facade].clone();
+         if std::env::var_os("CINCH_DEBUG_BASE_ARTIFACT").is_some() {
+--- a/seed/src/ifaceopt.rs
++++ b/seed/src/ifaceopt.rs
+@@ -1411,6 +1411,7 @@
+ /// bodies came from. A unit the table defines is not emitted by this
+ /// compilation: its definition stays in the object the artifact describes,
+ /// so the caller links that object.
++#[derive(Default)]
+ pub struct ForeignTable {
+     pub bodies: Vec<FnDef>,
+     pub templates: Vec<FnDef>,
+@@ -1442,10 +1443,9 @@
+     let error = |message: String| crate::Error::plain(format!("{}: {message}", path.display()));
+     // Unfoldings are bodies, so each artifact is pinned to its module's
+     // implementation key (contract and body hash), not the contract alone.
+-    let mut contracts: BTreeMap<_, _> = interfaces
+-        .iter()
+-        .map(|(iface, hash)| (iface.module.clone(), iface.implementation_key(hash)))
+-        .collect();
++    let mut contracts: BTreeMap<_, _> = crate::package_interfaces::on_few_threads(interfaces, |(iface, hash)| {
++        (iface.module.clone(), iface.implementation_key(hash))
++    }).into_iter().collect();
+     // A private compiler-owned module can supply implementation evidence
+     // to its object consumer without entering the public module directory.
+     if let Some(JsonValue::Arr(rows)) = metadata.get("private_interfaces") {
+--- a/seed/src/package_interfaces.rs
++++ b/seed/src/package_interfaces.rs
+@@ -206,6 +206,7 @@
+         let definitions = self.bodies.check(Arc::clone(bytes))?;
+         let count = self.modules.len() / MODULE_ROW;
+         let mut seen = vec![false; count];
++        let mut ranks = Vec::with_capacity(count);
+         for rank in self.modules.chunks_exact(MODULE_ROW) {
+             let [id] = words(rank, 32)?;
+             let Some(slot) = seen.get_mut(id as usize) else {
+@@ -214,7 +215,11 @@
+             if std::mem::replace(slot, true) {
+                 return Err(invalid("duplicate package manifest index"));
+             }
+-            let row = id as usize * MODULE_ROW;
++            ranks.push(id as usize);
++        }
++        // Each contract is a document of its own.
++        let contract = |id: &usize| -> Decode<(String, Iface)> {
++            let row = id * MODULE_ROW;
+             let [name_at, name_len, hash_at, hash_len, _, _, doc_at, doc_len, _] =
+                 words(self.modules, row)?;
+             let name = text(self.contract_strings.data, name_at, name_len)?;
+@@ -225,10 +230,32 @@
+             if iface.module != name || iface.package_hash(value) != hash {
+                 return Err(invalid("package interface identity mismatch"));
+             }
+-            visit(hash.into(), iface)?;
++            Ok((hash.into(), iface))
++        };
++        for contract in on_few_threads(&ranks, contract) {
++            let (hash, iface) = contract?;
++            visit(hash, iface)?;
+         }
+         Ok(definitions)
+     }
++}
++
++/// What `work` makes of each item, in their order, on eight threads at most.
++/// More of them would mostly wait for each other, because all source
++/// positions are in one table.
++pub(crate) fn on_few_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Send + Sync) -> Vec<R> {
++    #[cfg(not(target_os = "wasi"))]
++    {
++        use rayon::prelude::*;
++        static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
++            let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
++            rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()
++        });
++        if let Some(pool) = &*POOL {
++            return pool.install(|| items.par_iter().map(&work).collect());
++        }
++    }
++    items.iter().map(work).collect()
+ }
+ 
+ struct Document<'a> {

@@ -21,9 +21,10 @@ mise run setup
 . ./env.sh
 ```
 
-`mise run setup` builds the Cinch compiler and then the command `maratus`. The
-first time takes about five minutes with 12 cores. The last line puts both of
-them on the path of this terminal, so each new terminal needs it too.
+`mise run setup` builds the Cinch compiler, Maratus as a library, and the command
+`maratus`. The first time takes about seven minutes with 12 cores. The last line
+puts the command and the compiler on the path of this terminal, so each new
+terminal needs it too.
 
 ## A new project
 

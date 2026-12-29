@@ -1,0 +1,139 @@
+seed: prune a program that links the finished base library
+
+The compiler links its base library in compiled form unless CINCH_BASE_ARTIFACT=0 is set. It then
+took each program for a library, and made code for all that the other modules have: 35 MB of LLVM
+for an application, of which main reaches 13. Now only objects that the caller names do that, and a
+function gets its closure's code if somebody uses it as a value.
+
+--- a/seed/src/codegen.rs
++++ b/seed/src/codegen.rs
+@@ -177,6 +177,18 @@
+     modules: &[String],
+ ) -> Result<String> {
+     Ok(emit_module(profile, program, EmissionKind::Executable, modules, false)?.ir)
++}
++
++/// The modules of a program that is linked with nothing that could name its
++/// units, such as one that takes the base library from its artifact. Like a
++/// whole program, it ships what `main` and its exports reach, and an apply
++/// stub only for a unit that something takes as a value.
++pub fn emit_closed_modules_owned(
++    profile: &crate::core::TargetProfile,
++    program: Program,
++    modules: &[String],
++) -> Result<String> {
++    Ok(emit_module_cow(profile, std::borrow::Cow::Owned(program), EmissionKind::Executable, modules, true, None)?.ir)
+ }
+ 
+ /// Owned variant of [`emit_for_modules`] that releases `program.fns` before
+@@ -1851,7 +1863,7 @@
+             .filter(|unit| emitted_symbol(&unit.name, &shipped_modules))
+             .map(|unit| unit.name.as_str()).collect();
+         Some(reachable_units(&units, &reg, program, None, &roots).into_iter().map(str::to_string).collect())
+-    } else if prune && !object && emit_modules.is_empty() {
++    } else if prune && !object {
+         Some(reachable_units(&units, &reg, program, main_exit.as_ref().map(|e| e.as_str()), &[]).into_iter().map(str::to_string).collect())
+     } else if !program.private_modules.is_empty() {
+         let own: Vec<&str> = units
+@@ -1899,7 +1911,9 @@
+     }
+     let mut closure_taken: HashSet<String> = HashSet::new();
+     for u in &units {
+-        closure_taken.extend(u.scan.closures_taken.iter().cloned());
++        if reachable.as_ref().is_none_or(|live| live.contains(u.name.as_str())) {
++            closure_taken.extend(u.scan.closures_taken.iter().cloned());
++        }
+     }
+     for mut u in units {
+         let primitive = primitive_symbols.contains(&u.name);
+@@ -1919,7 +1933,7 @@
+         if let Some(reachable) = &reachable {
+             // A subset build keeps every primitive wrapper, as it did before
+             // private modules were pruned by reach.
+-            let kept = primitive && has_private_modules;
++            let kept = primitive && has_private_modules && !prune;
+             if !reachable.contains(u.name.as_str()) && !kept {
+                 continue;
+             }
+--- a/seed/src/driver.rs
++++ b/seed/src/driver.rs
+@@ -7898,6 +7898,17 @@
+         && !module_preludes.keys().any(|m| base.contains(m.as_str()))
+ }
+ 
++/// The units behind the program's `foreign export`s, which C calls by name,
++/// apart from those of the modules in `excluded`.
++fn exported_units(program: &crate::core::Program, excluded: &HashSet<String>) -> Vec<String> {
++    program
++        .foreigns
++        .values()
++        .filter(|plan| plan.export && !crate::core::symbol_has_module_prefix(&plan.unit, excluded))
++        .map(|plan| plan.unit.clone())
++        .collect()
++}
++
+ /// The units a program linking objects defines itself, as private copies
+ /// (`Program::private_modules` takes symbols as well as modules): every
+ /// unit `foreign` claims that no linked object defines. Those are the
+@@ -9610,12 +9621,15 @@
+     // a two-line program no longer optimises the whole base library to
+     // emit a few hundred lines. The prelude's constructors, instances and
+     // primitives are not roots of their own here (an instance lives when a
+-    // live body builds its dictionary); a rewrite rule's template is a
+-    // root, since driving may introduce what it names. The sweep after
+-    // inlining still runs, with the full rules.
++    // live body builds its dictionary), and with a `main` neither are the
++    // program's; a rewrite rule's template is a root, since driving may
++    // introduce what it names. The sweep after inlining still runs.
++    // The base artifact is a package object by now, and nothing in it can
++    // name a unit of the program, so only the caller's own objects count.
+     let closed_build = matches!(mode, Mode::Build | Mode::Run | Mode::EmitIr)
+         && (emit_modules.is_empty() || base_artifact.is_some())
+-        && opts.package_objects.is_empty();
++        && query_opts.package_objects.is_empty();
++    let closed_program = closed_build && program.main.is_some();
+     if closed_build && std::env::var_os("CINCH_NO_PRUNE").is_none() {
+         let mut roots: Vec<String> = Vec::new();
+         let mut mentioned: Vec<String> = Vec::new();
+@@ -9633,12 +9647,16 @@
+                 }
+             }
+         }
+-        let prelude_modules: std::collections::HashSet<String> = prelude_module_names
++        let mut reached_only: std::collections::HashSet<String> = prelude_module_names
+             .iter()
+             .filter(|m| !project_order.contains(m))
+             .cloned()
+             .collect();
+-        crate::simplify::prune_excluding(&mut program, &roots, &prelude_modules);
++        if closed_program {
++            roots.extend(exported_units(&program, &reached_only));
++            reached_only.extend(project_order.iter().cloned());
++        }
++        crate::simplify::prune_excluding(&mut program, &roots, &reached_only);
+         trim_allocator();
+     }
+     drop(project_order);
+@@ -9990,8 +10008,12 @@
+         // Private modules are kept only as far as this artifact reaches
+         // them: none of their constructors, instances or primitives is a
+         // root of its own.
+-        let pruned = if mode == Mode::EmitObject || !program.private_modules.is_empty() {
++        let pruned = if mode == Mode::EmitObject || closed_program || !program.private_modules.is_empty() {
+             let mut excluded = unselected.clone();
++            if closed_program {
++                roots.extend(exported_units(&program, &unselected));
++                excluded.extend(emit_modules.iter().cloned());
++            }
+             excluded.extend(program.private_modules.iter().cloned());
+             // The base artifact's and the linked packages' own units are no
+             // roots here either: their objects define what they export. A
+@@ -10266,6 +10288,8 @@
+         ir
+     } else if emit_modules.is_empty() {
+         codegen::emit_for_owned(profile, program)?
++    } else if closed_program {
++        codegen::emit_closed_modules_owned(profile, program, &emit_modules)?
+     } else {
+         codegen::emit_for_modules_owned(profile, program, &emit_modules)?
+     };

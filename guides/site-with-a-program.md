@@ -49,9 +49,9 @@ make setting = do
 what the lines at the top of the file say. `Checked` stands for a `Result` with a
 list of problems in its `Err`, and `<-?` ends the block there.
 
-The commands stay the same. The first build compiles the program, which takes
-about 20 seconds, and later ones only do so if the program has changed. A text
-that you save while `maratus dev` runs is on its page at once.
+The commands stay the same. A build compiles the program first if it has changed,
+which takes about 6 seconds. A text that you save while `maratus dev` runs is on
+its page at once.
 
 ## Pages that say more
 

@@ -36,6 +36,9 @@ data Order = {
   work: String,
   -- | Whether to take longer for a faster program.
   release: Bool,
+  -- | Whether to link a framework that's compiled already, if there's one. The compiler then
+  -- says nothing about its modules.
+  linked: Bool,
   -- | Whether to bring the packages that only some modules of the project need.
   optional: Bool,
 }
@@ -160,7 +163,8 @@ planned verb order = do
         else compiled-parts checkout order.work needed)
       sources <- inputs needed
       entry <- files/below (files/folder-of order.program)
-      let links = linked order.program sources
+      library <- (if order.linked && not order.release then finished checkout else None)
+      let links = append (sources-of order.program sources) (maybe [] (\folder -> [("vendor/maratus/library/0.1.0", folder)]) library)
       map (\made -> Plan
         { checkout, needed, made, links
         , stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links }) native
@@ -216,11 +220,26 @@ make-alone verb meanwhile order = do
 -- | The files of a build: the name in its folder, and where it really is.
 type Links = List (String, String)
 
-linked: (program: String) -> List (String, File) -> Links
-linked program sources =
+sources-of: (program: String) -> List (String, File) -> Links
+sources-of program sources =
   ("main.cinch", program) : filter-map (\(folder, file) ->
     if file.name == "main.cinch" || is-native folder file then None
       else Some (file.name, under folder file.name)) sources
+
+-- | The folder with the framework as a library, from `tools/library.sh`. A module that's in it
+-- comes from there, so it has to be newer than all of the framework's sources.
+finished: (checkout: String) -> [IO] Option String
+finished checkout = do
+  home <- framework
+  case home of
+    None -> None
+    Some (folder, _) -> do
+      let library = under folder (".local/library/" <> last-part checkout)
+      made <- files/below library
+      sources <- each (\part -> files/below (under folder part)) ["src", "upstream/cinch-sqlite/src"]
+      case find (\file -> file.name == "started") made of
+        Some start | all (\file -> file.changed < start.changed) (concat sources) -> Some library
+        _ -> None
 
 -- C files are only inputs. The root of a module has Cinch files, or data for them.
 is-native: String -> File -> Bool

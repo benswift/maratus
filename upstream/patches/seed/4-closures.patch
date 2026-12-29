@@ -1,0 +1,87 @@
+seed: ask the object that has a function for its closure entry
+
+A closure over captured values named the private symbol `F.app`, also where F is in another object:
+"use of undefined value".
+
+--- a/seed/src/codegen.rs
++++ b/seed/src/codegen.rs
+@@ -16430,6 +16430,26 @@
+         out
+     }
+ 
++    /// The address of a unit's apply stub, as a word. A stub is private to
++    /// the object that defines its unit, so for a unit of another object
++    /// this reads it from the closure that the object publishes.
++    fn apply_stub(&mut self, name: &str) -> String {
++        let is_external = self.reg.external_units.contains(name)
++            || (!self.reg.emit_modules.is_empty()
++                && !emitted_symbol(name, &self.reg.emit_modules)
++                && !self.reg.prims.iter().any(|op| op.symbol() == name));
++        if is_external {
++            let closure = self.b.reg();
++            self.b.line(&format!("{closure} = call i64 @{}()", quote(&format!("{name}.object-closure"))));
++            let block = self.b.reg();
++            self.b.line(&format!("{block} = inttoptr i64 {closure} to ptr"));
++            return self.b.load_at(&block, 0);
++        }
++        let stub = self.b.reg();
++        self.b.line(&format!("{stub} = ptrtoint ptr @{} to i64", quote(&format!("{name}.app"))));
++        stub
++    }
++
+     /// The first-class value of a code generation unit: its static closure
+     /// word, or for a zero-arity unit (a thunk) the result of calling it.
+     fn unit_value(&mut self, name: &str) -> Result<String> {
+@@ -16714,25 +16734,7 @@
+                 let p = self.b.reg();
+                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
+                 let code = self.b.load_at(&p, 0);
+-                let is_external = self.reg.external_units.contains(fn_id.as_str())
+-                    || (!self.reg.emit_modules.is_empty()
+-                        && !emitted_symbol(&fn_id.symbol(), &self.reg.emit_modules)
+-                        && !self.reg.prims.iter().any(|op| op.symbol() == fn_id.symbol()));
+-                let want = if is_external {
+-                    let ext_clo = self.b.reg();
+-                    self.b.line(&format!(
+-                        "{ext_clo} = call i64 @{}()",
+-                        quote(&format!("{}.object-closure", fn_id.symbol()))
+-                    ));
+-                    let ep = self.b.reg();
+-                    self.b.line(&format!("{ep} = inttoptr i64 {ext_clo} to ptr"));
+-                    self.b.load_at(&ep, 0)
+-                } else {
+-                    let r = self.b.reg();
+-                    let app = quote(&format!("{}.app", fn_id.symbol()));
+-                    self.b.line(&format!("{r} = ptrtoint ptr @{app} to i64"));
+-                    r
+-                };
++                let want = self.apply_stub(&fn_id.symbol());
+                 let eq_code = self.b.reg();
+                 self.b.line(&format!("{eq_code} = icmp eq i64 {code}, {want}"));
+                 let cond = if *check_env_len {
+@@ -16915,11 +16917,7 @@
+                 let bytes = (3 + env_words) * 8;
+                 let c = self.b.reg();
+                 self.b.line(&shaped_alloc_call(self.reg, &c, bytes, block::KIND_CLOSURE, self.reg.closure_desc(&fn_id.symbol())));
+-                let cw = self.b.reg();
+-                self.b.line(&format!(
+-                    "{cw} = ptrtoint ptr @{app} to i64",
+-                    app = quote(&format!("{fn_id}.app"))
+-                ));
++                let cw = self.apply_stub(&fn_id.symbol());
+                 self.b.store_at(&c, 0, &cw);
+                 self.b.store_at(&c, 8, &arity_words.to_string());
+                 self.b.store_at(&c, 16, &env_words.to_string());
+@@ -17542,11 +17540,7 @@
+             // `{ code; arity; nfilled; saved... }`: the same prefix the
+             // heap closure has (`Core::Lam` above).
+             let arity = self.reg.arity_of(&fn_id.symbol())?;
+-            let cw = self.b.reg();
+-            self.b.line(&format!(
+-                "{cw} = ptrtoint ptr @{app} to i64",
+-                app = quote(&format!("{fn_id}.app"))
+-            ));
++            let cw = self.apply_stub(&fn_id.symbol());
+             self.b.store_at(&payload, 0, &cw);
+             self.b.store_at(&payload, 8, &arity.to_string());
+             self.b.store_at(&payload, 16, &env.to_string());

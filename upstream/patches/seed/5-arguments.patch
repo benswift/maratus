@@ -1,0 +1,59 @@
+seed: name what a primitive only borrows, also in a program that links packages
+
+An argument that's a `case` or an `if` got no name if the primitive only borrows it, so nothing freed
+it, and the compiler stopped: "ownership verifier rejected ... unbound owned argument".
+
+--- a/seed/src/rc.rs
++++ b/seed/src/rc.rs
+@@ -190,7 +190,7 @@
+         return Ok(program);
+     }
+     close_join_captures(&mut program, projection.as_deref_mut());
+-    name_call_arguments(&mut program);
++    name_call_arguments(&mut program, boundary.is_some_and(|b| !b.closed));
+     let ctors = Ctors::of(&program);
+     let shipped: HashSet<&str> = boundary.into_iter().flat_map(|b| b.modules).map(String::as_str).collect();
+     let private_modules: HashSet<&str> = program.private_modules.iter().map(String::as_str).collect();
+@@ -3189,7 +3189,7 @@
+ /// it every argument after it. Values (locals, immediate constants and
+ /// static closures of positive-arity units) need no name.
+ #[crate::grows_stack]
+-fn name_call_arguments(program: &mut Program) {
++fn name_call_arguments(program: &mut Program, open: bool) {
+     let mut results: HashMap<String, Class> = program
+         .imported_units
+         .iter()
+@@ -3226,7 +3226,7 @@
+             params.insert(f.id.to_string(), f.repr.params.clone());
+         }
+     }
+-    let cx = Callees { results: &results, arity: &arity, params: &params };
++    let cx = Callees { results: &results, arity: &arity, params: &params, open };
+     let process = |f: &mut crate::core::FnDef| {
+         if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+             return;
+@@ -3305,6 +3305,9 @@
+     results: &'a HashMap<String, Class>,
+     arity: &'a HashMap<String, usize>,
+     params: &'a HashMap<String, Vec<Class>>,
++    /// Whether the program is linked with objects that have already fixed
++    /// what the primitives they share with it lend.
++    open: bool,
+ }
+ 
+ #[crate::grows_stack]
+@@ -3321,9 +3324,13 @@
+         name_args_in(k, cx, classes, next);
+     }
+     let Core::App(head, args) = e else { return };
++    let primitive;
+     let (saturated, params) = match &**head {
+         Core::Global(g, _) => (cx.arity.get(g.as_str()) == Some(&args.len()), cx.params.get(g.as_str())),
+-        Core::Prim(op) => (op.arity() == args.len(), None),
++        Core::Prim(op) => {
++            primitive = crate::codegen::prim_param_classes(*op);
++            (op.arity() == args.len(), cx.open.then_some(&primitive))
++        }
+         _ => (false, None),
+     };
+     if !saturated {

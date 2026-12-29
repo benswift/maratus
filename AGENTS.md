@@ -14,6 +14,8 @@ things are, the [guides](guides/install.md) how it's used, and
   listens on a Unix socket under `.local`
 - `mise run newest` moves to the newest Cinch. Do that before new work, in a
   commit of its own
+- after a change in `src/`, every build compiles Maratus too, until
+  `sh tools/library.sh` has made the library again, which takes two minutes
 
 ## Writing Cinch
 
@@ -34,6 +36,13 @@ things are, the [guides](guides/install.md) how it's used, and
 
 - `mise run setup` fills `upstream/`. Never edit a package there. A change to one
   is a patch in `upstream/patches`
+- the patches in `upstream/patches/seed` correct what the compiler does with a
+  library, and each says why at its top. If one doesn't fit a newer Cinch, setup
+  says so and builds go on without a library. Correct it, or remove it if Cinch no
+  longer needs it
+- if a build ends with "treats an argument differently from another linked
+  object's", the program would have crashed. Without the folder `.local/library`
+  it builds. The fault is in how Cinch makes copies of generic functions
 - `vendor/` has unchanged copies. We write no C of our own
 - nothing goes to Cinch's own repository or forum before Ben has seen the text
 

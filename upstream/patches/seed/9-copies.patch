@@ -1,0 +1,110 @@
+seed: publish only the demanded copy from an object made for it
+
+A program's copy of a package's polymorphic function comes in an object of its own, with a copy of
+each function that it calls. The package's object can have one of those as well, made for other
+callers, so that it frees another argument. The linker kept the package's copy, the program and the
+new object went by theirs, and a value was freed twice. Now such an object keeps its other copies to
+itself, and a build ends with an error if two objects still say different things about one function.
+
+--- a/seed/src/driver.rs
++++ b/seed/src/driver.rs
+@@ -8069,6 +8069,21 @@
+     }
+ }
+ 
++/// Record what `object` publishes about `symbol`. Another linked object can
++/// have a copy of the same unit, and the linker keeps one of them, so a
++/// caller can only go by what both say.
++fn publish<T: PartialEq>(
++    out: &mut std::collections::BTreeMap<String, T>, object: &Path, symbol: &str, says: T,
++) -> Result<()> {
++    if out.get(symbol).is_some_and(|other| *other != says) {
++        return Err(Error::plain(format!(
++            "{}: its copy of {symbol} treats an argument differently from another linked object's", object.display()
++        )));
++    }
++    out.insert(symbol.to_string(), says);
++    Ok(())
++}
++
+ /// Optional per-unit non-escape parameter summaries published by package objects
+ /// (`"non_escape": [bool, ...]`). Missing summaries default to absent so older/
+ /// pinned prebuilt base `.cpk` artifacts remain readable without lockfile churn.
+@@ -8087,7 +8102,7 @@
+             let Some(modes) = modes else {
+                 return Err(Error::plain(format!("{}: malformed non_escape modes for {symbol}", object.display())));
+             };
+-            out.insert(symbol.to_string(), modes);
++            publish(&mut out, object, symbol, modes)?;
+         }
+     }
+     Ok(out)
+@@ -8257,7 +8272,7 @@
+             let Some(modes) = modes else {
+                 return Err(Error::plain(format!("{}: malformed lent modes for {symbol}", object.display())));
+             };
+-            out.insert(symbol.to_string(), (modes, width as usize));
++            publish(&mut out, object, symbol, (modes, width as usize))?;
+         }
+     }
+     Ok(out)
+@@ -10494,10 +10509,12 @@
+ /// with the linked packages' templates, cut to what the demanded unit
+ /// reaches before anything is optimised, so the object depends on nothing
+ /// of the program that demanded it: two demanders build the same bytes.
+-/// The copies of templates it makes are its own units, defined with
+-/// weak-ODR linkage; a unit a linked object defines is declared, and any
+-/// other unit it reaches (the base's) is a private copy, as in a package
+-/// object.
++/// The demanded copy is its only public unit, with weak-ODR linkage; a unit
++/// a linked object defines is declared, and any other unit it reaches (the
++/// base's, and the other copies it makes) is a private copy, as in a package
++/// object. The code here is compiled for the bodies here: which arguments a
++/// callee borrows, and which may be in the caller's frame. Another object's
++/// definition of the same copy can treat its arguments differently.
+ pub(crate) fn build_instantiation(
+     inst: &crate::instantiate::Instantiator,
+     demand: &crate::instantiate::Demand,
+@@ -10531,11 +10548,10 @@
+     let roots = [crate::specialize::ObjectRoot::Unit { symbol: unit.clone(), classes: classes.clone() }];
+     let (mut program, _, families) =
+         crate::specialize::optimize_object_with_foreign(&program, profile, &roots, &[], &opts.simplifier())?;
+-    let mut emit: Vec<String> = program.fns.iter().filter(|f| inst.defines(&f.id.symbol())).map(|f| f.id.to_string()).collect();
+-    emit.sort();
+-    if !emit.contains(&name) {
++    if !program.fns.iter().any(|f| f.id.as_str() == name) {
+         return Err(Error::plain(format!("instantiating {name} from its template made no copy of it")));
+     }
++    let emit = vec![name.clone()];
+     let own: HashSet<&str> = emit.iter().map(String::as_str).collect();
+     program.private_modules = linked_private_units(&program, |symbol| {
+         !crate::core::symbol_in_modules(symbol.strip_suffix("#tail").unwrap_or(symbol), &own)
+--- a/seed/src/instantiate.rs
++++ b/seed/src/instantiate.rs
+@@ -4,9 +4,8 @@
+ //! its own code uses. A consumer that calls one at another vector demands
+ //! the copy by its deterministic name (`text/util.total@O`) and links an
+ //! instantiation object that defines it: the copy made from the template
+-//! the package carries, with every other copy that copy calls, each with
+-//! weak-ODR linkage, so the linker keeps one definition however many
+-//! objects carry it. The consumer's own object only references the name,
++//! the package carries, with weak-ODR linkage, and a private copy of every
++//! other unit it calls. The consumer's own object only references the name,
+ //! so a package body edit replaces instantiation objects and never the
+ //! consumer's object at `local` or `module` lowering scope.
+ //!
+@@ -115,14 +114,6 @@
+     /// Whether `unit` has a template to instantiate it from.
+     pub fn has_template(&self, unit: &str) -> bool {
+         self.template_ids.contains(unit)
+-    }
+-
+-    /// The units an instantiation object defines: the copies of the
+-    /// templates its root reaches (`unit@classes`, and their value
+-    /// specialisations and workers).
+-    pub fn defines(&self, symbol: &str) -> bool {
+-        let owner = symbol.strip_suffix("#tail").unwrap_or(symbol);
+-        owner.split_once('@').is_some_and(|(base, _)| self.template_ids.contains(base))
+     }
+ 
+     /// The templates `unit` reaches through the units its body names, in
