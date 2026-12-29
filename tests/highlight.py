@@ -7,7 +7,7 @@
     tests/highlight.py PROGRAM [CONTENT]
 
 PROGRAM is tests/programs/highlight.cinch, built. CONTENT is a folder of Markdown files whose
-fenced code blocks are highlighted too. It's skipped if it isn't there."""
+fenced code blocks are highlighted too, the guides unless it's given."""
 
 from __future__ import annotations
 
@@ -21,9 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from pathlib import Path
 
-# The checkout that has `upstream` filled is this one, or one that it's inside.
-PLACES = [folder / "upstream/benswift.me-baseline/src/content" for folder in Path(__file__).resolve().parents]
-CONTENT = next((place for place in PLACES if place.is_dir()), PLACES[1])
+CONTENT = Path(__file__).resolve().parents[1] / "guides"
 UNKNOWN = 2
 JOBS = 4
 

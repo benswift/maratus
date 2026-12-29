@@ -217,7 +217,8 @@ them that don't come from the declaration, such as "Search", are in English.
 ## Who may do what
 
 The first parameter of a resource's functions is whoever asks. Here it's `Unit`,
-because nobody signs in. In the admin pilot it's an account:
+because nobody signs in. In the example
+[admin](../examples/admin/README.md) it's an account:
 
 ```cinch
 data Actor = { id: Id Account, name: String, role: Role }
@@ -249,7 +250,7 @@ visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [ac
 changes somebody's role, it sends one, and their open pages ask again.
 
 Maratus has no accounts or passwords. The admin's
-[session.cinch](../../pilots/admin/src/admin/session.cinch) keeps sessions in
+[session.cinch](../examples/admin/src/admin/session.cinch) keeps sessions in
 the database, and its page for signing in only has a button for each invented
 person.
 
@@ -294,7 +295,7 @@ among the choices. If an author is hidden from somebody, the form of the
 publication doesn't mention them, and saving it keeps the link.
 
 Two resources can refer to each other in circles, and two Cinch modules can't,
-so the admin keeps its [subjects](../../pilots/admin/src/admin/subjects.cinch)
+so the admin keeps its [subjects](../examples/admin/src/admin/subjects.cinch)
 in a file of their own.
 
 ## Pictures
@@ -342,7 +343,7 @@ programme-link _ event = live!{<p><a class="button" href={address-of event}>Prog
 ```
 
 The admin's
-[programme of an event](../../pilots/admin/src/admin/programme.cinch) is a page
+[programme of an event](../examples/admin/src/admin/programme.cinch) is a page
 written by hand. It reads the talks with a statement of its own, and publishes
 several of them with the action that the other pages have. Its state and
 functions are an `Inner`, which is like the `View` of a live page and also gets

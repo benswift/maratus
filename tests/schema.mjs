@@ -134,7 +134,10 @@ try {
       if (problem) wrong.push(problem)
     }
   }
-  await Promise.all([...Array.from({ length: 6 }, worker), ...[places, fresh, layout].map((one) => one().catch((error) => wrong.push(`${one.name}: ${error.message}`)))])
+  const alone = (one) => one().catch((error) => wrong.push(`${one.name}: ${error.message}`))
+  // The first one builds the checker, if there's none yet.
+  await alone(fresh)
+  await Promise.all([...Array.from({ length: 6 }, worker), alone(places), alone(layout)])
   for (const one of wrong) console.error(one)
   console.log(`${cases.length + 3 - wrong.length} of ${cases.length + 3} cases are as they should be`)
   process.exitCode = wrong.length ? 1 : 0

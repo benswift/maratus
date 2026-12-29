@@ -9,8 +9,8 @@
 // - `text` is a part of what the commands before it wrote, with … for anything
 // - a block with title="FILE" is a whole file, which is written there
 // - `json` is what goes over the wire, for the checks to compare
-// - any other block has to be in a file of the project, the framework or a pilot, apart from
-//   the white space. A line with only … leaves something out
+// - any other block has to be in a file of the project or of this repository, apart from the
+//   white space. A line with only … leaves something out
 //
 // `skip` after the language leaves a block out. Links to files have to lead somewhere.
 //
@@ -27,8 +27,7 @@ if (!whichChrome()) {
   console.log("There's no Chrome here. Set CHROME to one");
   process.exit(77);
 }
-const framework = resolve(import.meta.dirname, ".."),
-  workspace = resolve(framework, "..");
+const framework = resolve(import.meta.dirname, "..");
 const env = { ...process.env, PATH: `${dirname(resolve(command))}:${process.env.PATH}` };
 
 /** The blocks of code in a guide, with the line that each starts on. */
@@ -141,17 +140,15 @@ function* files(folder) {
   }
 }
 const places = [
-  "maratus/src",
-  "maratus/templates",
-  "maratus/command",
-  "maratus/tests/programs",
-  "pilots/admin",
-  "pilots/benswift.me",
-  "pilots/package-docs",
-  "tools/vite-plugin-cinch",
+  "src",
+  "templates",
+  "command",
+  "tests/programs",
+  "examples",
+  "packages",
 ];
 const known = places
-  .flatMap((place) => [...files(join(workspace, place))])
+  .flatMap((place) => [...files(join(framework, place))])
   .map((file) => squeezed(readFileSync(file, "utf8")));
 
 /** Whether a file has all of this, in its order. */

@@ -32,7 +32,7 @@ maratus new garden
 cd garden
 mkdir client
 cd client
-pnpm add --save-dev vite@8 "vite-plugin-cinch@link:$MARATUS_WORK/tools/vite-plugin-cinch"
+pnpm add --save-dev vite@8 "vite-plugin-cinch@link:$MARATUS_HOME/packages/vite-plugin-cinch"
 cd ..
 ```
 
@@ -178,12 +178,8 @@ maratus dev
 - each `instantiate` has a memory of its own, so two elements on a page don't
   share anything. `dispose` lets go of it
 
-The plugin's [README](../../tools/vite-plugin-cinch/README.md) has the rest,
-such as the types for TypeScript and native tests of a module. The light on the
-pictures of the pilot benswift.me is a
-[larger module](../../pilots/benswift.me/client/typed-art/radiance.cinch), with
-[measurements](../../pilots/benswift.me/client/MEASUREMENTS.md) beside the same
-in TypeScript.
+The plugin's [README](../packages/vite-plugin-cinch/README.md) has the rest,
+such as the types for TypeScript and native tests of a module.
 
 ## While you work on it
 
@@ -200,21 +196,21 @@ A change in `soil.cinch` is in the open page after about three seconds.
 
 There, Vite can put a hash into every name, so that browsers may keep the files.
 With `build.manifest` in its settings, it writes a list of them, and
-[maratus/vite](../src/maratus/vite.cinch) reads that. The pilot does it like
-this:
+[maratus/vite](../src/maratus/vite.cinch) reads that, from the folder `place`
+here. The files get addresses that start with `/client/`:
 
 ```cinch
-  bundle <- vite/bundle "/_client/" (under folder "_client")
+      built <- vite/bundle "/client/" place
 ```
 
-`outputs bundle` are the files for the site. `script "site.ts" bundle` gives the
+`outputs built` are the files for the site. `script "site.ts" built` gives the
 tags for the head of a page: the script, its styles, and what it imports. If
 Vite hasn't made such a file, that's a problem like any other, and the build
 says so.
 
-Svelte and Vue can also write their HTML while the site is built. The pilot does
-that, so people see its Svelte components before any script runs. Its
-[README](../../pilots/benswift.me/client/README.md) says how.
+Svelte and Vue can also write their HTML while the site is built, so that people
+see a component before any script runs. Let a script of the client render it into
+a file, such as JSON, and the site's program can read that.
 
 ## On a live page
 

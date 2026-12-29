@@ -1,6 +1,6 @@
 // Measures the framework: node measure.mjs COMMAND [PART]...
 //
-// COMMAND is maratus/bin/maratus. The parts are `site`, `server`, `compile` and `manual`, and all
+// COMMAND is bin/maratus. The parts are `site`, `server`, `compile` and `manual`, and all
 // of them take 12 minutes. Each line has the median, and in brackets the lowest and the highest
 // value and how many there are. Everything else on this computer makes the numbers worse.
 import net from "node:net";
@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import "./tools/stopped.mjs";
 
 const [command, ...words] = [resolve(process.argv[2]), ...process.argv.slice(3)];
-const root = resolve(import.meta.dirname, "../.."),
+const root = resolve(import.meta.dirname, ".."),
   local = process.env.MARATUS_TESTS ?? join(root, ".local/build/tests");
 mkdirSync(local, { recursive: true });
 const home = mkdtempSync(join(local, "measure-"));
@@ -225,8 +225,8 @@ const parts = {
     execFileSync(
       "sh",
       [
-        join(root, "maratus/tools/build.sh"),
-        join(root, "maratus/tests/programs/counter.cinch"),
+        join(root, "tools/build.sh"),
+        join(root, "tests/programs/counter.cinch"),
         program,
       ],
       { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, RELEASE: "1" } },
@@ -317,22 +317,22 @@ const parts = {
 
   async manual() {
     const out = join(home, "manuals");
-    for (const [name, folder] of [
-      ["cinch-sqlite, 24 modules", "upstream/cinch-sqlite"],
-      ["the framework itself", "maratus"],
+    for (const [name, folder, as] of [
+      ["cinch-sqlite, 24 modules", "upstream/cinch-sqlite", "sqlite"],
+      ["the framework itself", ".", "maratus"],
     ]) {
       say(
         `the manual of ${name}`,
-        seconds(await times(1, () => run(root, "docs", folder, "--out", join(out, folder)))),
+        seconds(await times(1, () => run(root, "docs", folder, "--out", join(out, as)))),
         "s",
         1,
       );
-      const pages = join(out, `${folder}-again`);
+      const pages = join(out, `${as}-again`);
       say(
         "its pages alone, from what the compiler said",
         seconds(
           await times(5, () =>
-            run(root, "docs", "pages", join(out, `${folder}.work/data`), "--out", pages),
+            run(root, "docs", "pages", join(out, `${as}.work/data`), "--out", pages),
           ),
         ),
         "s",

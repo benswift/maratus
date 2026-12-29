@@ -1,0 +1,84 @@
+[tools]
+node = "26"
+pnpm = "latest"
+uv = "latest"
+shellcheck = "latest"
+# Makes the parser that colours Cinch in manuals, from the grammar for editors
+tree-sitter = "latest"
+# To build the compiler where it isn't yet
+rust = "1.100.1"
+# What the compiler needs to make programs. macOS has its own
+"conda:clang-21" = { version = "21.1.8", os = ["linux"] }
+# For the tests with a database. Its server runs from .local, on a Unix socket.
+postgres = "17.11"
+
+[env]
+_.source = "env.sh"
+
+[tasks.setup]
+description = "Get the compiler and packages, and build maratus and its other commands"
+run = [
+  # env.sh has this folder on the path, for commands that need them anywhere
+  "mkdir -p .local/bin && for one in node pnpm; do ln -sf \"$(mise which $one)\" .local/bin/$one; done",
+  "sh upstream/toolchain.sh",
+  "sh upstream/setup.sh",
+  "sh tools/build.sh command/slides.cinch bin/maratus-slides & sh tools/build.sh command/main.cinch bin/maratus && wait $!",
+  "ln -sf ../tools/schema.sh bin/maratus-schema",
+  "ln -sf ../tools/postgres.sh bin/maratus-postgres",
+  "node --no-warnings packages/docs/tools/search.mjs \"$CINCH_HOME\" packages/docs/client/made/manual.js",
+  "cd packages/docs && ../../bin/maratus build",
+  "ln -sf ../packages/docs/build/dev/maratus-docs bin/maratus-docs",
+]
+
+[tasks.newest]
+description = "Move to the newest Cinch, and build everything with it"
+run = [
+  "revision=$(git ls-remote https://github.com/iand675/cinch.git refs/heads/main | cut -f 1) && [ -n \"$revision\" ] && echo \"$revision\" >tools/cinch-revision",
+  "mise run setup",
+]
+
+[tasks.test]
+description = "Run the framework's tests, or those named after it"
+run = "sh tests/run.sh"
+
+[tasks."test:guides"]
+description = "Do what the guides say, and look at the results in Chrome"
+run = "sh tests/run.sh guides"
+
+[tasks."test:docs"]
+description = "Make manuals of small packages, of hostile data and of real packages, and use them in Chrome and Firefox"
+run = [
+  "node packages/docs/tests/pages.mjs bin/maratus-docs",
+  "node packages/docs/tests/types.mjs bin/maratus-docs \"$CINCH_HOME/packages/web\" upstream/cinch-sqlite",
+]
+
+[tasks."test:admin"]
+description = "Run the tests of examples/admin on SQLite and PostgreSQL: directly, over HTTP, in Chrome and in Firefox"
+run = "sh examples/admin/tests/run.sh"
+
+[tasks."test:plugin"]
+description = "Run the tests of the Vite plugin for Cinch"
+dir = "packages/vite-plugin-cinch"
+run = ["pnpm install --frozen-lockfile", "pnpm run check", "pnpm run test"]
+
+[tasks.measure]
+description = "Time sites, the server, compiling and manuals, or those named after it. Takes 12 minutes, on a computer that does nothing else"
+run = "node tests/measure.mjs bin/maratus"
+
+[tasks."measure:admin"]
+description = "Measure an optimised admin on both databases: times, sizes, and memory with thousands of pages"
+dir = "examples/admin"
+run = ["maratus build --release", "ADMIN=build/release/admin maratus postgres run node tests/measure.mjs"]
+
+[tasks."soak:admin"]
+description = "Use an optimised admin like many people at once, for 10 minutes on both databases, and watch its memory, files and answers"
+dir = "examples/admin"
+run = ["maratus build --release", "ADMIN=build/release/admin maratus postgres run node tests/soak.mjs"]
+
+[tasks.lint]
+description = "Check the shell scripts, the layout of our Cinch, and every module of the framework"
+run = [
+  "shellcheck -x -P upstream upstream/*.sh tools/*.sh tools/format client/*.sh tests/run.sh tests/data/run.sh tests/data/tools/*.sh examples/admin/tests/run.sh examples/admin/tools/*.sh packages/docs/tools/*.sh",
+  "sh tools/format",
+  "sh tools/check.sh",
+]

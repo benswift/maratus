@@ -86,14 +86,16 @@ somewhere on the same site. The lists and forms of
 A file that ends in `.mdx` can have tags with a capital letter, such as
 `<YouTube id="dQw4w9WgXcQ" />`, and comments in `{/* … */}`. No JavaScript runs:
 a value in braces is a text, a number, `true` or `false`, or a list or an object
-of these. The program of the site says how it shows each one. This is from the
-port of benswift.me:
+of these. The program of the site says how it shows each one:
 
 ```cinch
-shown: Material -> Use -> SafeHtml -> Checked SafeHtml
-shown material use content =
-…
-    "YouTube" -> map finished ((only (video <$> field "id" <*> or-else "YouTube video" "title" text)).run use.given)
+shown: Use -> SafeHtml -> Checked SafeHtml
+shown use content = case use.name of
+  "YouTube" -> map video ((only (Video <$> required "id" text <*> or-else "A video" "title" text)).run use.given)
+  _ -> usual use content
+
+video: Video -> SafeHtml
+video one = Html/render-html-safe (html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>})
 ```
 
 `use.given` has the attributes, for the same decoders that read the lines at the

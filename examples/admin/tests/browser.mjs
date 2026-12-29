@@ -8,8 +8,8 @@
 // With words, only the parts whose names have one of them run.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chrome, whichChrome } from "../../../maratus/tests/tools/chrome.mjs";
-import { firefox, whichFirefox } from "../../../maratus/tests/tools/firefox.mjs";
+import { chrome, whichChrome } from "../../../tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../tests/tools/firefox.mjs";
 import { pause } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
 import { picture } from "./tools/picture.mjs";

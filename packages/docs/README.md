@@ -8,7 +8,7 @@ JavaScript they only lack the search, and the search field then leads to a list
 of all names.
 
 ```sh
-. ./env.sh                                    # in the folder of this workspace
+. ./env.sh                                    # in a checkout of Maratus
 maratus docs path/to/package                 # writes path/to/package/build/docs
 maratus docs dev path/to/package             # shows it while you work on it
 maratus docs check path/to/package           # what it has, and what's wrong

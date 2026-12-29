@@ -9,8 +9,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { chrome, whichChrome } from "../../../maratus/tests/tools/chrome.mjs";
-import { firefox, whichFirefox } from "../../../maratus/tests/tools/firefox.mjs";
+import { chrome, whichChrome } from "../../../tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../tests/tools/firefox.mjs";
 
 const program = resolve(process.argv[2]);
 const here = import.meta.dirname, home = process.env.CINCH_HOME;

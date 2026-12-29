@@ -381,10 +381,10 @@ so a program can watch other folders, or do something in the finished folder at
 the end. The import from `maratus/site` needs `Site` for this, the type of the
 record:
 
-```cinch
+```cinch skip
 main = program (
   { ..site make
-  , watches = [original "src", original "_data", original "public", "client/dist"]
+  , watches = ["content", "assets", "public", "../recipes"]
   , finish = index })
 ```
 

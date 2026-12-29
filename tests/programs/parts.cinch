@@ -1,20 +1,35 @@
 -- Small functions of the framework that need neither files nor a browser.
 import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
 import data/string as string
 import effect/test (Check, assert-eq)
+import text/scan as scan
 import web/html as Html
+import web/types (SafeHtml, safe-html-raw)
 import syntax web/html as html
 
 import maratus/addresses (absolute, attributes, ids, in-html, is-local, relative)
+import maratus/decode (only, or-else, required, text)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
+import maratus/markdown as markdown
+import maratus/markdown/components (place, usual)
+import maratus/markdown/html as markdown-html
+import maratus/markdown/tree (Use)
+import maratus/problem (Checked, Fine, Wrong, and-then, describe)
 import maratus/serve (Program)
-import maratus/testing (suite)
+import maratus/testing (Test, suite)
 import maratus/theme (shown-number)
 import maratus/words (with-article)
 
 main: Program Int
-main = suite
+main = do
+  videos <- components
+  suite (("a component in Markdown", videos) : tests)
+
+tests: List Test
+tests =
   [ ("the way from a page to an address", map leads ways)
   , ("a browser finds the address again", concat-map (\page -> map (found-from page) ("/a/b/#c" : pages)) pages)
   , ("an address that stays on the site", append
@@ -79,6 +94,31 @@ in-page =
         , "<a name=f>y</a><input name=g><p class=\"h\" ID = i data-href=/no><rect rx=1 fill=red /><use href=\"#f\"/>" ]
   in [ assert-eq "addresses" "/a /b.png /c.png /d.png /e.js #f" (string/join (in-html source) " ")
      , assert-eq "ids" "f i" (string/join (ids source (attributes source)) " ") ]
+
+data Video = { id: String, title: String }
+
+-- The guide on Markdown shows these two.
+shown: Use -> SafeHtml -> Checked SafeHtml
+shown use content = case use.name of
+  "YouTube" -> map video ((only (Video <$> required "id" text <*> or-else "A video" "title" text)).run use.given)
+  _ -> usual use content
+
+video: Video -> SafeHtml
+video one = Html/render-html-safe (html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>})
+
+components: [IO] List Check
+components = do
+  usual <- with-components "<YouTube id=\"a1\" />"
+  named <- with-components "<YouTube title=\"Me & you\" id=\"b\" />"
+  [ assert-eq "without a title" "<iframe src=\"https://www.youtube-nocookie.com/embed/a1\" title=\"A video\"></iframe>" usual
+  , assert-eq "with one" "<iframe src=\"https://www.youtube-nocookie.com/embed/b\" title=\"Me &amp; you\"></iframe>" named ]
+
+with-components: String -> [IO] String
+with-components source = do
+  read <- markdown/read (markdown/Options { ..markdown/usual, components = True }) source
+  case and-then (place shown) read of
+    Fine document -> scan/string-rstrip (safe-html-raw (markdown-html/document document))
+    Wrong problems -> string/join (map describe problems) "\n"
 
 -- | A name for an element and an attribute, and what's left of it. It could end a tag otherwise.
 names: List (String, String)

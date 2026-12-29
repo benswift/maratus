@@ -333,8 +333,8 @@ cookies. So `answer` can look up who somebody is and give that to the page.
 | `Err Later` | the browser tries again after a while, for example when a database doesn't answer |
 
 A live page only connects with the cookie `session` that it was opened with, if
-there was one. Maratus has no accounts or passwords. The admin pilot has a small
-example of [sessions in a database](../../pilots/admin/src/admin/session.cinch).
+there was one. Maratus has no accounts or passwords. The example `admin` keeps
+[sessions in a database](../examples/admin/src/admin/session.cinch).
 
 ## Put it on a server
 

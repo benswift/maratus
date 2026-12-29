@@ -9,7 +9,7 @@
 # `start` prints the socket. The user is admin, without a password.
 set -eu
 
-local=$(cd "$(dirname "$0")/../.." && pwd)/.local
+local=$(cd "$(dirname "$0")/.." && pwd)/.local
 bin=${POSTGRES_BIN:-$(mise where postgres@17.11)/bin}
 
 create() {

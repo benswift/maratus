@@ -9,9 +9,11 @@ library with its linker:
 sudo apt install build-essential   # Ubuntu 26.04
 ```
 
-Maratus isn't published yet, so it runs from its workspace. In that folder:
+There's no release yet, so Maratus runs from a checkout:
 
 ```sh skip
+git clone https://github.com/benswift/maratus.git
+cd maratus
 mise trust
 mise run setup
 . ./env.sh

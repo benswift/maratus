@@ -3,7 +3,7 @@
 This application keeps the people, publications, events, talks, projects and
 tags of an invented school, in SQLite or PostgreSQL. Its lists, forms and pages
 come from the framework, which makes them from a declaration for each table.
-[Resources](../../maratus/guides/resources.md) explains how.
+[Resources](../../guides/resources.md) explains how.
 
 In this folder:
 

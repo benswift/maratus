@@ -6,13 +6,32 @@
 # Without a name, all of them run. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
 # guides need a Chrome, which CHROME can name. browser, decks and fields also use a Firefox if
-# there's one.
+# there's one. JOBS is how many of the programs are compiled at the same time, one for each
+# processor but 12 at most unless it's set. Each takes 1 GB of memory.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
 mkdir -p "$bin"
 
-program() { sh tools/build.sh "tests/programs/$1.cinch" "$bin/$1"; }
+# A pipe with a line for each job. A compile takes one out, and puts it back at the end.
+processors=$(getconf _NPROCESSORS_ONLN)
+jobs=${JOBS:-$((processors < 12 ? processors : 12))}
+pipe=$(mktemp -d "$bin/jobs.XXXXXX")
+mkfifo "$pipe/jobs"
+exec 3<>"$pipe/jobs"
+rm -r "$pipe"
+while [ "$jobs" -gt 0 ]; do
+    echo >&3
+    jobs=$((jobs - 1))
+done
+
+program() {
+    read -r _ <&3
+    status=0
+    sh tools/build.sh "tests/programs/$1.cinch" "$bin/$1" || status=$?
+    echo >&3
+    return $status
+}
 
 run() {
     case "$1" in
