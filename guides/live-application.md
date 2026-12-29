@@ -95,8 +95,8 @@ show-poll now = live!{
 }
 ```
 
-After you save it, `maratus dev` compiles the program again, which takes about
-half a minute, and the open pages connect to the new one.
+After you save it, `maratus dev` compiles the program again, which takes about 20
+seconds, and the open pages connect to the new one.
 
 ## The parts of a view
 

@@ -14,9 +14,9 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
 
 It's an experiment, and there's no release yet. Cinch changes every day, so each
 version of Maratus works with one revision of its compiler. Names here will
-change too. Compiling the program of a small site takes half a minute, and that
-of an application with resources 50 to 70 seconds. Nobody has run it for the
-public yet. The [roadmap](ROADMAP.md) says what comes next.
+change too. Compiling the program of a small site takes 20 seconds, and that of
+an application with resources 40 to 55 seconds. Nobody has run it for the public
+yet. The [roadmap](ROADMAP.md) says what comes next.
 
 ## Setup
 
