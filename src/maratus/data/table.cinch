@@ -1,7 +1,7 @@
--- Columns with types, conditions on them, and statements that were checked beforehand.
+-- Columns with types, conditions on them, and changes to a row that need no SQL.
 --
--- `maratus schema` writes a module `schema` from a project's migrations and statements.sql. For
--- a table `person` it has
+-- `maratus schema` writes a module `schema` from a project's migrations. For a table `person`
+-- it has
 --
 -- - the type `Person`, which only tells tables apart, as in `Id Person` and `Table Person`. One
 --   that Cinch has already gets another name: that of a table `option` is `OptionTable`
@@ -9,10 +9,6 @@
 -- - `person-table`
 -- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type
 --   `PersonState` and the record `person-state`, as in `person-state.draft: Choice PersonState`
---
--- and `migrations`. A statement `people-of` is a `Lookup`, or a `Command` if it changes
--- something. If it takes or gives several values, they're the records `PeopleOfParams` and
--- `PeopleOfRow`.
 --
 -- So a column that the databases don't have doesn't compile, nor does one that's compared with
 -- a value of another type, or an id that belongs to another table. A condition is SQL, and only
@@ -25,49 +21,33 @@ import data/time/timestamp (Timestamp)
 import data/time/timestamp as timestamp
 import data/unicode as unicode
 import effect/stm (STM)
-import text/json/types (FromJSON, ToJSON, parse-json, to-encoding, to-json)
+import relation/eq (Eq)
 
-import maratus/data (
-  Cell, Day, Days, Empty, Failure, Fault, Flag, Flags, Kind, Moment, Moments, Piece, Put, Reads,
-  Say, Sql, Texts, Tx, Whole, Wholes, Words, change, rows, within
+import maratus/data/sql (
+  Cell, Day, Days, Db, Empty, Flag, Flags, Kind, Moment, Moments, Piece, Put, Say, Sql, Texts,
+  Whole, Wholes, Words, change, joined, listed, rows, transaction
 )
+import maratus/failure (Failure, Fault)
+import maratus/id (Id)
 import maratus/words (split)
 
-export Id (..), Choice (..), same-id, same-choice
-export Held (..), whole, text, flag, day, moment, id, choice, optional
+export Choice (..), Held (..), whole, text, flag, day, moment, id, choice, optional
 export Table (..), Column (..), Field (..), field, with-default, one-of, not-null, place
 export Condition (..), is, equals, among, less, more, at-least, at-most, has-words
 export both, either-of, all-of, any-of, not-so, its, has, written
 export Reach (..), scoped, narrowed
-export Given (..), give, add-row, change-rows, remove-rows, count-rows, listed
-export Sees, no-policy, Lookup (..), look-up, Command (..), carry-out, put, cell-at, joined
-export Step (..), Migrations (..)
+export Given (..), give, add-row, change-rows, remove-rows, count-rows, put, cell-at
 
 -- Values
-
--- | The number of a row in one table, which can't be taken for that of another.
-data Id r
-  | Id I64
-
-instance ToJSON_Id: ToJSON (Id r)
-  to-json (Id number) = to-json number
-  to-encoding (Id number) = to-encoding number
-
-instance FromJSON_Id: FromJSON (Id r)
-  parse-json value = map Id (parse-json value)
 
 -- | One of the texts that a column can hold. The module of the columns has them all, as in
 -- `person-state.draft`.
 data Choice c
   | Choice String
 
--- | Whether two ids are of the same row.
-same-id: Id r -> Id r -> Bool
-same-id (Id one) (Id other) = one == other
-
--- | Whether two choices are the same text.
-same-choice: Choice c -> Choice c -> Bool
-same-choice (Choice one) (Choice other) = one == other
+instance Eq_Choice: Eq (Choice c)
+  (==) (Choice one) (Choice other) = one == other
+  (/=) (Choice one) (Choice other) = one /= other
 
 -- | How a type is kept in a column. `rows` has compared the cells with `kind` before `get`
 -- sees one, so what `get` makes of any other cell doesn't matter.
@@ -362,9 +342,9 @@ data Given r = { column: Column r, cell: Cell }
 give: Field r a -> a -> Given r
 give field value = Given { column = field.column, cell = field.held.put value }
 
--- | Add a row, and get its id.
-add-row: Tx r -> Table t -> List (Given t) -> [IO, STM] Result Failure (Id t)
-add-row tx table values = do
+-- | Add a row, and get its id. Outside a transaction, each of these is one by itself.
+add-row: Db r -> Table t -> List (Given t) -> [IO, STM] Result Failure (Id t)
+add-row db table values = do
   let
     names = string/join (map (\one -> string/concat-all ["\"", one.column.name, "\""]) values) ", "
     into = case values of
@@ -374,15 +354,14 @@ add-row tx table values = do
         , listed (map (\one -> [Put one.cell]) values)
         , [Say ") RETURNING \"id\""]
         ]
-  added <- rows (within tx) [Wholes] into
+  added <-? transaction db (\_ -> rows db [Wholes] into)
   case added of
-    Ok [[Whole number]] -> Ok (Id number)
-    Ok _ -> Err (Fault "an INSERT gave no id")
-    Err why -> Err why
+    [[Whole number]] -> Ok (Id number)
+    _ -> Err (Fault "an INSERT gave no id")
 
 -- | Change the rows that meet a condition, and count them.
-change-rows: Tx r -> Table t -> List (Given t) -> Condition t -> [IO, STM] Result Failure I64
-change-rows tx table values condition = change tx (joined
+change-rows: Db r -> Table t -> List (Given t) -> Condition t -> [IO, STM] Result Failure I64
+change-rows db table values condition = change db (joined
   [[Say (string/concat-all ["UPDATE \"", table.name, "\" SET "])]
   , listed (map (\one -> [Say (string/concat-all ["\"", one.column.name, "\" = "]), Put one.cell]) values)
   , [Say " WHERE "]
@@ -390,53 +369,19 @@ change-rows tx table values condition = change tx (joined
   ])
 
 -- | Delete the rows that meet a condition, and count them.
-remove-rows: Tx r -> Table t -> Condition t -> [IO, STM] Result Failure I64
-remove-rows tx table condition =
-  change tx (Say (string/concat-all ["DELETE FROM \"", table.name, "\" WHERE "]) : written condition table.name)
+remove-rows: Db r -> Table t -> Condition t -> [IO, STM] Result Failure I64
+remove-rows db table condition =
+  change db (Say (string/concat-all ["DELETE FROM \"", table.name, "\" WHERE "]) : written condition table.name)
 
 -- | How many rows of a table meet a condition.
-count-rows: Reads r -> Table t -> Condition t -> [IO, STM] Result Failure I64
-count-rows reads table condition = do
-  found <- rows reads [Wholes] (Say (string/concat-all ["SELECT count(*) FROM \"", table.name, "\" WHERE "]) : written condition table.name)
+count-rows: Db r -> Table t -> Condition t -> [IO, STM] Result Failure I64
+count-rows db table condition = do
+  found <-? rows db [Wholes] (Say (string/concat-all ["SELECT count(*) FROM \"", table.name, "\" WHERE "]) : written condition table.name)
   case found of
-    Ok [[Whole count]] -> Ok count
-    Ok _ -> Err (Fault "a count gave no number")
-    Err why -> Err why
+    [[Whole count]] -> Ok count
+    _ -> Err (Fault "a count gave no number")
 
--- | Pieces with commas between them.
-listed: List Sql -> Sql
-listed all = case all of
-  [] -> []
-  [one] -> one
-  one : rest -> append one (Say ", " : listed rest)
-
--- Statements of the project's own
-
--- | Which rows of a table somebody may see, as SQL for a statement that calls it `row`. It
--- takes the place of `may_see(…)`.
-type Sees = (table: String) -> (row: String) -> Sql
-
--- | For statements that don't ask `may_see`. For one that does, there are no rows.
-no-policy: Sees
-no-policy = \_ _ -> [Say "FALSE"]
-
--- | A statement that only reads.
-data Lookup p a = { kinds: List Kind, sql: Sees -> p -> Sql, read: List Cell -> a }
-
--- | One that changes something.
-data Command p a = { returns: List Kind, does: Sees -> p -> Sql, gives: List Cell -> a }
-
--- | Run a statement that reads. `sees` has the policies for its `may_see`.
-look-up: Reads r -> Sees -> Lookup p a -> p -> [IO, STM] Result Failure (List a)
-look-up reads sees statement given = do
-  found <- rows reads statement.kinds (statement.sql sees given)
-  case found of
-    Ok all -> Ok (map (\row -> statement.read row) all)
-    Err why -> Err why
-
--- | The same for a statement that changes something, which needs a transaction: `within tx`.
-carry-out: Reads r -> Sees -> Command p a -> p -> [IO, STM] Result Failure (List a)
-carry-out reads sees statement given = look-up reads sees (Lookup { kinds = statement.returns, sql = statement.does, read = statement.gives }) given
+-- For the statements in the module `schema`
 
 -- | A value in a statement.
 put: Held a -> a -> Sql
@@ -446,17 +391,3 @@ put held value = [Put (held.put value)]
 -- kinds.
 cell-at: Held a -> (at: Nat) -> List Cell -> a
 cell-at held at cells = held.get (maybe (Empty held.kind) identity (nth at cells))
-
--- | Parts of a statement, one after the other.
-joined: List Sql -> Sql
-joined all = concat-map identity all
-
--- Migrations
-
--- | A file of migrations. The checksum and the fingerprint are those of cinch-sqlite, and
--- empty for PostgreSQL.
-data Step = { number: I64, name: String, checksum: String, fingerprint: String, sql: String }
-
--- | `shape` is SQLite's schema after the last step, as cinch-sqlite describes it, with a line
--- for each part.
-data Migrations = { sqlite: List Step, shape: String, postgres: List Step }

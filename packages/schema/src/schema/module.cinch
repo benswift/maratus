@@ -64,9 +64,9 @@ library: List (String, String, List String)
 library =
   [("data/time/date", "date", ["Date"])
   , ("data/time/timestamp", "timestamp", ["Timestamp"])
-  , ("maratus/data", "db", ["Days", "Flags", "Moments", "Say", "Texts", "Wholes"])
-  , ("maratus/data/table", "table"
-    , ["Choice", "Command", "Field", "Id", "Lookup", "Migrations", "Step", "Table", "cell-at", "field", "joined", "one-of", "put", "with-default"])
+  , ("maratus/data", "db", ["Command", "Id", "Lookup", "Migrations", "Sees", "Step", "counting", "returning"])
+  , ("maratus/data/sql", "sql", ["Days", "Flags", "Moments", "Say", "Texts", "Wholes", "joined"])
+  , ("maratus/data/table", "table", ["Choice", "Field", "Table", "cell-at", "field", "one-of", "put", "with-default"])
   ]
 
 -- | A name of the library, in a module that has these names of its own.
@@ -197,16 +197,29 @@ statements ours rows all = case all of
     in append (statement ours rows one) (statements ours (append row rows) rest)
 
 -- | A statement, with the types that it needs. Statements that give the same columns can share
--- the type of their rows.
+-- the type of their rows. One with several parameters takes them as a record, so that nobody can
+-- mix them up.
 statement: (ours: List String) -> (rows: List String) -> Statement -> List (List String)
 statement ours rows one =
   let
     params = type-name one.name <> "Params"
     has-params = length-of one.takes > 1
     slots values = map (\(name, value) -> ([], name, type-in ours value.holds value.is-optional)) (named values)
-    single values = maybe "Unit" (\value -> bracketed (type-in ours value.holds value.is-optional)) (head values)
+    row = maybe (maybe "Unit" (\value -> bracketed (type-in ours value.holds value.is-optional)) (head one.gives)) identity one.row
+    has-policy = any (\piece -> case piece of
+      Seen _ _ -> True
+      _ -> False) one.pieces
+    counts = not one.is-reading && is-empty one.gives
+    takes = append (if has-policy then [the ours "Sees"] else []) (case named one.takes of
+      [] -> []
+      [(name, value)] -> ["(" <> name <> ": " <> type-in ours value.holds value.is-optional <> ")"]
+      _ -> [params])
+    result = case () of
+      _ | one.is-reading -> the ours "Lookup" <> " " <> row
+      _ | counts -> the ours "Command" <> " I64"
+      _ -> the ours "Command" <> " (List " <> row <> ")"
+    start = scan/join " " (concat [[one.name], if has-policy then ["sees"] else [], if is-empty one.takes then [] else ["given"], ["= "]])
     cells = map (\(at, value) -> the ours "cell-at" <> " " <> held value.holds value.is-optional <> " " <> string/from-nat at <> " row") (indexed one.gives)
-    (kind, returns, sql, read) = if one.is-reading then ("Lookup", "kinds", "sql", "read") else ("Command", "returns", "does", "gives")
   in concat
     [if has-params then [record-of params (slots one.takes)] else []
     , case one.row of
@@ -214,35 +227,35 @@ statement ours rows one =
         _ -> []
     , [concat
       [documented one.comment
-      , [one.name <> ": " <> the ours kind <> " " <> (if has-params then params else single one.takes) <> " " <> maybe (single one.gives) identity one.row
-        , one.name <> " = " <> the ours kind
-        , "  { " <> returns <> " = [" <> scan/join ", " (map (\value -> the ours (kept value.holds)) one.gives) <> "]"
-        ]
-      , query ours ("  , " <> sql <> " =") one
-      , case one.row of
-          Some name -> fields ("  , " <> read <> " = \\row -> " <> name) 6 (map (\((field, _), cell) -> field <> " = " <> cell) (zip (named one.gives) cells))
-          None -> ["  , " <> read <> " = " <> maybe "\\_ -> ()" ("\\row -> " <> _) (head cells)]
-      , ["  }"]
+      , [one.name <> ": " <> scan/join " -> " (append takes [result])]
+      , if counts then ending ")" (query ours (start <> the ours "counting" <> " (") one)
+        else ending (if one.is-reading then "" else ")") (concat
+          [[start <> (if one.is-reading then "" else the ours "returning" <> " (") <> the ours "Lookup"
+            , "  { kinds = [" <> scan/join ", " (map (\value -> the ours (kept value.holds)) one.gives) <> "]"
+            ]
+          , query ours "  , sql = " one
+          , case one.row of
+              Some name -> fields ("  , read = \\row -> " <> name) 6 (map (\((field, _), cell) -> field <> " = " <> cell) (zip (named one.gives) cells))
+              None -> ["  , read = " <> maybe "\\_ -> ()" ("\\row -> " <> _) (head cells)]
+          , ["  }"]
+          ])
       ]]
     ]
+
+-- | Lines with this after the last one.
+ending: (after: String) -> List String -> List String
+ending after lines = case reverse lines of
+  last : before -> reverse (last <> after : before)
+  [] -> []
 
 named: List Value -> List (String, Value)
 named values = map (\value -> (field-name value.name, value)) values
 
--- | The function that makes the SQL, with a line for each line of the statement.
+-- | The SQL with its values, with a line for each line of the statement.
 query: (ours: List String) -> (start: String) -> Statement -> List String
 query ours start one =
-  let
-    has is-it = any is-it one.pieces
-    sees = if has (\piece -> case piece of
-      Seen _ _ -> True
-      _ -> False) then "sees" else "_"
-    given = if has (\piece -> case piece of
-      Given _ -> True
-      _ -> False) then "given" else "_"
-    lines = foldl (\so-far piece -> with-piece ours (named one.takes) so-far piece) [[]] one.pieces
-  in listed (start <> " \\" <> sees <> " " <> given <> " -> " <> the ours "joined")
-    (concat-map (\line -> wrapped 8 (reverse line)) (reverse lines))
+  let lines = foldl (\so-far piece -> with-piece ours (named one.takes) so-far piece) [[]] one.pieces
+  in listed (start <> the ours "joined") (concat-map (\line -> wrapped 8 (reverse line)) (reverse lines))
 
 -- | Add a piece to the last line. Both the lines and what's in them are backwards.
 with-piece: (ours: List String) -> List (String, Value) -> List (List String) -> Piece -> List (List String)

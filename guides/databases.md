@@ -51,7 +51,7 @@ INSERT INTO choice (name, note) VALUES (:name, :note);
 -- Changes no row if somebody is fetching it already.
 -- name: fetch
 -- open: choice
-UPDATE choice SET is_fetched = true WHERE id = :choice AND NOT is_fetched RETURNING id;
+UPDATE choice SET is_fetched = true WHERE id = :choice AND NOT is_fetched;
 ```
 
 `maratus dev` writes the module again when the SQL has changed, and so does every
@@ -71,18 +71,15 @@ changed since it ran there. So a change to a table is always another migration.
 
 ## In the program
 
-`look-up` reads rows, and `carry-out` changes them, which needs a transaction:
+`query` takes a statement that reads, and `run` one that changes something:
 
 ```cinch title="src/poll.cinch"
 -- A poll that keeps its votes, and that everybody can add to.
 import data/json
-import data/string as string
 import effect/stm (STM)
 import text/scan as scan
-import text/strconv as strconv
 
-import maratus/data (Db, Failure, Taken, explain, reading, transaction, within)
-import maratus/data/table (Command, Id, carry-out, look-up, no-policy)
+import maratus/data (Db, Failure, Id, Taken, explain, id-from, id-text, query, run)
 import maratus/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -90,7 +87,7 @@ import maratus/terminal (log)
 
 import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, fetch, vote-for)
 
-export change, poll
+export poll
 
 data Poll = {
   choices: List AllChoicesRow,
@@ -106,7 +103,7 @@ blank = AddChoiceParams { name = "", note = "" }
 poll: Db r -> Page
 poll db = page (View
   { start = \_ -> do
-      found <- choices db
+      found <- query db all-choices
       case found of
         Ok now -> Ok (Poll { choices = now, typed = blank, problem = "" })
         Err why -> do
@@ -119,32 +116,25 @@ poll db = page (View
   , show = show-poll
   })
 
-choices: Db r -> [IO, STM] Result Failure (List AllChoicesRow)
-choices db = look-up (reading db) no-policy all-choices ()
-
 -- | The page with what the database has now. If it doesn't answer, the page stays as it is.
 again: Db r -> Poll -> [IO, STM] Poll
 again db now = do
-  found <- choices db
+  found <- query db all-choices
   case found of
     Ok after -> Poll { ..now, choices = after }
     Err why -> do
       log (explain why)
       now
 
--- | Carry out one statement, and give the rows of its `RETURNING`.
-change: Db r -> Command p a -> p -> [IO, STM] Result Failure (List a)
-change db statement given = transaction identity db (\tx -> carry-out (within tx) no-policy statement given)
-
 on-event: Db r -> Event -> Poll -> [IO, STM] Step Poll
 on-event db event now = case (event.name, chosen event, field "name" event) of
   ("vote", Some choice, _) -> do
-    done <- change db vote-for choice
+    done <- run db (vote-for choice)
     after-change db now ({ ..now, problem = "" }) done
   ("fetch", Some choice, _) -> do
-    done <- change db fetch choice
+    done <- run db (fetch choice)
     let problem = case done of
-          Ok [] -> "Somebody else is fetching it."
+          Ok 0 -> "Somebody else is fetching it."
           _ -> ""
     after-change db now ({ ..now, problem }) done
   ("add", _, Some name) -> do
@@ -152,7 +142,7 @@ on-event db event now = case (event.name, chosen event, field "name" event) of
       typed = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
       same = Poll { ..now, typed }
     if typed.name == "" then stay ({ ..same, problem = "Say what it's called." }) else do
-      done <- change db add-choice typed
+      done <- run db (add-choice typed)
       after-change db same ({ ..now, typed = blank, problem = "" }) done
   _ -> stay now
 
@@ -160,8 +150,7 @@ on-event db event now = case (event.name, chosen event, field "name" event) of
 chosen: Event -> Option (Id Choice)
 chosen event = do
   text <-? field "choice" event
-  number <-? to-option (strconv/atoi text)
-  Some (Id number)
+  id-from text
 
 -- | The next state if a change has worked, and the same one with a problem if it hasn't.
 after-change: Db r -> (now: Poll) -> (next: Poll) -> Result Failure a -> [IO, STM] Step Poll
@@ -180,11 +169,11 @@ show-poll now = live!{
     <h1>What's for lunch?</h1>
     <ul role="list">
       @for one in {now.choices} {
-        <li phx-key={number one.id}>
-          <button phx-click="vote" phx-value-choice={number one.id}>{one.name}</button>
+        <li phx-key={id-text one.id}>
+          <button phx-click="vote" phx-value-choice={id-text one.id}>{one.name}</button>
           <output>{one.votes}</output>
           <small>{one.note}</small>
-          @if {one.is-fetched} {<em>somebody is fetching it</em>} @else {<button phx-click="fetch" phx-value-choice={number one.id}>I'll fetch it</button>}
+          @if {one.is-fetched} {<em>somebody is fetching it</em>} @else {<button phx-click="fetch" phx-value-choice={id-text one.id}>I'll fetch it</button>}
         </li>
       }
     </ul>
@@ -196,28 +185,34 @@ show-poll now = live!{
     </form>
   </main>
 }
-
-number: Id Choice -> String
-number (Id one) = string/from-i64 one
 ```
 
 `all-choices`, `AllChoicesRow` and `AddChoiceParams` come from the names in
-`statements.sql`. A column that can be `NULL` is an `Option`, and an `Id Choice`
-can't be taken for the id of another table. If a statement changes and the
-program doesn't, it no longer compiles. A comment in the SQL above a table, a
-column or a statement is also in the module. Statements that give the same columns
-share the type `ListedRow` if each has the line `-- row: listed` below its name.
+`statements.sql`. One parameter is a plain argument, and several are a record. A
+column that can be `NULL` is an `Option`, and an `Id Choice` can't be taken for the
+id of another table. If a statement changes and the program doesn't, it no longer
+compiles. A comment in the SQL above a table, a column or a statement is also in
+the module. Statements that give the same columns share the type `ListedRow` if
+each has the line `-- row: listed` below its name.
 
-`carry-out` gives a list with the `RETURNING` of each row that has changed.
-Without a `RETURNING`, the list is always empty. So `fetch` gives the id to the
-first person and an empty list to everybody after that, even if two of them press
-the button at the same moment.
+`run` gives how many rows have changed, or a list with those rows if the statement
+has a `RETURNING`. So `fetch` gives 1 to the first person and 0 to everybody after
+that, even if two of them press the button at the same moment.
 
-`transaction` keeps everything that happens in its function, or nothing if one
-step fails or the function gives an `Err`. Its first parameter turns a `Failure`
-into the errors of the function, and `identity` leaves it as it is. Reads inside
-use `within tx`, and reads outside `reading db`. News for other pages goes out
-after the transaction, so nobody hears of a change that didn't happen.
+Each `run` is a transaction. `transaction` makes one of several steps, and keeps
+all of them or none:
+
+```cinch
+  transaction db (\_ -> do
+    ended <-? query db (ended-sessions time)
+    _ <-? (if is-empty ended then Ok 0 else run db (forget-sessions time))
+    Ok ended)
+```
+
+Everything that's done with `db` until this function ends belongs to the
+transaction, whichever function does it. If a step fails, or the function gives an
+`Err`, nothing has changed. News for other pages goes out after the transaction, so
+nobody hears of a change that didn't happen.
 
 A change can fail for these reasons:
 
@@ -285,9 +280,9 @@ goes after `WHERE`, or after the `ON` of the join that adds the table, with
 `-- open:` line. That goes for the tables in a subquery too, and for each place of
 a table that's there twice. A view can only have the line.
 
-The program then passes a function in place of `no-policy`, which gives the
-condition for each table. With [resources](resources.md), `policies` makes that
-function from the rules that they have anyway.
+The program then passes a function that gives the condition for each table, as in
+`query db (programme sees event)`. With [resources](resources.md), `policies` makes
+that function from the rules that they have anyway.
 
 ## Without a statement
 
@@ -297,11 +292,11 @@ column as values too, and functions in
 count rows:
 
 ```cinch
-    vera <- add-row tx account-table [give account.name "Vera Viewer", give account.role account-role.viewer]
+    edda <-? add-row db account-table [give account.name "Edda Editor", give account.role account-role.editor]
 ```
 
-All of these give a `Result`, as `carry-out` does: `add-row` the id of the new
-row, and `change-rows`, `remove-rows` and `count-rows` the number of rows.
+All of these give a `Result`, as `run` does: `add-row` the id of the new row, and
+`change-rows`, `remove-rows` and `count-rows` the number of rows.
 
 `account-role.viewer` is one of the texts that a `CHECK` allows in that column,
 so a text that the database would reject doesn't compile.
@@ -344,7 +339,7 @@ has the button for it:
 ```cinch title="tests/poll.cinch"
 import effect/stm (STM)
 
-import maratus/data/table (Id)
+import maratus/data (Id, run)
 import maratus/testing (suite)
 import maratus/testing/explore (Exploration, usual)
 import maratus/testing/sqlite (explore-data, on-sqlite)
@@ -352,7 +347,6 @@ import maratus/testing/story (
   beside, click, enter, fill, meanwhile, person, reads, sees, story, up-to-date, visit, within
 )
 
-import poll (change)
 import schema (fetch, migrations)
 import site (answer)
 
@@ -368,7 +362,7 @@ main = do
     soup <- story "only one of two people fetches the soup" (answer db)
       [person "Vera" [visit "/"]
       , meanwhile "Edda fetches it" (\_ -> do
-          done <- change db fetch (Id 1)
+          done <- run db (fetch (Id 1))
           ignore done
           [])
       , person "Vera" [beside "Soup" [click "I'll fetch it"], sees "Somebody else is fetching it."]

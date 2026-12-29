@@ -1,0 +1,208 @@
+-- SQL in pieces, for what the statements of a project can't say, such as a list that people can
+-- sort. `maratus/data/table` makes some of it from columns and conditions.
+--
+-- A statement is a list of pieces, which are text or values, and a value never becomes part
+-- of the text. Outside a transaction a statement can only read, and both databases enforce that
+-- as well.
+--
+-- `maratus/data/sqlite` and `maratus/data/postgres` are the two adapters. Each lends a program
+-- a `Db`, and nothing else has to know which one it is.
+import algebra/semigroup
+import data/string as string
+import data/time/date (Date)
+import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
+import relation/eq (Eq)
+
+import maratus/failure (Failure, Fault, Unfit)
+
+export Cell (..), Kind (..), Piece (..), Sql, numbered, joined, listed
+export Db, dialect, Dialect (..), rows, change, transaction, transaction-or
+export Engine (..), lend, changed-migration
+
+-- | A value in a row, or one for a statement.
+data Cell
+  | Whole I64
+  | Words String
+  | Flag Bool
+  | Day Date
+  -- | Microseconds since 1970.
+  | Moment I64
+  -- | NULL, with the kind of the column, because PostgreSQL needs its type.
+  | Empty Kind
+  deriving (Eq)
+
+-- | What a column holds.
+data Kind
+  | Wholes
+  | Texts
+  | Flags
+  | Days
+  | Moments
+  deriving (Eq)
+
+-- | A part of a statement: SQL as it's written, or a value, which the database gets separately.
+data Piece
+  | Say String
+  | Put Cell
+
+-- | A statement in parts, so that values stay out of its text.
+type Sql = List Piece
+
+-- | The text of a statement, with `$1`, `$2` and so on where its values go, and the values.
+numbered: Sql -> (String, List Cell)
+numbered sql = (string/concat-all (texts 1 sql), filter-map value-in sql)
+
+texts: (next: I64) -> Sql -> List String
+texts next sql = case sql of
+  [] -> []
+  Say words : rest -> words : texts next rest
+  Put _ : rest -> "$" : string/from-i64 next : texts (wrapping-add-i64 next 1) rest
+
+value-in: Piece -> Option Cell
+value-in piece = case piece of
+  Put cell -> Some cell
+  Say _ -> None
+
+-- | Parts of a statement, one after the other.
+joined: List Sql -> Sql
+joined all = concat-map identity all
+
+-- | The same with commas between them.
+listed: List Sql -> Sql
+listed all = case all of
+  [] -> []
+  [one] -> one
+  one : rest -> append one (Say ", " : listed rest)
+
+-- | Only for adapters: the database has run this migration, and the program has other SQL for it.
+changed-migration: (name: String) -> Failure
+changed-migration name = Fault (string/concat-all
+  ["the database has run the migration ", name, ", and its SQL is another now. Put the file back as it was, and "
+  , "make the change in a new migration. Or start with an empty database, if nobody needs this one"
+  ])
+
+-- | What an adapter provides.
+data Engine (r: Region) = {
+  dialect: Dialect,
+  -- | One cell for each kind, from each row. The statement has to have as many columns.
+  query: List Kind -> String -> List Cell -> [IO, STM] Result Failure (List (List Cell)),
+  -- | How many rows an INSERT, UPDATE or DELETE changed.
+  execute: String -> List Cell -> [IO, STM] Result Failure I64,
+  begin: Unit -> [IO, STM] Result Failure Unit,
+  commit: Unit -> [IO, STM] Result Failure Unit,
+  -- | Afterwards no transaction is open, whatever went wrong before.
+  rollback: Unit -> [IO, STM] Unit,
+}
+
+-- | For the few statements that have to be written twice.
+data Dialect
+  | SQLite
+  | PostgreSQL
+
+-- | A database, for as long as its adapter lends it.
+data Db (r: Region)
+  | Db (Engine r) (TVar Stage)
+
+-- | Whether a transaction is under way.
+data Stage
+  | Outside
+  | Inside
+  -- | Something in the transaction has failed, so nothing of it will stay.
+  | Spoilt Failure
+
+-- | Only for adapters.
+lend: Engine r -> [IO, STM] Db r
+lend engine = do
+  stage <- tvar-new-io Outside
+  Db engine stage
+
+-- | Which database it is, for SQL that has to differ.
+dialect: Db r -> Dialect
+dialect (Db engine _) = engine.dialect
+
+-- | The rows of a statement, with a cell for each of these kinds. A change with a RETURNING
+-- needs a transaction around it.
+rows: Db r -> List Kind -> Sql -> [IO, STM] Result Failure (List (List Cell))
+rows (Db engine stage) kinds sql = do
+  let (text, values) = numbered sql
+  unless-spoilt stage (\_ -> if any has-null values then Err null-in-text else engine.query kinds text values)
+
+-- | Run an INSERT, UPDATE or DELETE, and count the rows that it changed. Outside a transaction,
+-- it's one by itself.
+change: Db r -> Sql -> [IO, STM] Result Failure I64
+change db sql = transaction db (\_ -> counted db sql)
+
+counted: Db r -> Sql -> [IO, STM] Result Failure I64
+counted (Db engine stage) sql = do
+  let (text, values) = numbered sql
+  unless-spoilt stage (\_ -> if any has-null values then Err null-in-text else engine.execute text values)
+
+-- | PostgreSQL can't keep the character U+0000, and SQLite's functions take it for the end of
+-- the text. So neither gets one.
+null-in-text: Failure
+null-in-text = Unfit "a text with the character U+0000"
+
+has-null: Cell -> Bool
+has-null value = case value of
+  Words text -> string/find-substring-from text 0 (string/to-bytes "\u{0}") >= 0
+  _ -> False
+
+-- | PostgreSQL aborts a transaction when a statement fails, and SQLite doesn't. With this, no
+-- statement runs after a failure on either of them.
+unless-spoilt: TVar Stage -> (Unit -> [IO, STM] Result Failure a) -> [IO, STM] Result Failure a
+unless-spoilt stage ask = do
+  now <- tvar-read-io stage
+  case now of
+    Outside -> ask ()
+    Spoilt why -> Err why
+    Inside -> do
+      outcome <- ask ()
+      case outcome of
+        Ok value -> Ok value
+        Err why -> do
+          atomically (tvar-write stage (Spoilt why))
+          Err why
+
+-- | Do several things, or none of them. Until the function ends, everything that's done with
+-- this database belongs to the transaction, and so does a transaction in it. If the function
+-- fails, or any statement in it did, nothing has changed. The result is only there after the
+-- commit, so news for others belongs in it.
+transaction: Db r -> (Unit -> [IO, STM] Result Failure a) -> [IO, STM] Result Failure a
+transaction db body = transaction-or identity db body
+
+-- | The same for a function with errors of its own. `lift` makes a failure into one of them.
+transaction-or: (lift: Failure -> e) -> Db r -> (Unit -> [IO, STM] Result e a) -> [IO, STM] Result e a
+transaction-or lift (Db engine stage) body = do
+  before <- tvar-read-io stage
+  case before of
+    Outside -> do
+      begun <- engine.begin ()
+      case begun of
+        Err why -> Err (lift why)
+        Ok _ -> do
+          atomically (tvar-write stage Inside)
+          outcome <- unspoilt lift stage body
+          atomically (tvar-write stage Outside)
+          case outcome of
+            Err why -> do
+              engine.rollback ()
+              Err why
+            Ok value -> do
+              kept <- engine.commit ()
+              case kept of
+                Ok _ -> Ok value
+                Err why -> Err (lift why)
+    _ -> unspoilt lift stage body
+
+-- | What the body of a transaction gives, unless something in it has failed. If it gives up
+-- itself, that counts for the transaction around it too.
+unspoilt: (lift: Failure -> e) -> TVar Stage -> (Unit -> [IO, STM] Result e a) -> [IO, STM] Result e a
+unspoilt lift stage body = do
+  outcome <- body ()
+  after <- tvar-read-io stage
+  case (outcome, after) of
+    (Ok _, Spoilt why) -> Err (lift why)
+    (Err why, Inside) -> do
+      atomically (tvar-write stage (Spoilt (Fault "a part of the transaction gave up")))
+      Err why
+    _ -> outcome

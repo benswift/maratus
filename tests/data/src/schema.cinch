@@ -1,12 +1,12 @@
 -- The tables and statements of the database, with their types. Maratus writes this file when the
--- migrations or statements.sql change, so edit those. Their checksum is f3f40b47a95a91d1.
+-- migrations or statements.sql change, so edit those. Their checksum is 969d1d41639e4908.
 import data/time/date as date
 import data/time/timestamp (Timestamp)
 
-import maratus/data (Days, Moments, Say, Texts, Wholes)
-import maratus/data/table (
-  Choice, Command, Id, Lookup, Migrations, Step, Table, cell-at, one-of, put, with-default
-)
+import maratus/data (Command, Id, Lookup, Migrations, Sees, Step, counting, returning)
+import maratus/data/sql (Days, Moments, Say, Texts, Wholes)
+import maratus/data/sql as sql
+import maratus/data/table (Choice, Table, cell-at, one-of, put, with-default)
 import maratus/data/table as table
 
 -- Tables
@@ -250,10 +250,10 @@ data LoansOfRow = {
   name: String,
 }
 
-loans-of: Lookup LoansOfParams LoansOfRow
-loans-of = Lookup
+loans-of: Sees -> LoansOfParams -> Lookup LoansOfRow
+loans-of sees given = Lookup
   { kinds = [Wholes, Texts, Days, Moments, Texts]
-  , sql = \sees given -> table/joined
+  , sql = sql/joined
       [[Say "SELECT loan.id, loan.state, loan.due_on, loan.lent_at, thing.name"]
       , [Say "\nFROM loan JOIN thing ON thing.id = loan.thing_id"]
       , [Say "\nWHERE "], sees "loan" "loan", [Say " AND "], sees "thing" "thing"
@@ -270,30 +270,26 @@ loans-of = Lookup
       }
   }
 
-latest-loan: Lookup Unit (Option Timestamp)
-latest-loan = Lookup
+latest-loan: Sees -> Lookup (Option Timestamp)
+latest-loan sees = Lookup
   { kinds = [Moments]
-  , sql = \sees _ -> table/joined
-      [[Say "SELECT max(lent_at) AS latest FROM loan WHERE "], sees "loan" "loan"]
+  , sql = sql/joined [[Say "SELECT max(lent_at) AS latest FROM loan WHERE "], sees "loan" "loan"]
   , read = \row -> cell-at (table/optional table/moment) 0 row
   }
 
-bring-back: Command (Id Loan) (Id Loan)
-bring-back = Command
-  { returns = [Wholes]
-  , does = \sees given -> table/joined
+bring-back: Sees -> (loan: Id Loan) -> Command (List (Id Loan))
+bring-back sees given = returning (Lookup
+  { kinds = [Wholes]
+  , sql = sql/joined
       [[Say "UPDATE loan SET state = 'back' WHERE "], sees "loan" "loan", [Say " AND id = "]
       , put table/id given, [Say " RETURNING id"]
       ]
-  , gives = \row -> cell-at table/id 0 row
-  }
+  , read = \row -> cell-at table/id 0 row
+  })
 
-forget-loans: Command date/Date Unit
-forget-loans = Command
-  { returns = []
-  , does = \_ given -> table/joined [[Say "DELETE FROM loan WHERE due_on < "], put table/day given]
-  , gives = \_ -> ()
-  }
+forget-loans: (before: date/Date) -> Command I64
+forget-loans given = counting (sql/joined
+      [[Say "DELETE FROM loan WHERE due_on < "], put table/day given])
 
 data OptionRow = {
   id: Id OptionTable,
@@ -302,10 +298,10 @@ data OptionRow = {
 }
 
 -- | Statements for the tables with odd names, and with values that can be NULL
-options-of: Lookup (Choice OptionType) OptionRow
-options-of = Lookup
+options-of: Sees -> (type-col: Choice OptionType) -> Lookup OptionRow
+options-of sees given = Lookup
   { kinds = [Wholes, Texts, Wholes]
-  , sql = \sees given -> table/joined
+  , sql = sql/joined
       [[Say "SELECT * FROM option WHERE "], sees "option" "option", [Say " AND type = "]
       , put table/choice given, [Say " ORDER BY id"]
       ]
@@ -321,36 +317,36 @@ data AddOptionParams = {
   field: Option (Id Field),
 }
 
-add-option: Command AddOptionParams OptionRow
-add-option = Command
-  { returns = [Wholes, Texts, Wholes]
-  , does = \_ given -> table/joined
+add-option: AddOptionParams -> Command (List OptionRow)
+add-option given = returning (Lookup
+  { kinds = [Wholes, Texts, Wholes]
+  , sql = sql/joined
       [[Say "INSERT INTO option (type, field_id) VALUES ("], put table/choice given.type-col
       , [Say ", "], put (table/optional table/id) given.field, [Say ") RETURNING *"]
       ]
-  , gives = \row -> OptionRow
+  , read = \row -> OptionRow
       { id = cell-at table/id 0 row
       , type-col = cell-at table/choice 1 row
       , field-id = cell-at (table/optional table/id) 2 row
       }
-  }
+  })
 
-joined: Lookup Unit I64
+joined: Lookup I64
 joined = Lookup
   { kinds = [Wholes]
-  , sql = \_ _ -> table/joined [[Say "SELECT count(*) FROM field"]]
+  , sql = sql/joined [[Say "SELECT count(*) FROM field"]]
   , read = \row -> cell-at table/whole 0 row
   }
 
-add-date: Command (Option date/Date) (Option date/Date)
-add-date = Command
-  { returns = [Days]
-  , does = \_ given -> table/joined
+add-date: (date: Option date/Date) -> Command (List (Option date/Date))
+add-date given = returning (Lookup
+  { kinds = [Days]
+  , sql = sql/joined
       [[Say "INSERT INTO date (date) VALUES ("], put (table/optional table/day) given
       , [Say ") RETURNING date"]
       ]
-  , gives = \row -> cell-at (table/optional table/day) 0 row
-  }
+  , read = \row -> cell-at (table/optional table/day) 0 row
+  })
 
 -- Migrations
 

@@ -1,13 +1,11 @@
 -- The tables and statements of the database, with their types. Maratus writes this file when the
--- migrations or statements.sql change, so edit those. Their checksum is 611e423298f8c72f.
+-- migrations or statements.sql change, so edit those. Their checksum is 7cb7bf64e5f7637c.
 import data/time/date (Date)
 import data/time/timestamp (Timestamp)
 
-import maratus/data (Days, Say, Texts, Wholes)
-import maratus/data/table (
-  Choice, Command, Field, Id, Lookup, Migrations, Step, Table, cell-at, field, joined, one-of, put,
-  with-default
-)
+import maratus/data (Command, Id, Lookup, Migrations, Sees, Step, counting)
+import maratus/data/sql (Days, Say, Texts, Wholes, joined)
+import maratus/data/table (Choice, Field, Table, cell-at, field, one-of, put, with-default)
 import maratus/data/table as table
 
 -- Tables
@@ -540,10 +538,10 @@ data ProgrammeRow = {
 }
 
 -- | The programme of an event has its talks by day, with a row for each speaker of a talk.
-programme: Lookup (Id Event) ProgrammeRow
-programme = Lookup
+programme: Sees -> (event: Id Event) -> Lookup ProgrammeRow
+programme sees given = Lookup
   { kinds = [Wholes, Wholes, Texts, Days, Texts, Wholes, Texts]
-  , sql = \sees given -> joined
+  , sql = joined
       [[Say "SELECT talk.id, talk.version, talk.title, talk.given_on, talk.state, person.id AS speaker_id, person.name AS speaker"]
       , [Say "\nFROM talk"]
       , [Say "\nLEFT JOIN speaker ON speaker.talk_id = talk.id"]
@@ -574,10 +572,10 @@ data SignedInRow = {
 }
 
 -- | The account of a session token, if the session hasn't expired and the account is active.
-signed-in: Lookup SignedInParams SignedInRow
-signed-in = Lookup
+signed-in: SignedInParams -> Lookup SignedInRow
+signed-in given = Lookup
   { kinds = [Wholes, Texts, Texts]
-  , sql = \_ given -> joined
+  , sql = joined
       [[Say "SELECT account.id, account.name, account.role"]
       , [Say "\nFROM session JOIN account ON account.id = session.account_id"]
       , [Say "\nWHERE session.digest = "], put table/text given.digest
@@ -597,10 +595,10 @@ data CanSignInRow = {
 }
 
 -- | The accounts on the page for signing in. This is only for the demonstration.
-can-sign-in: Lookup Unit CanSignInRow
+can-sign-in: Lookup CanSignInRow
 can-sign-in = Lookup
   { kinds = [Wholes, Texts, Texts]
-  , sql = \_ _ -> joined
+  , sql = joined
       [[Say "SELECT id, name, role FROM account WHERE active ORDER BY name, id LIMIT 50"]]
   , read = \row -> CanSignInRow
       { id = cell-at table/id 0 row
@@ -615,40 +613,29 @@ data BeginSessionParams = {
   ends: Timestamp,
 }
 
-begin-session: Command BeginSessionParams Unit
-begin-session = Command
-  { returns = []
-  , does = \_ given -> joined
+begin-session: BeginSessionParams -> Command I64
+begin-session given = counting (joined
       [[Say "INSERT INTO session (digest, account_id, expires_at) VALUES ("]
       , put table/text given.digest, [Say ", "], put table/id given.account, [Say ", "]
       , put table/moment given.ends, [Say ")"]
-      ]
-  , gives = \_ -> ()
-  }
+      ])
 
-end-session: Command String Unit
-end-session = Command
-  { returns = []
-  , does = \_ given -> joined [[Say "DELETE FROM session WHERE digest = "], put table/text given]
-  , gives = \_ -> ()
-  }
+end-session: (digest: String) -> Command I64
+end-session given = counting (joined
+      [[Say "DELETE FROM session WHERE digest = "], put table/text given])
 
 -- | The accounts whose sessions have expired, to tell their open pages
-ended-sessions: Lookup Timestamp (Id Account)
-ended-sessions = Lookup
+ended-sessions: (now: Timestamp) -> Lookup (Id Account)
+ended-sessions given = Lookup
   { kinds = [Wholes]
-  , sql = \_ given -> joined
+  , sql = joined
       [[Say "SELECT DISTINCT account_id FROM session WHERE expires_at <= "], put table/moment given]
   , read = \row -> cell-at table/id 0 row
   }
 
-forget-sessions: Command Timestamp Unit
-forget-sessions = Command
-  { returns = []
-  , does = \_ given -> joined
-      [[Say "DELETE FROM session WHERE expires_at <= "], put table/moment given]
-  , gives = \_ -> ()
-  }
+forget-sessions: (now: Timestamp) -> Command I64
+forget-sessions given = counting (joined
+      [[Say "DELETE FROM session WHERE expires_at <= "], put table/moment given])
 
 -- Migrations
 

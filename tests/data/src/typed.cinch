@@ -1,5 +1,6 @@
--- What `maratus/data/table` promises, with the columns and statements that `maratus schema`
--- makes. Both databases have to agree about each condition, also where a column is NULL.
+-- What `maratus/data` and `maratus/data/table` promise about the columns and statements that
+-- `maratus schema` makes. Both databases have to agree about each condition, also where a column
+-- is NULL.
 import algebra/semigroup
 import data/string as string
 import data/time/date (Date, date, min)
@@ -8,14 +9,12 @@ import effect/stm (STM)
 import text/json/types (FromJSON, ToJSON)
 
 import checks (expect, gives)
-import maratus/data (
-  Db, Failure, Reads, Say, Taken, Texts, Tx, Unfit, Words, reading, rows, transaction, within
-)
+import maratus/data (Db, Failure, Id, Sees, Taken, Unfit, id-from, id-text, query, run, transaction)
+import maratus/data/sql (Say, Texts, Words, rows)
 import maratus/data/table (
-  Choice, Condition, Everything, Id, Nothing, Only, Reach, Sees, add-row, all-of, among, any-of,
-  at-least, at-most, both, carry-out, change-rows, count-rows, either-of, give, has, has-words, is,
-  its, less, look-up, more, narrowed, no-policy, not-so, remove-rows, same-choice, same-id, scoped,
-  written
+  Choice, Condition, Everything, Nothing, Only, Reach, add-row, all-of, among, any-of, at-least,
+  at-most, both, change-rows, count-rows, either-of, give, has, has-words, is, its, less, more,
+  narrowed, not-so, remove-rows, scoped, written
 )
 import maratus/live (Event)
 import maratus/live/action (send, sent)
@@ -37,7 +36,7 @@ typed db = do
       b <- statements db made
       c <- writes db
       d <- odd-names db
-      concat-map identity [a, b, c, d, events made]
+      concat-map identity [a, b, c, d, events made, texts-of-ids made]
 
 data Made = { ladder: Id Thing, late: Id Loan, early: Id Loan }
 
@@ -52,11 +51,19 @@ events made =
   let arrived = \press -> sent (Event { name = send press, fields = [] })
   in concat-map identity
     [expect "an event with an id" (case arrived (Return made.late) of
-        Some (Return id) -> same-id id made.late
+        Some (Return id) -> id == made.late
         _ -> False)
     , expect "an event without one" (case arrived Reset of
         Some Reset -> True
         _ -> False)
+    ]
+
+texts-of-ids: Made -> List String
+texts-of-ids made =
+  let read = \text -> (id-from text: Option (Id Loan))
+  in concat-map identity
+    [expect "an id as text" (read (id-text made.late) == Some made.late)
+    , expect "a text that's no id" (all (\text -> read text == None) ["", "x", "+1", "01", "1 ", " 1", "1.0", "99999999999999999999"])
     ]
 
 on: I64 -> I64 -> I64 -> Option Date
@@ -66,26 +73,24 @@ at: I64 -> Timestamp
 at micros = maybe epoch identity (from-unix-micros micros)
 
 fill: Db r -> [IO, STM] Result Failure Made
-fill db = transaction identity db (\tx -> do
-  ladder <-? add-row tx thing-table [give thing.name "ladder", give thing.email (Some "Ann@example.org"), give thing.flag True]
-  _ <-? add-row tx thing-table [give thing.name "50% paint", give thing.parent-id (Some ladder)]
-  _ <-? add-row tx thing-table [give thing.name "50 nails", give thing.email (Some "bob@example.org"), give thing.parent-id (Some ladder)]
-  rope <-? add-row tx thing-table [give thing.name "rope_1", give thing.email None]
-  _ <-? add-row tx thing-table [give thing.name "Zoë-Élise", give thing.email (Some "zoe@example.org")]
-  late <-? add-row tx loan-table [give loan.thing-id ladder, give loan.due-on (on 2026 3 1), give loan.lent-at (at 1767225600123456)]
-  early <-? add-row tx loan-table [give loan.thing-id ladder, give loan.state loan-state.back, give loan.lent-at (at 5)]
-  _ <-? add-row tx loan-table [give loan.thing-id rope, give loan.state loan-state.not-found, give loan.due-on (on 2025 12 31), give loan.lent-at (at 7)]
+fill db = transaction db (\_ -> do
+  ladder <-? add-row db thing-table [give thing.name "ladder", give thing.email (Some "Ann@example.org"), give thing.flag True]
+  _ <-? add-row db thing-table [give thing.name "50% paint", give thing.parent-id (Some ladder)]
+  _ <-? add-row db thing-table [give thing.name "50 nails", give thing.email (Some "bob@example.org"), give thing.parent-id (Some ladder)]
+  rope <-? add-row db thing-table [give thing.name "rope_1", give thing.email None]
+  _ <-? add-row db thing-table [give thing.name "Zoë-Élise", give thing.email (Some "zoe@example.org")]
+  late <-? add-row db loan-table [give loan.thing-id ladder, give loan.due-on (on 2026 3 1), give loan.lent-at (at 1767225600123456)]
+  early <-? add-row db loan-table [give loan.thing-id ladder, give loan.state loan-state.back, give loan.lent-at (at 5)]
+  _ <-? add-row db loan-table [give loan.thing-id rope, give loan.state loan-state.not-found, give loan.due-on (on 2025 12 31), give loan.lent-at (at 7)]
   Ok (Made { ladder, late, early }))
 
 -- | The names of the things that meet a condition.
-named: Reads r -> Condition Thing -> [IO, STM] Result Failure (List String)
-named reads condition = do
-  found <- rows reads [Texts] (append (Say "SELECT name FROM thing WHERE " : written condition "thing") [Say " AND code IS NULL ORDER BY id"])
-  case found of
-    Ok all -> Ok (concat-map (\row -> case row of
-      [Words name] -> [name]
-      _ -> []) all)
-    Err why -> Err why
+named: Db r -> Condition Thing -> [IO, STM] Result Failure (List String)
+named db condition = do
+  found <-? rows db [Texts] (append (Say "SELECT name FROM thing WHERE " : written condition "thing") [Say " AND code IS NULL ORDER BY id"])
+  Ok (concat-map (\row -> case row of
+    [Words name] -> [name]
+    _ -> []) found)
 
 all-things: List String
 all-things = ["ladder", "50% paint", "50 nails", "rope_1", "Zoë-Élise"]
@@ -93,8 +98,8 @@ all-things = ["ladder", "50% paint", "50 nails", "rope_1", "Zoë-Élise"]
 -- | Check a condition, and that `not-so` gives all the others.
 meets: Db r -> String -> Condition Thing -> List String -> [IO, STM] List String
 meets db name condition wanted = do
-  found <- named (reading db) (both ours condition)
-  others <- named (reading db) (both ours (not-so condition))
+  found <- named db (both ours condition)
+  others <- named db (both ours (not-so condition))
   append (gives name (Ok wanted) found) (gives ("not: " <> name) (Ok (filter (\one -> not (elem one wanted)) all-things)) others)
 
 -- | The things of these tests, and not those of others.
@@ -128,7 +133,7 @@ conditions db made = do
   w <- meets db "in upper case" (has-words [thing.name.column] "ZOË-ÉLISE") ["Zoë-Élise"]
   x <- meets db "and for parts of a word" (has-words [thing.name.column] "ÉLI oë-é") ["Zoë-Élise"]
   y <- meets db "a search for a letter without its accent" (has-words [thing.name.column] "zoe") []
-  count <- count-rows (reading db) loan-table (both (at-least loan.due-on (on 2025 12 31)) (at-most loan.due-on (on 2026 3 1)))
+  count <- count-rows db loan-table (both (at-least loan.due-on (on 2025 12 31)) (at-most loan.due-on (on 2026 3 1)))
   concat-map identity [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, gives "a count" (Ok 2) count]
 
 -- | Somebody who sees all things, and only the loans that are out.
@@ -144,17 +149,17 @@ sees-all _ row = written (scoped (Everything: Reach Thing)) row
 statements: Db r -> Made -> [IO, STM] List String
 statements db made = do
   let given = LoansOfParams { name = "ladder", except = loan-state.not-found }
-  mine <- look-up (reading db) sees loans-of given
-  all <- look-up (reading db) sees-all loans-of given
-  latest <- look-up (reading db) sees latest-loan ()
-  none <- look-up (reading db) (\_ _ -> [Say "(1 = 0)"]) latest-loan ()
-  refused <- transaction identity db (\tx -> carry-out (within tx) sees bring-back made.early)
-  done <- transaction identity db (\tx -> carry-out (within tx) sees bring-back made.late)
-  forgotten <- transaction identity db (\tx -> carry-out (within tx) sees forget-loans (maybe min identity (on 2026 1 1)))
-  left <- count-rows (reading db) loan-table (all-of [])
+  mine <- query db (loans-of sees given)
+  all <- query db (loans-of sees-all given)
+  latest <- query db (latest-loan sees)
+  none <- query db (latest-loan (\_ _ -> [Say "(1 = 0)"]))
+  refused <- run db (bring-back sees made.early)
+  done <- run db (bring-back sees made.late)
+  forgotten <- run db (forget-loans (maybe min identity (on 2026 1 1)))
+  left <- count-rows db loan-table (all-of [])
   concat-map identity
     [expect "a statement only shows what somebody may see" (case mine of
-        Ok [one] -> same-id one.id made.late && same-choice one.state loan-state.out && to-unix-micros one.lent-at == 1767225600123456 && one.name == "ladder" && one.due-on == on 2026 3 1
+        Ok [one] -> one.id == made.late && one.state == loan-state.out && to-unix-micros one.lent-at == 1767225600123456 && one.name == "ladder" && one.due-on == on 2026 3 1
         _ -> False)
     , gives "and more to others" (Ok [Some 3, None]) (case all of
         Ok some -> Ok (map (\one -> case one.due-on of
@@ -171,36 +176,34 @@ statements db made = do
         Ok [] -> True
         _ -> False)
     , expect "and changes the rest" (case done of
-        Ok [one] -> same-id one made.late
+        Ok [one] -> one == made.late
         _ -> False)
-    , expect "a command without rows" (case forgotten of
-        Ok [] -> True
-        _ -> False)
+    , gives "one that gives no rows says how many it has changed" (Ok 1) forgotten
     , gives "it has deleted one of the three loans" (Ok 2) left
     ]
 
 -- | Tables, columns and texts whose names are something else in Cinch.
 odd-names: Db r -> [IO, STM] List String
 odd-names db = do
-  added <- transaction identity db (\tx -> do
-    parent <-? add-row tx field-table [give field.flags True]
-    one <-? carry-out (within tx) no-policy add-option (AddOptionParams { type-col = option-type.type2026, field = Some parent })
-    other <-? carry-out (within tx) no-policy add-option (AddOptionParams { type-col = option-type.type1, field = None })
+  added <- transaction db (\_ -> do
+    parent <-? add-row db field-table [give field.flags True]
+    one <-? run db (add-option (AddOptionParams { type-col = option-type.type2026, field = Some parent }))
+    other <-? run db (add-option (AddOptionParams { type-col = option-type.type1, field = None }))
     Ok (map in-short (append one other)))
-  undated <- transaction identity db (\tx -> carry-out (within tx) no-policy add-date None)
-  found <- look-up (reading db) sees-all options-of option-type.type2026
-  cases <- count-rows (reading db) option-table (either-of (is option.type-col option-type.type-case) (is option.type-col option-type.not-yet))
-  fields <- look-up (reading db) no-policy joined ()
+  undated <- run db (add-date None)
+  found <- query db (options-of sees-all option-type.type2026)
+  cases <- count-rows db option-table (either-of (is option.type-col option-type.type-case) (is option.type-col option-type.not-yet))
+  fields <- query db joined
   concat-map identity
     [expect "texts that can't be names" (case added of
-        Ok [(one, True), (other, False)] -> same-choice one (Choice "2026") && same-choice other (Choice "")
+        Ok [(one, True), (other, False)] -> one == Choice "2026" && other == Choice ""
         _ -> False)
     , expect "a parameter that can be NULL" (case undated of
         Ok [None] -> True
         _ -> False)
     , expect "a table that's called option, and one type for the rows of two statements" (case found of
         Ok [row] -> case in-short row of
-          (type-col, has-field) -> same-choice type-col option-type.type2026 && has-field
+          (type-col, has-field) -> type-col == option-type.type2026 && has-field
         _ -> False)
     , gives "none of the others" (Ok 0) cases
     , gives "a statement that's called joined" (Ok [1]) fields
@@ -211,10 +214,10 @@ in-short row = (row.type-col, is-some row.field-id)
 
 writes: Db r -> [IO, STM] List String
 writes db = do
-  changed <- transaction identity db (\tx -> change-rows tx thing-table [give thing.name "rope", give thing.email (Some "eve@example.org")] (is thing.name "rope_1"))
-  taken <- transaction identity db (\tx -> change-rows tx thing-table [give thing.email (Some "EVE@example.org")] (is thing.name "50 nails"))
-  unfit <- transaction identity db (\tx -> change-rows tx thing-table [give thing.name ""] (is thing.name "rope"))
-  removed <- transaction identity db (\tx -> remove-rows tx thing-table (is thing.name "rope"))
+  changed <- change-rows db thing-table [give thing.name "rope", give thing.email (Some "eve@example.org")] (is thing.name "rope_1")
+  taken <- change-rows db thing-table [give thing.email (Some "EVE@example.org")] (is thing.name "50 nails")
+  unfit <- change-rows db thing-table [give thing.name ""] (is thing.name "rope")
+  removed <- remove-rows db thing-table (is thing.name "rope")
   concat-map identity
     [gives "a row changes" (Ok 1) changed
     , gives "one that's taken doesn't" (Err (Taken "thing_email_key")) taken

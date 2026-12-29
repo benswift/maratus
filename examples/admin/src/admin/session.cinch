@@ -10,9 +10,8 @@ import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-micros)
 import effect/random as random
 import effect/stm (STM)
 
-import maratus/data (Db, Failure, reading, transaction, within)
-import maratus/data/table (Id, Sees, both, carry-out, count-rows, is, look-up)
-import maratus/resource (policies)
+import maratus/data (Db, Failure, Id, query, run, transaction)
+import maratus/data/table (both, count-rows, is)
 import maratus/resource/store (now)
 
 import admin/rights (Actor, role-of)
@@ -30,64 +29,42 @@ after micros time = maybe epoch identity (from-unix-micros (wrapping-add-i64 (to
 digest: String -> String
 digest token = random/hex-of-bytes (sha256-bytes (string/to-bytes token))
 
--- | These statements don't use `may_see`, so they have no policy.
-no-policy: Sees
-no-policy = policies [] ()
-
 -- | Sign somebody in, and give the token for the cookie. None if there's no such account, or
 -- it isn't active.
 begin: Db r -> Id Account -> [IO, STM] Result Failure (Option String)
 begin db id = do
   token <- random/hex 32
   time <- now
-  transaction identity db (\tx -> do
-    old <- carry-out (within tx) no-policy forget-sessions time
-    good <- count-rows (within tx) account-table (both (is account.id id) (is account.active True))
-    case (old, good) of
-      (Err why, _) -> Err why
-      (_, Err why) -> Err why
-      (_, Ok 0) -> Ok None
-      _ -> do
-        begun <- carry-out (within tx) no-policy begin-session (BeginSessionParams { digest = digest token, account = id, ends = after lasts time })
-        case begun of
-          Err why -> Err why
-          Ok _ -> Ok (Some token))
+  transaction db (\_ -> do
+    _ <-? run db (forget-sessions time)
+    active <-? count-rows db account-table (both (is account.id id) (is account.active True))
+    if active == 0 then Ok None else do
+      _ <-? run db (begin-session (BeginSessionParams { digest = digest token, account = id, ends = after lasts time }))
+      Ok (Some token))
 
 end: Db r -> (token: String) -> [IO, STM] Result Failure Unit
-end db token = transaction identity db (\tx -> do
-  ended <- carry-out (within tx) no-policy end-session (digest token)
-  case ended of
-    Err why -> Err why
-    Ok _ -> Ok ())
+end db token = do
+  _ <-? run db (end-session (digest token))
+  Ok ()
 
 -- | Remove the sessions that have expired, and return whose they were.
 forget: Db r -> [IO, STM] Result Failure (List (Id Account))
 forget db = do
   time <- now
-  transaction identity db (\tx -> do
-    ended <- look-up (within tx) no-policy ended-sessions time
-    case ended of
-      Err why -> Err why
-      Ok [] -> Ok []
-      Ok all -> do
-        gone <- carry-out (within tx) no-policy forget-sessions time
-        case gone of
-          Err why -> Err why
-          Ok _ -> Ok all)
+  transaction db (\_ -> do
+    ended <-? query db (ended-sessions time)
+    _ <-? (if is-empty ended then Ok 0 else run db (forget-sessions time))
+    Ok ended)
 
 -- | Everybody who can sign in.
 accounts: Db r -> [IO, STM] Result Failure (List Actor)
 accounts db = do
-  found <- look-up (reading db) no-policy can-sign-in ()
-  case found of
-    Err why -> Err why
-    Ok all -> Ok (map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) all)
+  found <-? query db can-sign-in
+  Ok (map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) found)
 
 -- | The account of a session token, with its role at the moment.
 who: Db r -> (token: String) -> [IO, STM] Result Failure (Option Actor)
 who db token = do
   time <- now
-  found <- look-up (reading db) no-policy signed-in (SignedInParams { digest = digest token, now = time })
-  case found of
-    Err why -> Err why
-    Ok all -> Ok (nth 0 (map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) all))
+  found <-? query db (signed-in (SignedInParams { digest = digest token, now = time }))
+  Ok (map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) (head found))

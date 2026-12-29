@@ -1,11 +1,8 @@
 -- A poll that keeps its votes. Everybody who has the page open sees each vote as it comes in.
 import data/json
-import data/string as string
 import effect/stm (STM)
-import text/strconv as strconv
 
-import maratus/data (Db, Failure, explain, reading, transaction, within)
-import maratus/data/table (Id, carry-out, look-up, no-policy)
+import maratus/data (Db, Id, explain, id-from, id-text, query, run)
 import maratus/live (Event, Later, Page, View, field, message, page, stay, tell)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -15,18 +12,10 @@ import schema (AllChoicesRow, Choice, all-choices, vote-for)
 
 export poll
 
-choices: Db r -> [IO, STM] Result Failure (List AllChoicesRow)
-choices db = look-up (reading db) no-policy all-choices ()
-
-vote: Db r -> Id Choice -> [IO, STM] Result Failure Unit
-vote db id = transaction identity db (\tx -> do
-  done <- carry-out (within tx) no-policy vote-for id
-  map (\_ -> ()) done)
-
 poll: Db r -> Page
 poll db = page (View
   { start = \_ -> do
-      found <- choices db
+      found <- query db all-choices
       case found of
         Ok now -> Ok now
         Err why -> do
@@ -34,7 +23,7 @@ poll db = page (View
           Err Later
   , event = \event now -> case (event.name, chosen event) of
       ("vote", Some id) -> do
-        done <- vote db id
+        done <- run db (vote-for id)
         case done of
           Err why -> do
             log (explain why)
@@ -52,13 +41,12 @@ poll db = page (View
 chosen: Event -> Option (Id Choice)
 chosen event = do
   text <-? field "choice" event
-  number <-? to-option (strconv/atoi text)
-  Some (Id number)
+  id-from text
 
 -- | What the database has now, or what the page has if it doesn't answer.
 again: Db r -> List AllChoicesRow -> [IO, STM] List AllChoicesRow
 again db now = do
-  found <- choices db
+  found <- query db all-choices
   case found of
     Ok after -> after
     Err why -> do
@@ -71,14 +59,11 @@ show-choices now = live!{
     <h1>What's for lunch?</h1>
     <ul role="list">
       @for one in {now} {
-        <li phx-key={number one.id}>
-          <button phx-click="vote" phx-value-choice={number one.id}>{one.name}</button>
+        <li phx-key={id-text one.id}>
+          <button phx-click="vote" phx-value-choice={id-text one.id}>{one.name}</button>
           <output>{one.votes}</output>
         </li>
       }
     </ul>
   </main>
 }
-
-number: Id Choice -> String
-number (Id one) = string/from-i64 one

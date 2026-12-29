@@ -7,8 +7,9 @@ import effect/stm (STM)
 import effect/test (Check, assert, assert-eq)
 import text/scan as scan
 
-import maratus/data (Db, Failure, Put, Say, Sql, Tx, Whole, change, explain, reading, transaction)
-import maratus/data/table (Id, add-row, give, look-up)
+import maratus/data (Db, Failure, Id, explain, query, transaction)
+import maratus/data/sql (Put, Say, Sql, Whole, change)
+import maratus/data/table (add-row, give)
 import maratus/resource (
   Action, Failed, Invalid, Link, Missing, Problem, Refused, Resource, Stale, Unaccepted,
   action-called, as-target, gaps, shown-text
@@ -42,24 +43,18 @@ data Cast = { vera: Actor, edda: Actor, eno: Actor, ada: Actor }
 
 all-cases: Db r -> [IO, MVar, STM] List (String, List Check)
 all-cases db = do
-  added <- transaction identity db (\tx -> do
-    vera <- add-row tx account-table [give account.name "Vera", give account.role account-role.viewer]
-    edda <- add-row tx account-table [give account.name "Edda", give account.role account-role.editor]
-    eno <- add-row tx account-table [give account.name "Eno", give account.role account-role.editor]
-    ada <- add-row tx account-table [give account.name "Ada", give account.role account-role.admin]
-    gone <- add-row tx account-table [give account.name "Gone", give account.role account-role.editor, give account.active False]
-    ignore gone
-    case (vera, edda, eno, ada) of
-      (Ok a, Ok b, Ok c, Ok d) -> Ok (Cast
-        { vera = Actor { id = a, name = "Vera", role = Viewer }
-        , edda = Actor { id = b, name = "Edda", role = Editor }
-        , eno = Actor { id = c, name = "Eno", role = Editor }
-        , ada = Actor { id = d, name = "Ada", role = Admin }
-        })
-      (Err why, _, _, _) -> Err why
-      (_, Err why, _, _) -> Err why
-      (_, _, Err why, _) -> Err why
-      (_, _, _, Err why) -> Err why)
+  added <- transaction db (\_ -> do
+    vera <-? add-row db account-table [give account.name "Vera", give account.role account-role.viewer]
+    edda <-? add-row db account-table [give account.name "Edda", give account.role account-role.editor]
+    eno <-? add-row db account-table [give account.name "Eno", give account.role account-role.editor]
+    ada <-? add-row db account-table [give account.name "Ada", give account.role account-role.admin]
+    _ <-? add-row db account-table [give account.name "Gone", give account.role account-role.editor, give account.active False]
+    Ok (Cast
+      { vera = Actor { id = vera, name = "Vera", role = Viewer }
+      , edda = Actor { id = edda, name = "Edda", role = Editor }
+      , eno = Actor { id = eno, name = "Eno", role = Editor }
+      , ada = Actor { id = ada, name = "Ada", role = Admin }
+      }))
   case added of
     Err why -> [("the accounts", [assert (explain why) False])]
     Ok cast -> do
@@ -167,14 +162,14 @@ topics all = string/join (sort all) " "
 -- | How many there are and their titles, as somebody sees a list.
 listed: Db r -> Resource Actor t -> Actor -> Search -> [IO, STM] String
 listed db about actor search = do
-  found <- find-rows (reading db) about actor search
+  found <- find-rows db about actor search
   case found of
     Ok all -> string/join (string/from-i64 all.total : map (\one -> one.title) all.rows) ", "
     Err why -> explain why
 
 seen-by: Db r -> Resource Actor t -> Actor -> Id t -> [IO, STM] Option (Seen t)
 seen-by db about actor id = do
-  found <- one (reading db) about actor id
+  found <- one db about actor id
   case found of
     Ok one -> one
     Err _ -> None
@@ -319,13 +314,13 @@ seeing-people db cast = do
   ada <- listed db people cast.ada visible
   by-owner <- listed db people cast.vera of-edda
   by-owner-too <- listed db people cast.eno of-edda
-  counted <- find-rows (reading db) people cast.vera visible
+  counted <- find-rows db people cast.vera visible
   hidden <- seen-by db people cast.vera mine
   open <- seen-by db people cast.vera shown
-  owners <- choices (reading db) (as-target subjects/accounts) cast.eno "" 10
-  no-owners <- choices (reading db) (as-target subjects/accounts) cast.vera "" 10
-  all-owners <- choices (reading db) (as-target subjects/accounts) cast.ada "" 10
-  persons <- choices (reading db) (as-target subjects/people) cast.vera "visible" 10
+  owners <- choices db (as-target subjects/accounts) cast.eno "" 10
+  no-owners <- choices db (as-target subjects/accounts) cast.vera "" 10
+  all-owners <- choices db (as-target subjects/accounts) cast.ada "" 10
+  persons <- choices db (as-target subjects/people) cast.vera "visible" 10
   [("a list has what somebody may see, and counts that",
       [assert-eq "a viewer" "1, Visible Shown" viewer
       , assert-eq "another editor" "1, Visible Shown" eno
@@ -370,10 +365,10 @@ searching db cast = do
   let
     pages = Search { ..everything, words = "page" }
     sorted = Search { ..everything, words = "sort" }
-  first <- find-rows (reading db) people cast.eno pages
-  third <- find-rows (reading db) people cast.eno ({ ..pages, page = 3 })
-  beyond <- find-rows (reading db) people cast.eno ({ ..pages, page = 99 })
-  before <- find-rows (reading db) people cast.eno ({ ..pages, page = -5 })
+  first <- find-rows db people cast.eno pages
+  third <- find-rows db people cast.eno ({ ..pages, page = 3 })
+  beyond <- find-rows db people cast.eno ({ ..pages, page = 99 })
+  before <- find-rows db people cast.eno ({ ..pages, page = -5 })
   both-words <- listed db people cast.eno ({ ..everything, words = "greta PROF" })
   own-words <- listed db people cast.edda ({ ..everything, words = "lind  PROF" })
   percent <- listed db people cast.eno ({ ..everything, words = "100%" })
@@ -635,7 +630,7 @@ own-statement db cast = do
 
 programme-for: Db r -> Actor -> Id Event -> [IO, STM] String
 programme-for db actor event = do
-  found <- look-up (reading db) (sees actor) programme event
+  found <- query db (programme (sees actor) event)
   case found of
     Err why -> explain why
     Ok rows -> string/join (map (\row -> row.title <> ": " <> maybe "nobody" identity row.speaker) rows) ", "
@@ -648,16 +643,16 @@ many-links db cast = do
   author <- person-called db cast.edda "Prolific"
   made <- doing db publications "new" cast.edda [] (Asked { values = [("title", "Copy"), ("kind", "book"), ("year", "2020")], links = [("authors", [number author]), ("tags", [number (first-id few), number (first-id many)])] })
   let original = Put (Whole (number (first-id made)))
-  copied <- transaction identity db (\tx -> each-written tx
+  copied <- transaction db (\_ -> each-written db
     [[Say "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 229) INSERT INTO publication (owner_id, state, title, kind, year, changed_at) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = ", original]
     , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT id, ", Put (Whole (number (first-id many))), Say " FROM publication WHERE title LIKE 'Copy %'"]
     , [Say "INSERT INTO tag (name) SELECT 'Tag ' || id FROM publication WHERE title LIKE 'Copy %'"]
     , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT ", original, Say ", id FROM tag WHERE name LIKE 'Tag %'"]
     ])
-  in-list <- find-rows (reading db) tags cast.edda ({ ..everything, words = "many" })
-  for-edda <- one (reading db) tags cast.edda (first-id many)
-  for-vera <- one (reading db) tags cast.vera (first-id many)
-  all-of-them <- find-rows (reading db) publications cast.vera ({ ..everything, only = [("tags", string/from-i64 (number (first-id many)))] })
+  in-list <- find-rows db tags cast.edda ({ ..everything, words = "many" })
+  for-edda <- one db tags cast.edda (first-id many)
+  for-vera <- one db tags cast.vera (first-id many)
+  all-of-them <- find-rows db publications cast.vera ({ ..everything, only = [("tags", string/from-i64 (number (first-id many)))] })
   replaced <- doing db publications "edit" cast.edda [at (first-id made) 1] (Asked { values = [], links = [("tags", [number (first-id few)])] })
   renamed <- doing db publications "edit" cast.edda [at (first-id made) 1] (plain [("title", "Copy 0")])
   [("links with many rows",
@@ -672,14 +667,12 @@ many-links db cast = do
   ]
 
 -- | Run these statements, up to one that fails.
-each-written: Tx r -> List Sql -> [IO, STM] Result Failure Unit
-each-written tx statements = case statements of
+each-written: Db r -> List Sql -> [IO, STM] Result Failure Unit
+each-written db statements = case statements of
   [] -> Ok ()
   first : rest -> do
-    changed <- change tx first
-    case changed of
-      Err why -> Err why
-      Ok _ -> each-written tx rest
+    _ <-? change db first
+    each-written db rest
 
 linked-publications: Seen Tag -> String
 linked-publications seen = maybe "no link" (\linked -> string/concat-all [string/from-i64 (count-of linked.rows), " and ", string/from-i64 linked.more]) (lookup "publications" seen.links)

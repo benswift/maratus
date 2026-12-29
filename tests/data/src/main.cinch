@@ -1,5 +1,5 @@
--- What `maratus/data` promises, checked on a real database: the same checks for both, and
--- then what can only go wrong with one of them.
+-- What `maratus/data` and `maratus/data/sql` promise, checked on a real database: the same checks
+-- for both, and then what can only go wrong with one of them.
 --
 --     data-tests sqlite FOLDER
 --     data-tests postgres SOCKET DATA
@@ -13,15 +13,17 @@ import text/scan as scan
 import text/strconv as strconv
 
 import maratus/data (
-  Away, Busy, Cell, Dangling, Day, Days, Db, Empty, Failure, Fault, Flag, Flags, Kind, Moment,
-  Moments, Piece, Put, Say, Sql, Taken, Texts, Tx, Unfit, Unsure, Whole, Wholes, Words, change,
-  explain, reading, rows, transaction, within
+  Away, Busy, Dangling, Db, Failure, Fault, Migrations, Step, Taken, Unfit, Unsure, explain,
+  transaction, transaction-or
 )
 import maratus/data/postgres (Server, with-server)
 import maratus/data/postgres as postgres
+import maratus/data/sql (
+  Cell, Day, Days, Empty, Flag, Flags, Kind, Moment, Moments, Piece, Put, Say, Sql, Texts, Whole,
+  Wholes, Words, change, rows
+)
 import maratus/data/sqlite (with-file)
 import maratus/data/sqlite as on-file
-import maratus/data/table (Migrations, Step)
 import maratus/files as files
 import maratus/process as process
 import maratus/terminal (arguments, complain, say)
@@ -58,11 +60,12 @@ common db other = do
   a <- values db
   b <- columns db
   c <- transactions db
-  d <- failures db
-  e <- slow db
-  f <- locks db other
-  g <- typed db
-  concat-map identity [a, b, c, d, e, f, g]
+  d <- nested db
+  e <- failures db
+  f <- slow db
+  g <- locks db other
+  h <- typed db
+  concat-map identity [a, b, c, d, e, f, g, h]
 
 values: Db r -> [IO, STM] List String
 values db = do
@@ -77,7 +80,7 @@ values db = do
       , [Empty Wholes, Empty Texts, Empty Flags, Empty Days, Empty Moments]
       ]
     kinds = map kind-of given
-  back <- rows (reading db) kinds (Say "SELECT " : drop 1 (concat-map (\one -> [Say ", ", Put one]) given))
+  back <- rows db kinds (Say "SELECT " : drop 1 (concat-map (\one -> [Say ", ", Put one]) given))
   append (gives "values come back as they were" (Ok [given]) back) (expect "all days are real" (length given == 20))
 
 length: List a -> Nat
@@ -94,10 +97,10 @@ kind-of cell = case cell of
 
 columns: Db r -> [IO, STM] List String
 columns db = do
-  fewer <- rows (reading db) [Wholes, Wholes] [Say "SELECT CAST(1 AS bigint)"]
-  more <- rows (reading db) [Wholes] [Say "SELECT CAST(1 AS bigint), CAST(2 AS bigint)"]
-  other <- rows (reading db) [Days] [Say "SELECT 'yesterday'"]
-  none <- rows (reading db) [Wholes] [Say "SELECT id FROM thing WHERE id = ", Put (Whole (-5))]
+  fewer <- rows db [Wholes, Wholes] [Say "SELECT CAST(1 AS bigint)"]
+  more <- rows db [Wholes] [Say "SELECT CAST(1 AS bigint), CAST(2 AS bigint)"]
+  other <- rows db [Days] [Say "SELECT 'yesterday'"]
+  none <- rows db [Wholes] [Say "SELECT id FROM thing WHERE id = ", Put (Whole (-5))]
   concat-map identity
     [expect "a missing column is a fault" (is-fault fewer)
     , expect "a column too many is a fault" (is-fault more)
@@ -129,34 +132,34 @@ add: String -> Sql
 add name = [Say "INSERT INTO thing (name, email) VALUES (", Put (Words name), Say ", ", Put (Words (name <> "@example.org")), Say ")"]
 
 count-of: Db r -> String -> [IO, STM] Result Failure (List (List Cell))
-count-of db name = rows (reading db) [Wholes] [Say "SELECT count(*) FROM thing WHERE name = ", Put (Words name)]
+count-of db name = rows db [Wholes] [Say "SELECT count(*) FROM thing WHERE name = ", Put (Words name)]
 
 transactions: Db r -> [IO, STM] List String
 transactions db = do
-  kept <- transaction identity db (\tx -> change tx (add "kept"))
+  kept <- change db (add "kept")
   kept-count <- count-of db "kept"
-  inside <- transaction identity db (\tx -> do
-    first <- change tx (add "seen inside")
-    found <- rows (within tx) [Texts] [Say "SELECT name FROM thing WHERE name = 'seen inside'"]
-    given <- rows (within tx) [Texts] [Say "UPDATE thing SET name = 'seen outside' WHERE name = 'seen inside' RETURNING name"]
+  inside <- transaction db (\_ -> do
+    first <- change db (add "seen inside")
+    found <- rows db [Texts] [Say "SELECT name FROM thing WHERE name = 'seen inside'"]
+    given <- rows db [Texts] [Say "UPDATE thing SET name = 'seen outside' WHERE name = 'seen inside' RETURNING name"]
     case (first, found, given) of
       (Ok 1, Ok [[Words "seen inside"]], Ok [[Words "seen outside"]]) -> Ok ()
       _ -> Err (Fault "it doesn't see its own changes"))
   undone <- change-of-mind db
   undone-count <- count-of db "undone"
-  ignored <- transaction identity db (\tx -> do
-    first <- change tx (add "ignored")
-    second <- change tx (add "kept")
-    third <- change tx (add "after a failure")
+  ignored <- transaction db (\_ -> do
+    first <- change db (add "ignored")
+    second <- change db (add "kept")
+    third <- change db (add "after a failure")
     ignore first
     ignore second
     ignore third
     Ok ())
   ignored-count <- count-of db "ignored"
   after-count <- count-of db "after a failure"
-  outside <- rows (reading db) [Wholes] [Say "INSERT INTO thing (name) VALUES ('outside') RETURNING id"]
+  outside <- rows db [Wholes] [Say "INSERT INTO thing (name) VALUES ('outside') RETURNING id"]
   outside-count <- count-of db "outside"
-  nothing <- transaction identity db (\tx -> change tx [Say "UPDATE thing SET name = 'x' WHERE id = -1"])
+  nothing <- change db [Say "UPDATE thing SET name = 'x' WHERE id = -1"]
   concat-map identity
     [gives "a transaction changes one row" (Ok 1) kept
     , gives "and keeps it" (Ok [[Whole 1]]) kept-count
@@ -174,37 +177,60 @@ transactions db = do
 -- | A transaction that ends for a reason of its own, which it gives.
 change-of-mind: Db r -> [IO, STM] String
 change-of-mind db = do
-  outcome <- transaction (\why -> explain why) db (\tx -> give-up tx)
+  outcome <- transaction-or explain db (\_ -> give-up db)
   case outcome of
     Err why -> why
     Ok _ -> "it worked"
 
-give-up: Tx r -> [IO, STM] Result String Unit
-give-up tx = do
-  done <- change tx (add "undone")
+give-up: Db r -> [IO, STM] Result String Unit
+give-up db = do
+  done <- change db (add "undone")
   case done of
     Ok 1 -> Err "no, thank you"
     _ -> Err "it wasn't added"
 
-attempt: Db r -> Sql -> [IO, STM] Result Failure I64
-attempt db sql = transaction identity db (\tx -> change tx sql)
+-- | A transaction in another one is a part of it.
+nested: Db r -> [IO, STM] List String
+nested db = do
+  whole <- transaction db (\_ -> do
+    _ <-? change db (add "outside")
+    transaction db (\_ -> change db (add "inside")))
+  whole-count <- count-of db "inside"
+  given-up <- transaction db (\_ -> do
+    _ <-? change db (add "before a part gives up")
+    part <- transaction-or explain db (\_ -> give-up db)
+    ignore part
+    Ok ())
+  given-up-count <- count-of db "before a part gives up"
+  failed <- transaction db (\_ -> do
+    _ <-? transaction db (\_ -> change db (add "in a part"))
+    change db (add "kept"))
+  failed-count <- count-of db "in a part"
+  concat-map identity
+    [gives "a transaction in another" (Ok 1) whole
+    , gives "stays with it" (Ok [[Whole 1]]) whole-count
+    , gives "if it gives up, that counts for the whole" (Err (Fault "a part of the transaction gave up")) given-up
+    , gives "and nothing before it is kept" (Ok [[Whole 0]]) given-up-count
+    , gives "a failure after it" (Err (Taken "thing_email_key")) failed
+    , gives "undoes it as well" (Ok [[Whole 0]]) failed-count
+    ]
 
 failures: Db r -> [IO, STM] List String
 failures db = do
-  first <- attempt db [Say "INSERT INTO pair (one, two) VALUES (1, 2)"]
-  taken <- attempt db [Say "INSERT INTO pair (one, two) VALUES (1, 2)"]
-  other-case <- attempt db [Say "INSERT INTO thing (name, email) VALUES ('x', 'KEPT@example.org')"]
-  unnamed <- attempt db [Say "INSERT INTO thing (name, code) VALUES ('x', 'a'), ('y', 'a')"]
-  dangling <- attempt db [Say "INSERT INTO thing (name, parent_id) VALUES ('x', 999999)"]
-  empty <- attempt db [Say "INSERT INTO thing (name) VALUES ('')"]
-  missing <- attempt db [Say "INSERT INTO thing (name) VALUES (", Put (Empty Texts), Say ")"]
-  null-written <- attempt db [Say "INSERT INTO thing (name) VALUES (", Put (Words "a\u{0}b"), Say ")"]
-  null-read <- rows (reading db) [Wholes] [Say "SELECT count(*) FROM thing WHERE name = ", Put (Words "\u{0}")]
-  booked <- attempt db [Say "INSERT INTO booking (starts_on, ends_on) VALUES ('2026-01-01', '2026-01-03')"]
-  overlapping <- attempt db [Say "INSERT INTO booking (starts_on, ends_on) VALUES ('2026-01-02', '2026-01-04')"]
-  kept <- attempt db [Say "DELETE FROM booking"]
-  wrong-day <- attempt db [Say "UPDATE thing SET flag = flag WHERE nowhere = 1"]
-  after <- rows (reading db) [Wholes] [Say "SELECT CAST(1 AS bigint)"]
+  first <- change db [Say "INSERT INTO pair (one, two) VALUES (1, 2)"]
+  taken <- change db [Say "INSERT INTO pair (one, two) VALUES (1, 2)"]
+  other-case <- change db [Say "INSERT INTO thing (name, email) VALUES ('x', 'KEPT@example.org')"]
+  unnamed <- change db [Say "INSERT INTO thing (name, code) VALUES ('x', 'a'), ('y', 'a')"]
+  dangling <- change db [Say "INSERT INTO thing (name, parent_id) VALUES ('x', 999999)"]
+  empty <- change db [Say "INSERT INTO thing (name) VALUES ('')"]
+  missing <- change db [Say "INSERT INTO thing (name) VALUES (", Put (Empty Texts), Say ")"]
+  null-written <- change db [Say "INSERT INTO thing (name) VALUES (", Put (Words "a\u{0}b"), Say ")"]
+  null-read <- rows db [Wholes] [Say "SELECT count(*) FROM thing WHERE name = ", Put (Words "\u{0}")]
+  booked <- change db [Say "INSERT INTO booking (starts_on, ends_on) VALUES ('2026-01-01', '2026-01-03')"]
+  overlapping <- change db [Say "INSERT INTO booking (starts_on, ends_on) VALUES ('2026-01-02', '2026-01-04')"]
+  kept <- change db [Say "DELETE FROM booking"]
+  wrong-day <- change db [Say "UPDATE thing SET flag = flag WHERE nowhere = 1"]
+  after <- rows db [Wholes] [Say "SELECT CAST(1 AS bigint)"]
   concat-map identity
     [gives "a pair" (Ok 1) first
     , gives "a primary key" (Err (Taken "pair_pkey")) taken
@@ -227,10 +253,10 @@ endless = [Say "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n 
 
 slow: Db r -> [IO, STM] List String
 slow db = do
-  (outcome, took) <- timed (\_ -> rows (reading db) [Wholes] endless)
-  (in-one, _) <- timed (\_ -> transaction identity db (\tx -> do
-    added <- change tx (add "slow")
-    found <- rows (within tx) [Wholes] endless
+  (outcome, took) <- timed (\_ -> rows db [Wholes] endless)
+  (in-one, _) <- timed (\_ -> transaction db (\_ -> do
+    added <- change db (add "slow")
+    found <- rows db [Wholes] endless
     ignore added
     ignore found
     Ok ()))
@@ -246,15 +272,15 @@ slow db = do
 locks: Db r -> Db s -> [IO, STM] List String
 locks db other = do
   let rename = \name -> [Say "UPDATE thing SET name = ", Put (Words name), Say " WHERE code = 'locked'"]
-  added <- attempt db [Say "INSERT INTO thing (name, code) VALUES ('locked', 'locked')"]
-  outcome <- transaction identity db (\tx -> do
-    mine <- change tx (rename "mine")
-    (theirs, took) <- timed (\_ -> transaction identity other (\second -> change second (rename "theirs")))
-    seen <- rows (reading other) [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
+  added <- change db [Say "INSERT INTO thing (name, code) VALUES ('locked', 'locked')"]
+  outcome <- transaction db (\_ -> do
+    mine <- change db (rename "mine")
+    (theirs, took) <- timed (\_ -> change other (rename "theirs"))
+    seen <- rows other [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
     ignore mine
     Ok (theirs, took, seen))
-  after <- rows (reading other) [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
-  again <- transaction identity other (\second -> change second (rename "theirs"))
+  after <- rows other [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
+  again <- change other (rename "theirs")
   concat-map identity
     [gives "a row to lock" (Ok 1) added
     , case outcome of
@@ -282,8 +308,8 @@ soak db = do
 
 one-round: Db r -> [IO, STM] Unit
 one-round db = do
-  found <- rows (reading db) [Wholes, Texts] [Say "SELECT id, name FROM thing WHERE name = ", Put (Words "kept")]
-  done <- attempt db [Say "UPDATE thing SET flag = NOT flag WHERE name = ", Put (Words "kept")]
+  found <- rows db [Wholes, Texts] [Say "SELECT id, name FROM thing WHERE name = ", Put (Words "kept")]
+  done <- change db [Say "UPDATE thing SET flag = NOT flag WHERE name = ", Put (Words "kept")]
   ignore found
   ignore done
 
@@ -358,14 +384,14 @@ on-sqlite folder = do
 full-disk: Db r -> [IO, STM] List String
 full-disk db = do
   let long = string/concat-all (replicate 4000 "0123456789")
-  first <- attempt db (add "small")
-  outcome <- transaction identity db (\tx -> do
-    one <- change tx (add "before")
-    two <- change tx [Say "INSERT INTO thing (name) VALUES (", Put (Words long), Say ")"]
+  first <- change db (add "small")
+  outcome <- transaction db (\_ -> do
+    one <- change db (add "before")
+    two <- change db [Say "INSERT INTO thing (name) VALUES (", Put (Words long), Say ")"]
     ignore one
     two)
   left <- count-of db "before"
-  after <- attempt db (add "smaller")
+  after <- change db (add "smaller")
   concat-map identity
     [gives "there's room at first" (Ok 1) first
     , expect "a full disk" (is-away outcome)
@@ -409,7 +435,7 @@ shell command = do
 
 process-of: Db r -> [IO, STM] String
 process-of db = do
-  found <- rows (reading db) [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
+  found <- rows db [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
   case found of
     Ok [[Whole number]] -> string/from-i64 number
     _ -> "0"
@@ -421,22 +447,22 @@ breaks data-folder db = do
     start = "start -l '" <> data-folder <> "/../server.log' -o \"-k '" <> data-folder <> "/..' -c listen_addresses= -c fsync=off\""
   -- A restart between two statements
   shell (control "restart -m immediate")
-  after-restart <- rows (reading db) [Wholes] one
+  after-restart <- rows db [Wholes] one
   shell (control "restart -m immediate")
-  write-after-restart <- attempt db (add "after a restart")
+  write-after-restart <- change db (add "after a restart")
   -- One during a transaction
-  during <- transaction identity db (\tx -> do
-    added <- change tx (add "during a restart")
+  during <- transaction db (\_ -> do
+    added <- change db (add "during a restart")
     shell (control "restart -m immediate")
-    found <- rows (within tx) [Wholes] one
+    found <- rows db [Wholes] one
     ignore added
     ignore found
     Ok ())
   during-count <- count-of db "during a restart"
   -- A connection that ends between the last statement and the commit
-  commit-lost <- transaction identity db (\tx -> do
-    added <- change tx (add "lost")
-    number <- rows (within tx) [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
+  commit-lost <- transaction db (\_ -> do
+    added <- change db (add "lost")
+    number <- rows db [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
     ignore added
     case number of
       Ok [[Whole known]] -> do
@@ -447,13 +473,13 @@ breaks data-folder db = do
   -- A process of the server that hangs
   hanging <- process-of db
   shell ("kill -STOP " <> hanging)
-  (hung, took) <- timed (\_ -> rows (reading db) [Wholes] one)
+  (hung, took) <- timed (\_ -> rows db [Wholes] one)
   shell ("kill -CONT " <> hanging)
-  after-hanging <- rows (reading db) [Wholes] one
+  after-hanging <- rows db [Wholes] one
   -- A commit without an answer, which happens all the same
-  silent <- transaction identity db (\tx -> do
-    added <- change tx (add "silent")
-    number <- rows (within tx) [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
+  silent <- transaction db (\_ -> do
+    added <- change db (add "silent")
+    number <- rows db [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
     ignore added
     case number of
       Ok [[Whole known]] -> do
@@ -464,11 +490,11 @@ breaks data-folder db = do
   silent-count <- count-of db "silent"
   -- No server at all, and then one
   shell (control "stop -m immediate")
-  (gone, _) <- timed (\_ -> rows (reading db) [Wholes] one)
-  (still-gone, quickly) <- timed (\_ -> rows (reading db) [Wholes] one)
+  (gone, _) <- timed (\_ -> rows db [Wholes] one)
+  (still-gone, quickly) <- timed (\_ -> rows db [Wholes] one)
   shell (control start)
   shell "sleep 2"
-  back <- rows (reading db) [Wholes] one
+  back <- rows db [Wholes] one
   concat-map identity
     [gives "a read after a restart" (Ok [[Whole 1]]) after-restart
     , gives "a transaction after a restart" (Ok 1) write-after-restart

@@ -11,8 +11,7 @@ import data/time/date (Date)
 import effect/stm (STM)
 import text/time/strtime (date-strftime)
 
-import maratus/data (Db, Failure, reading)
-import maratus/data/table (Id, look-up, same-choice, same-id)
+import maratus/data (Db, Failure, Id, query)
 import maratus/live (Message, NotFound, stay, tell)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -72,15 +71,12 @@ programme-page db id = Inner
 -- | The event and its talks, as far as this person may see them.
 read: Db r -> Actor -> Id Event -> [IO, STM] Result Failure (Option (Seen Event, List Speech))
 read db actor id = do
-  found <- one (reading db) events actor id
+  found <-? one db events actor id
   case found of
-    Err why -> Err why
-    Ok None -> Ok None
-    Ok (Some seen) -> do
-      rows <- look-up (reading db) (sees actor) programme id
-      case rows of
-        Err why -> Err why
-        Ok all -> Ok (Some (seen, foldr with-row [] all))
+    None -> Ok None
+    Some seen -> do
+      rows <-? query db (programme (sees actor) id)
+      Ok (Some (seen, foldr with-row [] rows))
 
 -- | The rows of one talk follow each other, one for each speaker. A row without a speaker is
 -- for a talk that has none, or for a speaker whom this person can't see.
@@ -90,10 +86,10 @@ with-row row after =
         (Some id, Some name) -> [(number id, name)]
         _ -> []
   in case after of
-    next : rest | same-id next.chosen.id row.id -> Speech { ..next, speakers = append speaker next.speakers } : rest
+    next : rest | next.chosen.id == row.id -> Speech { ..next, speakers = append speaker next.speakers } : rest
     _ -> Speech
       { chosen = Chosen { id = row.id, version = row.version }, title = row.title, day = row.given-on
-      , is-draft = same-choice row.state talk-state.draft, speakers = speaker } : after
+      , is-draft = row.state == talk-state.draft, speakers = speaker } : after
 
 number: Id t -> I64
 number (Id value) = value
