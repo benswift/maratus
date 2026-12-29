@@ -27,5 +27,5 @@ stayed in memory. The missing parts belong in Cinch itself.
 - **Accounts.** Maratus has none. The example keeps sessions in the database, and
   a template with signing in and roles should come from that.
 - **A release** that a project can use without a checkout of this repository.
-- An error that names the tag that isn't closed, a page in the browser that says
-  why the program ended, and a reader for CSV files.
+- A page in the browser that says why the program ended, and a reader for CSV
+  files.

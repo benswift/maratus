@@ -674,6 +674,34 @@ def everything(site: Path) -> None:
     write(site / "public/deck.css", ":root { --accent: teal; }\n")
 
 
+# All that markup can have, with a mistake at its end. The compiler makes one line of it, so the
+# place of that mistake is only right if Maratus reads all of it as the compiler does.
+WRONG = {
+    "html!": """
+everything: Html/HtmlNode
+everything = html!{<>
+  <!-- some "words" - and more --><p class="a" title='b "c" \\ &amp; ü' hidden data-x={1 + 2}>ü 🏰 &amp; "d" \\ @ $ &#123; &nope</p>
+  <br><input name="a" disabled><img src="b.png"/> <b>c</b>{" "}<i>d</i>
+  {map (\\one -> html!{<b class={one}>{one}</b> -- text
+    }) ["}", "\\"", "a"]} ${"e"} #{"f"} @{Html/render-html-safe html!{<b>g</b>}}
+  <button on:click={"h"} on-input={"i"}>{if '}' == '\\'' {- } -} then "j" -- }
+    else "k"}</button><b>{nothing-there}</b></>}
+""",
+    "live!": """
+everything: Live/LiveNode
+everything = live!{
+  <!-- some "words" - and more --><p class="a" title='b "c" \\ &amp; ü' hidden data-x={1 + 2} {[Live/live-attr "a" "b"]}>ü 🏰 &amp; "d" \\ @ $ # &#123; &nope</p>
+  <br><input name="a" disabled><hr/> <b>c</b>  <i>d</i>
+  @if {1 < 2} { <b>1</b>} @else {<b>2</b>} @if {1 < 2} {3}
+  @for (one, _) in {[("}", 1), ("\\"", 2)]} { <i id={one}>{one}</i>
+    @for two in {map (\\part -> live!{<b>{part}</b>}) ["a"]} {{two}, } }
+  {if '}' == '\\'' {- } -} then "j" -- }
+    else "k"} <b>{nothing-there}</b>
+}
+""",
+}
+
+
 def code(home: Path) -> None:
     run(home, "new", "same")
     everything(home / "same")
@@ -728,6 +756,14 @@ def code(home: Path) -> None:
             shutil.copytree(site, copy)
             write(copy / "src/pages.cinch", text)
             wrong[name] = pool.submit(run, copy, "build")
+        for name, project, file in (("html!", site, "src/pages.cinch"), ("live!", home / "lunch-tested", "src/poll.cinch")):
+            text = (project / file).read_text() + WRONG[name]
+            place = text.rindex("nothing-there")
+            copy = home / f"wrong-{name[:4]}"
+            shutil.copytree(project, copy, ignore=shutil.ignore_patterns("build"))
+            write(copy / file, text)
+            place = f"{file}:{text.count(chr(10), 0, place) + 1}:{place - text.rindex(chr(10), 0, place)}: unknown name nothing-there"
+            wrong[f"the place of a mistake in {name}"] = pool.submit(lambda copy, place: (place, run(copy, "check")), copy, place)
         status, said = run(site, "build")
         check("a build", status == 0 and {"index.html", "posts/hello/index.html"} <= names(site / "dist"), said)
         places = [one.text for one in xml.parse(site / "dist/sitemap-index.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
@@ -770,7 +806,10 @@ def code(home: Path) -> None:
         for name, (_, words, line) in mistakes.items():
             status, said = wrong[name].result()
             found = re.search(r"^src/pages\.cinch:(\d+)", said, re.M)
-            check(name, status == 1 and found and abs(int(found[1]) - line) <= 1 and words in said, said)
+            check(name, status == 1 and found and int(found[1]) == line and words in said, said)
+        for name in WRONG:
+            place, (status, said) = wrong[f"the place of a mistake in {name}"].result()
+            check(f"the place of a mistake in {name}", status == 1 and place in said, (place, said))
 
     # Its program can't be compiled, and that never worked before.
     at = time.monotonic()

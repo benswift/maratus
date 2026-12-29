@@ -11,6 +11,7 @@ import web/types (SafeHtml, safe-html-raw)
 import syntax web/html as html
 
 import maratus/addresses (absolute, attributes, ids, in-html, is-local, relative)
+import maratus/markup (nearer)
 import maratus/decode (only, or-else, required, text)
 import maratus/live/template as Live
 import maratus/live/template (Change)
@@ -19,11 +20,11 @@ import maratus/markdown as markdown
 import maratus/markdown/components (place, usual)
 import maratus/markdown/html as markdown-html
 import maratus/markdown/tree (Use)
-import maratus/problem (Checked, describe)
+import maratus/problem (Checked, Problem, describe)
 import maratus/serve (Program)
 import maratus/testing (Test, suite)
 import maratus/theme (shown-number)
-import maratus/words (with-article)
+import maratus/words (replace, with-article)
 
 main: Program Int
 main = do
@@ -44,6 +45,7 @@ tests =
   , ("spaces in markup", spaces "A" "B")
   , ("names in markup", concat-map (\(name, html, live) -> [assert-eq name html (element name), assert-eq (name <> ", live") live (live-element name)]) names)
   , ("values in live markup", values "A<b\"" True 3)
+  , ("mistakes in markup", map noticed mistakes)
   , ("changes of a page", map (\(before, after, wanted) -> assert-eq wanted wanted (shown-changes (Live/changes (rows before) (rows after)))) versions)
   ]
 
@@ -161,6 +163,47 @@ values words yes number =
      , assert-eq "elements without content" "<br><input name=\"a\"><hr>" (written live!{<br><input name="a"/><hr/>})
      , assert-eq "a comment" "ab" (written live!{a<!-- not - this -->b})
      ]
+
+-- | Some markup, and what Maratus says about it where the compiler only expects a `}`.
+mistakes: List (String, String, String)
+mistakes =
+  [ ("live", "<ul>\n  <li>a\n</ul>", "4:3 this `<li>` isn't closed. The `</ul>` in line 5 comes first")
+  , ("html", "<><b>a</b>\n  <i>b</>", "4:3 this `<i>` isn't closed. The `</>` in line 4 comes first")
+  , ("live", "<h1>a</h2>", "3:12 there's no `<h2>` that this could close. The `<h1>` from line 3 is open here")
+  , ("live", "a</p>", "3:8 there's no `<p>` that this could close")
+  , ("live", "a<br></br>", "3:12 `<br>` has no end, so leave this out")
+  , ("live", "<p>{a</p>", "3:10 this `{` isn't closed")
+  , ("live", "<p>{(a}</p>", "3:11 this `(` isn't closed")
+  , ("live", "<p>{a)}</p>", "3:12 there's no bracket that this `)` could close")
+  , ("live", "<p>a}</p>", "3:11 this `}` comes before the `</p>` for line 3. For one in the text, write `{\"}\"}`")
+  , ("live", "<p>\n  a\n</p>\n\nmore: Nat\nmore = {1}", "3:6 this `{` isn't closed")
+  , ("html", "<p title=\"a>b</p>", "3:16 this quote isn't closed in its line")
+  , ("html", "<p title=a>b</p>", "3:16 the value of `title` needs quotes or braces")
+  , ("html", "<p {a}>b</p>", "3:10 this needs a name before it, as in `class={…}`")
+  , ("html", "<p a\"\">b</p>", "3:11 there's a quote missing before this one, or this is one too many")
+  , ("live", "<p class=\"a\"\n  <b>c</b></p>", "3:7 this tag has no `>`")
+  , ("live", "1 < 2", "3:9 a tag needs a name. For a `<` in the text, write `&lt;`")
+  , ("live", "<P>a</P>", "3:7 the name of a tag starts with a small letter")
+  , ("live", "@if a {b}", "3:11 `@if` needs braces around both, as in `@if {votes > 0} {<p>…</p>}`")
+  , ("live", "@for a in b {c}", "3:17 `@for` goes like this: `@for one in {all} {<li>{one}</li>}`")
+  , ("live", "@if {a} {b} c @else {d}", "3:21 `@else` has to follow the `}` of an `@if`")
+  , ("html", "@if {a} {b}", "3:7 this is for `live!`. In `html!`, write an `if`, a `case` or a `map` in braces")
+  , ("html", "<!-- a -- b -->", "3:14 a comment can't have `--` in it")
+  , ("html", "<!-- a", "3:7 this comment has no `-->`")
+  -- The compiler's own words stay, at the place where it stopped, if this finds nothing.
+  , ("html", "<Part a={1}/>", "3:1 expected `}`")
+  , ("html", "<p>a</p>", "3:1 expected `}`")
+  ]
+
+noticed: (String, String, String) -> Check
+noticed (syntax, written, wanted) = assert-eq written wanted (said-of (Problem { file = "", line = 3, column = 1, what = syntax <> ": expected `}`" }) syntax written)
+
+said-of: Problem -> (syntax: String) -> String -> String
+said-of found syntax written =
+  let
+    source = string/concat-all ["import syntax web/html as html\nimport syntax maratus/live/template as live\n", syntax, "!{", written, "}\n"]
+    said = nearer source found
+  in string/concat-all [nat-to-string said.line, ":", nat-to-string said.column, " ", replace (syntax <> ": ") "" said.what]
 
 rows: List String -> Live/LiveNode
 rows items = live!{<ul>@for one in {items} {<li id={one}>{one}</li>}</ul>}
