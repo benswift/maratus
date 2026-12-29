@@ -24,7 +24,7 @@ import maratus/markdown/tree (
   Block, Code, Comment, CommentText, Component, Image, Inline, Made, Node, Paragraph, Rule, Use,
   carry-blocks, each-block, plain-text
 )
-import maratus/problem (Checked, Fine, Wrong, all-of, and-then, in-file, problem)
+import maratus/problem (Checked, all-of, in-file, problem)
 import maratus/words (after, before, pieces, replace, without-end)
 import maratus/yaml (Field, Fields, Value, Words)
 
@@ -62,8 +62,9 @@ data Side
 
 -- | The slides of a deck, or what's wrong with them.
 slides: Entry a -> Checked (List Slide)
-slides deck = in-file deck.file (and-then with-own-ids
-  (all-of (map slide (filter (\nodes -> not (is-empty nodes)) (between-rules deck.body.content)))))
+slides deck = in-file deck.file (do
+  found <-? all-of (map slide (filter (\nodes -> not (is-empty nodes)) (between-rules deck.body.content)))
+  with-own-ids found)
 
 between-rules: List Node -> List (List Node)
 between-rules nodes = foldr (\node parts -> case (node.block, parts) of
@@ -78,7 +79,7 @@ with-own-ids found =
         Some id | elem id ids -> (ids, problem "" one.line ("another slide has the _id " <> id) : wrong)
         Some id -> (id : ids, wrong)
         None -> (ids, wrong)) ([], []) found
-  in if is-empty wrong then Fine found else Wrong (reverse wrong)
+  in if is-empty wrong then Ok found else Err (reverse wrong)
 
 -- | What a line of the source has for its slide.
 data Part
@@ -89,8 +90,10 @@ data Part
   | Said Node
 
 slide: List Node -> Checked Slide
-slide nodes = and-then with-one-background (map (\found ->
+slide nodes = do
+  sorted <-? all-of (append (exposed nodes) (map parts (without-remarks nodes)))
   let
+    found = concat-map identity sorted
     attributes = filter-map (\part -> case part of
       Attribute name value -> Some (name, value)
       _ -> None) found
@@ -105,8 +108,10 @@ slide nodes = and-then with-one-background (map (\found ->
     said = filter-map (\part -> case part of
       Said node -> Some node
       _ -> None) found
-  in (backgrounds, Slide { line = first-line nodes, attributes = kept, background = head backgrounds, content = append shown said }))
-  (map (concat-map identity) (all-of (append (exposed nodes) (map parts (without-remarks nodes))))))
+    line = first-line nodes
+  case backgrounds of
+    _ : _ : _ -> Err [problem "" line "this slide has two backgrounds"]
+    _ -> Ok (Slide { line, attributes = kept, background = head backgrounds, content = append shown said })
 
 first-line: List Node -> Nat
 first-line nodes = case nodes of
@@ -117,15 +122,9 @@ first-line nodes = case nodes of
 exposed: List Node -> List (Checked (List a))
 exposed nodes =
   let (found, _) = carry-blocks (\found node -> case node.block of
-        Code "notes" _ -> (Wrong [problem "" node.line "notes have to stand on the slide itself. In something else, everybody would see them"] : found, [node])
+        Code "notes" _ -> (Err [problem "" node.line "notes have to stand on the slide itself. In something else, everybody would see them"] : found, [node])
         _ -> (found, [node])) [] nodes
   in reverse found
-
--- | One picture is all that a slide has room for.
-with-one-background: (List Background, Slide) -> Checked Slide
-with-one-background (backgrounds, slide) = case backgrounds of
-  _ : _ : _ -> Wrong [problem "" slide.line "this slide has two backgrounds"]
-  _ -> Fine slide
 
 -- | A fence that says `comment` is for whoever edits the deck.
 without-remarks: List Node -> List Node
@@ -136,16 +135,16 @@ without-remarks nodes = each-block (\node -> case node.block of
 
 parts: Node -> Checked (List Part)
 parts node =
-  let wrong = \what -> Wrong [problem "" node.line what]
+  let wrong = \what -> Err [problem "" node.line what]
   in case node.block of
     Comment said | scan/string-contains "\n" said -> wrong "a comment of several lines doesn't survive a formatter. Put it in a block of code that says ```comment"
-    Comment said -> maybe (Fine []) (\given -> either wrong Fine given) (direction said)
-    Paragraph (Image target alt : []) | plain-text alt == "qr" -> Fine [Shown (Node { line = node.line, block = Component (code node.line target.address) })]
+    Comment said -> maybe (Ok []) (\given -> either wrong Ok given) (direction said)
+    Paragraph (Image target alt : []) | plain-text alt == "qr" -> Ok [Shown (Node { line = node.line, block = Component (code node.line target.address) })]
     Paragraph (Image target alt : []) | head (pieces (plain-text alt)) == Some "bg" ->
-      either wrong (\background -> Fine [Behind background]) (background target.address (drop 1 (pieces (plain-text alt))))
+      either wrong (\background -> Ok [Behind background]) (background target.address (drop 1 (pieces (plain-text alt))))
     Paragraph content | any is-direction content -> wrong "a comment that says something about the slide has to stand alone, with an empty line before and after it"
-    Component use | use.name == "notes" -> Fine [Said node]
-    _ -> Fine [Shown node]
+    Component use | use.name == "notes" -> Ok [Said node]
+    _ -> Ok [Shown node]
 
 -- | `maratus/decks` shows this one, unless a site does that in its own way.
 code: (line: Nat) -> (address: String) -> Use

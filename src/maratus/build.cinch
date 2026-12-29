@@ -15,7 +15,7 @@ import text/strconv as strconv
 
 import maratus/files (File)
 import maratus/files as files
-import maratus/problem (Checked, Fine, Problem, Wrong, problem)
+import maratus/problem (Checked, Problem, problem)
 import maratus/process as process
 import maratus/project (Package, Plugin, absolute, framework, inputs, packages-with, under)
 import maratus/words (after, before, split, without-start)
@@ -72,13 +72,13 @@ prepared: Order -> [IO] Checked Unit
 prepared order = do
   plan <- planned "check" order
   case plan of
-    Wrong problems -> Wrong problems
-    Fine one -> prepare (under order.work "root") one.needed one.made one.links
+    Err problems -> Err problems
+    Ok one -> prepare (under order.work "root") one.needed one.made one.links
 
 to-its-end: (verb: String) -> Order -> [IO] Checked Built
 to-its-end verb order = do
   made <- make verb (Meanwhile { begin = \_ -> (), give-up = \_ -> False }) order
-  maybe (Wrong []) identity made
+  maybe (Err []) identity made
 
 -- | Where a check leaves the types of all modules that the program uses, for `cinch-bootstrap
 -- inspect-package`.
@@ -122,10 +122,10 @@ each-result: (root: String) -> Links -> List (String, ((List String, String), (N
 each-result root links given found = case given of
   [] -> reverse found
   (name, ((_, place), (status, said))) : rest ->
-    if status == 0 then each-result root links rest ((name, Fine place) : found)
+    if status == 0 then each-result root links rest ((name, Ok place) : found)
       else do
         problems <- explained root links said
-        each-result root links rest ((name, Wrong problems) : found)
+        each-result root links rest ((name, Err problems) : found)
 
 -- | How to run the compiler in a folder. Some code makes it take all the memory that it can
 -- get, and then the whole computer stands still, so it gets 16 GB. An ordinary program needs
@@ -156,13 +156,13 @@ planned verb order = do
   home <- compiler
   found <- packages-with order.optional order.project
   case (home, found) of
-    (None, _) -> Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
-    (_, Wrong problems) -> Wrong problems
-    (Some checkout, Fine all-needed) -> do
+    (None, _) -> Err [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
+    (_, Err problems) -> Err problems
+    (Some checkout, Ok all-needed) -> do
       -- The compiler brings its own library, so that's not a package to link here.
       own-library <- absolute (checkout <> "/packages/stdlib")
       let needed = filter (\one -> one.folder /= own-library) all-needed
-      native <- (if verb == "check" then Fine (Native { archives = [], libraries = [], stamps = [] })
+      native <- (if verb == "check" then Ok (Native { archives = [], libraries = [], stamps = [] })
         else compiled-parts checkout order.work needed)
       sources <- inputs needed
       entry <- files/below (files/folder-of order.program)
@@ -175,26 +175,26 @@ make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
 make verb meanwhile order = do
   plan <- planned verb order
   case plan of
-    Wrong problems -> Some (Wrong problems)
-    Fine one -> do
+    Err problems -> Some (Err problems)
+    Ok one -> do
       let root = under order.work "root"
       before-this <- files/read-text (under order.work (verb <> ".stamp"))
       there <- (if verb == "check" then True else files/exists order.output)
-      if there && before-this == Some one.stamp then Some (Fine (Built { fresh = False, packages = one.needed }))
+      if there && before-this == Some one.stamp then Some (Ok (Built { fresh = False, packages = one.needed }))
         else do
           meanwhile.begin ()
           placed <- prepare root one.needed one.made one.links
           case placed of
-            Wrong problems -> Some (Wrong problems)
-            Fine _ -> do
+            Err problems -> Some (Err problems)
+            Ok _ -> do
               outcome <- compile verb meanwhile.give-up one.checkout root one.links one.made order
               case outcome of
                 None -> None
-                Some (Wrong problems) -> Some (Wrong problems)
-                Some (Fine _) -> do
+                Some (Err problems) -> Some (Err problems)
+                Some (Ok _) -> do
                   kept <- files/write (under order.work (verb <> ".stamp")) (string/to-bytes one.stamp)
                   ignore kept
-                  Some (Fine (Built { fresh = True, packages = one.needed }))
+                  Some (Ok (Built { fresh = True, packages = one.needed }))
 
 -- | The checkout of Cinch, from CINCH_HOME or the program `cinch` on the path.
 compiler: [IO] Option String
@@ -232,7 +232,7 @@ stamped verb order made sources links = scan/join "\n" (concat
 -- | Link everything into the folder, and write its manifest.
 prepare: (root: String) -> List Package -> Native -> Links -> [IO] Checked Unit
 prepare root needed made links = case twice links table/empty of
-  Some found -> Wrong [found]
+  Some found -> Err [found]
   None -> do
     let
       wanted = scan/join "\n" (map (\(name, real) -> name <> " " <> real) links)
@@ -245,10 +245,10 @@ prepare root needed made links = case twice links table/empty of
     written <- files/write (under root "package.toml") (string/to-bytes manifest)
     noted <- files/write record (string/to-bytes wanted)
     case (outcome, written, noted) of
-      (Err what, _, _) -> Wrong [problem "" 0 what]
-      (_, Err what, _) -> Wrong [problem "" 0 what]
-      (_, _, Err what) -> Wrong [problem "" 0 what]
-      _ -> Fine ()
+      (Err what, _, _) -> Err [problem "" 0 what]
+      (_, Err what, _) -> Err [problem "" 0 what]
+      (_, _, Err what) -> Err [problem "" 0 what]
+      _ -> Ok ()
 
 twice: Links -> table/HashMap String String -> Option Problem
 twice links seen = case links of
@@ -307,8 +307,8 @@ compiled-parts checkout work needed = do
   let clang = if there then pinned else "clang"
   made <- archives clang work needed []
   case made of
-    Wrong problems -> Wrong problems
-    Fine one -> do
+    Err problems -> Err problems
+    Ok one -> do
       cache <- shared
       let
         wanted = filter (\name -> not (elem name one.libraries)) (nub (concat-map (\package -> package.libraries) needed))
@@ -327,13 +327,13 @@ shared = do
 
 made-libraries: (clang: String) -> (cache: String) -> List (String, String) -> Native -> [IO] Checked Native
 made-libraries clang cache scripts made = case scripts of
-  [] -> Fine made
+  [] -> Ok made
   (name, script) : rest -> do
     let
       folder = under cache name
       file = folder <> "/lib" <> name <> ".a"
     (status, said) <- process/output-of ["sh", script, clang, folder]
-    if status /= 0 then Wrong [problem script 0 ("this failed\n" <> said)]
+    if status /= 0 then Err [problem script 0 ("this failed\n" <> said)]
       else do
         stamp <- stamp-of file
         made-libraries clang cache rest (Native
@@ -342,7 +342,7 @@ made-libraries clang cache scripts made = case scripts of
 -- | Compile the C parts of each package. Its script knows what's already done.
 archives: (clang: String) -> (work: String) -> List Package -> List Native -> [IO] Checked Native
 archives clang work needed made = case needed of
-  [] -> Fine (Native
+  [] -> Ok (Native
     { archives = concat-map (\one -> one.archives) (reverse made)
     , libraries = concat-map (\one -> one.libraries) made
     , stamps = concat-map (\one -> one.stamps) made
@@ -355,7 +355,7 @@ archives clang work needed made = case needed of
         archive = folder <> ".a"
       (status, said) <- process/output-of
         ["sh", "-c", "cd \"$1\" && exec sh \"$2\" \"$3\" \"$4\" \"$5\"", "sh", one.folder, script, clang, folder, archive]
-      if status /= 0 then Wrong [problem script 0 ("this failed\n" <> said)]
+      if status /= 0 then Err [problem script 0 ("this failed\n" <> said)]
         else do
           found <- files/below folder
           let
@@ -399,12 +399,12 @@ compile verb give-up checkout root links made order = do
       files/remove unfinished
       if status /= 0 then do
           found <- explained root links said
-          Some (Wrong found)
-        else if verb /= "build" then Some (Fine ())
+          Some (Err found)
+        else if verb /= "build" then Some (Ok ())
         else do
           files/make-folder (files/folder-of order.output)
           (moved, why) <- process/output-of ["mv", "-f", part, order.output]
-          Some (if moved == 0 then Fine () else Wrong [problem order.output 0 why])
+          Some (if moved == 0 then Ok () else Err [problem order.output 0 why])
 
 each-removed: List String -> [IO] Unit
 each-removed names = case names of

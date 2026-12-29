@@ -13,7 +13,7 @@ import syntax web/html as html
 
 import maratus/markdown/html (blocks, inlines)
 import maratus/markdown/tree (Block, Component, ComponentText, Document, Emphasis, Heading, Inline, Item, Items, Link, Made, MadeText, Node, Note, Paragraph, Quote, Strong, Struck, Table, Use, all-nodes)
-import maratus/problem (Checked, Fine, Wrong, Problem, all-of, and-then, both, problem)
+import maratus/problem (Checked, Problem, all-of, both, problem)
 
 export place, used, usual
 
@@ -44,10 +44,10 @@ in-block shown line block = case block of
   Items first tight items -> map (Items first tight _)
     (all-of (map (\item -> map (\content -> Item { ..item, content }) (in-nodes shown item.content)) items))
   Table alignments rows -> map (Table alignments _) (all-of (map (\row -> all-of (map (in-text shown) row)) rows))
-  Component use -> and-then
-    (\inside -> map Made (at-line line (shown inside (blocks inside.content))))
-    (both (map (\label content -> Use { ..use, label, content }) (in-text shown use.label)) (in-nodes shown use.content))
-  _ -> Fine block
+  Component use -> do
+    inside <-? both (map (\label content -> Use { ..use, label, content }) (in-text shown use.label)) (in-nodes shown use.content)
+    map Made (at-line line (shown inside (blocks inside.content)))
+  _ -> Ok block
 
 #[diverges]
 in-text: Shown -> List Inline -> Checked (List Inline)
@@ -60,16 +60,14 @@ in-inline shown inline = case inline of
   Strong content -> map Strong (in-text shown content)
   Struck content -> map Struck (in-text shown content)
   Link target content -> map (Link target _) (in-text shown content)
-  ComponentText use -> and-then
-    (\label -> map MadeText (at-line use.given.line (shown (Use { ..use, label }) (inlines label))))
-    (in-text shown use.label)
-  _ -> Fine inline
+  ComponentText use -> do
+    label <-? in-text shown use.label
+    map MadeText (at-line use.given.line (shown (Use { ..use, label }) (inlines label)))
+  _ -> Ok inline
 
 -- | A problem without a line of its own is about the whole component.
 at-line: Nat -> Checked a -> Checked a
-at-line line checked = case checked of
-  Fine value -> Fine value
-  Wrong problems -> Wrong (map (\one -> if one.line == 0 then Problem { ..one, line } else one) problems)
+at-line line checked = map-err (map (\one -> if one.line == 0 then Problem { ..one, line } else one)) checked
 
 -- | Every component in a document, and those inside others. A site that shows a file can read
 -- it first, because `place` can't.
@@ -109,10 +107,10 @@ usual use content = case () of
     then "this site has no component <" <> use.name <> ">"
     else "there's no directive :::" <> use.name <> ". There are details, " <> scan/join ", " callouts)
   _ | not use.closed -> wrong ("this :::" <> use.name <> " has no end. It needs a line of ::: after it")
-  _ | use.name == "details" -> Fine (Html/render-html-safe (html!{<details><summary>{title use "Details"}</summary>
+  _ | use.name == "details" -> Ok (Html/render-html-safe (html!{<details><summary>{title use "Details"}</summary>
 {content}</details>
 }))
-  _ -> Fine (Html/render-html-safe (html!{<aside class={"callout " <> use.name} role="note"><p class="callout-title">{title use (scan/string-capitalize-ascii use.name)}</p>
+  _ -> Ok (Html/render-html-safe (html!{<aside class={"callout " <> use.name} role="note"><p class="callout-title">{title use (scan/string-capitalize-ascii use.name)}</p>
 {content}</aside>
 }))
 
@@ -126,4 +124,4 @@ is-tag: String -> Bool
 is-tag name = scan/string-capitalize-ascii name == name
 
 wrong: String -> Checked a
-wrong what = Wrong [problem "" 0 what]
+wrong what = Err [problem "" 0 what]

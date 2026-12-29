@@ -111,14 +111,13 @@ The program takes the usual site, and changes one thing in it:
 ```cinch title="src/main.cinch"
 -- The site from the folder, with recipes.
 import maratus/plain (Changes, plain-with, unchanged)
-import maratus/problem (Fine)
 import maratus/serve (Program)
 import maratus/site (program)
 
 import recipes (recipes)
 
 main: Program Int
-main = program (plain-with (\_ -> Fine (Changes { ..unchanged, kinds = [recipes] })))
+main = program (plain-with (\_ -> Ok (Changes { ..unchanged, kinds = [recipes] })))
 ```
 
 ```sh
@@ -224,7 +223,6 @@ import web/html as Html
 import syntax web/html as html
 
 import maratus/plain (Changes, plain-with, unchanged)
-import maratus/problem (Fine)
 import maratus/serve (Program)
 import maratus/site (program)
 
@@ -232,7 +230,7 @@ import look (look)
 import recipes (recipes)
 
 main: Program Int
-main = program (plain-with (\_ -> Fine (Changes
+main = program (plain-with (\_ -> Ok (Changes
   { ..unchanged
   , kinds = [recipes]
   , around = look
@@ -274,29 +272,23 @@ maratus build
 ```cinch
 make: Setting -> [IO] Checked (List Output)
 make setting = do
-  found <- folder post "content/posts"
-  let posts = map (filter (\one -> setting.drafts || not one.front.draft)) found
-  files <- assets/folder setting.developing "/assets/" "assets"
+  found <-? folder post "content/posts"
+  files <-? assets/folder setting.developing "/assets/" "assets"
+  style <-? assets/address "site.css" files
   public <- as-they-are "public"
-  everything public <$> files <*> posts |> and-then identity
-```
-
-A `Checked` value is either `Fine`, or `Wrong` with a list of problems. `<$>`
-and `<*>` combine several and collect the problems of all of them, and
-`and-then` goes on if there are none. `folder` reads the files with a decoder,
-and `only` around a decoder is what finds a misspelt name in them.
-`setting.drafts` is true in `dev`, and with `--drafts`. At the end,
-`check-links` looks for links that lead nowhere:
-
-```cinch
-everything public files posts = assets/address "site.css" files |> and-then (\style ->
+  let posts = filter (\one -> setting.drafts || not one.front.draft) found
   check-links (origins address posts) (concat-map identity
     [public
     , outputs files
     , [Page "/" (front-page style posts)]
     , map (\one -> Page (address one) (post-page style one)) posts
-    ]))
+    ])
 ```
+
+`Checked` stands for a `Result` with a list of problems in its `Err`, and `<-?`
+ends the block there. `folder` reads the files with a decoder, and `only` around
+a decoder is what finds a misspelt name in them. `setting.drafts` is true in
+`dev`, and with `--drafts`. `check-links` looks for links that lead nowhere.
 
 The rest of this guide is about the parts of such a site. The usual one is
 [maratus/plain](../src/maratus/plain.cinch), which only uses modules that every

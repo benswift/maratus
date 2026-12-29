@@ -506,17 +506,16 @@ import syntax web/html as html
 import maratus/decode (number, required, text)
 import maratus/markdown/components (usual)
 import maratus/plain (Changes, Kind, Look, kind, link, neighbours, plain-with, unchanged, usual-look)
-import maratus/problem (Fine)
 import maratus/serve (Program)
 import maratus/site (Copy, program)
 import maratus/theme (Frame, frame, shown-number)
 
 main: Program Int
-main = program (plain-with (\\setting -> Fine (Changes
+main = program (plain-with (\\setting -> Ok (Changes
   { kinds = [walks, talks]
   , around = if setting.drafts then (\\_ content -> content)
       else (\\about content -> frame (Frame { ..about, menu = ("First", "/extra/") : about.menu }) content)
-  , shows = \\use content -> if use.name == "Loud" then Fine (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
+  , shows = \\use content -> if use.name == "Loud" then Ok (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
   , others = \\page -> [page "/extra/" "Extra" "One more" (html!{<p>No file makes this.</p>}), Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"]
   })))
 

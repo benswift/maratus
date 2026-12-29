@@ -18,7 +18,7 @@ import maratus/markdown/tree (
   HtmlText, Image, Inline, Item, Items, LineEnd, Link, Node, Note, Paragraph, Quote, Strong, Struck,
   Table, Target, Text, Use
 )
-import maratus/problem (Checked, Fine, Problem, Wrong, all-of, and-then, both, problem)
+import maratus/problem (Checked, Problem, all-of, both, problem)
 import maratus/words (after, before, replace, split)
 import maratus/yaml (Content, Field, Fields, Flag, Value, Whole, Words)
 import maratus/yaml as yaml
@@ -332,7 +332,7 @@ data Piece a
 -- | The document with components in place of the marks.
 put-back: List Tag -> Document -> Checked Document
 put-back tags document = case tags of
-  [] -> Fine document
+  [] -> Ok document
   _ ->
     let
       numbered = table/from-pairs (with-numbers 0 tags)
@@ -354,12 +354,12 @@ line-of tags line = case tags of
 
 #[diverges]
 in-nodes: Tags -> (Nat -> Nat) -> List Node -> Checked (List Node)
-in-nodes tags line nodes = and-then
-  (\pieces -> nested
+in-nodes tags line nodes = do
+  pieces <-? all-of (map (in-node tags line) nodes)
+  nested
     (\tag name given content closed -> Node { line = tag.line, block = Component (Use { name, label = [], given, closed, content }) })
     (\tag text -> Node { line = tag.line, block = Comment text })
-    (concat-map identity pieces))
-  (all-of (map (in-node tags line) nodes))
+    (concat-map identity pieces)
 
 #[diverges]
 in-node: Tags -> (Nat -> Nat) -> Node -> Checked (List (Piece Node))
@@ -368,13 +368,15 @@ in-node tags line node =
     here = line node.line
     as-block = \block -> [Inside (Node { line = here, block })]
   in case node.block of
-    Paragraph content -> and-then (paragraph here) (in-text tags line content)
+    Paragraph content -> do
+      found <-? in-text tags line content
+      paragraph here found
     Heading level id content -> map (\inside -> as-block (Heading level id inside)) (in-inlines tags line content)
-    Code info code -> Fine (as-block (Code (restored tags info) (restored tags code)))
+    Code info code -> Ok (as-block (Code (restored tags info) (restored tags code)))
     Quote content -> map (\inside -> as-block (Quote inside)) (in-nodes tags line content)
     Items first tight items -> map (\inside -> as-block (Items first tight inside))
       (all-of (map (\item -> map (\content -> Item { ..item, content }) (in-nodes tags line item.content)) items))
-    Html source -> Fine (if is-closed-off source then as-block (Html (restored tags source))
+    Html source -> Ok (if is-closed-off source then as-block (Html (restored tags source))
       else map (\piece -> case piece of
         Inside text -> Inside (Node { line = here, block = Html text })
         Tagged tag -> Tagged tag) (at-marks tags source))
@@ -382,7 +384,7 @@ in-node tags line node =
     Component use -> both
       (map (\label content -> as-block (Component (Use { ..use, label, content, given = moved line use.given }))) (in-inlines tags line use.label))
       (in-nodes tags line use.content)
-    block -> Fine (as-block block)
+    block -> Ok (as-block block)
 
 moved: (Nat -> Nat) -> Value -> Value
 moved line given = Value { line = line given.line, content = case given.content of
@@ -400,7 +402,7 @@ paragraph: Nat -> List (Piece Inline) -> Checked (List (Piece Node))
 paragraph line found =
   let pieces = trimmed found
   in case pieces of
-    _ | all (\piece -> is-tag piece || is-blank piece) pieces -> Fine (filter-map (\piece -> case piece of
+    _ | all (\piece -> is-tag piece || is-blank piece) pieces -> Ok (filter-map (\piece -> case piece of
       Tagged tag -> Some (Tagged tag)
       Inside _ -> None) pieces)
     Tagged tag : rest | is-some (opened tag) -> case until-closed (maybe "" identity (opened tag)) rest 0 [] of
@@ -474,7 +476,9 @@ without-blanks pieces = case pieces of
 
 #[diverges]
 in-inlines: Tags -> (Nat -> Nat) -> List Inline -> Checked (List Inline)
-in-inlines tags line content = and-then text-of (in-text tags line content)
+in-inlines tags line content = do
+  found <-? in-text tags line content
+  text-of found
 
 #[diverges]
 in-text: Tags -> (Nat -> Nat) -> List Inline -> Checked (List (Piece Inline))
@@ -487,20 +491,20 @@ in-inline tags line inline =
     within = \make content -> map (\inside -> [Inside (make inside)]) (in-inlines tags line content)
     leads = \target -> Target { address = restored tags target.address, title = restored tags target.title, line = line target.line }
   in case inline of
-    Text text -> Fine (concat-map (\piece -> case piece of
+    Text text -> Ok (concat-map (\piece -> case piece of
       Inside words -> [Inside (Text words)]
       Tagged tag -> case tag.kind of
         Space -> [Inside (Text " ")]
         Dropped -> []
         _ -> [Tagged tag]) (at-marks tags text))
-    CodeText code -> Fine [Inside (CodeText (restored tags code))]
-    HtmlText source -> Fine [Inside (HtmlText (restored tags source))]
+    CodeText code -> Ok [Inside (CodeText (restored tags code))]
+    HtmlText source -> Ok [Inside (HtmlText (restored tags source))]
     Emphasis content -> within Emphasis content
     Strong content -> within Strong content
     Struck content -> within Struck content
     Link target content -> within (Link (leads target)) content
     Image target content -> within (Image (leads target)) content
-    _ -> Fine [Inside inline]
+    _ -> Ok [Inside inline]
 
 -- | What's between the marks, and the tags.
 at-marks: Tags -> String -> List (Piece String)
@@ -523,7 +527,7 @@ restored tags text = string/concat-all (map (\piece -> case piece of
 nested: (Tag -> String -> Value -> List a -> Bool -> a) -> (Tag -> String -> a) -> List (Piece a) -> Checked (List a)
 nested make comment pieces =
   let (found, _, wrong) = until-end make comment [] pieces
-  in if is-empty wrong then Fine found else Wrong wrong
+  in if is-empty wrong then Ok found else Err wrong
 
 -- `open` has the names of the components around these, starting with the nearest.
 #[diverges]

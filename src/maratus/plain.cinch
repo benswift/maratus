@@ -5,7 +5,7 @@
 -- A program can make the same site and change it. This one has pages with recipes, whose files
 -- say how long each takes:
 --
---     main = program (plain-with (\_ -> Fine (Changes { ..unchanged, kinds = [recipes] })))
+--     main = program (plain-with (\_ -> Ok (Changes { ..unchanged, kinds = [recipes] })))
 --
 -- This file only uses the other modules, so a site that needs something else altogether can start
 -- from a copy of it.
@@ -38,7 +38,7 @@ import maratus/markdown/components (place, usual)
 import maratus/markdown/headings (slug, with-ids)
 import maratus/markdown/html as markdown-html
 import maratus/markdown/tree (Document, Heading, Use, plain-text)
-import maratus/problem (Checked, Fine, Wrong, Problem, all-of, and-then, in-file, problem)
+import maratus/problem (Checked, Problem, all-of, both, in-file, problem)
 import maratus/site (File, Output, Page, Setting, Site, site)
 import maratus/site/links (check-links, origins)
 import maratus/site/output as output
@@ -52,7 +52,7 @@ export Kind, kind, Look (..), usual-look, Article (..), link, neighbours
 
 -- | The site, for `program` in `maratus/site`.
 plain: Site
-plain = plain-with (\_ -> Fine unchanged)
+plain = plain-with (\_ -> Ok unchanged)
 
 -- | The same with changes. Every build asks for them again.
 plain-with: (Setting -> [IO] Checked Changes) -> Site
@@ -132,10 +132,10 @@ kind folder decoder look = Kind
 
 article: Decoder a -> Post -> Option (Article a)
 article decoder post = case decoder.run post.front.given of
-  Fine more -> Some (Article
+  Ok more -> Some (Article
     { address = link-to (address-of post.name), title = title-of post, description = post.front.description
     , date = map date-part post.front.date, tags = post.front.tags, is-draft = post.front.draft, more })
-  Wrong _ -> None
+  Err _ -> None
 
 -- | A link to an article, marked if it's a draft.
 link: Article a -> Html/HtmlNode
@@ -167,15 +167,15 @@ about: [IO] Checked About
 about = do
   given <- files/read-text about-file
   case toml/decode (maybe "" identity given) of
-    Err (toml/Syntax line what) -> Wrong [problem about-file line what]
-    Err (toml/DuplicateKey name) -> Wrong [problem about-file 0 ("there are two of " <> name)]
-    Err _ -> Wrong [problem about-file 0 "this isn't TOML"]
+    Err (toml/Syntax line what) -> Err [problem about-file line what]
+    Err (toml/DuplicateKey name) -> Err [problem about-file 0 ("there are two of " <> name)]
+    Err _ -> Err [problem about-file 0 "this isn't TOML"]
     Ok (toml/TTable rows) -> case filter-map stranger rows of
       [] ->
         let named = \name usual -> case lookup name rows of
               Some (toml/TString words) -> words
               _ -> usual
-        in Fine (About
+        in Ok (About
           { title = named "title" "My site"
           , description = named "description" ""
           , address = maybe (named "address" "") identity (without-end "/" (named "address" ""))
@@ -183,8 +183,8 @@ about = do
           , language = named "language" "en"
           , zone = named "zone" "Z"
           })
-      found -> Wrong found
-    Ok _ -> Wrong [problem about-file 0 "this isn't TOML"]
+      found -> Err found
+    Ok _ -> Err [problem about-file 0 "this isn't TOML"]
 
 stranger: (String, toml/Value) -> Option Problem
 stranger (name, value) = case () of
@@ -232,18 +232,15 @@ is-listed post = not post.front.unlisted
 make: (Setting -> [IO] Checked Changes) -> Setting -> [IO] Checked (List Output)
 make changes setting = do
   known <- about
-  wanted <- changes setting
-  case wanted of
-    Wrong problems -> and-then (\_ -> Wrong problems) known
-    Fine ready -> do
-      found <- files/below "content"
-      let names = map (\file -> file.name) (filter (\file -> is-page file.name) found)
-      texts <- each-page ready.kinds names []
-      slides <- decks/folder (only front) "content"
-      others <- beside "content" "/"
-      public <- as-they-are "public"
-      (\site-about written decks -> (site-about, append written decks)) <$> known <*> all-of texts <*> slides
-        |> and-then (\(site-about, all) -> linked setting ready site-about public others all)
+  ready <-? changes setting
+  found <- files/below "content"
+  let names = map (\file -> file.name) (filter (\file -> is-page file.name) found)
+  texts <- each-page ready.kinds names []
+  slides <- decks/folder (only front) "content"
+  others <- beside "content" "/"
+  public <- as-they-are "public"
+  (site-about, all) <-? both (both (map (\site-about written decks -> (site-about, append written decks)) known) (all-of texts)) slides
+  linked setting ready site-about public others all
 
 each-page: List Kind -> (names: List String) -> List (Checked Post) -> [IO] List (Checked Post)
 each-page kinds names found = case names of
@@ -268,9 +265,11 @@ linked setting changes known public others all =
           , map (\name -> ("content/" <> name, "/" <> name <> "/")) (folders shown) ]
       , others
       , drafts = map (\post -> post.file) (filter (\post -> not setting.drafts && post.front.draft) all) }
-  in if is-empty all then Wrong [problem "content" 0 "there are no Markdown files here. Start with content/index.md"]
-    else and-then (\ready -> finished (whole setting changes known (map output/address-of public) ready.entries) (append public ready.used))
-      (and-then (link-files places) (with-own-addresses shown))
+  in if is-empty all then Err [problem "content" 0 "there are no Markdown files here. Start with content/index.md"]
+    else do
+      posts <-? with-own-addresses shown
+      ready <-? link-files places posts
+      finished (whole setting changes known (map output/address-of public) ready.entries) (append public ready.used)
 
 -- | A text and the slides that go with it can't both be at `/talk/`.
 with-own-addresses: List Post -> Checked (List Post)
@@ -280,7 +279,7 @@ with-own-addresses posts =
         in case table/lookup-str address files of
           Some other -> (files, problem post.file 0 (string/concat-all ["this has the address ", address, " like ", other, ". Give one of them another name"]) : wrong)
           None -> (table/insert-str address post.file files, wrong)) (table/empty, []) posts
-  in if is-empty wrong then Fine posts else Wrong (reverse wrong)
+  in if is-empty wrong then Ok posts else Err (reverse wrong)
 
 concat-lists: List (List a) -> List a
 concat-lists lists = concat-map identity lists
@@ -329,15 +328,13 @@ finished site copies =
       ]
     parts = maybe [] (\loaded -> loaded.outputs) site.player
     hidden = map (\post -> address-of post.name) (filter (\post -> not (is-listed post)) site.posts)
-  in and-then
-    (\texts ->
-      let
-        pages = append texts lists
-        styles = if not (elem style-address site.public) && any uses-theme pages then [File style-address style-sheet] else []
-      in and-then
-        (\fed -> check-links (origins (\post -> address-of post.name) site.posts) (concat-lists [pages, styles, copies, parts, fed]))
-        (feeds site hidden pages))
-    (all-of (map (page site) site.posts))
+  in do
+    texts <-? all-of (map (page site) site.posts)
+    let
+      pages = append texts lists
+      styles = if not (elem style-address site.public) && any uses-theme pages then [File style-address style-sheet] else []
+    fed <-? feeds site hidden pages
+    check-links (origins (\post -> address-of post.name) site.posts) (concat-lists [pages, styles, copies, parts, fed])
 
 -- | A layout of the program's own may not need the usual style sheet.
 uses-theme: Output -> Bool
@@ -438,9 +435,8 @@ text-page site post =
   let
     body = with-wide-tables (with-anchors (with-code (with-ids post.body)))
     (first, rest) = if is-some (own-heading post) then split-at 1 body.content else ([], body.content)
-  in around-text site post
-    <$> shown site post (Document { content = first, notes = [] })
-    <*> shown site post ({ ..body, content = rest })
+  in both (map (around-text site post) (shown site post (Document { content = first, notes = [] })))
+    (shown site post ({ ..body, content = rest }))
 
 around-text: Whole -> Post -> (above: SafeHtml) -> SafeHtml -> Output
 around-text site post above content =
@@ -585,7 +581,7 @@ feeds site unlisted pages =
     (\stories -> append
       (if is-empty stories then [] else [File "/feed.xml" (atom (feed stories "/feed.xml")), File "/rss.xml" (rss (feed stories "/rss.xml"))])
       (if known.address /= "" || site.setting.developing then [File "/sitemap.xml" (sitemap mapped)] else []))
-    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Fine None else map Some (shown site post post.body))) written))
+    (all-of (map (\post -> map (feed-story known home post) (if is-deck post.file then Ok None else map Some (shown site post post.body))) written))
 
 -- | Slides aren't much without what shows them, so a feed only has their description.
 feed-story: About -> (home: String) -> Post -> Option SafeHtml -> Story

@@ -7,7 +7,7 @@ import text/scan as scan
 import text/show (nat-to-string)
 
 import maratus/files as files
-import maratus/problem (Checked, Fine, Problem, Wrong, all-of, describe, problem)
+import maratus/problem (Checked, Problem, all-of, describe, problem)
 import maratus/process as process
 import maratus/project (absolute, under)
 import maratus/serve (Program)
@@ -85,12 +85,12 @@ make words = do
 
 finish: String -> Checked Result -> [IO] Int
 finish out made = case made of
-  Wrong problems -> failed problems
-  Fine result -> do
+  Err problems -> failed problems
+  Ok result -> do
     written <- write-all out result.outputs
     case written of
-      Wrong problems -> failed problems
-      Fine done -> do
+      Err problems -> failed problems
+      Ok done -> do
         say (out <> ": " <> counted done.pages "page" <> (if result.faults == 0 then "" else ", and "
           <> counted result.faults "problem" <> " in report.html"))
         0
@@ -102,8 +102,8 @@ check words = do
   work <- absolute (under folder "build/docs.work")
   made <- made-from asked folder work
   case made of
-    Wrong problems -> failed problems
-    Fine result -> do
+    Err problems -> failed problems
+    Ok result -> do
       say (json/print result.summary)
       if result.faults == 0 then 0 else 1
 
@@ -115,8 +115,8 @@ only-read words = do
       into <- absolute out
       result <- reading asked folder into (into <> ".work")
       case result of
-        Wrong problems -> failed problems
-        Fine _ -> do
+        Err problems -> failed problems
+        Ok _ -> do
           say into
           0
     _ -> misused
@@ -146,8 +146,8 @@ all-in words = do
     _ | is-some (option "source" asked) && length-nat trees /= 1 -> do
       complain "With --source, name one folder"
       misused
-    Wrong problems -> failed problems
-    Fine all-folders -> do
+    Err problems -> failed problems
+    Ok all-folders -> do
       folders <- outside [out <> "/", work <> "/"] all-folders []
       let
         places = map (\at -> under work (nat-to-string at <> "/data")) (upto 1 (length-nat folders))
@@ -206,11 +206,11 @@ together asked out folders lost = do
   (volumes, more) <- each-manual asked abouts folders [] lost
   styles <- own-files
   written <- (case styles of
-    Wrong problems -> Wrong problems
-    Fine ready -> write-all out (shelf (filter (\(address, _) -> address /= "/manual.js") ready) volumes more))
+    Err problems -> Err problems
+    Ok ready -> write-all out (shelf (filter (\(address, _) -> address /= "/manual.js") ready) volumes more))
   case written of
-    Wrong problems -> failed problems
-    Fine done -> do
+    Err problems -> failed problems
+    Ok done -> do
       each-said (filter (\one -> one.result.faults > 0) volumes)
       say (out <> ": " <> counted (length-nat volumes) "manual" <> " with " <> counted done.pages "page"
         <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
@@ -229,8 +229,8 @@ each-about folders found = case folders of
   one : rest -> do
     about <- from-json package (under one "package.json")
     each-about rest (case about of
-      Fine known -> known : found
-      Wrong _ -> found)
+      Ok known -> known : found
+      Err _ -> found)
 
 each-manual: Words -> List Package -> List String -> List Volume -> List Lost -> [IO] (List Volume, List Lost)
 each-manual asked abouts folders found lost = case folders of
@@ -238,8 +238,8 @@ each-manual asked abouts folders found lost = case folders of
   folder : rest -> do
     made <- pages-of asked abouts folder
     case made of
-      Fine (about, result) -> each-manual asked abouts rest (Volume { about, result } : found) lost
-      Wrong problems -> each-manual asked abouts rest found (Lost { folder = last-name (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) } : lost)
+      Ok (about, result) -> each-manual asked abouts rest (Volume { about, result } : found) lost
+      Err problems -> each-manual asked abouts rest found (Lost { folder = last-name (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) } : lost)
 
 -- | The server of a site shows the manual while somebody works on the package.
 as-site: String -> List String -> Program Int
@@ -253,7 +253,7 @@ as-site word words = do
     { out = under folder "build/docs"
     , watches = map (under folder _) ["package.toml", "src", "guides", "docs", "README.md", "CHANGELOG.md"]
     , make = \_ -> map-outputs (made-from asked folder (under folder "build/docs.work"))
-    , finish = \_ -> Fine ()
+    , finish = \_ -> Ok ()
     }) (word : append port everywhere)
 
 map-outputs: [IO] Checked Result -> [IO] Checked (List Output)
@@ -274,8 +274,8 @@ made-from asked folder work = do
   let data-folder = under work "data"
   result <- reading asked folder data-folder work
   case result of
-    Wrong problems -> Wrong problems
-    Fine _ -> do
+    Err problems -> Err problems
+    Ok _ -> do
       made <- pages-of asked [] data-folder
       map (\(_, one) -> one) made
 
@@ -291,9 +291,9 @@ pages-of asked beside folder = do
   manual <- load folder (\about -> append (links asked) (append (neighbours beside about) usual-links))
   files <- own-files
   case (manual, files) of
-    (Wrong problems, _) -> Wrong problems
-    (_, Wrong problems) -> Wrong problems
-    (Fine one, Fine ready) -> Fine (one.about, pages ready one)
+    (Err problems, _) -> Err problems
+    (_, Err problems) -> Err problems
+    (Ok one, Ok ready) -> Ok (one.about, pages ready one)
 
 -- | Where the manuals of other packages are.
 links: Words -> List Link
@@ -316,5 +316,5 @@ own-files = do
   styles <- files/read (under here "client/manual.css")
   search <- files/read (under here "client/made/manual.js")
   case (styles, search) of
-    (Some one, Some other) -> Fine [("/theme.css", style-sheet), ("/manual.css", one), ("/manual.js", other)]
-    _ -> Wrong [problem (under here "client") 0 "the styles or the search script aren't there. `mise run setup` makes them"]
+    (Some one, Some other) -> Ok [("/theme.css", style-sheet), ("/manual.css", one), ("/manual.js", other)]
+    _ -> Err [problem (under here "client") 0 "the styles or the search script aren't there. `mise run setup` makes them"]

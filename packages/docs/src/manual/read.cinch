@@ -19,7 +19,7 @@ import maratus/decode (Decoder, list, optional, or-else, required, text, whole)
 import maratus/files as files
 import maratus/markdown as markdown
 import maratus/markdown/links (targets)
-import maratus/problem (Checked, Fine, Problem, Wrong, all-of, describe, problem)
+import maratus/problem (Checked, Problem, all-of, describe, problem)
 import maratus/process as process
 import maratus/project (Listed, absolute, manifest-name, packages, packages-with, under)
 import maratus/project as project
@@ -70,33 +70,33 @@ read order = do
   home <- compiler
   found <- packages-with True folder
   case (home, found) of
-    (None, _) -> Wrong [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
-    (_, Wrong problems) -> Wrong problems
-    (_, Fine []) -> Wrong []
-    (Some checkout, Fine (one : needs)) -> do
+    (None, _) -> Err [problem "" 0 "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"]
+    (_, Err problems) -> Err problems
+    (_, Ok []) -> Err []
+    (Some checkout, Ok (one : needs)) -> do
       listed <- (if is-empty one.modules then below-source folder else one.modules)
       sources <- each-source folder listed []
-      let wrong = \what -> Wrong [problem (under folder manifest-name) 0 what]
+      let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
       case sources of
         _ | not (is-package one.name) -> wrong "a package needs a name like \"somebody/something\""
         _ | not (is-version one.version) -> wrong "a package needs a version like \"0.1.0\""
         _ | is-empty listed -> wrong "there are no modules here"
-        Wrong problems -> Wrong problems
-        Fine given -> do
+        Err problems -> Err problems
+        Ok given -> do
           checks <- check-all order folder given (Checks { alone = [], refused = [] })
           case checks of
-            Wrong problems -> Wrong problems
-            Fine done -> do
+            Err problems -> Err problems
+            Ok done -> do
               types <- types-of order checkout folder done given
               comments <- comments-of order checkout given
               case (types, comments) of
-                (Wrong problems, _) -> Wrong problems
-                (_, Wrong problems) -> Wrong problems
-                (Fine places, Fine known) -> do
+                (Err problems, _) -> Err problems
+                (_, Err problems) -> Err problems
+                (Ok places, Ok known) -> do
                   modules <- each-module places known (filter (\entry -> entry.exposed) given) []
                   case modules of
-                    Wrong problems -> Wrong problems
-                    Fine described -> do
+                    Err problems -> Err problems
+                    Ok described -> do
                       borrowed <- borrowed-by checkout places (map (\entry -> entry.name) given) described
                       gathered order checkout folder one needs given done.refused borrowed described
 
@@ -114,12 +114,12 @@ each-source folder listed found = case listed of
   one : rest -> do
     place <- absolute (under folder one.file)
     words <- files/read-text place
-    let wrong = \what -> Wrong [problem (under folder manifest-name) 0 what]
+    let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
     each-source folder rest ((case words of
       _ | not (is-module one.name) -> wrong ("\"" <> one.name <> "\" can't be the name of a module")
       _ | not (is-inside folder place) -> wrong ("the file of " <> one.name <> " is outside the package")
       None -> wrong ("there's no file " <> one.file)
-      Some source -> Fine (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })) : found)
+      Some source -> Ok (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })) : found)
 
 -- | A message with each file as seen from this folder, such as `../kit/src/kit.cinch`. A page
 -- for others doesn't say where anything is on this computer.
@@ -146,11 +146,11 @@ check-all order folder given so-far = do
   written <- files/write (under order.work "all.cinch")
     (string/to-bytes (scan/join "\n" (append (imports-all left 0) ["", "main: Int", "main = 0", ""])))
   result <- (case written of
-    Err what -> Wrong [problem "" 0 what]
+    Err what -> Err [problem "" 0 what]
     Ok _ -> check (to-check order folder))
   case result of
-    Fine _ -> Fine so-far
-    Wrong problems -> case (culprit problems left, mentioned (scan/join "\n" (map describe problems)) left) of
+    Ok _ -> Ok so-far
+    Err problems -> case (culprit problems left, mentioned (scan/join "\n" (map describe problems)) left) of
       (Some (name, what), _) -> check-all order folder given (without given name what so-far)
       (None, Some name) -> do
         by-itself <- check-each 1 True (to-check order folder) [name]
@@ -159,8 +159,8 @@ check-all order folder given so-far = do
       (None, None) -> do
         ready <- prepared (to-check order folder)
         case ready of
-          Wrong unrelated -> Wrong unrelated
-          Fine _ -> do
+          Err unrelated -> Err unrelated
+          Ok _ -> do
             -- It can be any of them.
             let names = map (\one -> one.name) left
             by-themselves <- check-each 6 False (to-check order folder) names
@@ -169,17 +169,17 @@ check-all order folder given so-far = do
                 -- Together they fail, and each one alone doesn't.
                 kept <- check-each 6 True (to-check order folder) names
                 let (fine, failing) = parted kept
-                Fine (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
+                Ok (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
               (_, failing) -> check-all order folder given (with-failing given failing so-far)
 
 parted: List (String, Checked String) -> (List (String, String), List (String, String))
 parted results =
   (filter-map (\(name, one) -> case one of
-      Fine place -> Some (name, place)
-      Wrong _ -> None) results
+      Ok place -> Some (name, place)
+      Err _ -> None) results
   , filter-map (\(name, one) -> case one of
-      Fine _ -> None
-      Wrong problems -> Some (name, scan/join "\n" (map describe problems))) results)
+      Ok _ -> None
+      Err problems -> Some (name, scan/join "\n" (map describe problems))) results)
 
 with-failing: List Given -> List (String, String) -> Checks -> Checks
 with-failing given failing so-far = foldl (\held (name, what) ->
@@ -239,31 +239,31 @@ types-of order checkout folder checks given = do
     out = under order.work "types"
   files/remove out
   opened <- open-each order checkout out checks.alone []
-  most <- (if is-empty together then Fine () else open-types order checkout (checked-types (to-check order folder)) (out <> "/all"))
+  most <- (if is-empty together then Ok () else open-types order checkout (checked-types (to-check order folder)) (out <> "/all"))
   case (opened, most) of
-    (Wrong problems, _) -> Wrong problems
-    (_, Wrong problems) -> Wrong problems
-    (Fine others, Fine _) -> Fine (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
+    (Err problems, _) -> Err problems
+    (_, Err problems) -> Err problems
+    (Ok others, Ok _) -> Ok (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
 
 open-each: Reading -> (checkout: String) -> (out: String) -> List (String, String) -> List (String, String) -> [IO] Checked (List (String, String))
 open-each order checkout out alone found = case alone of
-  [] -> Fine (reverse found)
+  [] -> Ok (reverse found)
   (name, place) : rest -> do
     let into = out <> "/alone/" <> name
     done <- open-types order checkout place into
     case done of
-      Wrong problems -> Wrong problems
-      Fine _ -> open-each order checkout out rest ((name, into <> "/" <> name <> ".cinchif") : found)
+      Err problems -> Err problems
+      Ok _ -> open-each order checkout out rest ((name, into <> "/" <> name <> ".cinchif") : found)
 
 open-types: Reading -> (checkout: String) -> (package: String) -> (into: String) -> [IO] Checked Unit
 open-types order checkout package into = do
   files/make-folder into
   (status, said) <- process/output-of ["env", "CINCH_ROOT=" <> checkout, checkout <> "/tools/cinch-bootstrap/target/release/cinch-bootstrap"
     , "inspect-package", package, "editable", into]
-  if status /= 0 then Wrong [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\n`mise run setup` builds what this needs")]
+  if status /= 0 then Err [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\n`mise run setup` builds what this needs")]
     else do
       (kept, why) <- process/output-of ["node", under order.tools "types.mjs", into]
-      if kept == 0 then Fine () else Wrong [problem "" 0 ("the types can't be read, which takes Node: " <> scan/string-strip why)]
+      if kept == 0 then Ok () else Err [problem "" 0 ("the types can't be read, which takes Node: " <> scan/string-strip why)]
 
 -- Comments
 
@@ -282,13 +282,13 @@ comments-of order checkout given = do
   written <- files/write listed (string/to-bytes (json/print (array (\one -> object [("name", JStr one.name), ("file", JStr one.place)]) given)))
   (status, said) <- process/output-of
     ["node", under order.tools "comments.mjs", checkout <> "/website/scripts/library-docs.mjs", listed, result]
-  if status /= 0 then Wrong [problem "" 0 ("the comments can't be read, which takes Node: " <> scan/string-strip said)]
+  if status /= 0 then Err [problem "" 0 ("the comments can't be read, which takes Node: " <> scan/string-strip said)]
     else do
       read <- from-json (list comments) result
       case (written, read) of
-        (Err what, _) -> Wrong [problem listed 0 what]
-        (_, Wrong problems) -> Wrong problems
-        (_, Fine found) -> Fine (table/from-pairs found)
+        (Err what, _) -> Err [problem listed 0 what]
+        (_, Err problems) -> Err problems
+        (_, Ok found) -> Ok (table/from-pairs found)
 
 comments: Decoder (String, Comments)
 comments = (\name about found remarks -> (name, marked (Comments { about, found = table/from-pairs found, remarks }) found))
@@ -374,8 +374,8 @@ kinds-in places = case places of
   place : rest -> do
     read <- from-json interface place
     case read of
-      Wrong _ -> kinds-in rest
-      Fine types -> append
+      Err _ -> kinds-in rest
+      Ok types -> append
         (map (\one -> (one.identity, "signature")) types.signatures)
         (append (map (\one -> (one.identity, "data")) types.types) (map (\one -> (one.identity, "alias")) types.aliases))
 
@@ -413,7 +413,7 @@ gathered order checkout folder one needs given refused borrowed modules = do
       revision : inside : _ -> Source { address, revision, inside = plain-folder inside }
       _ -> Source { address, revision = "", inside = "" })) order.source
     others = filter (\other -> other.name /= one.name) (append needs (case library of
-      Fine (first : _) -> [first]
+      Ok (first : _) -> [first]
       _ -> []))
     about = Package
       { name = one.name, version = one.version, compiler = scan/string-strip revision, source
@@ -466,10 +466,10 @@ pictures-in pages found = case pages of
   (name, content) : rest -> do
     page <- markdown/read markdown/usual (maybe "" identity (string/from-bytes content))
     let used = case page of
-          Fine document -> filter-map (\target ->
+          Ok document -> filter-map (\target ->
             let (plain, _) = parts target.address
             in if is-relative target.address then Some (linked-file name plain) else None) (targets document)
-          Wrong _ -> []
+          Err _ -> []
     pictures-in rest (append found used)
 
 -- | The address of the package in its repository, if somebody else can see this revision there.
@@ -536,8 +536,8 @@ each-example order folder waiting found = case waiting of
   (owner, words) : rest -> do
     document <- markdown/read markdown/usual words
     done <- each-test order folder owner (case document of
-      Fine one -> tests one
-      Wrong _ -> []) []
+      Ok one -> tests one
+      Err _ -> []) []
     each-example order folder rest (done : found)
 
 each-test: Reading -> String -> String -> List Test -> List Example -> [IO] List Example

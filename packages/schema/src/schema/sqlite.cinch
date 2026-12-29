@@ -4,13 +4,11 @@
 -- which types the parameters and results of a statement have. This says which of its columns
 -- hold more than a number or a text: an id, a flag, a day, a moment or one of some texts.
 import algebra/semigroup
-import category/applicative ((<*>))
-import category/functor ((<$>))
 import data/list (concat, indexed, length-nat, sort-by)
 import data/string as string
 import text/scan as scan
 
-import maratus/problem (Checked, Fine, Problem, Wrong, all-of, problem, to-result)
+import maratus/problem (Checked, Problem, all-of, both, problem)
 
 import checker/bindings (Field, Statement-binding, bindings)
 import checker/checks (checked)
@@ -68,14 +66,14 @@ facts-on db files statements = do
     all = checked rules stored
     comments = reverse (concat-map (\(_, sql) -> reverse (comments-in sql)) files)
     ordinary = filter (\one -> one.shape == Ordinary && not (scan/string-starts-with "sqlite_" one.name)) all.tables
-  tables <-? to-result (all-of (map (table-of rules all comments) ordinary))
+  tables <-? all-of (map (table-of rules all comments) ordinary)
   let
     (asked, misread) = source/read "statements.sql" statements
     types = concat-map typings tables
   (bound, wrong) <- bindings db stored (Source { tables = [], types = map (\(one, _) -> one) types, functions = [], statements = asked.statements })
   _ <-? unless-any (append misread wrong)
   let known = append (map (\(one, holds) -> (maybe "" identity one.typed, holds)) types) [("Bool", Flag), ("Date", Day), ("Timestamp", Moment)]
-  stated <-? to-result (all-of (map (statement-of rules all known (notes-in statements)) bound.statements))
+  stated <-? all-of (map (statement-of rules all known (notes-in statements)) bound.statements)
   Ok (Facts
     { tables, statements = stated, shape = maybe "" identity migrations.shape, postgres = []
     , sqlite = map (\one -> Step { name = one.name, checksum = one.checksum, fingerprint = one.fingerprint, sql = one.sql }) migrations.steps })
@@ -119,11 +117,11 @@ table-of rules all comments table =
       Some (Creates found) -> concat-map conditions found
       _ -> []
     columns = all-of (map (column-of all table allowed comments) table.columns)
-  in if not table.strict then Wrong [problem "migrations/sqlite" 0
+  in if not table.strict then Err [problem "migrations/sqlite" 0
       (table.name <> " isn't STRICT, so SQLite would also take a text for a number. End its CREATE TABLE with \") STRICT;\"")]
     else case columns of
-      Wrong problems -> Wrong problems
-      Fine found -> Fine (Table
+      Err problems -> Err problems
+      Ok found -> Ok (Table
         { name = table.name, comment = said (lookup table.name comments), columns = found
         , references = map (reference-in all) table.references, rules = rules-of table found })
 
@@ -138,8 +136,8 @@ column-of all table allowed comments column =
     name = table.name <> "." <> column.name
     texts = if schema/holds column == Some values/Words then maybe [] identity column.value.texts else []
   in case holds-in all table allowed texts column of
-    None -> Wrong [problem "migrations/sqlite" 0 (name <> " is " <> column.declared <> ". Use INTEGER or TEXT")]
-    Some holds -> Fine (Column
+    None -> Err [problem "migrations/sqlite" 0 (name <> " is " <> column.declared <> ". Use INTEGER or TEXT")]
+    Some holds -> Ok (Column
       { name = column.name, holds, is-optional = column.value.null, comment = maybe [] identity (lookup name comments)
       , has-default = column.numbers-rows || column.generated || column.default /= None
       , texts = (case holds of
@@ -263,17 +261,17 @@ statement-of rules all types notes one =
   let
     wrong why = problem one.place.file one.place.line (one.name <> why)
     values-of = \fields -> all-of (map (\(at, field) -> case held-by types field of
-      Ok holds -> Fine (Value { name = without-sign field.sql, holds, is-optional = field.held.nullable })
-      Err what -> Wrong [wrong (": " <> (if field.sql == "" then "column " <> string/from-nat (at + 1) else field.sql) <> what)]) (indexed fields))
+      Ok holds -> Ok (Value { name = without-sign field.sql, holds, is-optional = field.held.nullable })
+      Err what -> Err [wrong (": " <> (if field.sql == "" then "column " <> string/from-nat (at + 1) else field.sql) <> what)]) (indexed fields))
     note = find (\its -> its.name == one.name) notes
     parts = pieces-of one.sql (map (\field -> field.sql) one.takes)
     pieces = case map uses-in (read rules (marked 0 (tokens one.sql))) of
       Some found | not found.is-strange ->
         with-policies wrong (maybe [] (\its -> its.open) note) one.sql (map (in-schema all) found.uses) parts
-      _ -> Wrong [wrong " has something in it that this can't read, so it can't tell who may see what"]
+      _ -> Err [wrong " has something in it that this can't read, so it can't tell who may see what"]
     made takes gives found = Statement
       { name = one.name, comment = maybe [] (\its -> its.comment) note, is-reading = one.reads-only, takes, gives, row = one.row, pieces = found }
-  in made <$> values-of one.takes <*> values-of one.gives <*> pieces
+  in both (both (map made (values-of one.takes)) (values-of one.gives)) pieces
 
 -- | A use of a table by the name that the migrations have for it.
 in-schema: Schema -> Use -> Use

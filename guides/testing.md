@@ -144,8 +144,8 @@ come from Cinch's `effect/test`:
 ```cinch
   suite
     [("the posts have the lines that they need", case read of
-        Fine _ -> []
-        Wrong problems -> map (\one -> assert (describe one) False) problems)
+        Ok _ -> []
+        Err problems -> map (\one -> assert (describe one) False) problems)
 ```
 
 ## Databases

@@ -24,7 +24,7 @@ import maratus/markdown/components (place)
 import maratus/markdown/headings (with-ids)
 import maratus/markdown/html as markdown-html
 import maratus/markdown/tree (Document, Heading, Image, Made, Node, Paragraph, Use)
-import maratus/problem (Checked, Fine, Wrong, and-then, in-file, problem)
+import maratus/problem (Checked, in-file, problem)
 import maratus/qr (dark-ones, grid)
 import maratus/words (without-start)
 
@@ -36,10 +36,10 @@ export folder, sections, with-parts, Page (..), page, slide-show, speaker-script
 -- | The slides of a deck, for `page`. The function shows the site's own components, as it does for
 -- `maratus/markdown/components`.
 sections: (Use -> SafeHtml -> Checked SafeHtml) -> Entry a -> Checked SafeHtml
-sections shown deck = and-then
-  (\all -> in-file deck.file (map markdown-html/document
-    (place (with-parts shown) (with-code (Document { content = numbered (map with-room all), notes = [] })))))
-  (slides deck)
+sections shown deck = do
+  all <-? slides deck
+  in-file deck.file (map markdown-html/document
+    (place (with-parts shown) (with-code (Document { content = numbered (map with-room all), notes = [] }))))
 
 -- | A picture alone in its paragraph gets a class, because a style can't tell. It can have all the
 -- room that's left on the slide.
@@ -63,9 +63,11 @@ numbered all =
 with-parts: (Use -> SafeHtml -> Checked SafeHtml) -> Use -> SafeHtml -> Checked SafeHtml
 with-parts others use content = case use.name of
   -- Reveal's window for the speaker reads this. Everybody else doesn't see it.
-  "notes" -> Fine (Html/render-html-safe (html!{<aside class="notes" aria-hidden="true">{content}</aside>
+  "notes" -> Ok (Html/render-html-safe (html!{<aside class="notes" aria-hidden="true">{content}</aside>
 }))
-  "qr" -> and-then code ((only (required "address" text)).run use.given)
+  "qr" -> do
+    address <-? (only (required "address" text)).run use.given
+    code address
   "Timer" -> map Html/render-html-safe ((only (timer <$> or-else 10 "minutes" whole <*> or-else False "overlay" flag)).run use.given)
   _ -> others use content
 
@@ -73,16 +75,16 @@ with-parts others use content = case use.name of
 -- times.
 code: (address: String) -> Checked SafeHtml
 code address = if not (scan/string-contains ":" address)
-  then Wrong [problem "" 0 "a QR code needs a whole address, such as https://example.org/"]
+  then Err [problem "" 0 "a QR code needs a whole address, such as https://example.org/"]
   else case grid address of
-    None -> Wrong [problem "" 0 "this address is too long for a QR code"]
+    None -> Err [problem "" 0 "this address is too long for a QR code"]
     Some found ->
       let
         whole = string/concat-all ["-4 -4 ", string/from-nat (found.size + 8), " ", string/from-nat (found.size + 8)]
         end = nat/saturating-sub found.size 7
         dots = filter (\(row, column) -> not (row < 7 && (column < 7 || end <= column) || end <= row && column < 7)) (dark-ones found)
         group = \turn -> html!{<path style={"--turn:" <> string/from-nat turn} d={string/concat-all (map dot (filter (\place -> turn-of place == turn) dots))}></path>}
-      in Fine (Html/render-html-safe (html!{<div class="deck-code"><a href={address}><svg aria-hidden="true" viewBox={whole}>
+      in Ok (Html/render-html-safe (html!{<div class="deck-code"><a href={address}><svg aria-hidden="true" viewBox={whole}>
 <path class="corners" fill="currentColor" fill-rule="evenodd" d={string/concat-all (map corner [(0, 0), (0, end), (end, 0)])}></path>
 <g class="dots" fill="none" stroke="currentColor" stroke-linecap="round">{map group (iterate 12 (_ + 1) 0)}</g>
 </svg><span>{without-scheme address}</span></a></div>

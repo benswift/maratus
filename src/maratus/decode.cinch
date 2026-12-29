@@ -20,7 +20,7 @@ import data/time/date-time (DateTime, from-date)
 import text/scan as scan
 import text/time/iso as iso
 
-import maratus/problem (Checked, Fine, Problem, Wrong, all-of, and-then, both, by-line, problem)
+import maratus/problem (Checked, Problem, all-of, both, by-line, problem)
 import maratus/yaml (Field, Fields, Flag, Fraction, Items, Nothing, Value, Whole, Words)
 
 export Decoder (..), required, optional, or-else, only
@@ -38,7 +38,7 @@ instance Functor_Decoder: Functor Decoder
   (<$>) f decoder = map f decoder
 
 instance Applicative_Decoder: Applicative Decoder
-  pure value = Decoder { names = [], run = \_ -> Fine value }
+  pure value = Decoder { names = [], run = \_ -> Ok value }
   (<*>) f decoder = Decoder
     { names = append f.names decoder.names, run = \value -> both (f.run value) (decoder.run value) }
   lift-a2 f first second = Decoder
@@ -58,20 +58,20 @@ required name decoder = Decoder { names = [name], run = \value -> case inside na
 optional: (name: String) -> Decoder a -> Decoder (Option a)
 optional name decoder = Decoder { names = [name], run = \value -> case inside name value of
   Some found -> map Some (about name (decoder.run found))
-  None -> Fine None }
+  None -> Ok None }
 
 -- | A field that can be missing or empty, and what it is then.
 or-else: a -> (name: String) -> Decoder a -> Decoder a
 or-else usual name decoder = Decoder { names = [name], run = \value -> case inside name value of
   Some found -> about name (decoder.run found)
-  None -> Fine usual }
+  None -> Ok usual }
 
 -- | Make a problem of each field that the decoder doesn't look at, to catch a misspelt name.
 only: Decoder a -> Decoder a
 only decoder = Decoder { names = decoder.names, run = \value ->
   case strangers decoder.names value of
     [] -> decoder.run value
-    found -> by-line (both (map const (decoder.run value)) (Wrong found)) }
+    found -> by-line (both (map const (decoder.run value)) (Err found)) }
 
 strangers: List String -> Value -> List Problem
 strangers names value = case value.content of
@@ -96,15 +96,15 @@ filled name fields = case fields of
 
 about: String -> Checked a -> Checked a
 about name found = case found of
-  Fine value -> Fine value
-  Wrong problems -> Wrong (map (\one -> Problem { ..one, what = quoted name <> joined one.what }) problems)
+  Ok value -> Ok value
+  Err problems -> Err (map (\one -> Problem { ..one, what = quoted name <> joined one.what }) problems)
 
 -- `"hero": "alt" is missing`, and `"date" should be a date`.
 joined: String -> String
 joined what = if scan/string-starts-with "\"" what then ": " <> what else " " <> what
 
 wrong: Value -> String -> Checked a
-wrong value what = Wrong [problem "" value.line what]
+wrong value what = Err [problem "" value.line what]
 
 quoted: String -> String
 quoted words = "\"" <> words <> "\""
@@ -128,37 +128,37 @@ expected what value = wrong value ("should be " <> what <> ", and " <> written v
 -- | Words, and also a number or `true` that somebody didn't put in quotes.
 text: Decoder String
 text = Decoder { names = [], run = \value -> case value.content of
-  Words words -> Fine words
-  Whole held -> Fine (string/from-i64 held)
-  Flag held -> Fine (if held then "true" else "false")
+  Words words -> Ok words
+  Whole held -> Ok (string/from-i64 held)
+  Flag held -> Ok (if held then "true" else "false")
   _ -> expected "words" value }
 
 -- | A yes or no, which YAML writes as `true` or `false`.
 flag: Decoder Bool
 flag = Decoder { names = [], run = \value -> case value.content of
-  Flag held -> Fine held
+  Flag held -> Ok held
   _ -> expected "true or false" value }
 
 -- | A whole number that isn't negative.
 whole: Decoder Nat
 whole = Decoder { names = [], run = \value -> case value.content of
   Whole held -> case nat/checked-from-i64 held of
-    Some number -> Fine number
+    Some number -> Ok number
     None -> expected "a whole number from 0" value
   _ -> expected "a whole number from 0" value }
 
 -- | Any number.
 number: Decoder F64
 number = Decoder { names = [], run = \value -> case value.content of
-  Whole held -> Fine (i64-to-f64 held)
-  Fraction held -> Fine held
+  Whole held -> Ok (i64-to-f64 held)
+  Fraction held -> Ok held
   _ -> expected "a number" value }
 
 -- | A day, such as `2026-03-01`.
 date: Decoder Date
 date = Decoder { names = [], run = \value -> case value.content of
   Words words -> case iso/date-from-string words of
-    Ok found -> Fine found
+    Ok found -> Ok found
     Err _ -> expected "a date such as 2024-03-12" value
   _ -> expected "a date such as 2024-03-12" value }
 
@@ -166,9 +166,9 @@ date = Decoder { names = [], run = \value -> case value.content of
 date-time: Decoder DateTime
 date-time = Decoder { names = [], run = \value -> case value.content of
   Words words -> case iso/datetime-from-string-lenient words of
-    Ok found -> Fine found
+    Ok found -> Ok found
     Err _ -> case iso/date-from-string words of
-      Ok found -> Fine (from-date found)
+      Ok found -> Ok (from-date found)
       Err _ -> expected "a date such as 2024-03-12, or 2024-03-12T10:30:00" value
   _ -> expected "a date such as 2024-03-12, or 2024-03-12T10:30:00" value }
 
@@ -186,11 +186,12 @@ one-of choices = checked (\words -> case lookup words choices of
 
 -- | A decoder with one more check, which can also change the value.
 checked: (a -> Result String b) -> Decoder a -> Decoder b
-checked check decoder = Decoder { names = decoder.names, run = \value ->
-  and-then (\found -> case check found of
-    Ok good -> Fine good
-    Err what -> wrong value what) (decoder.run value) }
+checked check decoder = Decoder { names = decoder.names, run = \value -> case decoder.run value of
+  Err problems -> Err problems
+  Ok found -> case check found of
+    Ok good -> Ok good
+    Err what -> wrong value what }
 
 -- | The YAML as it is, for a decoder of your own.
 anything: Decoder Value
-anything = Decoder { names = [], run = \value -> Fine value }
+anything = Decoder { names = [], run = \value -> Ok value }

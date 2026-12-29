@@ -78,7 +78,7 @@ somewhere on the same site. The lists and forms of
 ```cinch
   found <- markdown/read markdown/usual text
   case found of
-    Fine document -> markdown-html/document (untrusted document)
+    Ok document -> markdown-html/document (untrusted document)
 ```
 
 ## Components

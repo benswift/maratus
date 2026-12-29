@@ -15,7 +15,7 @@ import maratus/markdown as markdown
 import maratus/markdown/headings (Section, sections, with-ids)
 import maratus/markdown/links (targets)
 import maratus/markdown/tree (Document, Heading, Node, Target, plain-text)
-import maratus/problem (Checked, Fine, Problem, Wrong, all-of, problem)
+import maratus/problem (Checked, Problem, all-of, problem)
 import maratus/project (under)
 import maratus/theme (with-anchors)
 import maratus/words (split, without-end)
@@ -86,16 +86,16 @@ load folder links = do
   known <- files/exists (under folder "package.json")
   about <- (if known then from-json package (under folder "package.json") else extracted folder)
   case about of
-    Wrong problems -> Wrong problems
-    Fine one -> case faults folder one of
-      first : rest -> Wrong (first : rest)
+    Err problems -> Err problems
+    Ok one -> case faults folder one of
+      first : rest -> Err (first : rest)
       [] -> do
         let expected = filter (\entry -> entry.exposed && is-none entry.problem) one.modules
         modules <- each-module folder known expected []
         sources <- each-source folder one.modules []
         case modules of
-          Wrong problems -> Wrong problems
-          Fine found -> do
+          Err problems -> Err problems
+          Ok found -> do
             let
               shown = map (\page -> (page, entries page)) found
               places = address/places one (links one) shown
@@ -107,7 +107,7 @@ load folder links = do
               leads = target-of one (map (\page -> page.file) pages) pictures
             chapters <- each-chapter places (\name -> leads (file-of one name)) shown []
             guides <- each-guide places leads pages []
-            Fine (Manual
+            Ok (Manual
               { about = one, places, chapters, sources, guides
               , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
               , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
@@ -133,8 +133,8 @@ extracted: String -> [IO] Checked Package
 extracted folder = do
   found <- files/below folder
   let names = filter-map (\file -> without-end ".cinchdoc" file.name) found
-  if is-empty names then Wrong [problem folder 0 "this has neither a package.json nor any .cinchdoc"]
-    else Fine (Package
+  if is-empty names then Err [problem folder 0 "this has neither a package.json nor any .cinchdoc"]
+    else Ok (Package
       { name = maybe "package" identity (last (filter (\part -> part /= "") (split "/" folder))), version = "", compiler = "", source = None
       , modules = map (\name -> Listing { name, file = name <> ".cinchdoc", exposed = True, problem = None }) names
       , guides = [], others = [], borrowed = [], examples = [] })
@@ -146,10 +146,10 @@ each-module folder whole left found = case left of
     let place = under folder ((if whole then "modules/" else "") <> one.name <> ".cinchdoc")
     read <- from-json cinchdoc place
     each-module folder whole rest ((case read of
-      Fine page | page.name /= one.name && whole -> Wrong [problem place 0 ("this is about " <> page.name)]
+      Ok page | page.name /= one.name && whole -> Err [problem place 0 ("this is about " <> page.name)]
       -- The compiler calls a module by the name of its file alone.
-      Fine page -> Fine (Module { ..page, name = one.name })
-      Wrong problems -> Wrong problems) : found)
+      Ok page -> Ok (Module { ..page, name = one.name })
+      Err problems -> Err problems) : found)
 
 each-source: String -> List Listing -> List Text -> [IO] List Text
 each-source folder left found = case left of
@@ -258,15 +258,15 @@ each-page folder names found = case names of
     parted <- source name
     whole <- files/read-text name
     let (title, first-line, words) = case parted of
-          Fine parts -> (named-in parts.front, parts.line, Some parts.text)
+          Ok parts -> (named-in parts.front, parts.line, Some parts.text)
           -- Lines at the top that aren't YAML are a part of the text.
-          Wrong _ -> ("", 1, whole)
+          Err _ -> ("", 1, whole)
     read <- (case words of
       Some given -> markdown/read (markdown/Options { ..markdown/usual, first-line }) given
-      None -> Wrong [])
+      None -> Err [])
     each-page folder rest (case read of
-      Fine document -> Page { file, title, document = with-ids document } : found
-      Wrong _ -> found)
+      Ok document -> Page { file, title, document = with-ids document } : found
+      Err _ -> found)
 
 -- | The README, then what it links to in the same order, then the rest, and the change log.
 -- Only guides in `docs` or `guides` itself move. Folders in those can have an order of their
@@ -289,8 +289,8 @@ in-order pages =
 
 named-in: Value -> String
 named-in front = case (or-else "" "title" text).run front of
-  Fine title -> title
-  Wrong _ -> ""
+  Ok title -> title
+  Err _ -> ""
 
 -- | `docs/first-steps.md` is at `/docs/first-steps.html`, and the README is the first page.
 guide-address: String -> String

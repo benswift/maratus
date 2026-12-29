@@ -8,7 +8,7 @@ import text/hex as hex
 import text/scan as scan
 import text/sha256 as sha256
 import web/html as Html
-import web/types (safe-html-raw, unsafe-raw-html)
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import maratus/content (Entry)
@@ -18,7 +18,7 @@ import maratus/decks/player (Player, player)
 import maratus/decks/slides (slides)
 import maratus/decode (Decoder, only, required, text)
 import maratus/markdown/components (usual)
-import maratus/problem (Checked, Fine, Wrong, all-of, and-then, describe)
+import maratus/problem (Checked, all-of, describe)
 import maratus/qr (Grid, dark-ones, grid)
 import maratus/serve (Program)
 import maratus/site (Output, Setting, program-with, site)
@@ -39,15 +39,14 @@ title = only (required "title" text)
 
 make: Setting -> [IO] Checked (List Output)
 make _ = do
-  talks <- folder title "tests/decks/talks"
+  all <-? folder title "tests/decks/talks"
   others <- beside "tests/decks" "/"
   let
     shown = player "/player/"
     address = \deck -> string/concat-all ["/", deck.name, "/"]
-  and-then (\all -> and-then
-    (\linked -> map (\pages -> concat-map identity [pages, linked.used, shown.outputs])
-      (all-of (map (\deck -> map (\slides -> website/Page (address deck) (page (about shown deck) slides)) (sections usual deck)) linked.entries)))
-    (link-files (Places { pages = map (\deck -> (deck.file, address deck)) all, others, drafts = [] }) all)) talks
+  linked <-? link-files (Places { pages = map (\deck -> (deck.file, address deck)) all, others, drafts = [] }) all
+  pages <-? all-of (map (\deck -> map (\slides -> website/Page (address deck) (page (about shown deck) slides)) (sections usual deck)) linked.entries)
+  Ok (concat-map identity [pages, linked.used, shown.outputs])
 
 about: Player -> Entry String -> Page
 about shown deck = Page
@@ -84,7 +83,7 @@ checks = do
         { title = "Bread & butter", language = "en-AU", description = "", head = [html!{<link rel="icon" href="/icon.svg">}] })
         (unsafe-raw-html "<section></section>\n")))])
     , ("mistakes in files have their lines", [assert-eq "all at once" messages (wrongs unread)])
-    , ("and so do those on slides", [assert-eq "all at once" others (wrongs (and-then (\all -> all-of (map (sections usual) all)) unshown))])
+    , ("and so do those on slides", [assert-eq "all at once" others (wrongs (all-sections unshown))])
     , ("a code is the same as from another library",
         [assert-eq "cinch" cinch (picture (grid "cinch"))
         , assert-eq "version 3" "29 6b02c4ada4486a7e" (summary (grid address))
@@ -95,23 +94,28 @@ checks = do
 
 listed: (Entry String -> String) -> Checked (List (Entry String)) -> String
 listed shown found = case found of
-  Fine entries -> scan/join ", " (map shown entries)
-  Wrong problems -> scan/join "\n" (map describe problems)
+  Ok entries -> scan/join ", " (map shown entries)
+  Err problems -> scan/join "\n" (map describe problems)
 
 lines: Entry String -> String
 lines deck = case slides deck of
-  Fine found -> scan/join " " (map (\one -> string/from-nat one.line) found)
-  Wrong problems -> scan/join "\n" (map describe problems)
+  Ok found -> scan/join " " (map (\one -> string/from-nat one.line) found)
+  Err problems -> scan/join "\n" (map describe problems)
 
 html-of: (name: String) -> Checked (List (Entry String)) -> String
-html-of name found = case and-then (\entries -> all-of (map (sections usual) (filter (\one -> one.name == name) entries))) found of
-  Fine all -> string/concat-all (map safe-html-raw all)
-  Wrong problems -> scan/join "\n" (map describe problems)
+html-of name found = case all-sections (map (filter (\one -> one.name == name)) found) of
+  Ok all -> string/concat-all (map safe-html-raw all)
+  Err problems -> scan/join "\n" (map describe problems)
+
+all-sections: Checked (List (Entry String)) -> Checked (List SafeHtml)
+all-sections found = do
+  decks <-? found
+  all-of (map (sections usual) decks)
 
 wrongs: Checked a -> String
 wrongs found = case found of
-  Fine _ -> ""
-  Wrong problems -> scan/join "\n" (map describe problems)
+  Ok _ -> ""
+  Err problems -> scan/join "\n" (map describe problems)
 
 castles: String
 castles = """

@@ -13,7 +13,7 @@ import maratus/build (Built, Meanwhile, Order, build-unless)
 import maratus/files as files
 import maratus/memory (free, set-word, word-at, zeroed)
 import maratus/plain (plain)
-import maratus/problem (Checked, Fine, Problem, Wrong, and-then, describe, problem)
+import maratus/problem (Checked, Problem, describe, problem)
 import maratus/process as process
 import maratus/program (problems-setting)
 import maratus/project (
@@ -302,19 +302,19 @@ with-program: (Project -> [IO] Int) -> [IO] Int
 with-program act = do
   found <- project-here
   case found of
-    Wrong problems -> failed problems
-    Fine project -> act project
+    Err problems -> failed problems
+    Ok project -> act project
 
 project-here: [IO] Checked Project
 project-here = do
   folder <- absolute "."
   found <- packages folder
   case found of
-    Wrong problems -> Wrong problems
-    Fine [] -> Wrong []
-    Fine (first : rest) -> case first.main of
-      Some file -> Fine (Project { folder, name = last-part first.name, program = file, needs = first : rest })
-      None -> Wrong [problem (under folder manifest-name) 0 "this package has no program. Name it here:\n\n  [maratus]\n  main = \"src/main.cinch\""]
+    Err problems -> Err problems
+    Ok [] -> Err []
+    Ok (first : rest) -> case first.main of
+      Some file -> Ok (Project { folder, name = last-part first.name, program = file, needs = first : rest })
+      None -> Err [problem (under folder manifest-name) 0 "this package has no program. Name it here:\n\n  [maratus]\n  main = \"src/main.cinch\""]
 
 last-part: String -> String
 last-part name = case reverse (split "/" name) of
@@ -337,21 +337,21 @@ compiled: Order -> [IO] Checked Built
 compiled wanted = do
   typed <- with-schema
   case typed of
-    Wrong problems -> Wrong problems
-    Fine _ -> do
+    Err problems -> Err problems
+    Ok _ -> do
       made <- compiled-unless (\_ -> False) wanted
-      maybe (Wrong []) identity made
+      maybe (Err []) identity made
 
 -- | Write the module with the tables and statements again, if their SQL has changed.
 with-schema: [IO] Checked Unit
 with-schema = do
   there <- files/exists "migrations"
-  if not there then Fine () else do
+  if not there then Ok () else do
       program <- program-of "schema"
       (status, said) <- process/output-of [program, "--if-changed"]
-      if status /= 0 then Wrong [problem "" 0 (scan/string-strip said)] else do
+      if status /= 0 then Err [problem "" 0 (scan/string-strip said)] else do
           if said == "" then () else say (scan/string-strip said)
-          Fine ()
+          Ok ()
 
 -- | The files that this module comes from.
 sql-in: Project -> List String
@@ -364,7 +364,7 @@ compiled-unless give-up wanted = do
   made <- build-unless (Meanwhile { begin = \_ -> say "compiling", give-up }) wanted
   end <- clock/monotonic-ns
   case made of
-    Some (Fine done) | done.fresh -> say ("compiled in " <> seconds (saturating-sub-u64 end start))
+    Some (Ok done) | done.fresh -> say ("compiled in " <> seconds (saturating-sub-u64 end start))
     _ -> ()
   made
 
@@ -381,24 +381,24 @@ build-all words project = do
   let kind = kind-of words
   made <- compiled (order project kind)
   case made of
-    Wrong problems -> failed problems
-    Fine _ -> run-program project kind ("build" : filter (\word -> word /= "--release") words)
+    Err problems -> failed problems
+    Ok _ -> run-program project kind ("build" : filter (\word -> word /= "--release") words)
 
 serve: List String -> Project -> [IO] Int
 serve words project = do
   let kind = kind-of words
   made <- compiled (order project kind)
   case made of
-    Wrong problems -> failed problems
-    Fine _ -> run-program project kind ("serve" : filter (\word -> word /= "--release") words)
+    Err problems -> failed problems
+    Ok _ -> run-program project kind ("serve" : filter (\word -> word /= "--release") words)
 
 -- | Build it, and let it look over what it makes, which finds mistakes in the content too.
 check-only: Project -> [IO] Int
 check-only project = do
   made <- compiled (order project "dev")
   case made of
-    Wrong problems -> failed problems
-    Fine _ -> run-program project "dev" ["check"]
+    Err problems -> failed problems
+    Ok _ -> run-program project "dev" ["check"]
 
 -- Tests
 
@@ -435,8 +435,8 @@ test-here given = do
       itself <- process/itself
       typed <- with-schema
       case typed of
-        Wrong problems -> failed problems
-        Fine _ -> do
+        Err problems -> failed problems
+        Ok _ -> do
           files/make-folder "build/tests"
           test-each (maybe "maratus" identity itself : (if release then ["--release"] else [])) wanted [] 0
 
@@ -447,8 +447,8 @@ test-one folder release name = do
     wanted = Order { project = folder, program = under folder ("tests/" <> name <> ".cinch"), output, work = output <> ".work", release, optional = False }
   made <- compiled wanted
   case made of
-    Wrong problems -> failed problems
-    Fine _ -> do
+    Err problems -> failed problems
+    Ok _ -> do
       child <- process/start folder [output]
       maybe-waited release child
 
@@ -563,24 +563,25 @@ watch running now =
       found <- project-here
       typed <- with-schema
       let project = case found of
-            Fine changed -> changed
-            Wrong _ -> running.project
+            Ok changed -> changed
+            Err _ -> running.project
       marks <- marks-of project
       new <- stamp project
-      made <- (case and-then (\changed -> map (\_ -> changed) typed) found of
-        Wrong problems -> Some (Wrong problems)
-        Fine changed -> compiled-unless (\_ -> has-changed marks new changed) (order changed "dev"))
+      made <- (case (found, typed) of
+        (Err problems, _) -> Some (Err problems)
+        (_, Err problems) -> Some (Err problems)
+        (Ok changed, Ok _) -> compiled-unless (\_ -> has-changed marks new changed) (order changed "dev"))
       here <- absolute "."
       let started = Running { ..running, project, stamp = new }
       case made of
         None -> again (Running { ..running, project, marks = [] })
-        Some (Wrong problems) -> do
+        Some (Err problems) -> do
           let shown = map (shorter here) problems
           complain-of shown
           noted <- files/write running.problems-file (string/to-bytes (scan/join "\n\n" (map describe shown)))
           ignore noted
           again started
-        Some (Fine done) -> do
+        Some (Ok done) -> do
           files/remove running.problems-file
           if is-some running.child && not done.fresh then again started
             else do

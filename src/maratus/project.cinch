@@ -9,7 +9,7 @@ import text/scan as scan
 import text/toml as toml
 
 import maratus/files as files
-import maratus/problem (Checked, Fine, Wrong, problem)
+import maratus/problem (Checked, problem)
 import maratus/process as process
 import maratus/words (before, split, without-end, without-start)
 
@@ -62,13 +62,13 @@ packages-with optional folder = do
 #[diverges]
 gathered: Bool -> List String -> table/HashMap String Unit -> List Package -> [IO] Checked (List Package)
 gathered optional waiting seen found = case waiting of
-  [] -> Fine (reverse found)
+  [] -> Ok (reverse found)
   folder : rest | is-some (table/lookup-str folder seen) -> gathered optional rest seen found
   folder : rest -> do
     read <- package (optional && is-empty found) folder
     case read of
-      Wrong problems -> Wrong problems
-      Fine (one, needs) -> gathered optional (append rest needs) (table/insert-str folder () seen) (one : found)
+      Err problems -> Err problems
+      Ok (one, needs) -> gathered optional (append rest needs) (table/insert-str folder () seen) (one : found)
 
 -- | The whole path of a file or folder, without links. It doesn't have to be there yet.
 absolute: String -> [IO] String
@@ -117,17 +117,17 @@ package optional folder = do
   let file = under folder manifest-name
   words <- files/read-text file
   case words of
-    None -> Wrong [problem file 0 "there's no such file"]
+    None -> Err [problem file 0 "there's no such file"]
     Some source -> case toml/decode source of
-      Err (toml/Syntax line what) -> Wrong [problem file line what]
-      Err (toml/DuplicateKey name) -> Wrong [problem file 0 ("there are two of " <> name)]
-      Err _ -> Wrong [problem file 0 "this isn't TOML"]
+      Err (toml/Syntax line what) -> Err [problem file line what]
+      Err (toml/DuplicateKey name) -> Err [problem file 0 ("there are two of " <> name)]
+      Err _ -> Err [problem file 0 "this isn't TOML"]
       Ok manifest -> do
         let more = if optional then needs-in (field "optional-dependencies" manifest) else []
         needs <- dependencies folder file (append (needs-in (field "dependencies" manifest)) more) []
         case needs of
-          Wrong problems -> Wrong problems
-          Fine folders -> Fine (described folder manifest, folders)
+          Err problems -> Err problems
+          Ok folders -> Ok (described folder manifest, folders)
 
 described: String -> toml/Value -> Package
 described folder manifest =
@@ -184,11 +184,11 @@ needs-in value = filter (\(name, _) -> not (elem name ["cinch/stdlib", "stdlib",
 -- those that it brings along, such as `cinch/web`, and the others that the compiler has.
 dependencies: String -> String -> List (String, toml/Value) -> List String -> [IO] Checked (List String)
 dependencies folder file needs found = case needs of
-  [] -> Fine (reverse found)
+  [] -> Ok (reverse found)
   (name, about) : rest -> do
     one <- dependency folder name about
     case one of
-      Err what -> Wrong [problem file 0 what]
+      Err what -> Err [problem file 0 what]
       Ok place -> do
         real <- absolute place
         dependencies folder file rest (real : found)
