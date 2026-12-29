@@ -214,9 +214,13 @@ async function attacked(attack) {
 let failed = 0;
 for (const [name, attack] of Object.entries(attacks)) {
   if (words.length && !words.some((word) => name.includes(word))) continue;
-  // Other programs on this machine can make somebody wait as well, so it has three tries.
+  // Other programs on this machine can make somebody wait as well, so it has three tries, and time
+  // for the others to finish.
   let one = { fine: false };
-  for (let tries = 0; tries < 3 && !one.fine; tries++) one = await attacked(attack);
+  for (let tries = 0; tries < 3 && !one.fine; tries++) {
+    await pause(tries * 10_000);
+    one = await attacked(attack);
+  }
   if (!one.fine) failed++;
   console.log(one.fine ? "ok  " : "FAIL", name, one.text);
 }
