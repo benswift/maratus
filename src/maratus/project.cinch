@@ -6,6 +6,7 @@ import effect/env as env
 import text/scan as scan
 import text/toml as toml
 
+import maratus/each (each, each-ok)
 import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/problem (Checked, problem)
@@ -108,7 +109,7 @@ package optional folder = do
       Err _ -> Err [problem file 0 "this isn't TOML"]
       Ok manifest -> do
         let more = if optional then needs-in (field "optional-dependencies" manifest) else []
-        needs <- dependencies folder file (append (needs-in (field "dependencies" manifest)) more) []
+        needs <- dependencies folder file (append (needs-in (field "dependencies" manifest)) more)
         case needs of
           Err problems -> Err problems
           Ok folders -> Ok (described folder manifest, folders)
@@ -168,16 +169,12 @@ needs-in value = filter (\(name, _) -> not (elem name ["cinch/stdlib", "stdlib",
 
 -- | Only folders count, as nothing is fetched. Packages named by version are Maratus itself,
 -- those that it brings along, such as `cinch/web`, and the others that the compiler has.
-dependencies: String -> String -> List (String, toml/Value) -> List String -> [IO] Checked (List String)
-dependencies folder file needs found = case needs of
-  [] -> Ok (reverse found)
-  (name, about) : rest -> do
-    one <- dependency folder name about
-    case one of
-      Err what -> Err [problem file 0 what]
-      Ok place -> do
-        real <- absolute place
-        dependencies folder file rest (real : found)
+dependencies: String -> String -> List (String, toml/Value) -> [IO] Checked (List String)
+dependencies folder file needs = each-ok (\(name, about) -> do
+  one <- dependency folder name about
+  case one of
+    Err what -> Err [problem file 0 what]
+    Ok place -> Ok (absolute place)) needs
 
 dependency: (folder: String) -> (name: String) -> toml/Value -> [IO] Result String String
 dependency folder name about = case (words-in "path" about, version-in about) of
@@ -251,21 +248,19 @@ tops one = "snapshots" : nub (map (\entry -> before "/" entry.file) one.modules)
 
 -- | Every file that a build of these packages reads, so that a change can start another one.
 inputs: List Package -> [IO] List (String, files/File)
-inputs found = inputs-of found []
+inputs found = concat (each inputs-of found)
 
-inputs-of: List Package -> List (List (String, files/File)) -> [IO] List (String, files/File)
-inputs-of found gathered = case found of
-  [] -> concat (reverse gathered)
-  one : rest -> do
-    around <- below-each one.roots []
-    let
-      among = tops one
-      sources = filter (\(root, file) -> root /= one.folder || elem (before "/" file.name) among) around
-    snapshots <- (if elem one.folder one.roots then [] else below-each [under one.folder "snapshots"] [])
-    native <- (case one.native of
-      None -> []
-      Some script -> below-each (nub [files/folder-of script, under one.folder "native"]) [])
-    inputs-of rest (native : map (in-package one.folder) snapshots : sources : gathered)
+inputs-of: Package -> [IO] List (String, files/File)
+inputs-of one = do
+  around <- below-each one.roots
+  let
+    among = tops one
+    sources = filter (\(root, file) -> root /= one.folder || elem (before "/" file.name) among) around
+  snapshots <- (if elem one.folder one.roots then [] else below-each [under one.folder "snapshots"])
+  native <- (case one.native of
+    None -> []
+    Some script -> below-each (nub [files/folder-of script, under one.folder "native"]))
+  concat [sources, map (in-package one.folder) snapshots, native]
 
 -- | The files and folders to watch for changes in any of these packages.
 watched: List Package -> List String
@@ -279,12 +274,10 @@ watched found = concat-map (\one -> concat
 in-package: String -> (String, files/File) -> (String, files/File)
 in-package folder (_, file) = (folder, files/File { ..file, name = "snapshots/" <> file.name })
 
-below-each: List String -> List (List (String, files/File)) -> [IO] List (String, files/File)
-below-each folders gathered = case folders of
-  [] -> concat (reverse gathered)
-  folder : rest -> do
-    found <- files/below folder
-    below-each rest (filter-map (\file -> if is-made file.name then None else Some (folder, file)) found : gathered)
+below-each: List String -> [IO] List (String, files/File)
+below-each folders = concat (each (\folder -> do
+  found <- files/below folder
+  filter-map (\file -> if is-made file.name then None else Some (folder, file)) found) folders)
 
 -- | The compiler leaves a folder `build` beside what it checks.
 is-made: String -> Bool

@@ -9,6 +9,7 @@ import effect/file (File)
 import effect/file as file
 import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
 
+import maratus/each (each)
 import maratus/serve/parts (between)
 import maratus/serve/queue (Queue, and-last, in-front, in-order, next-of, none-waiting)
 import maratus/serve/sockets (
@@ -243,7 +244,7 @@ wait loop millis = do
     is-sweeping = wrapping-sub-i64 now loop.swept >= 1000
     is-closed = now < loop.closed-until
     patience = if is-closed && pause < millis then pause else millis
-  if is-sweeping then leave-behind now (table/to-list loop.connected) else ()
+  each (leave-behind now) (if is-sweeping then table/to-list loop.connected else [])
   if is-closed then sockets/ignore loop.common.sockets for-listener
     else sockets/watch loop.common.sockets for-listener loop.listener Reading
   found <- sockets/wait loop.common.sockets loop.used patience
@@ -253,20 +254,17 @@ wait loop millis = do
     Some 0 -> (Some Tick, after)
     Some _ -> (None, Loop { ..after, at = 0, came = 0 })
 
--- | End connections whose peer takes too long. The next wait says so.
-leave-behind: (now: I64) -> List (Nat, Connection) -> [IO, STM] Unit
-leave-behind now listed = case listed of
-  [] -> ()
-  (_, connection) : rest -> do
-    state <- tvar-read-io connection.state
-    let
-      waited = wrapping-sub-i64 now state.moved
-      is-late = case state.phase of
-        Lingering -> waited >= linger-time
-        Over -> False
-        _ -> has-output state && waited >= connection.common.bounds.patience
-    if is-late then give-up connection state else ()
-    leave-behind now rest
+-- | End a connection whose peer takes too long. The next wait says so.
+leave-behind: (now: I64) -> (Nat, Connection) -> [IO, STM] Unit
+leave-behind now (_, connection) = do
+  state <- tvar-read-io connection.state
+  let
+    waited = wrapping-sub-i64 now state.moved
+    is-late = case state.phase of
+      Lingering -> waited >= linger-time
+      Over -> False
+      _ -> has-output state && waited >= connection.common.bounds.patience
+  if is-late then give-up connection state else ()
 
 -- | Let the next one in who wants to connect.
 welcome: Loop -> [IO, STM] (Option Event, Loop)
@@ -327,20 +325,18 @@ without connection state loop = do
 -- | Give back everything that a connection has.
 release: Connection -> State -> [IO, STM] Unit
 release connection state = do
-  close-files (in-order state.output)
+  each close-file (in-order state.output)
   count connection.common (wrapping-neg-i64 state.waiting) (wrapping-neg-i64 (counted state.kept))
   sockets/ignore connection.common.sockets connection.place
   sockets/shut connection.socket
   become connection (State { ..state, phase = Over, output = none-waiting, waiting = 0, kept = 0 })
 
-close-files: List Piece -> [IO] Unit
-close-files output = case output of
-  [] -> ()
-  Ready _ : rest -> close-files rest
-  Stored source _ _ : rest -> do
+close-file: Piece -> [IO] Unit
+close-file piece = case piece of
+  Ready _ -> ()
+  Stored source _ _ -> do
     closed <- file/close source
     ignore closed
-    close-files rest
 
 become: Connection -> State -> [STM] Unit
 become connection state = do
@@ -516,18 +512,15 @@ close connection = do
 -- | Close every connection, after what its peer still takes at once.
 finish: Loop -> [IO, STM] Unit
 finish loop = do
-  each-ends (table/to-list loop.connected)
+  each finished (table/to-list loop.connected)
   sockets/shut loop.listener
   sockets/let-go loop.buffer
   sockets/forget loop.common.sockets
 
-each-ends: List (Nat, Connection) -> [IO, STM] Unit
-each-ends listed = case listed of
-  [] -> ()
-  (_, connection) : rest -> do
-    state <- tvar-read-io connection.state
-    (_, after) <- (case state.phase of
-      Over -> (False, state)
-      _ -> send-more connection state)
-    release connection after
-    each-ends rest
+finished: (Nat, Connection) -> [IO, STM] Unit
+finished (_, connection) = do
+  state <- tvar-read-io connection.state
+  (_, after) <- (case state.phase of
+    Over -> (False, state)
+    _ -> send-more connection state)
+  release connection after

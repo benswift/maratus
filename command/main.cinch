@@ -10,6 +10,7 @@ import text/show (nat-to-string)
 
 import maratus/addresses (link-to)
 import maratus/build (Built, Meanwhile, Order, build-unless)
+import maratus/each (each, each-ok)
 import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/problem (Checked, Problem, describe, problem)
@@ -289,26 +290,23 @@ from-templates templates folder name done = do
     None -> no-project "The templates are in the folder of Maratus, and this command isn't. Set MARATUS_HOME to that folder"
     Some (home, version) -> do
       date <- today ()
-      listed <- each-template (map (\one -> under home ("templates/" <> one)) templates) folder []
+      listed <- concat-map identity (each (\one -> files-of (under home ("templates/" <> one)) folder) templates)
       taken <- first-there (map (\(_, to) -> to) listed)
       case taken of
         Some file -> no-project (without-dot file <> " is there already")
         None -> do
-          made <- fill [("@NAME@", name), ("@VERSION@", version), ("@DATE@", date)] listed
+          made <- each-ok (fill [("@NAME@", name), ("@VERSION@", version), ("@DATE@", date)]) listed
           case made of
             Err what -> no-project what
             Ok _ -> do
               say done
               0
 
--- | The files of these templates, and where each belongs.
-each-template: List String -> (folder: String) -> List (String, String) -> [IO] List (String, String)
-each-template templates folder found = case templates of
-  [] -> found
-  one : rest -> do
-    listed <- files/below one
-    each-template rest folder (append found (map (\file ->
-      (under one file.name, under folder (if file.name == "gitignore" then ".gitignore" else file.name))) listed))
+-- | The files of a template, and where each belongs.
+files-of: (template: String) -> (folder: String) -> [IO] List (String, String)
+files-of template folder = do
+  found <- files/below template
+  map (\file -> (under template file.name, under folder (if file.name == "gitignore" then ".gitignore" else file.name))) found
 
 first-there: List String -> [IO] Option String
 first-there names = case names of
@@ -326,16 +324,11 @@ today _ = do
   (_, said) <- process/output-of ["date", "+%F"]
   scan/string-strip said
 
--- | Write each of these files from its template, with these words in place of their marks.
-fill: List (String, String) -> List (String, String) -> [IO] Result String Unit
-fill told listed = case listed of
-  [] -> Ok ()
-  (from, to) : rest -> do
-    source <- files/read-text from
-    done <- files/write to (string/to-bytes (foldl (\text (mark, words) -> replace mark words text) (maybe "" identity source) told))
-    case done of
-      Err what -> Err what
-      Ok _ -> fill told rest
+-- | Write a file from its template, with these words in place of their marks.
+fill: List (String, String) -> (String, String) -> [IO] Result String Unit
+fill told (from, to) = do
+  source <- files/read-text from
+  files/write to (string/to-bytes (foldl (\text (mark, words) -> replace mark words text) (maybe "" identity source) told))
 
 -- Projects with a program
 

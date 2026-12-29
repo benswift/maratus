@@ -11,6 +11,7 @@ import effect/stm (STM)
 
 import maratus/data (Db, Failure, Id)
 import maratus/data/sql (Whole)
+import maratus/each (each-ok)
 import maratus/live (Message, Stay, Step, View, stay)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -76,7 +77,7 @@ targets about = filter (_ /= about.known.name) (nub (filter-map (\one -> map (\t
 opened: Db r -> Resource actor t -> Search -> String -> actor -> [IO, STM] Result Failure (Listing t)
 opened db about search said actor = do
   all <-? find-rows db about actor search
-  options <-? filter-choices db actor search.only (filters about) []
+  options <-? each-ok (filter-choices db actor search.only) (filters about)
   Ok (Listing
     { search, rows = all.rows, gone = [], total = all.total, found = all.total, tally = all.tally
     , filters = options, ticked = [], notice = if said == "" then Quiet else Good said, asks = None })
@@ -89,17 +90,13 @@ filters about = filter (\one -> can-narrow one && not (elem Tallied one.uses)) a
 most-choices: I64
 most-choices = 200
 
-filter-choices: Db r -> actor -> (chosen: List (String, String)) -> List (Input actor t) -> List (String, List (String, String)) -> [IO, STM] Result Failure (List (String, List (String, String)))
-filter-choices db actor chosen inputs found = case inputs of
-  [] -> Ok (reverse found)
-  one : rest -> do
-    options <-? (case (one.source, target-of one) of
-      (In _ (Options options), _) -> Ok options
-      (_, Some to) -> do
-        rows <-? ids-to-choose db actor to (maybe None whole-number (lookup one.name chosen))
-        Ok (map (\(id, title) -> (string/from-i64 id, title)) rows)
-      _ -> Ok [("yes", "Yes"), ("no", "No")])
-    filter-choices db actor chosen rest ((one.name, options) : found)
+filter-choices: Db r -> actor -> (chosen: List (String, String)) -> Input actor t -> [IO, STM] Result Failure (String, List (String, String))
+filter-choices db actor chosen one = case (one.source, target-of one) of
+  (In _ (Options options), _) -> Ok (one.name, options)
+  (_, Some to) -> do
+    rows <-? ids-to-choose db actor to (maybe None whole-number (lookup one.name chosen))
+    Ok (one.name, map (\(id, title) -> (string/from-i64 id, title)) rows)
+  _ -> Ok (one.name, [("yes", "Yes"), ("no", "No")])
 
 -- | The first rows by title, and the one that the list is narrowed to now.
 ids-to-choose: Db r -> actor -> Target actor -> (now: Option I64) -> [IO, STM] Result Failure (List (I64, String))
@@ -144,7 +141,7 @@ heard db about actor messages state =
   let here = map id-of state.rows
   in if is-empty messages then do
       fresh <-? refreshed db about actor True here state
-      options <-? filter-choices db actor state.search.only (filters (shown-to actor about)) []
+      options <-? each-ok (filter-choices db actor state.search.only) (filters (shown-to actor about))
       Ok (Listing { ..fresh, filters = options })
     else
       let

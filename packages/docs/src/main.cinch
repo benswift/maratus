@@ -7,6 +7,7 @@ import text/json as json
 import text/scan as scan
 import text/show (nat-to-string)
 
+import maratus/each (each)
 import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/problem (Checked, Problem, all-of, describe, problem)
@@ -142,37 +143,28 @@ all-in words = do
   let
     trees = if is-empty asked.plain then ["."] else asked.plain
     work = out <> ".work"
-  found <- each-tree trees []
+  found <- all-of (each folders-in trees)
   case map concat found of
     _ | is-some (option "source" asked) && length-nat trees /= 1 -> do
       complain "With --source, name one folder"
       misused
     Err problems -> failed problems
     Ok all-folders -> do
-      folders <- outside [out <> "/", work <> "/"] all-folders []
+      folders <- outside [out <> "/", work <> "/"] all-folders
       let
         places = map (\at -> under work (nat-to-string at <> "/data")) (upto 1 (length-nat folders))
         program = \folder place -> append [maybe "" identity itself, "read", folder, "--out", place]
           (append (if has "examples" asked then ["--examples"] else []) (source-in asked (top-of (first-of asked)) folder))
       say ("Reading " <> counted (length-nat folders) "package")
       results <- process/outputs-of 4 (under work "logs") (map (\(folder, place) -> program folder place) (zip folders places))
-      (read-ones, lost) <- each-read work (zip folders (zip places results)) [] []
-      together asked out read-ones lost
-
-each-tree: List String -> List (Checked (List String)) -> [IO] Checked (List (List String))
-each-tree trees found = case trees of
-  [] -> all-of (reverse found)
-  one : rest -> do
-    folders <- folders-in one
-    each-tree rest (folders : found)
+      lost <- each (told work) (filter (\(_, (status, _)) -> status /= 0) (zip folders results))
+      together asked out (filter-map (\(place, (status, _)) -> if status == 0 then Some place else None) (zip places results)) lost
 
 -- | Those that aren't in a folder that this program writes itself.
-outside: (written: List String) -> (folders: List String) -> List String -> [IO] List String
-outside written folders found = case folders of
-  [] -> reverse found
-  one : rest -> do
-    whole <- absolute one
-    outside written rest (if any (\place -> scan/string-starts-with place whole) written then found else one : found)
+outside: (written: List String) -> (folders: List String) -> [IO] List String
+outside written folders = do
+  places <- each absolute folders
+  filter-map (\(folder, place) -> if any (\one -> scan/string-starts-with one place) written then None else Some folder) (zip folders places)
 
 -- | The option for a package whose tree has an address.
 source-in: Words -> (top: String) -> (folder: String) -> List String
@@ -186,16 +178,12 @@ top-of tree = if scan/string-ends-with ".toml" tree then files/folder-of tree el
 upto: (from: Nat) -> (count: Nat) -> List Nat
 upto from count = if count == 0 then [] else from : upto (from + 1) (count - 1)
 
-each-read: (work: String) -> List (String, (String, (Nat, String))) -> List String -> List Lost -> [IO] (List String, List Lost)
-each-read work results found lost = case results of
-  [] -> (reverse found, reverse lost)
-  (folder, (place, (status, said))) : rest ->
-    if status == 0 then each-read work rest (place : found) lost
-      else do
-        whole <- absolute folder
-        complain (folder <> ": " <> scan/string-strip said)
-        let why = seen-from whole (replace (work <> "/") "" (scan/string-strip said))
-        each-read work rest found (Lost { folder = last-name folder, why } : lost)
+-- | Says why a package can't be read, and gives it for the page with all of them.
+told: (work: String) -> (String, (Nat, String)) -> [IO] Lost
+told work (folder, (_, said)) = do
+  whole <- absolute folder
+  complain (folder <> ": " <> scan/string-strip said)
+  Lost { folder = last-name folder, why = seen-from whole (replace (work <> "/") "" (scan/string-strip said)) }
 
 last-name: (folder: String) -> String
 last-name folder = maybe folder identity (last (split "/" folder))
@@ -203,8 +191,13 @@ last-name folder = maybe folder identity (last (split "/" folder))
 -- | Several manuals in one folder, which can lead to each other.
 together: Words -> (out: String) -> (folders: List String) -> List Lost -> [IO] Int
 together asked out folders lost = do
-  abouts <- each-about folders []
-  (volumes, more) <- each-manual asked abouts folders [] lost
+  about <- each (\one -> from-json package (under one "package.json")) folders
+  made <- each (pages-of asked (filter-map to-option about)) folders
+  let
+    volumes = filter-map (\one -> map (\(about, result) -> Volume { about, result }) (to-option one)) made
+    more = append (filter-map (\(folder, one) -> case one of
+      Err problems -> Some (Lost { folder = last-name (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) })
+      Ok _ -> None) (zip folders made)) lost
   styles <- own-files
   written <- (case styles of
     Err problems -> Err problems
@@ -212,35 +205,11 @@ together asked out folders lost = do
   case written of
     Err problems -> failed problems
     Ok done -> do
-      each-said (filter (\one -> one.result.faults > 0) volumes)
+      each (\one -> say (one.about.name <> " " <> one.about.version <> ": " <> counted one.result.faults "problem" <> " in its report.html"))
+        (filter (\one -> one.result.faults > 0) volumes)
       say (out <> ": " <> counted (length-nat volumes) "manual" <> " with " <> counted done.pages "page"
         <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
       if is-empty more then 0 else 1
-
-each-said: List Volume -> [IO] Unit
-each-said volumes = case volumes of
-  [] -> ()
-  one : rest -> do
-    say (one.about.name <> " " <> one.about.version <> ": " <> counted one.result.faults "problem" <> " in its report.html")
-    each-said rest
-
-each-about: List String -> List Package -> [IO] List Package
-each-about folders found = case folders of
-  [] -> reverse found
-  one : rest -> do
-    about <- from-json package (under one "package.json")
-    each-about rest (case about of
-      Ok known -> known : found
-      Err _ -> found)
-
-each-manual: Words -> List Package -> List String -> List Volume -> List Lost -> [IO] (List Volume, List Lost)
-each-manual asked abouts folders found lost = case folders of
-  [] -> (reverse found, lost)
-  folder : rest -> do
-    made <- pages-of asked abouts folder
-    case made of
-      Ok (about, result) -> each-manual asked abouts rest (Volume { about, result } : found) lost
-      Err problems -> each-manual asked abouts rest found (Lost { folder = last-name (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) } : lost)
 
 -- | Show the manual while somebody works on the package.
 develop: List String -> [IO, STM] Int

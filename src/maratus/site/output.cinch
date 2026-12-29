@@ -8,6 +8,7 @@ import text/scan as scan
 import web/types (SafeHtml, safe-html-raw)
 
 import maratus/addresses (decoded, encoded)
+import maratus/each (each, each-ok)
 import maratus/files (under)
 import maratus/files as files
 import maratus/problem (Checked, Problem, problem)
@@ -144,41 +145,42 @@ write-all folder outputs = case faults outputs of
       (None, _ : _) -> Err [problem folder 0 "this has files that no build has written. Remove the folder, or choose another with --out"]
       _ -> do
         let now = table/from-pairs (map (\file -> (file.name, file)) there)
-        result <- write-each folder now outputs 0
+        result <- each-ok (write-one folder now) outputs
         case result of
           Err what -> Err [problem "" 0 what]
-          Ok changed -> do
+          Ok wrote -> do
             let
               names = map file-of outputs
               wanted = table/from-pairs (map (\name -> (name, ())) names)
-              stale = filter (\name -> name /= "" && is-none (table/lookup-str name wanted)) (maybe [] scan/string-lines record)
-            removed <- remove-each folder now stale 0
+              is-old = \name -> name /= "" && is-none (table/lookup-str name wanted) && is-some (table/lookup-str name now)
+              old = filter is-old (maybe [] scan/string-lines record)
+            each (remove-one folder) old
             noted <- files/write (under folder record-name) (string/to-bytes (scan/join "\n" names))
             case noted of
               Err what -> Err [problem "" 0 what]
               Ok _ ->
                 let pages = length-nat (filter is-page outputs)
-                in Ok (Written { pages, others = length-nat (filter (\one -> not (is-page one)) outputs), changed, removed })
+                in Ok (Written
+                  { pages, others = length-nat (filter (\one -> not (is-page one)) outputs)
+                  , changed = length-nat (filter identity wrote), removed = length-nat old })
 
 is-page: Output -> Bool
 is-page output = case output of
   Page _ _ -> True
   _ -> False
 
-write-each: String -> table/HashMap String files/File -> List Output -> Nat -> [IO] Result String Nat
-write-each folder now outputs changed = case outputs of
-  [] -> Ok changed
-  output : rest -> do
-    let name = file-of output
-    done <- (case output of
-      Page _ content -> put (under folder name) (string/to-bytes (safe-html-raw content))
-      File _ content -> put (under folder name) content
-      Moved _ to -> put (under folder name) (string/to-bytes (redirect-page to))
-      From _ _ _ -> Ok False
-      Copy _ from -> copy-newer from (under folder name) (table/lookup-str name now))
-    case done of
-      Err what -> Err what
-      Ok wrote -> write-each folder now rest (if wrote then changed + 1 else changed)
+-- | It gives whether the file is new or different.
+write-one: String -> table/HashMap String files/File -> Output -> [IO] Result String Bool
+write-one folder now output =
+  let
+    name = file-of output
+    place = under folder name
+  in case output of
+    Page _ content -> put place (string/to-bytes (safe-html-raw content))
+    File _ content -> put place content
+    Moved _ to -> put place (string/to-bytes (redirect-page to))
+    From _ _ _ -> Ok False
+    Copy _ from -> copy-newer from place (table/lookup-str name now)
 
 -- | Whether it had to be written.
 put: String -> Bytes -> [IO] Result String Bool
@@ -203,14 +205,10 @@ copy-newer from to there = do
         Ok _ -> Ok True
         Err what -> Err what
 
-remove-each: String -> table/HashMap String files/File -> List String -> Nat -> [IO] Nat
-remove-each folder now names removed = case names of
-  [] -> removed
-  name : rest | is-none (table/lookup-str name now) -> remove-each folder now rest removed
-  name : rest -> do
-    files/remove (under folder name)
-    remove-folders folder (reverse (init-of (split "/" name)))
-    remove-each folder now rest (removed + 1)
+remove-one: String -> (name: String) -> [IO] Unit
+remove-one folder name = do
+  files/remove (under folder name)
+  remove-folders folder (reverse (init-of (split "/" name)))
 
 -- | Remove a folder that has nothing in it any more, and those above it. The names of the
 -- innermost ones come first.

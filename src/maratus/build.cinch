@@ -12,6 +12,7 @@ import effect/env as env
 import text/scan as scan
 import text/show (nat-to-string)
 
+import maratus/each (each, each-ok)
 import maratus/files (File, absolute, under)
 import maratus/files as files
 import maratus/messages (explained)
@@ -97,37 +98,28 @@ check-each most keep order names = do
   case home of
     Err _ -> []
     Ok checkout -> do
-      programs <- each-program checkout order names []
+      programs <- each (what-checks checkout order) names
       outputs <- process/outputs-of most (under order.work "logs") (map (\(words, place) ->
         if keep then words else append ["sh", "-c", "\"$@\" && rm -f \"$0\"", place] words) programs)
       links <- files/read-text (under order.work "root.links")
-      each-result (under order.work "root") (filter-map link-in (maybe [] scan/string-lines links)) (zip names (zip programs outputs)) []
+      let known = filter-map link-in (maybe [] scan/string-lines links)
+      each (\(name, ((_, place), (status, said))) -> if status == 0 then (name, Ok place) else do
+        problems <- explained (under order.work "root") known [] said
+        (name, Err problems)) (zip names (zip programs outputs))
 
--- | What checks each module, and the file that it leaves.
-each-program: (checkout: String) -> Order -> List String -> List (List String, String) -> [IO] List (List String, String)
-each-program checkout order names found = case names of
-  [] -> reverse found
-  name : rest -> do
-    let
-      file = under order.work ("root/" <> name <> ".cinch")
-      alone = under order.work ("alone/" <> name)
-    there <- files/exists file
-    if there then each-program checkout order rest ((cinch-in (under order.work "root") checkout [] ["check", name <> ".cinch"]
-        , files/folder-of file <> "/build/" <> last-part name <> ".cpk") : found)
-      else do
-        -- The compiler's own library isn't among the links. A program can import its modules.
-        written <- files/write (under alone "main.cinch") (string/to-bytes ("import " <> name <> " as it\n\nmain: Int\nmain = 0\n"))
-        ignore written
-        each-program checkout order rest ((cinch-in alone checkout [] ["check", "main.cinch"], under alone "build/main.cpk") : found)
-
-each-result: (root: String) -> Links -> List (String, ((List String, String), (Nat, String))) -> List (String, Checked String) -> [IO] List (String, Checked String)
-each-result root links given found = case given of
-  [] -> reverse found
-  (name, ((_, place), (status, said))) : rest ->
-    if status == 0 then each-result root links rest ((name, Ok place) : found)
-      else do
-        problems <- explained root links [] said
-        each-result root links rest ((name, Err problems) : found)
+-- | What checks a module, and the file that it leaves.
+what-checks: (checkout: String) -> Order -> (name: String) -> [IO] (List String, String)
+what-checks checkout order name = do
+  let
+    file = under order.work ("root/" <> name <> ".cinch")
+    types = files/folder-of file <> "/build/" <> last-part name <> ".cpk"
+    alone = under order.work ("alone/" <> name)
+  there <- files/exists file
+  if there then (cinch-in (under order.work "root") checkout [] ["check", name <> ".cinch"], types) else do
+    -- The compiler's own library isn't among the links. A program can import its modules.
+    written <- files/write (under alone "main.cinch") (string/to-bytes ("import " <> name <> " as it\n\nmain: Int\nmain = 0\n"))
+    ignore written
+    (cinch-in alone checkout [] ["check", "main.cinch"], under alone "build/main.cpk")
 
 -- | How to run the compiler in a folder. Some code makes it take all the memory that it can
 -- get, and then the whole computer stands still, so it gets 16 GB. An ordinary program needs
@@ -317,15 +309,18 @@ compiled-parts checkout work needed = do
   let pinned = checkout <> "/../llvm/bin/clang"
   there <- files/exists pinned
   let clang = if there then pinned else "clang"
-  made <- archives clang work needed []
-  case made of
-    Err problems -> Err problems
-    Ok one -> do
-      cache <- shared
-      let
-        wanted = filter (\name -> not (elem name one.libraries)) (nub (concat-map (\package -> package.libraries) needed))
-        scripts = concat-map (\package -> package.makes) needed
-      made-libraries clang cache (filter-map (\name -> map (\script -> (name, script)) (lookup name scripts)) wanted) one
+  own-parts <-? each-ok (archives clang work) needed
+  cache <- shared
+  let
+    brought = concat-map (\one -> one.libraries) own-parts
+    wanted = filter (\name -> not (elem name brought)) (nub (concat-map (\package -> package.libraries) needed))
+    scripts = concat-map (\package -> package.makes) needed
+  libraries <-? each-ok (made-library clang cache) (filter-map (\name -> map (\script -> (name, script)) (lookup name scripts)) wanted)
+  let all = append own-parts libraries
+  Ok (Native
+    { archives = concat-map (\one -> one.archives) all
+    , libraries = concat-map (\one -> one.libraries) all
+    , stamps = concat-map (\one -> one.stamps) all })
 
 -- | A folder for libraries that all projects can use.
 shared: [IO] String
@@ -337,50 +332,39 @@ shared = do
     (_, Some (folder, _)) -> under folder "build"
     _ -> "build"
 
-made-libraries: (clang: String) -> (cache: String) -> List (String, String) -> Native -> [IO] Checked Native
-made-libraries clang cache scripts made = case scripts of
-  [] -> Ok made
-  (name, script) : rest -> do
+made-library: (clang: String) -> (cache: String) -> (String, String) -> [IO] Checked Native
+made-library clang cache (name, script) = do
+  let
+    folder = under cache name
+    file = folder <> "/lib" <> name <> ".a"
+  (status, said) <- process/output-of ["sh", script, clang, folder]
+  stamp <- stamp-of file
+  if status == 0 then Ok (Native { archives = [file], libraries = [name], stamps = [stamp] })
+    else Err [problem script 0 ("this failed\n" <> said)]
+
+-- | Compile the C parts of a package. Its script knows what's already done.
+archives: (clang: String) -> (work: String) -> Package -> [IO] Checked Native
+archives clang work one = case one.native of
+  None -> Ok (Native { archives = [], libraries = [], stamps = [] })
+  Some script -> do
     let
-      folder = under cache name
-      file = folder <> "/lib" <> name <> ".a"
-    (status, said) <- process/output-of ["sh", script, clang, folder]
+      folder = under work ("native/" <> scan/join "-" (split "/" one.name))
+      archive = folder <> ".a"
+    (status, said) <- process/output-of
+      ["sh", "-c", "cd \"$1\" && exec sh \"$2\" \"$3\" \"$4\" \"$5\"", "sh", one.folder, script, clang, folder, archive]
     if status /= 0 then Err [problem script 0 ("this failed\n" <> said)]
       else do
-        stamp <- stamp-of file
-        made-libraries clang cache rest (Native
-          { archives = append made.archives [file], libraries = name : made.libraries, stamps = append made.stamps [stamp] })
-
--- | Compile the C parts of each package. Its script knows what's already done.
-archives: (clang: String) -> (work: String) -> List Package -> List Native -> [IO] Checked Native
-archives clang work needed made = case needed of
-  [] -> Ok (Native
-    { archives = concat-map (\one -> one.archives) (reverse made)
-    , libraries = concat-map (\one -> one.libraries) made
-    , stamps = concat-map (\one -> one.stamps) made
-    })
-  one : rest -> case one.native of
-    None -> archives clang work rest made
-    Some script -> do
-      let
-        folder = under work ("native/" <> scan/join "-" (split "/" one.name))
-        archive = folder <> ".a"
-      (status, said) <- process/output-of
-        ["sh", "-c", "cd \"$1\" && exec sh \"$2\" \"$3\" \"$4\" \"$5\"", "sh", one.folder, script, clang, folder, archive]
-      if status /= 0 then Err [problem script 0 ("this failed\n" <> said)]
-        else do
-          found <- files/below folder
-          let
-            brought = filter (\file -> scan/string-starts-with "lib" file.name && scan/string-ends-with ".a" file.name) found
-            names = map (\file -> before ".a" (string/slice-bytes file.name 3 (string/byte-length file.name))) brought
-          stamp <- stamp-of archive
-          -- A script that only brings libraries makes no archive.
-          is-made <- files/exists archive
-          archives clang work rest (Native
-            { archives = append (if is-made then [archive] else []) (map (\file -> under folder file.name) brought)
-            , libraries = names
-            , stamps = stamp : map (\file -> file.name <> " " <> nat-to-string file.changed) brought
-            } : made)
+        found <- files/below folder
+        let
+          brought = filter (\file -> scan/string-starts-with "lib" file.name && scan/string-ends-with ".a" file.name) found
+          names = map (\file -> before ".a" (string/slice-bytes file.name 3 (string/byte-length file.name))) brought
+        stamp <- stamp-of archive
+        -- A script that only brings libraries makes no archive.
+        is-made <- files/exists archive
+        Ok (Native
+          { archives = append (if is-made then [archive] else []) (map (\file -> under folder file.name) brought)
+          , libraries = names
+          , stamps = stamp : map (\file -> file.name <> " " <> nat-to-string file.changed) brought })
 
 stamp-of: String -> [IO] String
 stamp-of file = do
@@ -401,7 +385,7 @@ compile verb give-up root plan order = do
     unfinished = under order.work "unfinished"
   -- What a compiler that was stopped has written may be half of a file.
   cut-short <- files/exists unfinished
-  if cut-short then each-removed (map (\end -> part <> ".ll" <> end) ["", ".query-cache.json", ".query-cache.json.instantiations"]) else ()
+  each files/remove (if cut-short then map (\end -> part <> ".ll" <> end) ["", ".query-cache.json", ".query-cache.json.instantiations"] else [])
   noted <- files/write unfinished (string/to-bytes "")
   ignore noted
   outcome <- process/output-unless give-up (under order.work "said") (cinch-in root plan.checkout settings (concat [[verb, "main.cinch"], link-options, options]))
@@ -417,10 +401,3 @@ compile verb give-up root plan order = do
           files/make-folder (files/folder-of order.output)
           (moved, why) <- process/output-of ["mv", "-f", part, order.output]
           Some (if moved == 0 then Ok () else Err [problem order.output 0 why])
-
-each-removed: List String -> [IO] Unit
-each-removed names = case names of
-  [] -> ()
-  name : rest -> do
-    files/remove name
-    each-removed rest

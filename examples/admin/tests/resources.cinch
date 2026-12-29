@@ -10,6 +10,7 @@ import text/scan as scan
 import maratus/data (Db, Failure, Id, explain, query, transaction)
 import maratus/data/sql (Put, Say, Sql, Whole, change)
 import maratus/data/table (Table, add-row, give)
+import maratus/each (each, each-ok)
 import maratus/resource (
   Action, Failed, Input, Invalid, Missing, Problem, Refused, Resource, Seen, Stale, Subject,
   Unaccepted, as-target, falling, filtered, found-by, ids-text, in-order, input, linked, only-in,
@@ -353,7 +354,7 @@ doing-quietly db about name actor id = do
 
 searching: Db r -> Cast -> [IO, STM] List (String, List Check)
 searching db cast = do
-  _ <- each-new db cast.eno (map (\at -> "Page " <> two-digits at) (counting 60 []))
+  each (\at -> person-called db cast.eno ("Page " <> two-digits at)) (counting 60 [])
   _ <- new-person db cast.eno [("name", "Sort b"), ("joined_on", "2020-01-01")]
   _ <- new-person db cast.eno [("name", "Sort A"), ("joined_on", "2021-01-01"), ("job", "100% real")]
   _ <- new-person db cast.eno [("name", "Sort c")]
@@ -421,13 +422,6 @@ counting count found = if count == 0 then found else counting (count - 1) (count
 
 two-digits: Nat -> String
 two-digits count = if count < 10 then "0" <> string/from-nat count else string/from-nat count
-
-each-new: Db r -> Actor -> List String -> [IO, STM] Unit
-each-new db actor names = case names of
-  [] -> ()
-  name : rest -> do
-    _ <- person-called db actor name
-    each-new db actor rest
 
 linking: Db r -> Cast -> [IO, STM] List (String, List Check)
 linking db cast = do
@@ -637,7 +631,7 @@ many-links db cast = do
   author <- person-called db cast.edda "Prolific"
   made <- act db publications "new" cast.edda [] [("title", "Copy"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number author]), ("tags", ids-text [number (first-id few), number (first-id many)])]
   let original = Put (Whole (number (first-id made)))
-  copied <- transaction db (\_ -> each-written db
+  copied <- transaction db (\_ -> each-ok (change db)
     [[Say "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 229) INSERT INTO publication (owner_id, state, title, kind, year, changed_at) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = ", original]
     , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT id, ", Put (Whole (number (first-id many))), Say " FROM publication WHERE title LIKE 'Copy %'"]
     , [Say "INSERT INTO tag (name) SELECT 'Tag ' || id FROM publication WHERE title LIKE 'Copy %'"]
@@ -659,14 +653,6 @@ many-links db cast = do
       , assert-eq "the row can still be changed" "done" (told renamed)
       ])
   ]
-
--- | Run these statements, up to one that fails.
-each-written: Db r -> List Sql -> [IO, STM] Result Failure Unit
-each-written db statements = case statements of
-  [] -> Ok ()
-  first : rest -> do
-    _ <-? change db first
-    each-written db rest
 
 linked-publications: Seen Tag -> String
 linked-publications seen = maybe "no link" (\linked -> string/concat-all [string/from-i64 (count-of linked.rows), " and ", string/from-i64 linked.more]) (lookup "publications" seen.links)

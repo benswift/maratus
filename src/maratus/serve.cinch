@@ -35,6 +35,7 @@ import text/url/query as query
 import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 
 import maratus/addresses (encoded)
+import maratus/each (each, fold-each)
 import maratus/failure (Elsewhere, Failure, Forbidden, NotFound, Rejected, is-passing)
 import maratus/files as files
 import maratus/live (Event, Go, Message, Page, Reload, Stay, message, refused, soon)
@@ -228,7 +229,7 @@ turn app before room swept called = do
     last = if due then millis else called
   case happened of
     Stopped -> do
-      say-goodbye (table/to-list told.peers)
+      each say-goodbye (table/to-list told.peers)
       loop/finish connections
     _ -> do
       after <- (case happened of
@@ -773,11 +774,8 @@ message-with parts = json/ordered-bytes (foldr (\(name, value) rest -> JObj name
 -- | Put news where the pages that follow it get it when it's their turn, and send it to those
 -- who listen to it. The page that it comes from has it already.
 spread: App s -> U64 -> (from: Option Nat) -> List Message -> Room -> [IO, STM] Room
-spread app now from news room = case news of
-  [] -> room
-  first : rest -> do
-    after <- to-each app now first (topics-of first) (filter (\(key, _) -> Some key /= from) (table/to-list room.peers)) room
-    spread app now from rest after
+spread app now from news room = fold-each (\there one ->
+  fold-each (passed-on app now one (topics-of one)) there (filter (\(key, _) -> Some key /= from) (table/to-list there.peers))) room news
 
 -- | The topics of a message. There can be thousands, one for each row.
 type Topics = table/HashMap String Unit
@@ -789,19 +787,17 @@ topics-of news = foldl (\known topic -> table/insert-str topic () known) table/e
 shared: Topics -> List String -> Option String
 shared named topics = find (\topic -> is-some (table/lookup-str topic named)) topics
 
-to-each: App s -> U64 -> Message -> Topics -> List (Nat, Peer) -> Room -> [IO, STM] Room
-to-each app now news named listed room = case listed of
-  [] -> room
-  (key, Following follower) : rest | is-some (shared named (live/topics follower.page)) -> do
-    after <- (if follower.news-count >= app.limits.news then hang-up follower.connection web-socket/going-away room
-      else post key follower news room)
-    to-each app now news named rest after
-  (_, Listening connection topics _) : rest -> case shared named topics of
-    None -> to-each app now news named rest room
+passed-on: App s -> U64 -> Message -> Topics -> Room -> (Nat, Peer) -> [IO, STM] Room
+passed-on app now news named room (key, peer) = case peer of
+  Following follower | is-some (shared named (live/topics follower.page)) ->
+    if follower.news-count >= app.limits.news then hang-up follower.connection web-socket/going-away room
+      else post key follower news room
+  Listening connection topics _ -> case shared named topics of
+    None -> room
     Some topic -> do
       _ <- loop/send connection (sent-event topic news)
-      to-each app now news named rest (with-peer connection (Some (Listening connection topics now)) room)
-  _ : rest -> to-each app now news named rest room
+      with-peer connection (Some (Listening connection topics now)) room
+  _ -> room
 
 post: (key: Nat) -> Follower -> Message -> Room -> Room
 post key follower news room =
@@ -862,14 +858,7 @@ each-second app now room = do
 sweep: App s -> U64 -> Room -> [IO, STM] Room
 sweep app now room =
   let idle = if table/size room.peers > many then 5 else app.limits.idle
-  in swept-each idle now (table/to-list room.peers) room
-
-swept-each: (idle: U64) -> U64 -> List (Nat, Peer) -> Room -> [IO, STM] Room
-swept-each idle now listed room = case listed of
-  [] -> room
-  (_, peer) : rest -> do
-    after <- swept idle now peer room
-    swept-each idle now rest after
+  in fold-each (\there (_, peer) -> swept idle now peer there) room (table/to-list room.peers)
 
 swept: (idle: U64) -> U64 -> Peer -> Room -> [IO, STM] Room
 swept idle now peer room = case peer of
@@ -899,11 +888,10 @@ is-unfinished now follower =
   let size = web-socket/waiting follower.reader
   in size > 0 && gt-u64 (saturating-sub-u64 now follower.begun) (patience-with size)
 
--- | Tell live pages that the server is going away, so that they connect to the next one.
-say-goodbye: List (Nat, Peer) -> [IO, STM] Unit
-say-goodbye listed = case listed of
-  [] -> ()
-  (_, Following follower) : rest -> do
+-- | Tell a live page that the server is going away, so that it connects to the next one.
+say-goodbye: (Nat, Peer) -> [IO, STM] Unit
+say-goodbye (_, peer) = case peer of
+  Following follower -> do
     _ <- loop/send follower.connection (web-socket/close web-socket/going-away)
-    say-goodbye rest
-  _ : rest -> say-goodbye rest
+    ()
+  _ -> ()

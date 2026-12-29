@@ -16,6 +16,7 @@ import text/show (nat-to-string)
 import maratus/addresses (is-relative, link-to, linked-file, parts)
 import maratus/build (Order, check, check-each, checked-types, prepared)
 import maratus/decode (Decoder, list, optional, or-else, required, text, whole)
+import maratus/each (each, each-ok)
 import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/markdown as markdown
@@ -76,7 +77,7 @@ read order = do
     (_, Ok []) -> Err []
     (Ok checkout, Ok (one : needs)) -> do
       listed <- (if is-empty one.modules then below-source folder else one.modules)
-      sources <- each-source folder listed []
+      sources <- all-of (each (source-in folder) listed)
       let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
       case sources of
         _ | not (is-package one.name) -> wrong "a package needs a name like \"somebody/something\""
@@ -94,7 +95,7 @@ read order = do
                 (Err problems, _) -> Err problems
                 (_, Err problems) -> Err problems
                 (Ok places, Ok known) -> do
-                  modules <- each-module places known (filter (\entry -> entry.exposed) given) []
+                  modules <- each-module places known (filter (\entry -> entry.exposed) given)
                   case modules of
                     Err problems -> Err problems
                     Ok described -> do
@@ -109,18 +110,16 @@ below-source folder = do
     Some name | is-module name && name /= "main" -> Some (Listed { name, file = "src/" <> file.name, exposed = True })
     _ -> None) found
 
-each-source: String -> List Listed -> List (Checked Given) -> [IO] Checked (List Given)
-each-source folder listed found = case listed of
-  [] -> all-of (reverse found)
-  one : rest -> do
-    place <- absolute (under folder one.file)
-    words <- files/read-text place
-    let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
-    each-source folder rest ((case words of
-      _ | not (is-module one.name) -> wrong ("\"" <> one.name <> "\" can't be the name of a module")
-      _ | not (is-inside folder place) -> wrong ("the file of " <> one.name <> " is outside the package")
-      None -> wrong ("there's no file " <> one.file)
-      Some source -> Ok (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })) : found)
+source-in: String -> Listed -> [IO] Checked Given
+source-in folder one = do
+  place <- absolute (under folder one.file)
+  words <- files/read-text place
+  let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
+  case words of
+    _ | not (is-module one.name) -> wrong ("\"" <> one.name <> "\" can't be the name of a module")
+    _ | not (is-inside folder place) -> wrong ("the file of " <> one.name <> " is outside the package")
+    None -> wrong ("there's no file " <> one.file)
+    Some source -> Ok (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })
 
 -- | A message with each file as seen from this folder, such as `../kit/src/kit.cinch`. A page
 -- for others doesn't say where anything is on this computer.
@@ -239,22 +238,15 @@ types-of order checkout folder checks given = do
     together = filter (\one -> is-none (lookup one.name checks.alone) && is-none (lookup one.name checks.refused)) given
     out = under order.work "types"
   files/remove out
-  opened <- open-each order checkout out checks.alone []
+  opened <- each-ok (\(name, place) -> do
+    let into = out <> "/alone/" <> name
+    done <- open-types order checkout place into
+    map (\_ -> (name, into <> "/" <> name <> ".cinchif")) done) checks.alone
   most <- (if is-empty together then Ok () else open-types order checkout (checked-types (to-check order folder)) (out <> "/all"))
   case (opened, most) of
     (Err problems, _) -> Err problems
     (_, Err problems) -> Err problems
     (Ok others, Ok _) -> Ok (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
-
-open-each: Reading -> (checkout: String) -> (out: String) -> List (String, String) -> List (String, String) -> [IO] Checked (List (String, String))
-open-each order checkout out alone found = case alone of
-  [] -> Ok (reverse found)
-  (name, place) : rest -> do
-    let into = out <> "/alone/" <> name
-    done <- open-types order checkout place into
-    case done of
-      Err problems -> Err problems
-      Ok _ -> open-each order checkout out rest ((name, into <> "/" <> name <> ".cinchif") : found)
 
 open-types: Reading -> (checkout: String) -> (package: String) -> (into: String) -> [IO] Checked Unit
 open-types order checkout package into = do
@@ -315,14 +307,9 @@ known-about known kind whole = maybe (Known { line = 0, doc = None }) identity (
 
 -- Modules
 
-each-module: (places: List (String, String)) -> table/HashMap String Comments -> List Given -> List (Checked Module) -> [IO] Checked (List Module)
-each-module places known given found = case given of
-  [] -> all-of (reverse found)
-  one : rest -> case lookup one.name places of
-    None -> each-module places known rest found
-    Some place -> do
-      types <- from-json interface place
-      each-module places known rest (map (described known one) types : found)
+each-module: (places: List (String, String)) -> table/HashMap String Comments -> List Given -> [IO] Checked (List Module)
+each-module places known given = all-of (each (\(one, place) -> map (described known one) (from-json interface place))
+  (filter-map (\one -> map (\place -> (one, place)) (lookup one.name places)) given))
 
 described: table/HashMap String Comments -> Given -> Interface -> Module
 described known one types =
@@ -357,15 +344,13 @@ borrowed-by checkout places mine modules =
       Name name -> Some name
       _ -> None) (pieces scheme)) (nub schemes)))
     folders = nub (filter-map (\(name, place) -> without-end (name <> ".cinchif") place) places)
-  in borrowed-from checkout folders (nub (map module-of names)) names []
+  in concat-map identity (each (borrowed-from checkout folders names) (nub (map module-of names)))
 
-borrowed-from: (checkout: String) -> (folders: List String) -> (homes: List String) -> List String -> List Loan -> [IO] List Loan
-borrowed-from checkout folders homes names found = case homes of
-  [] -> found
-  home : rest -> do
-    kinds <- kinds-in (map (\folder -> folder <> home <> ".cinchif") folders)
-    more <- each-borrowed checkout home kinds (filter (\name -> module-of name == home) names) []
-    borrowed-from checkout folders rest names (append found more)
+borrowed-from: (checkout: String) -> (folders: List String) -> List String -> (home: String) -> [IO] List Loan
+borrowed-from checkout folders names home = do
+  kinds <- kinds-in (map (\folder -> folder <> home <> ".cinchif") folders)
+  each (\(id, kind) -> Loan { id, kind, home = home-in-library checkout home (short id) })
+    (filter-map (\id -> if module-of id == home then map (\kind -> (id, kind)) (lookup id kinds) else None) names)
 
 -- | The names that a module exports, each with its kind. The first of these files that's there
 -- says it.
@@ -379,15 +364,6 @@ kinds-in places = case places of
       Ok types -> append
         (map (\one -> (one.identity, "signature")) types.signatures)
         (append (map (\one -> (one.identity, "data")) types.types) (map (\one -> (one.identity, "alias")) types.aliases))
-
-each-borrowed: (checkout: String) -> (home: String) -> List (String, String) -> List String -> List Loan -> [IO] List Loan
-each-borrowed checkout home kinds names found = case names of
-  [] -> reverse found
-  id : rest -> do
-    better <- home-in-library checkout home (short id)
-    each-borrowed checkout home kinds rest (case lookup id kinds of
-      Some kind -> Loan { id, kind, home = better } : found
-      None -> found)
 
 -- | `data/core` declares types for other modules, such as `List` for `data/list`, and the
 -- manual of the library has them there.
@@ -443,9 +419,9 @@ guides-of folder = do
     start = filter (\name -> elem (scan/string-downcase-ascii name) ["readme.md", "changelog.md"]) (scan/string-lines top)
     names = filter (\name -> is-file name && scan/string-ends-with ".md" name)
       (concat [start, map (\one -> "guides/" <> one.name) guides, map (\one -> "docs/" <> one.name) docs])
-  pages <- each-file folder names []
-  pictures <- pictures-in pages []
-  shown <- each-file folder (filter (\name -> is-file name && is-picture name) (nub pictures)) []
+  pages <- files-in folder names
+  pictures <- concat-map identity (each pictures-in pages)
+  shown <- files-in folder (filter (\name -> is-file name && is-picture name) (nub pictures))
   append pages shown
 
 -- | An SVG can have scripts in it, which run for somebody who opens it.
@@ -453,25 +429,20 @@ is-picture: String -> Bool
 is-picture name = any (\end -> scan/string-ends-with end (scan/string-downcase-ascii name)) [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"]
 
 -- | The files that are there and in the package. A link can lead out of it.
-each-file: String -> List String -> List (String, Bytes) -> [IO] List (String, Bytes)
-each-file folder names found = case names of
-  [] -> reverse found
-  name : rest -> do
-    place <- absolute (under folder name)
-    content <- (if is-inside folder place then files/read place else None)
-    each-file folder rest (maybe found (\one -> (name, one) : found) content)
+files-in: String -> List String -> [IO] List (String, Bytes)
+files-in folder names = filter-map identity (each (\name -> do
+  place <- absolute (under folder name)
+  content <- (if is-inside folder place then files/read place else None)
+  map (\one -> (name, one)) content) names)
 
-pictures-in: List (String, Bytes) -> List String -> [IO] List String
-pictures-in pages found = case pages of
-  [] -> found
-  (name, content) : rest -> do
-    page <- markdown/read markdown/usual (maybe "" identity (string/from-bytes content))
-    let used = case page of
-          Ok document -> filter-map (\target ->
-            let (plain, _) = parts target.address
-            in if is-relative target.address then Some (linked-file name plain) else None) (targets document)
-          Err _ -> []
-    pictures-in rest (append found used)
+pictures-in: (String, Bytes) -> [IO] List String
+pictures-in (name, content) = do
+  page <- markdown/read markdown/usual (maybe "" identity (string/from-bytes content))
+  case page of
+    Ok document -> filter-map (\target ->
+      let (plain, _) = parts target.address
+      in if is-relative target.address then Some (linked-file name plain) else None) (targets document)
+    Err _ -> []
 
 -- | The address of the package in its repository, if somebody else can see this revision there.
 source-of: String -> [IO] Option Source
@@ -529,21 +500,9 @@ examples-of order folder modules guides = do
       append (said one.id one.doc) (concat-map (\member -> said (one.id <> "." <> member.name) member.doc) one.members)) entry.declarations)) modules
     in-guides = filter-map (\(name, content) -> if scan/string-ends-with ".md" name
       then Some (name, maybe "" identity (string/from-bytes content)) else None) guides
-  each-example order folder (filter (\(_, words) -> scan/string-contains "cinch test" words) (append in-comments in-guides)) []
-
-each-example: Reading -> String -> List (String, String) -> List (List Example) -> [IO] List Example
-each-example order folder waiting found = case waiting of
-  [] -> concat-map identity (reverse found)
-  (owner, words) : rest -> do
+  found <- each (\(owner, words) -> do
     document <- markdown/read markdown/usual words
-    done <- each-test order folder owner (case document of
+    each (run folder (under order.work "examples") owner) (case document of
       Ok one -> tests one
-      Err _ -> []) []
-    each-example order folder rest (done : found)
-
-each-test: Reading -> String -> String -> List Test -> List Example -> [IO] List Example
-each-test order folder owner waiting found = case waiting of
-  [] -> reverse found
-  one : rest -> do
-    done <- run folder (under order.work "examples") owner one
-    each-test order folder owner rest (done : found)
+      Err _ -> [])) (filter (\(_, words) -> scan/string-contains "cinch test" words) (append in-comments in-guides))
+  concat-map identity found

@@ -16,9 +16,10 @@ import text/hex as hex
 import text/scan as scan
 
 import maratus/addresses (is-relative, link-to, linked-file, parts)
+import maratus/each (each)
 import maratus/files (under)
 import maratus/files as files
-import maratus/problem (Checked, Problem, problem)
+import maratus/problem (Checked, all-of, problem)
 import maratus/site/output (Copy, File, Output)
 import maratus/words (split, without-end)
 
@@ -55,11 +56,15 @@ folder developing at place = do
         , made = map (\file -> Copy (at <> link-to file.name) (under place file.name)) found })
     else do
       let is-style = \file -> is-some (without-end ".css" file.name)
-      others <- each-hashed at place (filter (\file -> not (is-style file)) found) none []
-      styles <- sources place (filter is-style found) []
-      case others of
+      others <- each (with-checksum place) (filter (\file -> not (is-style file)) found)
+      styles <- each (\file -> do
+        text <- files/read-text (under place file.name)
+        let source = maybe "" identity text
+        Style { name = file.name, source, uses = uses-in file.name source }) (filter is-style found)
+      case all-of others of
         Err problems -> Err problems
-        Ok ready -> styled at place styles ready
+        Ok names -> styled at place styles (foldl (\assets (name, new) ->
+          one-more name (at <> link-to new) (\to -> Copy to (under place name)) assets) none names)
 
 -- | The files in a folder such as `public` under their own names: `public/robots.txt` is at
 -- `/robots.txt`.
@@ -68,19 +73,16 @@ as-they-are place = do
   found <- files/below place
   map (\file -> Copy ("/" <> link-to file.name) (under place file.name)) found
 
--- | Take the files as they are, under their new names.
-each-hashed: String -> String -> List files/File -> Assets -> List Problem -> [IO] Checked Assets
-each-hashed at place found assets problems = case found of
-  [] -> if is-empty problems then Ok assets else Err (reverse problems)
-  file : rest -> do
-    content <- files/read (under place file.name)
-    case content of
-      None -> each-hashed at place rest assets (problem (under place file.name) 0 "this can't be read" : problems)
-      Some raw ->
-        if is-script file.name && imports-others (maybe "" identity (string/from-bytes raw))
-          then each-hashed at place rest assets (problem (under place file.name) 0
-            "this script imports others by their names, which change here. Build it with Vite, or put it in public" : problems)
-          else each-hashed at place rest (one-more file.name (at <> link-to (hashed file.name raw)) (\to -> Copy to (under place file.name)) assets) problems
+-- | The name of a file, and the one with a checksum that it gets.
+with-checksum: (place: String) -> files/File -> [IO] Checked (String, String)
+with-checksum place file = do
+  let from = under place file.name
+  content <- files/read from
+  case content of
+    None -> Err [problem from 0 "this can't be read"]
+    Some raw | is-script file.name && imports-others (maybe "" identity (string/from-bytes raw)) ->
+      Err [problem from 0 "this script imports others by their names, which change here. Build it with Vite, or put it in public"]
+    Some raw -> Ok (file.name, hashed file.name raw)
 
 one-more: (name: String) -> (place: String) -> (String -> Output) -> Assets -> Assets
 one-more name place make assets = Assets { known = table/insert-str name place assets.known, made = make place : assets.made }
@@ -111,14 +113,6 @@ data Style = { name: String, source: String, uses: List Use }
 
 -- | A part of the source with an address, and the file of the folder that it means.
 data Use = { from: Nat, to: Nat, file: String, line: Nat }
-
-sources: String -> List files/File -> List Style -> [IO] List Style
-sources place found styles = case found of
-  [] -> reverse styles
-  file : rest -> do
-    text <- files/read-text (under place file.name)
-    let source = maybe "" identity text
-    sources place rest (Style { name = file.name, source, uses = uses-in file.name source } : styles)
 
 -- | Give a style its name once everything that it uses has one, because that changes its
 -- content. `waiting` gets shorter in each round.

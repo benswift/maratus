@@ -10,6 +10,7 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import maratus/addresses (is-relative, link-to, linked-file, parts)
 import maratus/content (source)
 import maratus/decode (or-else, text)
+import maratus/each (each)
 import maratus/files (under)
 import maratus/files as files
 import maratus/markdown as markdown
@@ -91,22 +92,22 @@ load folder links = do
       first : rest -> Err (first : rest)
       [] -> do
         let expected = filter (\entry -> entry.exposed && is-none entry.problem) one.modules
-        modules <- each-module folder known expected []
-        sources <- each-source folder one.modules []
+        modules <- all-of (each (module-in folder known) expected)
+        sources <- filter-map identity (each (source-in folder) one.modules)
         case modules of
           Err problems -> Err problems
           Ok found -> do
             let
               shown = map (\page -> (page, entries page)) found
               places = address/places one (links one) shown
-            found-pages <- each-page folder one.guides []
+            found-pages <- filter-map identity (each (page-in folder) one.guides)
             files-there <- files/below (under folder "guides")
             let
               pictures = filter (\name -> is-file name && not (elem name one.guides)) (map (\file -> file.name) files-there)
               pages = in-order found-pages
               leads = target-of one (map (\page -> page.file) pages) pictures
-            chapters <- each-chapter places (\name -> leads (file-of one name)) shown []
-            guides <- each-guide places leads pages []
+            chapters <- each (chapter places (\name -> leads (file-of one name))) shown
+            guides <- each (\page -> guide page (finished False (with-anchors (linked (outside places (leads page.file)) page.document)))) pages
             Ok (Manual
               { about = one, places, chapters, sources, guides
               , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
@@ -139,28 +140,24 @@ extracted folder = do
       , modules = map (\name -> Listing { name, file = name <> ".cinchdoc", exposed = True, problem = None }) names
       , guides = [], others = [], borrowed = [], examples = [] })
 
-each-module: String -> (whole: Bool) -> List Listing -> List (Checked Module) -> [IO] Checked (List Module)
-each-module folder whole left found = case left of
-  [] -> all-of (reverse found)
-  one : rest -> do
-    let place = under folder ((if whole then "modules/" else "") <> one.name <> ".cinchdoc")
-    read <- from-json cinchdoc place
-    each-module folder whole rest ((case read of
-      Ok page | page.name /= one.name && whole -> Err [problem place 0 ("this is about " <> page.name)]
-      -- The compiler calls a module by the name of its file alone.
-      Ok page -> Ok (Module { ..page, name = one.name })
-      Err problems -> Err problems) : found)
+module-in: String -> (whole: Bool) -> Listing -> [IO] Checked Module
+module-in folder whole one = do
+  let place = under folder ((if whole then "modules/" else "") <> one.name <> ".cinchdoc")
+  read <- from-json cinchdoc place
+  case read of
+    Ok page | page.name /= one.name && whole -> Err [problem place 0 ("this is about " <> page.name)]
+    -- The compiler calls a module by the name of its file alone.
+    Ok page -> Ok (Module { ..page, name = one.name })
+    Err problems -> Err problems
 
-each-source: String -> List Listing -> List Text -> [IO] List Text
-each-source folder left found = case left of
-  [] -> reverse found
-  one : rest -> do
-    words <- files/read-text (under folder ("sources/" <> one.name <> ".cinch"))
-    case words of
-      None -> each-source folder rest found
-      Some code -> do
-        html <- cinch code
-        each-source folder rest (Text { name = one.name, lines = length-nat (scan/string-lines code), html } : found)
+source-in: String -> Listing -> [IO] Option Text
+source-in folder one = do
+  words <- files/read-text (under folder ("sources/" <> one.name <> ".cinch"))
+  case words of
+    None -> None
+    Some code -> do
+      html <- cinch code
+      Some (Text { name = one.name, lines = length-nat (scan/string-lines code), html })
 
 remarks-of: Module -> List Remarkable
 remarks-of page = map (\one -> Remarkable { at = page.name, line = one.line, what = one.what }) page.remarks
@@ -185,17 +182,15 @@ file-of: Package -> (name: String) -> String
 file-of about name = maybe "" (\one -> one.file) (find (\one -> one.name == name) about.modules)
 
 -- | `leads` gives the address of a link in a comment of some module.
-each-chapter: Places -> (leads: String -> String -> Option String) -> List (Module, List Entry) -> List Chapter -> [IO] List Chapter
-each-chapter known leads left found = case left of
-  [] -> reverse found
-  (page, inside) : rest -> do
-    let
-      near = table/from-pairs (append (concat-map (near-parts known) inside)
-        (filter-map (\entry -> map (\to -> (entry.declaration.name, to)) (place known entry.declaration.id)) (reverse inside)))
-      scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name }
-    intro <- comment scope page.doc
-    items <- each-item leads scope inside []
-    each-chapter known leads rest (Chapter { page, intro, items } : found)
+chapter: Places -> (leads: String -> String -> Option String) -> (Module, List Entry) -> [IO] Chapter
+chapter known leads (page, inside) = do
+  let
+    near = table/from-pairs (append (concat-map (near-parts known) inside)
+      (filter-map (\entry -> map (\to -> (entry.declaration.name, to)) (place known entry.declaration.id)) (reverse inside)))
+    scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name }
+  intro <- comment scope page.doc
+  items <- each (item leads scope) inside
+  Chapter { page, intro, items }
 
 -- | The constructors, methods and operations that a comment can name.
 near-parts: Places -> Entry -> List (String, String)
@@ -208,38 +203,22 @@ comment scope found = case found of
   Some one -> said scope one.markdown
   None -> nothing
 
-each-item: (leads: String -> String -> Option String) -> Scope -> List Entry -> List Item -> [IO] List Item
-each-item leads scope left found = case left of
-  [] -> reverse found
-  entry : rest -> do
-    let
-      one = entry.declaration
-      home = module-of one.id
-      inside = Scope { ..scope, leads = leads (if home == "" then scope.home else home), taken = one.name : append (variables (pieces one.scheme)) (map (\member -> member.name) one.members) }
-    written <- (if one.scheme == "" && one.written /= "" then as-written one.written else None)
-    text <- comment inside one.doc
-    tags <- each-tag inside (maybe [] (\doc -> doc.tags) one.doc) []
-    parts <- each-part inside entry.parts []
-    each-item leads scope rest (Item { entry, written, text, tags, parts } : found)
+item: (leads: String -> String -> Option String) -> Scope -> Entry -> [IO] Item
+item leads scope entry = do
+  let
+    one = entry.declaration
+    home = module-of one.id
+    inside = Scope { ..scope, leads = leads (if home == "" then scope.home else home), taken = one.name : append (variables (pieces one.scheme)) (map (\member -> member.name) one.members) }
+  written <- (if one.scheme == "" && one.written /= "" then as-written one.written else None)
+  text <- comment inside one.doc
+  tags <- each (\tag -> (tag.kind, tag.name, said inside tag.words)) (maybe [] (\doc -> doc.tags) one.doc)
+  parts <- each (\part -> (part, comment (Scope { ..inside, taken = append (variables (pieces part.member.scheme)) inside.taken }) part.member.doc)) entry.parts
+  Item { entry, written, text, tags, parts }
 
 as-written: String -> [IO] Option SafeHtml
 as-written code = do
   html <- cinch code
   Some html
-
-each-tag: Scope -> List Tag -> List (String, String, Said) -> [IO] List (String, String, Said)
-each-tag scope left found = case left of
-  [] -> reverse found
-  one : rest -> do
-    text <- said scope one.words
-    each-tag scope rest ((one.kind, one.name, text) : found)
-
-each-part: Scope -> List Part -> List (Part, Said) -> [IO] List (Part, Said)
-each-part scope left found = case left of
-  [] -> reverse found
-  one : rest -> do
-    text <- comment (Scope { ..scope, taken = append (variables (pieces one.member.scheme)) scope.taken }) one.member.doc
-    each-part scope rest ((one, text) : found)
 
 -- | What a module declares or shows for a private one, without what it only passes on.
 own-chapter: Places -> Chapter -> List Item
@@ -250,23 +229,21 @@ own-chapter known one = filter (\item -> place known item.entry.declaration.id =
 -- | A guide as somebody wrote it.
 data Page = { file: String, title: String, document: Document }
 
-each-page: String -> List String -> List Page -> [IO] List Page
-each-page folder names found = case names of
-  [] -> reverse found
-  file : rest -> do
-    let name = under folder ("guides/" <> file)
-    parted <- source name
-    whole <- files/read-text name
-    let (title, first-line, words) = case parted of
-          Ok parts -> (named-in parts.front, parts.line, Some parts.text)
-          -- Lines at the top that aren't YAML are a part of the text.
-          Err _ -> ("", 1, whole)
-    read <- (case words of
-      Some given -> markdown/read (markdown/Options { ..markdown/usual, first-line }) given
-      None -> Err [])
-    each-page folder rest (case read of
-      Ok document -> Page { file, title, document = with-ids document } : found
-      Err _ -> found)
+page-in: String -> (file: String) -> [IO] Option Page
+page-in folder file = do
+  let name = under folder ("guides/" <> file)
+  parted <- source name
+  whole <- files/read-text name
+  let (title, first-line, words) = case parted of
+        Ok parts -> (named-in parts.front, parts.line, Some parts.text)
+        -- Lines at the top that aren't YAML are a part of the text.
+        Err _ -> ("", 1, whole)
+  read <- (case words of
+    Some given -> markdown/read (markdown/Options { ..markdown/usual, first-line }) given
+    None -> Err [])
+  case read of
+    Ok document -> Some (Page { file, title, document = with-ids document })
+    Err _ -> None
 
 -- | The README, then what it links to in the same order, then the rest, and the change log.
 -- Only guides in `docs` or `guides` itself move. Folders in those can have an order of their
@@ -296,13 +273,6 @@ named-in front = case (or-else "" "title" text).run front of
 guide-address: String -> String
 guide-address file = if scan/string-downcase-ascii file == "readme.md" then "/index.html"
   else "/" <> link-to (scan/string-downcase-ascii (maybe file identity (without-end ".md" file))) <> ".html"
-
-each-guide: Places -> (leads: String -> String -> Option String) -> List Page -> List Guide -> [IO] List Guide
-each-guide known leads pages found = case pages of
-  [] -> reverse found
-  one : rest -> do
-    written <- finished False (with-anchors (linked (outside known (leads one.file)) one.document))
-    each-guide known leads rest (guide one written : found)
 
 guide: Page -> (written: SafeHtml) -> Guide
 guide page written =

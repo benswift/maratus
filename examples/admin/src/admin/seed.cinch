@@ -7,6 +7,7 @@ import effect/stm (STM)
 
 import maratus/data (Db, Id, explain, transaction)
 import maratus/data/table (add-row, all-of, count-rows, give)
+import maratus/each (each-ok)
 import maratus/resource (Failed, Invalid, Refused, Resource, Unaccepted, ids-text)
 import maratus/resource/store (Chosen, Trouble, act)
 
@@ -33,48 +34,25 @@ seed db = do
     eno <-? add-row db account-table [give account.name "Eno Editor", give account.role account-role.editor]
     ada <-? add-row db account-table [give account.name "Ada Admin", give account.role account-role.admin]
     Ok (edda, eno, ada))
-  case added of
-    Err why -> Err (explain why)
-    Ok (edda, eno, ada) -> do
-      let
-        as-edda = Actor { id = edda, name = "Edda Editor", role = Editor }
-        as-eno = Actor { id = eno, name = "Eno Editor", role = Editor }
-        as-ada = Actor { id = ada, name = "Ada Admin", role = Admin }
-      a <- add-all db tags as-ada (map (\name -> [("name", name)]) ["cybernetics", "live coding", "ecology", "history of computing", "sound", "design", "education", "robotics"]) []
-      b <- add-all db people as-edda (map somebody (take 12 names)) []
-      c <- add-all db people as-eno (map somebody (drop 12 names)) []
-      d <- add-all db events as-edda (map event-of meetings) []
-      -- Nobody can choose what they can't see, so what others refer to is published first.
-      done <- (case (a, b, c, d) of
-        (Ok known-tags, Ok ours, Ok theirs, Ok meeting-ids) -> do
-          ready <- each-published db people as-ada (append (drop 1 ours) (drop 2 theirs))
-          open <- each-published db events as-edda (take 4 meeting-ids)
-          more <- add-all db publications as-edda (numbered 0 (paper-of (append ours (drop 2 theirs)) known-tags) papers) []
-          shown <- (case more of
-            Ok all -> each-published db publications as-edda (drop 3 all)
-            Err why -> Err why)
-          said <- add-all db talks as-eno (numbered 0 (talk-of theirs known-tags meeting-ids) speeches) []
-          given <- (case said of
-            Ok all -> each-published db talks as-eno (drop 2 all)
-            Err why -> Err why)
-          begun <- add-all db projects as-edda (numbered 0 (project-of (append ours (drop 2 theirs))) plans) []
-          public <- (case begun of
-            Ok all -> each-published db projects as-edda (drop 1 all)
-            Err why -> Err why)
-          first-wrong [ready, open, shown, given, public]
-        _ -> first-wrong [ignore-ids a, ignore-ids b, ignore-ids c, ignore-ids d])
-      done
-
-ignore-ids: Result String (List I64) -> Result String Unit
-ignore-ids outcome = case outcome of
-  Ok _ -> Ok ()
-  Err why -> Err why
-
-first-wrong: List (Result String Unit) -> Result String Unit
-first-wrong outcomes = case outcomes of
-  [] -> Ok ()
-  Err why : _ -> Err why
-  _ : rest -> first-wrong rest
+  (edda, eno, ada) <-? map-err explain added
+  let
+    as-edda = Actor { id = edda, name = "Edda Editor", role = Editor }
+    as-eno = Actor { id = eno, name = "Eno Editor", role = Editor }
+    as-ada = Actor { id = ada, name = "Ada Admin", role = Admin }
+  known-tags <-? add-all db tags as-ada (map (\name -> [("name", name)]) ["cybernetics", "live coding", "ecology", "history of computing", "sound", "design", "education", "robotics"])
+  ours <-? add-all db people as-edda (map somebody (take 12 names))
+  theirs <-? add-all db people as-eno (map somebody (drop 12 names))
+  meeting-ids <-? add-all db events as-edda (map event-of meetings)
+  -- Nobody can choose what they can't see, so what others refer to is published first.
+  let known = append ours (drop 2 theirs)
+  _ <-? each-published db people as-ada (drop 1 known)
+  _ <-? each-published db events as-edda (take 4 meeting-ids)
+  written <-? add-all db publications as-edda (numbered 0 (paper-of known known-tags) papers)
+  _ <-? each-published db publications as-edda (drop 3 written)
+  given <-? add-all db talks as-eno (numbered 0 (talk-of theirs known-tags meeting-ids) speeches)
+  _ <-? each-published db talks as-eno (drop 2 given)
+  begun <-? add-all db projects as-edda (numbered 0 (project-of known) plans)
+  each-published db projects as-edda (drop 1 begun)
 
 numbered: Nat -> (Nat -> a -> b) -> List a -> List b
 numbered at make all = case all of
@@ -82,14 +60,14 @@ numbered at make all = case all of
   first : rest -> make at first : numbered (at + 1) make rest
 
 -- | Add these as somebody, and give their ids.
-add-all: Db r -> Resource Actor t -> Actor -> List (List (String, String)) -> List I64 -> [IO, STM] Result String (List I64)
-add-all db about actor given ids = case given of
-  [] -> Ok (reverse ids)
-  first : rest -> do
-    outcome <- act db about "new" actor [] first
+add-all: Db r -> Resource Actor t -> Actor -> List (List (String, String)) -> [IO, STM] Result String (List I64)
+add-all db about actor given = do
+  added <-? each-ok (\texts -> do
+    outcome <- act db about "new" actor [] texts
     case outcome of
-      Ok done -> add-all db about actor rest (append (map (\id -> number id) done.ids) ids)
-      Err trouble -> Err (about.many <> ": " <> in-words trouble)
+      Ok done -> Ok (map (\id -> number id) done.ids)
+      Err trouble -> Err (about.many <> ": " <> in-words trouble)) given
+  Ok (concat-map identity added)
 
 number: Id t -> I64
 number (Id value) = value

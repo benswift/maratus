@@ -11,6 +11,7 @@ import data/string as string
 import foreign/managed (with-alive)
 import text/scan as scan
 
+import maratus/each (each)
 import maratus/markdown/cmark as cmark
 import maratus/markdown/directives (directive, extension)
 import maratus/markdown/tags (fields, put-back, taken)
@@ -63,7 +64,7 @@ parsed options source = do
   first <- cmark/first-child document
   fine <- fits 201 first
   found <- (if fine then do
-      parts <- each (part (Reading { before = nat/saturating-sub options.first-line 1, smart = options.smart })) first []
+      parts <- each-from (part (Reading { before = nat/saturating-sub options.first-line 1, smart = options.smart })) first []
       Ok (Document { content = filter-map block-of parts, notes = numbered 1 (filter-map note-of parts) })
     else Err [problem "" options.first-line "this is nested too deeply"])
   cmark/free-node document
@@ -80,16 +81,10 @@ with-additions: (parser: I64) -> [IO] I64
 with-additions parser = do
   directives <- extension
   cmark/attach parser directives
-  attach-named parser ["table", "strikethrough", "autolink", "tasklist"]
-  directives
-
-attach-named: (parser: I64) -> (names: List String) -> [IO] Unit
-attach-named parser names = case names of
-  [] -> ()
-  name : rest -> do
+  each (\name -> do
     known <- cmark/extension-named name
-    cmark/attach parser known
-    attach-named parser rest
+    cmark/attach parser known) ["table", "strikethrough", "autolink", "tasklist"]
+  directives
 
 -- | Whether nodes, from this one to the last of its siblings, are nested at most so deep.
 #[diverges]
@@ -103,17 +98,17 @@ fits left node =
 
 -- | What a function makes of each node, from this one to the last of its siblings.
 #[diverges]
-each: ((node: I64) -> [IO] a) -> (node: I64) -> List a -> [IO] List a
-each make node found =
+each-from: ((node: I64) -> [IO] a) -> (node: I64) -> List a -> [IO] List a
+each-from make node found =
   if node == 0 then reverse found else do
     one <- make node
     next <- cmark/next node
-    each make next (one : found)
+    each-from make next (one : found)
 
 children: ((node: I64) -> [IO] a) -> (node: I64) -> [IO] List a
 children make node = do
   first <- cmark/first-child node
-  each make first []
+  each-from make first []
 
 count: I32 -> Nat
 count number = maybe 0 identity (nat/checked-from-i64 (i32-to-i64 number))
@@ -205,14 +200,14 @@ quote reading line node = do
   first <- cmark/first-child node
   case directive content of
     None -> do
-      inside <- each (block reading) first []
+      inside <- each-from (block reading) first []
       Quote inside
     Some found -> do
       let labelled = is-some found.label
       -- It's a paragraph without a line of its own.
       label <- (if labelled then inlines ({ ..reading, before = line }) first else [])
       rest <- (if labelled then cmark/next first else first)
-      inside <- each (block reading) rest []
+      inside <- each-from (block reading) rest []
       Component (Use { name = found.name, label, given = fields line found.attributes, closed = found.closed, content = inside })
 
 #[diverges]
