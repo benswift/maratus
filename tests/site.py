@@ -363,6 +363,16 @@ tags: [first]
     check("dev: the site comes once it's gone", found and "/" in found[0] and server.get("/")[0] == 200 and server.get("/_maratus/problems")[2] == "", found)
     server.stop()
 
+    shutil.copytree(site, home / "beside", ignore=shutil.ignore_patterns("dist"))
+    server = Server(home / "beside", "dev")
+    server.listen()
+    time.sleep(0.5)
+    at = time.monotonic()
+    status, said = run(home / "beside", "new", "--code")
+    found = server.next("problems", at)
+    check("dev: the site has got a program", status == 0 and found and "this site has a program now" in str(found[0]) and server.get("/")[0] == 200, (said, found))
+    server.stop()
+
     check("the last build", run(site, "build")[0] == 0)
     server = Server(site, "serve")
     check("serve: the finished files", server.get("/posts/hello/")[2] == (dist / "posts/hello/index.html").read_text())
