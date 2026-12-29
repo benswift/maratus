@@ -103,7 +103,7 @@ data Poll = {
 blank: AddChoiceParams
 blank = AddChoiceParams { name = "", note = "" }
 
-poll: forall (r: Region). Db r -> Page
+poll: Db r -> Page
 poll db = page (View
   { start = \_ -> do
       found <- choices db
@@ -119,11 +119,11 @@ poll db = page (View
   , show = show-poll
   })
 
-choices: forall (r: Region). Db r -> [IO, STM] Result Failure (List AllChoicesRow)
+choices: Db r -> [IO, STM] Result Failure (List AllChoicesRow)
 choices db = look-up (reading db) no-policy all-choices ()
 
 -- | The page with what the database has now. If it doesn't answer, the page stays as it is.
-again: forall (r: Region). Db r -> Poll -> [IO, STM] Poll
+again: Db r -> Poll -> [IO, STM] Poll
 again db now = do
   found <- choices db
   case found of
@@ -133,10 +133,10 @@ again db now = do
       now
 
 -- | Carry out one statement, and give the rows of its `RETURNING`.
-change: forall (r: Region) p a. Db r -> Command p a -> p -> [IO, STM] Result Failure (List a)
+change: Db r -> Command p a -> p -> [IO, STM] Result Failure (List a)
 change db statement given = transaction identity db (\tx -> carry-out (within tx) no-policy statement given)
 
-on-event: forall (r: Region). Db r -> Event -> Poll -> [IO, STM] Step Poll
+on-event: Db r -> Event -> Poll -> [IO, STM] Step Poll
 on-event db event now = case (event.name, chosen event, field "name" event) of
   ("vote", Some choice, _) -> do
     done <- change db vote-for choice
@@ -164,7 +164,7 @@ chosen event = do
   Some (Id number)
 
 -- | The next state if a change has worked, and the same one with a problem if it hasn't.
-after-change: forall (r: Region) a. Db r -> (now: Poll) -> (next: Poll) -> Result Failure a -> [IO, STM] Step Poll
+after-change: Db r -> (now: Poll) -> (next: Poll) -> Result Failure a -> [IO, STM] Step Poll
 after-change db now next outcome = case outcome of
   Ok _ -> do
     after <- again db next

@@ -100,7 +100,7 @@ rest = 10
 --
 -- Other users of a computer can read the arguments of a program. So a password belongs in a
 -- variable or a file, and the program puts the setting together.
-with-database: forall a. (setting: String) -> Migrations -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
+with-database: (setting: String) -> Migrations -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
 with-database setting migrations use = if is-empty migrations.postgres then Err (Fault "this program has no migrations for PostgreSQL. They go into migrations/postgres, and then `maratus schema` puts them into its module")
   else with-server (server-in setting) (\conn -> migrate migrations conn) (\db -> use db)
 
@@ -115,7 +115,7 @@ server-in setting =
 
 -- | Use a server. The first function gets the database ready on a connection of its own, which
 -- is where migrations run.
-with-server: forall a. Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
+with-server: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
 with-server server prepare use = do
   -- Without this, SIGPIPE ends the program when it writes to a server that has hung up.
   on-signal 13 1
@@ -134,7 +134,7 @@ with-server server prepare use = do
 -- | Run the migrations that a database lacks, each in a transaction. A lock keeps two programs
 -- from doing it at the same time. It fails if a migration has changed since the database ran
 -- it, or if the database has some that this program doesn't know.
-migrate: forall (s: Region). Migrations -> Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit
+migrate: Migrations -> Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit
 migrate wanted conn = do
   let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
   report <- run-pg-migrations "maratus" conn steps
@@ -162,7 +162,7 @@ get-ready server prepare = do
         Ok _ -> Ok ()
         Err problem -> Err (failure problem)
 
-engine: forall (r: Region). Link r -> Engine r
+engine: Link r -> Engine r
 engine link = Engine
   { dialect = PostgreSQL
   , query = \kinds sql given -> ask link (\conn -> query conn sql (map parameter given) (row-of kinds))
@@ -172,14 +172,14 @@ engine link = Engine
   , rollback = \_ -> rollback link
   }
 
-execute: forall (r: Region). Link r -> String -> List Cell -> [IO, STM] Result Failure I64
+execute: Link r -> String -> List Cell -> [IO, STM] Result Failure I64
 execute link sql given = do
   done <- ask link (\conn -> exec conn sql (map parameter given))
   case done of
     Ok summary -> Ok (wrapping-u64-to-i64 summary.rows-affected)
     Err why -> Err why
 
-begin: forall (r: Region). Link r -> [IO, STM] Result Failure Unit
+begin: Link r -> [IO, STM] Result Failure Unit
 begin link = do
   begun <- twice link (\conn -> simple-exec conn "BEGIN READ WRITE")
   case begun of
@@ -188,7 +188,7 @@ begin link = do
       _ <- atomically (tvar-write link.inside True)
       Ok ()
 
-commit: forall (r: Region). Link r -> [IO, STM] Result Failure Unit
+commit: Link r -> [IO, STM] Result Failure Unit
 commit link = do
   outcome <- once link (\conn -> simple-exec conn "COMMIT")
   _ <- atomically (tvar-write link.inside False)
@@ -199,7 +199,7 @@ commit link = do
     Lost why _ -> Err (Unsure why)
     Failing why -> Err why
 
-rollback: forall (r: Region). Link r -> [IO, STM] Unit
+rollback: Link r -> [IO, STM] Unit
 rollback link = do
   held <- tvar-read-io link.held
   (case held of
@@ -221,7 +221,7 @@ data Outcome a
   | Lost String Bool
   | Failing Failure
 
-ask: forall (r: Region) a. Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
+ask: Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
 ask link act = do
   inside <- tvar-read-io link.inside
   if not inside then twice link act else do
@@ -233,7 +233,7 @@ ask link act = do
 
 -- | Do something that can be done twice, such as a read. If the server has restarted since
 -- the last statement, that only turns out now, and a new connection helps.
-twice: forall (r: Region) a. Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
+twice: Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
 twice link act = do
   first <- once link act
   case first of
@@ -247,7 +247,7 @@ twice link act = do
         Failing why -> Err why
         Lost why _ -> Err (Away why)
 
-once: forall (r: Region) a. Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Outcome a
+once: Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Outcome a
 once link act = do
   found <- connected link
   case found of
@@ -265,7 +265,7 @@ once link act = do
               Cancelled -> Lost "PostgreSQL doesn't answer" False
               _ -> Lost (show-problem problem) False
 
-connected: forall (r: Region). Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+connected: Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 connected link = do
   held <- tvar-read-io link.held
   inside <- tvar-read-io link.inside
@@ -275,7 +275,7 @@ connected link = do
       -- On a new connection, the rest of a transaction would be outside it.
       if inside then Err (Away "the connection broke during the transaction") else reconnect link
 
-reconnect: forall (r: Region). Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+reconnect: Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 reconnect link = do
   now <- clock/monotonic-ns
   (again, reason) <- tvar-read-io link.again
@@ -291,7 +291,7 @@ reconnect link = do
         _ <- atomically (tvar-write link.again (wrapping-add-u64 later (wrapping-mul-u64 took rest), why))
         Err why
 
-start: forall (r: Region). Server -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+start: Server -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 start server = do
   limit <- tvar-new-io connect-limit
   made <- connect server limit
@@ -308,7 +308,7 @@ start server = do
           ignore closed
           Err (failure problem)
 
-connect: forall (r: Region). Server -> (limit: TVar U64) -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+connect: Server -> (limit: TVar U64) -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 connect server limit = do
   opened <- net/unix-connect server.socket
   case opened of
@@ -321,7 +321,7 @@ connect server limit = do
         Ok (conn, _) -> Ok conn
         Err problem -> Err (failure problem)
 
-hang-up: forall (r: Region). Link r -> [IO, STM] Unit
+hang-up: Link r -> [IO, STM] Unit
 hang-up link = do
   held <- tvar-read-io link.held
   _ <- atomically (tvar-write link.held None)
@@ -334,7 +334,7 @@ hang-up link = do
 -- | A socket for the package, with a time limit for each answer. All of an answer has to
 -- arrive within that time after the last request. The system's own limits are for a single
 -- read, and a server could send a byte in each.
-timed: forall (r: Region). net/Socket -> (ends: TVar U64) -> (limit: TVar U64) -> ByteStream r
+timed: net/Socket -> (ends: TVar U64) -> (limit: TVar U64) -> ByteStream r
 timed socket ends limit = ByteStream
   { read-chunk = \_ -> read-in-time socket ends
   , write-all = \packet -> do

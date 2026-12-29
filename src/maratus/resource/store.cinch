@@ -72,7 +72,7 @@ quoted name = string/concat-all ["\"", name, "\""]
 
 -- | What to read of a row: its id, version and title, then some columns, the titles of the
 -- rows that these refer to, and whether each action is allowed.
-parts: forall actor r. Resource actor r -> actor -> List (Column r) -> List (Action actor r) -> List Part
+parts: Resource actor r -> actor -> List (Column r) -> List (Action actor r) -> List Part
 parts about actor columns acts =
   let
     table = about.known.table.name
@@ -88,7 +88,7 @@ parts about actor columns acts =
 -- `link row` is one of the table between them. With the space, no table has the same name.
 
 -- | The columns that refer to other rows.
-references: forall actor r. Resource actor r -> List (Column r) -> List (Column r, Target actor)
+references: Resource actor r -> List (Column r) -> List (Column r, Target actor)
 references about columns = filter-map (\column -> (case input-called about column.name of
   Some one -> (case one.shape of
     Refers to -> Some (column, to)
@@ -96,7 +96,7 @@ references about columns = filter-map (\column -> (case input-called about colum
   None -> None)) columns
 
 -- | The title of the row with this id, or NULL if somebody may not see it.
-title-of: forall actor. actor -> Target actor -> (id: String) -> Sql
+title-of: actor -> Target actor -> (id: String) -> Sql
 title-of actor to id = concat-map identity
   [[Say (string/concat-all ["(SELECT \"other row\".", quoted to.title, " FROM ", quoted to.table, " AS \"other row\" WHERE \"other row\".\"id\" = ", id, " AND "])]
   , to.seen actor "other row"
@@ -107,7 +107,7 @@ select: List Part -> (from: String) -> Sql
 select wanted from = concat-map identity [[Say "SELECT "], listed (map (\part -> part.sql) wanted), [Say (string/concat-all [" FROM ", quoted from, " WHERE "])]]
 
 -- | The row from the cells that `parts` has selected.
-read-seen: forall actor r. Resource actor r -> List (Column r) -> List (Action actor r) -> List Cell -> Option (Seen r)
+read-seen: Resource actor r -> List (Column r) -> List (Action actor r) -> List Cell -> Option (Seen r)
 read-seen about columns acts cells = case cells of
   Whole id : Whole version : title : rest ->
     let
@@ -124,15 +124,15 @@ read-seen about columns acts cells = case cells of
     in Some (Seen { row = Row { id = Id id, version, cells = values }, title = shown-text title, names, may, links = [] })
   _ -> None
 
-count-of: forall a. List a -> Nat
+count-of: List a -> Nat
 count-of list = foldl (\count _ -> count + 1) 0 list
 
 -- | The actions that need a row.
-on-rows: forall actor r. Resource actor r -> List (Action actor r)
+on-rows: Resource actor r -> List (Action actor r)
 on-rows about = filter (\act -> act.does /= Adds) about.actions
 
 -- | One row with all its columns, and up to 200 rows of each link, if this person may see it.
-one: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Option (Seen t))
+one: Reads r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Option (Seen t))
 one reads about actor id = do
   found <- meeting reads about actor about.known.table.columns (on-rows about) (both (is about.id id) (scoped (about.known.seen actor))) []
   case found of
@@ -146,7 +146,7 @@ one reads about actor id = do
     Ok _ -> Ok None
 
 -- | What one row has in a column, if this person may see it.
-cell-of: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Id t -> Column t -> [IO, STM] Result Failure (Option Cell)
+cell-of: Reads r -> Resource actor t -> actor -> Id t -> Column t -> [IO, STM] Result Failure (Option Cell)
 cell-of reads about actor id column = do
   found <- meeting reads about actor [column] [] (both (is about.id id) (scoped (about.known.seen actor))) []
   case found of
@@ -154,7 +154,7 @@ cell-of reads about actor id column = do
     Ok seen -> Ok (maybe None (\one -> lookup column.name one.row.cells) (nth 0 seen))
 
 -- | The rows that meet a condition. The last part of the statement can sort and cut them.
-meeting: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> List (Column t) -> List (Action actor t) -> Condition t -> Sql -> [IO, STM] Result Failure (List (Seen t))
+meeting: Reads r -> Resource actor t -> actor -> List (Column t) -> List (Action actor t) -> Condition t -> Sql -> [IO, STM] Result Failure (List (Seen t))
 meeting reads about actor columns acts condition ending = do
   let
     wanted = parts about actor columns acts
@@ -167,7 +167,7 @@ meeting reads about actor columns acts condition ending = do
 -- Links
 
 -- | Give rows the other rows that belong to them, up to this many of each link.
-with-links: forall (r: Region) actor t. Reads r -> List (Link actor t) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
+with-links: Reads r -> List (Link actor t) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
 with-links reads links actor limit seen = case (links, seen) of
   ([], _) -> Ok seen
   (_, []) -> Ok []
@@ -182,14 +182,14 @@ with-links reads links actor limit seen = case (links, seen) of
           linked = Linked { rows = map (\one -> (one.id, one.title)) mine, more = if total > limit then wrapping-sub-i64 total limit else 0 }
         in Seen { ..each, links = append each.links [(link.name, linked)] }) seen)
 
-number-of: forall r. Id r -> I64
+number-of: Id r -> I64
 number-of (Id number) = number
 
 -- | A row that belongs to another, and how many of them that one has.
 data Belonging = { owner: I64, id: I64, title: String, total: I64 }
 
 -- | For each of these rows, the first of those that belong to it and that somebody may see.
-link-rows: forall (r: Region) actor t. Reads r -> Link actor t -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
+link-rows: Reads r -> Link actor t -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
 link-rows reads link actor limit owners = do
   let
     owner = string/concat "\"link row\"." (quoted link.mine)
@@ -249,7 +249,7 @@ page-size = 25
 
 -- | The rows that somebody may see and that a search finds: one page of them, and how many
 -- there are.
-find-rows: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (Found t)
+find-rows: Reads r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (Found t)
 find-rows reads about actor search = do
   let
     skipped = wrapping-mul-i64 page-size (wrapping-sub-i64 (if search.page > 1 then search.page else 1) 1)
@@ -267,7 +267,7 @@ find-rows reads about actor search = do
         Err why -> Err why
 
 -- | How many rows a search finds, and how many there are for each option.
-numbers: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
+numbers: Reads r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
 numbers reads about actor search = do
   total <- count-rows reads about.known.table (searched about actor search)
   case total of
@@ -279,26 +279,26 @@ numbers reads about actor search = do
         Err why -> Err why
 
 -- | The rows that this person may see and that meet a search.
-searched: forall actor r. Resource actor r -> actor -> Search -> Condition r
+searched: Resource actor r -> actor -> Search -> Condition r
 searched about actor search = all-of
   [scoped (about.known.seen actor)
   , has-words about.searched search.words
   , all-of (map (\(name, text) -> with-value about actor name text) search.only)
   ]
 
-shown-links: forall actor r. Resource actor r -> List (Link actor r)
+shown-links: Resource actor r -> List (Link actor r)
 shown-links about = filter-map (\name -> link-called about name) about.listed-links
 
-is-tallied: forall actor r. Resource actor r -> String -> Bool
+is-tallied: Resource actor r -> String -> Bool
 is-tallied about name = maybe False (is-called name) about.tallied
 
-is-called: forall r. String -> Column r -> Bool
+is-called: String -> Column r -> Bool
 is-called name column = column.name == name
 
 -- | The rows where a column has this value, or that are linked with the row that has this id. A
 -- name that the resource can't be narrowed by is ignored. A value that the column can't have
 -- finds nothing, and neither does the id of a row that this person can't see.
-with-value: forall actor r. Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
+with-value: Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
 with-value about actor name text =
   if text == "" then all-of []
     else if elem name about.narrowed-links then maybe (all-of []) (\link -> links-to about actor link text) (link-called about name)
@@ -311,7 +311,7 @@ with-value about actor name text =
           Refers to -> both (equals input.column cell) (refers-to-seen actor to input.column)
           _ -> equals input.column cell
 
-links-to: forall actor r. Resource actor r -> actor -> Link actor r -> (id: String) -> Condition r
+links-to: Resource actor r -> actor -> Link actor r -> (id: String) -> Condition r
 links-to about actor link text = case strconv/atoi text of
   Err _ -> any-of []
   Ok id -> Condition (\row -> concat-map identity
@@ -323,12 +323,12 @@ links-to about actor link text = case strconv/atoi text of
     , [Say "))"]
     ])
 
-refers-to-seen: forall actor r. actor -> Target actor -> Column r -> Condition r
+refers-to-seen: actor -> Target actor -> Column r -> Condition r
 refers-to-seen actor to column = Condition (\row -> concat-map identity
   [[Say "("], title-of actor to (place row column), [Say " IS NOT NULL)"]])
 
 -- | Only columns that the resource names can sort. The id makes the order the same each time.
-sorting: forall actor r. Resource actor r -> actor -> Search -> Sql
+sorting: Resource actor r -> actor -> Search -> Sql
 sorting about actor search =
   let
     table = about.known.table.name
@@ -346,7 +346,7 @@ sorting about actor search =
           _ -> key [Say (place table known)]
   in Say " ORDER BY " : append keys [Say (place table about.id.column)]
 
-counted: forall (r: Region) actor t. Reads r -> Resource actor t -> Condition t -> [IO, STM] Result Failure (List (String, I64))
+counted: Reads r -> Resource actor t -> Condition t -> [IO, STM] Result Failure (List (String, I64))
 counted reads about condition = case about.tallied of
   None -> Ok []
   Some column -> do
@@ -365,7 +365,7 @@ counted reads about condition = case about.tallied of
         _ -> None)) all)
 
 -- | Some rows of a list as they are now, without those that this person can't see any more.
-again: forall (r: Region) actor t. Reads r -> Resource actor t -> actor -> List (Id t) -> [IO, STM] Result Failure (List (Seen t))
+again: Reads r -> Resource actor t -> actor -> List (Id t) -> [IO, STM] Result Failure (List (Seen t))
 again reads about actor ids = case ids of
   [] -> Ok []
   _ -> do
@@ -376,18 +376,18 @@ again reads about actor ids = case ids of
 
 -- | The rows that somebody can choose from for a column or a link, by title. A search
 -- narrows them down.
-choices: forall (r: Region) actor. Reads r -> Target actor -> actor -> (search: String) -> (limit: I64) -> [IO, STM] Result Failure (List (I64, String))
+choices: Reads r -> Target actor -> actor -> (search: String) -> (limit: I64) -> [IO, STM] Result Failure (List (I64, String))
 choices reads to actor search limit = titled reads to
   (concat-map identity [to.seen actor "other row", [Say " AND "], to.matching search "other row"])
   [Say " LIMIT ", Put (Whole limit)]
 
 -- | The titles of some rows, without those that this person can't see.
-titles: forall (r: Region) actor. Reads r -> Target actor -> actor -> List I64 -> [IO, STM] Result Failure (List (I64, String))
+titles: Reads r -> Target actor -> actor -> List I64 -> [IO, STM] Result Failure (List (I64, String))
 titles reads to actor ids = case ids of
   [] -> Ok []
   _ -> titled reads to (concat-map identity [to.seen actor "other row", [Say " AND \"other row\".\"id\" IN ("], listed (map (\id -> [Put (Whole id)]) ids), [Say ")"]]) []
 
-titled: forall (r: Region) actor. Reads r -> Target actor -> Sql -> Sql -> [IO, STM] Result Failure (List (I64, String))
+titled: Reads r -> Target actor -> Sql -> Sql -> [IO, STM] Result Failure (List (I64, String))
 titled reads to condition ending = do
   let title = string/concat-all ["\"other row\".", quoted to.title]
   found <- rows reads [Wholes, Texts] (concat-map identity
@@ -408,11 +408,11 @@ titled reads to condition ending = do
 data Chosen r = { id: Id r, version: I64 }
 
 -- | The same for a field of a form, such as `12:3`.
-chosen-text: forall r. Chosen r -> String
+chosen-text: Chosen r -> String
 chosen-text one = string/concat-all [string/from-i64 (number-of one.id), ":", string/from-i64 one.version]
 
 -- | The rows that the fields with this name have.
-chosen-in: forall r. (name: String) -> List (String, String) -> List (Chosen r)
+chosen-in: (name: String) -> List (String, String) -> List (Chosen r)
 chosen-in name given = filter-map (\(field, text) -> if field /= name then None
   else case split ":" text of
     [id, version] -> (case (strconv/atoi id, strconv/atoi version) of
@@ -425,7 +425,7 @@ chosen-in name given = filter-map (\(field, text) -> if field /= name then None
 data Asked = { values: List (String, String), links: List (String, List I64) }
 
 -- | The same from a program, which has values with types.
-asked: forall r. List (Given r) -> Asked
+asked: List (Given r) -> Asked
 asked given = Asked { values = map (\one -> (one.column.name, shown-text one.cell)) given, links = [] }
 
 -- | Why it didn't happen, and with which row if there was one.
@@ -440,7 +440,7 @@ data Done r = {
 }
 
 -- | Do an action with these rows, all or none. One that adds a row takes no others.
-act: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> Asked -> [IO, STM] Result (Trouble t) (Done t)
+act: Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> Asked -> [IO, STM] Result (Trouble t) (Done t)
 act db about doing actor chosen given = case (doing.allows actor, prepared about doing given.values, not-taken doing given) of
   (Nothing, _, _) -> Err (general Refused)
   (_, Err problem, _) -> Err (general problem)
@@ -466,10 +466,10 @@ now = do
   nanos <- clock/wall-ns
   maybe epoch identity (from-unix-micros (maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000))))
 
-general: forall r. Problem r -> Trouble r
+general: Problem r -> Trouble r
 general why = Trouble { with-row = None, why }
 
-not-taken: forall actor r. Action actor r -> Asked -> List String
+not-taken: Action actor r -> Asked -> List String
 not-taken doing given = filter (\name -> not (elem name doing.links)) (map (\(name, _) -> name) given.links)
 
 -- | All that a transaction needs to know.
@@ -481,7 +481,7 @@ data Job actor r = {
   links: List (String, List I64),
 }
 
-add: forall (r: Region) actor t. Tx r -> Job actor t -> [IO, STM] Result (Trouble t) (Done t)
+add: Tx r -> Job actor t -> [IO, STM] Result (Trouble t) (Done t)
 add tx job = do
   let table = job.about.known.table
   strange <- unseen tx job None
@@ -506,7 +506,7 @@ add tx job = do
                 Ok others -> Ok (Done { ids = [id], news = news-of job [id] (append touched others) })
 
 -- | The news is about all of them at once.
-with-each: forall (r: Region) actor t. Tx r -> Job actor t -> List (Chosen t) -> (ids: List (Id t)) -> (touched: List (String, I64)) -> [IO, STM] Result (Trouble t) (Done t)
+with-each: Tx r -> Job actor t -> List (Chosen t) -> (ids: List (Id t)) -> (touched: List (String, I64)) -> [IO, STM] Result (Trouble t) (Done t)
 with-each tx job chosen ids touched = case chosen of
   [] -> Ok (Done { ids = reverse ids, news = news-of job (reverse ids) touched })
   first : rest -> do
@@ -516,7 +516,7 @@ with-each tx job chosen ids touched = case chosen of
       Ok more -> with-each tx job rest (first.id : ids) (append touched more)
 
 -- | It gives the other rows that this one refers to or is linked with, before and after.
-with-one: forall (r: Region) actor t. Tx r -> Job actor t -> Chosen t -> [IO, STM] Result (Trouble t) (List (String, I64))
+with-one: Tx r -> Job actor t -> Chosen t -> [IO, STM] Result (Trouble t) (List (String, I64))
 with-one tx job chosen = do
   let about = job.about
   found <- meeting (within tx) about job.actor about.known.table.columns [job.doing] (both (is about.id chosen.id) (scoped (about.known.seen job.actor))) []
@@ -538,7 +538,7 @@ with-one tx job chosen = do
     Ok _ -> Err (general Missing)
 
 -- | The row that a statement may touch: this version of it, if the policies still allow it.
-target-row: forall actor t. Job actor t -> Row t -> Condition t
+target-row: Job actor t -> Row t -> Condition t
 target-row job before = all-of
   [is job.about.id before.id
   , is job.about.version before.version
@@ -546,7 +546,7 @@ target-row job before = all-of
   , scoped (job.doing.allows job.actor)
   ]
 
-alter: forall (r: Region) actor t. Tx r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (String, I64))
+alter: Tx r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (String, I64))
 alter tx job before = do
   let
     about = job.about
@@ -573,7 +573,7 @@ alter tx job before = do
 
 -- | What happens to the rows that refer to this one is up to the migrations: they go too, or
 -- the database keeps this one.
-remove: forall (r: Region) actor t. Tx r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (String, I64))
+remove: Tx r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (String, I64))
 remove tx job before = do
   let about = job.about
   linked <- all-links tx about.links before.id []
@@ -587,7 +587,7 @@ remove tx job before = do
         Ok _ -> Err (general (Failed (Busy "the row changed meanwhile")))
 
 -- | The row as it is, whoever asks.
-plain-row: forall (r: Region) actor t. Tx r -> Resource actor t -> Id t -> [IO, STM] Result Failure (Option (Row t))
+plain-row: Tx r -> Resource actor t -> Id t -> [IO, STM] Result Failure (Option (Row t))
 plain-row tx about id = do
   let columns = about.known.table.columns
   found <- rows (within tx) (map (\column -> column.kind) columns) (concat-map identity
@@ -610,7 +610,7 @@ plain-row tx about id = do
 -- | Check the row as the action has left it, and give the rows that it refers to or is linked
 -- with. Pages that show those can be about to show this one for the first time, such as after
 -- it's published.
-check-outcome: forall (r: Region) actor t. Tx r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
+check-outcome: Tx r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
 check-outcome tx about id = do
   after <- plain-row tx about id
   linked <- all-links tx about.links id []
@@ -623,7 +623,7 @@ check-outcome tx about id = do
       wrong -> Err (general (Invalid wrong))
 
 -- | The ids of the rows of each link, whoever asks.
-all-links: forall (r: Region) actor t. Tx r -> List (Link actor t) -> Id t -> List (String, List I64) -> [IO, STM] Result Failure (List (String, List I64))
+all-links: Tx r -> List (Link actor t) -> Id t -> List (String, List I64) -> [IO, STM] Result Failure (List (String, List I64))
 all-links tx links id found = case links of
   [] -> Ok found
   link : rest -> do
@@ -633,12 +633,12 @@ all-links tx links id found = case links of
       Ok some -> all-links tx rest id (append found [(link.name, some)])
 
 -- | The rows of these links, each with the name of its resource.
-linked-with: forall actor r. Resource actor r -> List (String, List I64) -> List (String, I64)
+linked-with: Resource actor r -> List (String, List I64) -> List (String, I64)
 linked-with about links = concat-map (\link -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup link.name links))) about.links
 
 -- | The columns that would refer to a row that this person may not see, with what to say about
 -- it. A row can keep what it had.
-unseen: forall (r: Region) actor t. Tx r -> Job actor t -> Option (Row t) -> [IO, STM] Result (Trouble t) (List (String, String))
+unseen: Tx r -> Job actor t -> Option (Row t) -> [IO, STM] Result (Trouble t) (List (String, String))
 unseen tx job before = do
   let
     chosen = filter-map (\given -> (case references job.about [given.column] of
@@ -648,12 +648,12 @@ unseen tx job before = do
       _ -> None)) job.values
   each-unseen tx job.actor chosen []
 
-had: forall r. Option (Row r) -> Column r -> Cell -> Bool
+had: Option (Row r) -> Column r -> Cell -> Bool
 had before column cell = case before of
   None -> False
   Some row -> maybe False (\old -> old == cell) (lookup column.name row.cells)
 
-each-unseen: forall (r: Region) actor t. Tx r -> actor -> List (String, Target actor, I64) -> List (String, String) -> [IO, STM] Result (Trouble t) (List (String, String))
+each-unseen: Tx r -> actor -> List (String, Target actor, I64) -> List (String, String) -> [IO, STM] Result (Trouble t) (List (String, String))
 each-unseen tx actor chosen wrong = case chosen of
   [] -> Ok (reverse wrong)
   (name, to, id) : rest -> do
@@ -664,7 +664,7 @@ each-unseen tx actor chosen wrong = case chosen of
       Ok _ -> each-unseen tx actor rest ((name, "Choose one from the list.") : wrong)
 
 -- | The other rows that a row refers to.
-referred: forall actor r. Resource actor r -> Row r -> List (String, I64)
+referred: Resource actor r -> Row r -> List (String, I64)
 referred about row = filter-map (\(column, to) -> (case lookup column.name row.cells of
   Some (Whole id) -> Some (to.name, id)
   _ -> None)) (references about about.known.table.columns)
@@ -672,7 +672,7 @@ referred about row = filter-map (\(column, to) -> (case lookup column.name row.c
 -- | Give a row these links in place of those that it has. Links to rows that this person can't
 -- see stay, and keep their place in the list. To name such a row is an error, whether it's
 -- linked or not, so that nobody finds out by trying. It gives the rows whose links changed.
-link-all: forall (r: Region) actor t. Tx r -> Job actor t -> Id t -> List (String, List I64) -> List (String, I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
+link-all: Tx r -> Job actor t -> Id t -> List (String, List I64) -> List (String, I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
 link-all tx job id wanted touched = case wanted of
   [] -> Ok touched
   (name, chosen) : rest -> case link-called job.about name of
@@ -683,7 +683,7 @@ link-all tx job id wanted touched = case wanted of
         Err why -> Err why
         Ok ids -> link-all tx job id rest (append touched (map (\one -> (link.to.name, one)) ids))
 
-relink: forall (r: Region) actor t. Tx r -> Job actor t -> Link actor t -> Id t -> List I64 -> [IO, STM] Result (Trouble t) (List I64)
+relink: Tx r -> Job actor t -> Link actor t -> Id t -> List I64 -> [IO, STM] Result (Trouble t) (List I64)
 relink tx job link id chosen = do
   before <- linked-ids tx link id
   known <- titles (within tx) link.to job.actor (append chosen (either (\_ -> []) identity before))
@@ -716,7 +716,7 @@ with-hidden at old shown list = case old of
   [] -> list
   id : rest -> with-hidden (at + 1) rest shown (if shown id then list else concat-map identity [take at list, [id], drop at list])
 
-linked-ids: forall (r: Region) actor t. Tx r -> Link actor t -> Id t -> [IO, STM] Result Failure (List I64)
+linked-ids: Tx r -> Link actor t -> Id t -> [IO, STM] Result Failure (List I64)
 linked-ids tx link id = do
   let order = maybe (quoted link.theirs) quoted link.place
   found <- rows (within tx) [Wholes]
@@ -728,7 +728,7 @@ linked-ids tx link id = do
       [Whole one] -> Some one
       _ -> None)) all)
 
-link-insert: forall actor t. Link actor t -> Id t -> List I64 -> Sql
+link-insert: Link actor t -> Id t -> List I64 -> Sql
 link-insert link id after =
   let
     columns = string/join (append [quoted link.mine, quoted link.theirs] (maybe [] (\name -> [quoted name]) link.place)) ", "
@@ -739,13 +739,13 @@ link-insert link id after =
       ]
   in Say (string/concat-all ["INSERT INTO ", quoted link.through, " (", columns, ") VALUES "]) : listed (numbered-from 1 row after)
 
-numbered-from: forall a b. I64 -> (I64 -> a -> b) -> List a -> List b
+numbered-from: I64 -> (I64 -> a -> b) -> List a -> List b
 numbered-from at make all = case all of
   [] -> []
   first : rest -> make at first : numbered-from (wrapping-add-i64 at 1) make rest
 
 -- | A failure of the database in terms of the resource.
-from-failure: forall actor r. Resource actor r -> Action actor r -> Failure -> Problem r
+from-failure: Resource actor r -> Action actor r -> Failure -> Problem r
 from-failure about doing failure = case failure of
   Taken rule -> Invalid [(column-of about rule, maybe "Another one has this already." identity (lookup rule about.explained))]
   Unfit rule -> Invalid [(column-of about rule, maybe "This isn't allowed here." identity (lookup rule about.explained))]
@@ -754,7 +754,7 @@ from-failure about doing failure = case failure of
 
 -- | The column that a constraint is about. For one that can't be empty, the databases name the
 -- column itself.
-column-of: forall actor r. Resource actor r -> (rule: String) -> String
+column-of: Resource actor r -> (rule: String) -> String
 column-of about rule = case (lookup rule about.known.table.rules, without-start (about.known.table.name <> ".") rule) of
   (Some column, _) -> column
   (_, Some column) -> column
@@ -768,7 +768,7 @@ topic-of name id = string/concat-all [name, ":", string/from-i64 id]
 
 -- | A message for lists, by the name of the resource, and for the pages of these rows and of
 -- the others that they touch.
-news-of: forall actor r. Job actor r -> List (Id r) -> (touched: List (String, I64)) -> List Message
+news-of: Job actor r -> List (Id r) -> (touched: List (String, I64)) -> List Message
 news-of job ids touched =
   let
     name = job.about.known.name

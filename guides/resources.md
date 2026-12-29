@@ -144,7 +144,7 @@ import books (books)
 
 export answer
 
-answer: forall (r: Region). Db r -> WireRequest -> [IO, STM] Answer
+answer: Db r -> WireRequest -> [IO, STM] Answer
 answer db request = case split "/" (http/req-path request) of
   ["", ""] -> Reply (redirect "/books")
   "" : "books" : rest -> do
