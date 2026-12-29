@@ -3,7 +3,8 @@
 # built as for a release.
 # They are parts, system, arriving, markdown, decks, highlight, form, uploads, story, fields,
 # connection, assets, live, floods, downloads, site, code, browser, slides, data, refuse and schema.
-# Without a name, all of them run. guides does what the guides say, and only runs by its name.
+# Without a name, all of them run. `pages` stands for those that open connections or browsers, and
+# `programs` for the others. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
 # guides need a Chrome, which CHROME can name. browser, decks and fields also use a Firefox if
 # there's one. JOBS is how many of the programs are compiled at the same time, one for each
@@ -14,16 +15,19 @@ cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
 mkdir -p "$bin"
 
-# A pipe with a line for each job. A compile takes one out, and puts it back at the end.
+# A pipe with a line for each job. A compile takes one out, and puts it back at the end. The other
+# pipe has a single line, for a test that runs alone. A folder can't do that: with the mkdir of
+# Ubuntu 26.04, two processes can both make the same one.
 processors=$(getconf _NPROCESSORS_ONLN)
 jobs=${JOBS:-$((processors < 12 ? processors : 12))}
-pipe=$(mktemp -d "$bin/jobs.XXXXXX")
-mkfifo "$pipe/jobs"
-exec 3<>"$pipe/jobs"
-rm -r "$pipe"
+pipes=$(mktemp -d "$bin/pipes.XXXXXX")
+mkfifo "$pipes/jobs" "$pipes/alone"
+exec 3<>"$pipes/jobs" 4<>"$pipes/alone"
+rm -r "$pipes"
 give() { for _ in $(seq "$1"); do echo >&3; done; }
 take() { for _ in $(seq "$1"); do read -r _ <&3; done; }
 give "$jobs"
+echo >&4
 
 program() {
     take 1
@@ -33,19 +37,17 @@ program() {
     return $status
 }
 
-# A folder that only one test can make at a time
-rm -rf "$bin/alone"
 alone() {
     if [ "$processors" -ge 12 ]; then
         "$@"
         return
     fi
-    until mkdir "$bin/alone" 2>/dev/null; do sleep 0.5; done
+    read -r _ <&4
     take "$jobs"
     status=0
     "$@" || status=$?
     give "$jobs"
-    rmdir "$bin/alone"
+    echo >&4
     return $status
 }
 
@@ -95,10 +97,18 @@ start() {
         run "$1" >"$bin/$1.log" 2>&1 || { [ $? = 77 ] && result=skipped || result=failed; }
         echo $result >"$bin/$1.result"
         echo "$1: $result after $(($(date +%s) - begun)) s"
+        [ $result = passed ] || tail -40 "$bin/$1.log"
     } &
 }
 
-[ $# -gt 0 ] || set -- parts system arriving markdown decks highlight form uploads story fields connection assets live floods downloads site code browser slides data refuse schema
+programs="parts system arriving markdown highlight form uploads story connection assets site code data refuse schema"
+pages="decks fields live floods downloads browser slides"
+# shellcheck disable=SC2086 # one word for each part
+case "$*" in
+    '') set -- $programs $pages ;;
+    programs) set -- $programs ;;
+    pages) set -- $pages ;;
+esac
 rm -f "$bin/command.result" "$bin/maratus-slides.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
 case " $* " in *" slides "* | *" guides "*) start maratus-slides ;; esac
@@ -108,9 +118,7 @@ for name in "$@"; do start "$name"; done
 wait
 failed=0
 for name in "$@"; do
-    result=$(cat "$bin/$name.result")
-    [ "$result" = passed ] || { echo && echo "$name: $result" && tail -40 "$bin/$name.log"; }
-    [ "$result" != failed ] || failed=1
+    [ "$(cat "$bin/$name.result")" != failed ] || { echo "$name failed: see $bin/$name.log" && failed=1; }
 done
 if [ "${RELEASE:-}" = 1 ]; then
     # A write to a constant ends a program, and the tests only see that if they get there.
