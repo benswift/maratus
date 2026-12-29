@@ -597,6 +597,7 @@ def code(home: Path) -> None:
         .replace('[Page "/"', '[File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]), Page "/"'))
     mistakes = {
         "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
+        "a field that isn't there": (source.replace("entry.front.title}</a>", "entry.front.titel}</a>"), "titel", source.split("entry.front.title}</a>")[0].count("\n") + 1),
         "a missing module": (source.replace("import cinchweb/theme", "import cinchweb/themes"), "no module called cinchweb/themes", source.split("import cinchweb/theme")[0].count("\n") + 1),
         "a mistake in the syntax": (source + "\nx = (1 +\n", "", source.count("\n") + 3),
     }
