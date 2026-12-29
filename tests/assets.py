@@ -54,7 +54,7 @@ def folders(home: Path) -> None:
     new_main = main.replace("'base.css'", f"'/a/css/base.{digits(new_base)}.css'").replace("img/é.svg", f"/a/css/img/%C3%A9.{digits('<svg/>')}.svg")
     lines = run(home, "assets", "hashed", "css/main.css", "css/fonts/a b.woff2", "app.min.js", "LICENSE", "nope.css")
     text = "\n".join(lines)
-    check("a font", f"/a/css/fonts/a b.{digits(font)}.woff2 < assets/css/fonts/a b.woff2" in lines, text)
+    check("a font", f"/a/css/fonts/a%20b.{digits(font)}.woff2 < assets/css/fonts/a b.woff2" in lines, text)
     check("a style with a font", f"/a/css/base.{digits(new_base)}.css = {new_base}" in lines, text)
     check("a style with another one", f"/a/css/main.{digits(new_main)}.css = {new_main}" in text, text)
     check("addresses for links", lines[-5:] == [

@@ -143,9 +143,7 @@ come from Cinch's `effect/test`:
 
 ```cinch
   suite
-    [("the posts have the lines that they need", case read of
-        Ok _ -> []
-        Err problems -> map (\one -> assert (describe one) False) problems)
+    [("a tag has a page", [assert-eq "its address" "/tags/open-source/" (tag-address "Open source")])
 ```
 
 ## Databases

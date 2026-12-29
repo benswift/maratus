@@ -361,34 +361,24 @@ this in `deck.css` needs `grid-area: auto` too.
 
 ## In a site with a program
 
-A program that starts from `plain-with` has decks already. In any other,
-[maratus/decks](../src/maratus/decks.cinch) reads them and makes their pages,
-and [maratus/decks/player](../src/maratus/decks/player.cinch) has the files
-for the browser. This is how the usual site does it:
+The program that `maratus new --code` adds has slides already. `articles` reads
+them, and in `src/layout.cinch` this is what's around them:
 
 ```cinch
-      slides <- decks/folder (only front) "content"
+slides: Around -> Sheet -> SafeHtml
+slides around one =
+  let shown = player "/player/"
+  in decks/page (decks/Page
+    { title = whole-title around one, language = around.about.language, description = ""
+    , head = [shown.styles, shown.look, own-styles "/deck.css" around.files, head around one, shown.script]
+    }) one.content
 ```
 
-```cinch
-  , player = if any (\post -> is-deck post.file) posts then Some (player "/player/") else None }
-```
-
-```cinch
-    about-it = decks/Page
-      { title = title-of post <> " · " <> known.title, language = known.language, description = post.front.description
-      , head = concat-lists [hidden, canonical, [icon site.public, loaded.styles, loaded.look], changes, [loaded.script]] }
-  in map (\slides -> Page here (decks/page about-it slides)) (decks/sections site.changes.shows post)
-```
-
-Here `loaded` is what `player` gave. The files in `loaded.outputs` belong into
-the site as well. `site.changes.shows` is the function that shows
-[components](markdown.md#components). If the site has a content security policy,
-`speaker-script` is what the notes need in its `script-src`, and the fonts need
-`'self'` in `font-src`.
+`player` is from [maratus/decks/player](../src/maratus/decks/player.cinch).
+Without `shown.look`, a deck has no colours or fonts, for a look that starts from
+nothing. If the site has a content security policy, `speaker-script` from
+[maratus/decks](../src/maratus/decks.cinch) is what the notes need in its
+`script-src`, and the fonts need `'self'` in `font-src`.
 
 [maratus/decks/as-text](../src/maratus/decks/as-text.cinch) makes the text of a
 deck, for a file beside its page.
-
-A deck without `loaded.look` has no colours or fonts, for a look that starts
-from nothing.

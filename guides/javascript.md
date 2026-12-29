@@ -13,9 +13,9 @@ A file in `public` keeps its name on the site, so `public/clock.js` is at
 <script type="module" src="/clock.js"></script>
 ```
 
-A site with a program can keep the file in `assets` instead, as long as it
-doesn't import others. Its name there changes with what's in it, and
-`assets/address "clock.js"` gives the address. On a live page, a
+In a site with a program, [maratus/assets](../src/maratus/assets.cinch) can put
+the file into the site under a name that changes with what's in it, as long as it
+doesn't import others. On a live page, a
 [hook](live-application.md#what-belongs-to-the-browser) tells a script when its
 element comes and goes.
 

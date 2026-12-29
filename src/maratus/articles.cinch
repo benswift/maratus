@@ -1,0 +1,257 @@
+-- The texts and slides in a folder, ready to be shown. `content/posts/hello.md` is for the page
+-- `/posts/hello/`, and `content/talk.deck.mdx` for `/talk/`. A finished site has no drafts, links
+-- between files lead to their pages, and code has its colours.
+--
+--     found <-? articles setting "content"
+--     … append found.files (map (\one -> Page one.address (layout one)) found.all) …
+--
+-- A site whose files follow other rules can start from `maratus/content` instead, as this does.
+import algebra/semigroup
+import category/applicative (pure, (<*>))
+import category/functor ((<$>))
+import data/hash-map as table
+import data/list (nub, sort-by)
+import data/string as string
+import data/time/date-time (DateTime)
+import text/scan as scan
+import text/time/iso as iso
+import web/html as Html
+import web/types (SafeHtml)
+import syntax web/html as html
+
+import maratus/addresses (decoded)
+import maratus/content (Entry, address-of, entry, is-deck, is-page, is-part)
+import maratus/content/links (Places, beside, link-files)
+import maratus/decks (sections)
+import maratus/decks/player (player)
+import maratus/decks/read as deck
+import maratus/decode (Decoder, date-time, flag, list, only, optional, or-else, text)
+import maratus/feed (Story)
+import maratus/files as files
+import maratus/markdown/code (with-code)
+import maratus/markdown/components (place, usual)
+import maratus/markdown/headings (with-ids)
+import maratus/markdown/html as markdown-html
+import maratus/markdown/links (targets)
+import maratus/markdown/tree (Document, Heading, Use, plain-text)
+import maratus/problem (Checked, all-of, in-file, problem)
+import maratus/site (Setting)
+import maratus/site/output (From, Output)
+import maratus/theme (with-anchors, with-wide-tables)
+import maratus/words (split, without-end, without-start)
+
+export Article (..), Articles (..), articles, articles-with, inside, folders, menu, stories
+
+-- | A text or slides, and what the lines at the top of the file say.
+data Article a = {
+  file: String,
+  -- | Where its page belongs, as in `/posts/hello/`.
+  address: String,
+  -- | From the lines at the top, the first heading, or else the name of the file.
+  title: String,
+  description: String,
+  date: Option DateTime,
+  updated: Option DateTime,
+  tags: List String,
+  is-draft: Bool,
+  -- | Whether it's for the menu, if it's at the top.
+  in-menu: Bool,
+  -- | Whether lists, feeds and search engines should have it. If not, only somebody who has the
+  -- address finds it.
+  is-listed: Bool,
+  is-deck: Bool,
+  -- | What the decoder for `articles-with` has made of the other lines.
+  more: a,
+  -- | The heading of the page, which isn't in the text. Slides have none.
+  heading: SafeHtml,
+  text: SafeHtml,
+}
+
+-- | What a folder has for a site.
+data Articles a = {
+  -- | The newest first, and then those without a date, by their titles.
+  all: List (Article a),
+  -- | What the site needs beside their pages: the pictures that they show, what shows slides if
+  -- there are any, and which file each page is from, so that a dead link is found there.
+  files: List Output,
+}
+
+-- | Everything that's in a folder and below it.
+articles: Setting -> (folder: String) -> [IO] Checked (Articles Unit)
+articles setting folder = articles-with (\_ -> pure ()) usual setting folder
+
+-- | The same for files that say more at the top, and with components. The first function gets the
+-- name of a file, as in `recipes/bread.md`, and gives a decoder for what other files don't have.
+-- The second one is as for `place` in `maratus/markdown/components`.
+articles-with: (more: (name: String) -> Decoder a) -> (shows: Use -> SafeHtml -> Checked SafeHtml) -> Setting -> (folder: String) -> [IO] Checked (Articles a)
+articles-with more shows setting folder = do
+  found <- files/below folder
+  read <- each-entry more folder (filter (\name -> is-page name || is-deck name && not (is-part name)) (map (\file -> file.name) found)) []
+  others <- beside folder "/"
+  entries <-? all-of read
+  let
+    shown = filter (\one -> setting.drafts || not one.front.is-draft) entries
+    places = Places
+      { pages = concat-map identity
+          [ map (\one -> (one.file, address-of one.name)) shown
+          , [(folder, "/")]
+          , map (\name -> (folder <> "/" <> name, address-of (name <> "/index"))) (nub (concat-map (\one -> above one.name) shown)) ]
+      , others
+      , drafts = filter-map (\one -> if setting.drafts || not one.front.is-draft then None else Some one.file) entries }
+  _ <-? (if is-empty entries then Err [problem folder 0 ("there are no Markdown files here. Start with " <> folder <> "/index.md")] else Ok ())
+  _ <-? own-addresses shown
+  linked <-? link-files places shown
+  all <-? all-of (map (article shows) linked.entries)
+  Ok (Articles
+    { all = newest all
+    , files = concat-map identity
+        [ linked.used
+        , if any (\one -> one.is-deck) all then (player "/player/").outputs else []
+        , map (\one -> From (address-of one.name) one.file (map (\target -> (target.address, target.line)) (targets one.body))) linked.entries ] })
+
+each-entry: ((name: String) -> Decoder a) -> (folder: String) -> (names: List String) -> List (Checked (Entry (Front a))) -> [IO] List (Checked (Entry (Front a)))
+each-entry more folder names found = case names of
+  [] -> reverse found
+  name : rest -> do
+    let decoder = only (front (more name))
+    one <- (if is-deck name then deck/entry decoder folder name else entry decoder folder name)
+    each-entry more folder rest (one : found)
+
+-- | The lines at the top of a file.
+data Front a = {
+  title: Option String,
+  description: String,
+  date: Option DateTime,
+  updated: Option DateTime,
+  tags: List String,
+  is-draft: Bool,
+  in-menu: Bool,
+  is-unlisted: Bool,
+  more: a,
+}
+
+front: Decoder a -> Decoder (Front a)
+front more = Front
+  <$> optional "title" text
+  <*> or-else "" "description" text
+  <*> optional "date" date-time
+  <*> optional "updated" date-time
+  <*> or-else [] "tags" (list text)
+  <*> or-else False "draft" flag
+  <*> or-else True "menu" flag
+  <*> or-else False "unlisted" flag
+  <*> more
+
+-- | `a` and `a/b` for `a/b/c`, the folders that a file is in.
+above: (name: String) -> List String
+above name = maybe [] (\parts -> joined-so-far "" parts) (init (split "/" name))
+
+joined-so-far: String -> List String -> List String
+joined-so-far start parts = case parts of
+  [] -> []
+  one : rest ->
+    let so-far = if start == "" then one else start <> "/" <> one
+    in so-far : joined-so-far so-far rest
+
+-- | A text and the slides that go with it can't both be at `/talk/`.
+own-addresses: List (Entry a) -> Checked Unit
+own-addresses entries =
+  let (_, wrong) = foldl (\(seen, wrong) one ->
+        let address = address-of one.name
+        in case table/lookup-str address seen of
+          Some other -> (seen, problem one.file 0 (string/concat-all ["this has the address ", address, " like ", other, ". Give one of them another name"]) : wrong)
+          None -> (table/insert-str address one.file seen, wrong)) (table/empty, []) entries
+  in if is-empty wrong then Ok () else Err (reverse wrong)
+
+article: (Use -> SafeHtml -> Checked SafeHtml) -> Entry (Front a) -> Checked (Article a)
+article shows one = do
+  let
+    said = one.front
+    slides = is-deck one.file
+    named = if slides then first-heading one.body else own-heading one.body
+    title = maybe (maybe (title-from (address-of one.name)) identity named) identity said.title
+    -- A heading that the text begins with goes above what a page says about the text.
+    count = if is-some named && not slides then 1 else 0
+    body = with-wide-tables (with-anchors (with-code (with-ids one.body)))
+    shown = \content -> in-file one.file (map markdown-html/document (place shows content))
+  heading <-? (if slides then Ok (Html/render-html-safe Html/HtmlEmpty)
+    else if count == 0 then Ok (Html/render-html-safe (html!{<h1>{title}</h1>}))
+    else shown (Document { content = take count body.content, notes = [] }))
+  text <-? (if slides then sections shows one else shown (Document { ..body, content = drop count body.content }))
+  Ok (Article
+    { file = one.file, address = address-of one.name, title
+    , description = said.description, date = said.date, updated = said.updated, tags = said.tags
+    , is-draft = said.is-draft, in-menu = said.in-menu && not said.is-unlisted, is-listed = not said.is-unlisted
+    , is-deck = slides, more = said.more, heading, text })
+
+own-heading: Document -> Option String
+own-heading body = case body.content of
+  first : _ -> case first.block of
+    Heading level _ content | level == 1 -> Some (plain-text content)
+    _ -> None
+  [] -> None
+
+-- | A slide can have a picture or a comment before its heading.
+first-heading: Document -> Option String
+first-heading body = find-map (\node -> case node.block of
+  Heading _ _ content -> Some (plain-text content)
+  _ -> None) body.content
+
+-- | `My garden` for `/plans/my-garden/`.
+title-from: (address: String) -> String
+title-from address = case filter (_ /= "") (split "/" (decoded address)) |> reverse of
+  name : _ -> scan/string-capitalize-ascii (scan/join " " (split "-" name))
+  [] -> "Start"
+
+newest: List (Article a) -> List (Article a)
+newest all =
+  let sorted = sort-by (\(one, first) (other, second) ->
+        if one /= other then compare-words other one
+          else if one == "" then compare-words first.title second.title
+          else EQ) (map (\one -> (maybe "" iso/datetime-to-string one.date, one)) all)
+  in map (\(_, one) -> one) sorted
+
+compare-words: String -> String -> Ordering
+compare-words one other = if one == other then EQ else if one < other then LT else GT
+
+-- Finding some of them
+
+-- | Those in a folder and below it, by its address, as in `/posts/`.
+inside: (folder: String) -> List (Article a) -> List (Article a)
+inside folder all = filter (\one -> one.address /= folder && scan/string-starts-with folder one.address) all
+
+-- | The folders that have no page of their own: a title and an address for each.
+folders: List (Article a) -> List (String, String)
+folders all =
+  let pages = map (\one -> one.address) all
+  in map (\address -> (title-from address, address))
+    (filter (\address -> not (elem address pages)) (nub (concat-map (\one -> folders-of one.address) (filter (\one -> one.is-listed) all))))
+
+-- | `/a/` and `/a/b/` for `/a/b/c/`.
+folders-of: (address: String) -> List String
+folders-of address = map (\name -> "/" <> name <> "/") (above (filter (_ /= "") (split "/" address) |> scan/join "/"))
+
+-- | The pages and folders at the top, by their titles, for a menu: a title and an address for each.
+menu: List (Article a) -> List (String, String)
+menu all =
+  let
+    tops = nub (filter-map (\one -> if one.is-listed && one.address /= "/" then Some (top-of one.address) else None) all)
+    entry = \address -> case find (\one -> one.address == address) all of
+      Some one -> if one.in-menu then Some (one.title, address) else None
+      None -> Some (title-from address, address)
+  in sort-by (\(one, _) (other, _) -> compare-words one other) (filter-map entry tops)
+
+-- | `/a/` for `/a/b/`.
+top-of: (address: String) -> String
+top-of address = case split "/" address of
+  _ : first : _ -> "/" <> first <> "/"
+  _ -> address
+
+-- | The newest twenty with a date, for a feed.
+stories: List (Article a) -> List Story
+stories all = take 20 (filter-map (\one -> if not one.is-listed then None else map (\published -> Story
+  { title = one.title, address = one.address, id = one.address, published, updated = one.updated
+  , summary = one.description
+  -- Slides aren't much without what shows them.
+  , content = if one.is-deck then None else Some one.text
+  , tags = one.tags }) one.date) all)

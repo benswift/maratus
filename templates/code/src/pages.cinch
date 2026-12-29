@@ -1,0 +1,108 @@
+-- The pages: each text, and the lists that lead to them.
+import algebra/semigroup
+import data/list (concat, nub, sort)
+import data/time/date-time (date-part)
+import web/html as Html
+import syntax web/html as html
+
+import maratus/addresses (link-to)
+import maratus/articles (Article, folders, inside, stories)
+import maratus/feed (Feed, atom, rss)
+import maratus/markdown/headings (slug)
+import maratus/site (File, Output)
+import maratus/sitemap (sitemap)
+import maratus/theme (shown-date)
+
+import layout (About, Sheet)
+
+-- | A text or slides from `content`. If the lines at the top of a file say more than usual, their
+-- type takes the place of `Unit`, and `articles-with` in `main.cinch` reads them.
+type Text = Article Unit
+
+-- | All pages of a site with this title, from its texts with the newest first.
+pages: (title: String) -> List Text -> List Sheet
+pages title all =
+  let
+    listed = filter (\one -> one.is-listed) all
+    tags = sort (nub (concat-map (\one -> one.tags) listed))
+  in concat
+    [ map (article-page listed) all
+    , if any (\one -> one.address == "/") all then [] else [page "/" title (links listed)]
+    , map (\(name, address) -> page address name (links (inside address listed))) (folders all)
+    , if is-empty tags then [] else [page "/tags/" "Tags" (tag-links tags)]
+    , map (\tag -> page (tag-address tag) tag (links (filter (\one -> elem tag one.tags) listed))) tags
+    , [missing] ]
+
+page: (address: String) -> (title: String) -> Html/HtmlNode -> Sheet
+page address title content = Sheet
+  { address, title, description = "", is-listed = True, is-deck = False
+  , content = Html/render-html-safe (html!{<><h1>{title}</h1>{content}</>}) }
+
+-- | What people get at an address that has no page.
+missing: Sheet
+missing = Sheet
+  { ..page "/404.html" "Not found" (html!{<p>There's no page at this address. <a href="/">Go to the start</a>.</p>})
+  , is-listed = False }
+
+-- | A text, with a list of what's below it. Slides are alone on their page.
+article-page: List Text -> Text -> Sheet
+article-page listed one = Sheet
+  { address = one.address, title = one.title, description = one.description
+  , is-listed = one.is-listed, is-deck = one.is-deck
+  , content = if one.is-deck then one.text else Html/render-html-safe (html!{<>
+<article>
+  {one.heading}
+  {about one}
+  <div class="text">{one.text}</div>
+</article>
+{if one.address == "/" then latest listed else links (inside one.address listed)}
+</>}) }
+
+-- | When somebody wrote a text, and its tags.
+about: Text -> Html/HtmlNode
+about one =
+  let
+    changed = maybe Html/HtmlEmpty (\time -> html!{<>, changed {shown-date (date-part time)}</>}) one.updated
+    written = maybe Html/HtmlEmpty (\time -> html!{<>{shown-date (date-part time)}{changed}</>}) one.date
+    when = if is-none one.date && not one.is-draft then [] else [html!{<p>{written}{draft one.is-draft}</p>}]
+    -- Nothing leads to a page that isn't listed, and its tags may have no page.
+    tags = if one.is-listed && not (is-empty one.tags) then [tag-links one.tags] else []
+  in if is-empty when && is-empty tags then Html/HtmlEmpty else html!{<div class="about">{when}{tags}</div>}
+
+draft: Bool -> Html/HtmlNode
+draft is-draft = if is-draft then html!{<>{" "}<span class="draft">draft</span></>} else Html/HtmlEmpty
+
+latest: List Text -> Html/HtmlNode
+latest listed = case take 10 (filter (\one -> is-some one.date) listed) of
+  [] -> Html/HtmlEmpty
+  newest -> html!{<section aria-labelledby="latest"><h2 id="latest">Latest</h2>{links newest}</section>}
+
+links: List Text -> Html/HtmlNode
+links all = if is-empty all then Html/HtmlEmpty
+  else html!{<ul class="stories" role="list">{map link all}</ul>}
+
+link: Text -> Html/HtmlNode
+link one = html!{<li>
+  <span><a href={one.address}>{one.title}</a>{draft one.is-draft}</span>
+  {maybe Html/HtmlEmpty (\time -> shown-date (date-part time)) one.date}
+  {if one.description == "" then Html/HtmlEmpty else html!{<p>{one.description}</p>}}
+</li>}
+
+tag-links: List String -> Html/HtmlNode
+tag-links tags = html!{<ul class="tags" role="list" aria-label="Tags">{map (\tag ->
+  html!{<li><a href={tag-address tag} rel="tag">{tag}</a></li>}) tags}</ul>}
+
+tag-address: String -> String
+tag-address tag = "/tags/" <> link-to (slug tag) <> "/"
+
+-- | What needs to know where the site will be: the feeds, if a text has a date, and the list of all
+-- pages for search engines.
+feeds: About -> List Text -> List Sheet -> List Output
+feeds known all sheets =
+  let
+    feed = Feed
+      { title = known.title, description = known.description, home = known.address, author = known.author
+      , language = known.language, zone = known.zone, stories = stories all }
+    listed = filter-map (\one -> if one.is-listed then Some one.address else None) sheets
+  in if known.address == "" then [] else File "/sitemap.xml" (sitemap known.address listed)
+    : (if is-empty feed.stories then [] else [File "/feed.xml" (atom "/feed.xml" feed), File "/rss.xml" (rss "/rss.xml" feed)])

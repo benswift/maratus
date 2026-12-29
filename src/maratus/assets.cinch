@@ -26,7 +26,7 @@ export Assets, folder, address, outputs, as-they-are
 
 -- | Files whose names on the site change with what's in them.
 data Assets = {
-  -- | Addresses by the name of the file.
+  -- | The address of each file, by its name.
   known: table/HashMap String String,
   made: List Output,
 }
@@ -41,7 +41,7 @@ outputs assets = assets.made
 -- | Where a file is, for a link to it.
 address: (name: String) -> Assets -> Checked String
 address name assets = case table/lookup-str name assets.known of
-  Some place -> Ok (link-to place)
+  Some place -> Ok place
   None -> Err [problem "" 0 ("there's no " <> name <> " among the assets")]
 
 -- | The files in a folder and below it, at addresses that start with `at`. A style can have
@@ -51,8 +51,8 @@ folder developing at place = do
   found <- files/below place
   if developing then
       Ok (Assets
-        { known = table/from-pairs (map (\file -> (file.name, at <> file.name)) found)
-        , made = map (\file -> Copy (at <> file.name) (under place file.name)) found })
+        { known = table/from-pairs (map (\file -> (file.name, at <> link-to file.name)) found)
+        , made = map (\file -> Copy (at <> link-to file.name) (under place file.name)) found })
     else do
       let is-style = \file -> is-some (without-end ".css" file.name)
       others <- each-hashed at place (filter (\file -> not (is-style file)) found) none []
@@ -66,7 +66,7 @@ folder developing at place = do
 as-they-are: (folder: String) -> [IO] List Output
 as-they-are place = do
   found <- files/below place
-  map (\file -> Copy ("/" <> file.name) (under place file.name)) found
+  map (\file -> Copy ("/" <> link-to file.name) (under place file.name)) found
 
 -- | Take the files as they are, under their new names.
 each-hashed: String -> String -> List files/File -> Assets -> List Problem -> [IO] Checked Assets
@@ -80,7 +80,7 @@ each-hashed at place found assets problems = case found of
         if is-script file.name && imports-others (maybe "" identity (string/from-bytes raw))
           then each-hashed at place rest assets (problem (under place file.name) 0
             "this script imports others by their names, which change here. Build it with Vite, or put it in public" : problems)
-          else each-hashed at place rest (one-more file.name (at <> hashed file.name raw) (\to -> Copy to (under place file.name)) assets) problems
+          else each-hashed at place rest (one-more file.name (at <> link-to (hashed file.name raw)) (\to -> Copy to (under place file.name)) assets) problems
 
 one-more: (name: String) -> (place: String) -> (String -> Output) -> Assets -> Assets
 one-more name place make assets = Assets { known = table/insert-str name place assets.known, made = make place : assets.made }
@@ -138,14 +138,14 @@ styled at place waiting assets =
       _ -> Some (problem (under place one.name) use.line ("there's no file " <> under place use.file))) one.uses) left)
     _ -> styled at place left (foldl (\held one ->
       let content = string/to-bytes (string/concat-all (renamed held one.source 0 one.uses))
-      in one-more one.name (at <> hashed one.name content) (File _ content) held) assets ready)
+      in one-more one.name (at <> link-to (hashed one.name content)) (File _ content) held) assets ready)
 
 renamed: Assets -> String -> Nat -> List Use -> List String
 renamed assets source at uses = case uses of
   [] -> [string/slice-bytes source at (string/byte-length source)]
   use : rest ->
     let (_, end) = parts (string/slice-bytes source use.from use.to)
-    in string/slice-bytes source at use.from : link-to (maybe "" identity (table/lookup-str use.file assets.known)) : end : renamed assets source use.to rest
+    in string/slice-bytes source at use.from : maybe "" identity (table/lookup-str use.file assets.known) : end : renamed assets source use.to rest
 
 -- | The relative addresses in a style: `url(a.svg)`, `url("a.svg")` and `@import "a.css"`.
 uses-in: (file: String) -> String -> List Use

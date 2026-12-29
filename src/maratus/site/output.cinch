@@ -7,16 +7,18 @@ import text/html as html
 import text/scan as scan
 import web/types (SafeHtml, safe-html-raw)
 
-import maratus/addresses (encoded)
+import maratus/addresses (decoded, encoded)
 import maratus/files (under)
 import maratus/files as files
 import maratus/problem (Checked, Problem, problem)
 import maratus/words (split)
 
-export Output (..), address-of, file-name, is-safe, distinct, faults, redirect-page
+export Output (..), address-of, file-of, file-name, is-safe, distinct, faults, redirect-page
 export Written (..), write-all
 
--- | An address starts with `/`. One that ends with `/` is the file `index.html` in a folder.
+-- | Something at an address, which is what a link to it says: `/posts/f%C3%BCr%20dich/` for a
+-- folder `für dich`. It starts with `/`, and one that ends with `/` is the file `index.html` in
+-- a folder.
 data Output
   | Page String SafeHtml
   | File String Bytes
@@ -24,6 +26,9 @@ data Output
   | Copy String String
   -- | An old address, and the one that readers should go to.
   | Moved String String
+  -- | No file of the site: the page at this address comes from this file, which has these links
+  -- in these lines. That's where `check-links` finds one that leads nowhere.
+  | From String String (List (String, Nat))
 
 -- | Where it's on the site.
 address-of: Output -> String
@@ -32,8 +37,13 @@ address-of output = case output of
   File address _ -> address
   Copy address _ -> address
   Moved address _ -> address
+  From address _ _ -> address
 
--- | The file for an address, below the folder of the site.
+-- | Its file, below the folder of the site.
+file-of: Output -> String
+file-of output = file-name (decoded (address-of output))
+
+-- | The file for an address that has been decoded.
 file-name: (address: String) -> String
 file-name address =
   let inner = string/slice-bytes address 1 (string/byte-length address)
@@ -59,7 +69,7 @@ faults-in outputs seen found = case outputs of
   [] -> found
   output : rest ->
     let
-      address = address-of output
+      address = decoded (address-of output)
       name = file-name address
     in if not (is-safe address) then faults-in rest seen (problem "" 0 ("\"" <> address <> "\" can't be an address in the site") : found)
       else case table/lookup-str name seen of
@@ -78,8 +88,9 @@ shown output = case output of
   File _ _ -> "a file"
   Copy _ from -> from
   Moved _ to -> "what leads to " <> to
+  From _ file _ -> file
 
--- | Whether an address stays inside the site.
+-- | Whether an address that has been decoded stays inside the site.
 is-safe: String -> Bool
 is-safe address = case split "/" address of
   "" : parts -> all is-name (init-of parts) && (scan/string-ends-with "/" address || is-name (last-of parts))
@@ -138,7 +149,7 @@ write-all folder outputs = case faults outputs of
           Err what -> Err [problem "" 0 what]
           Ok changed -> do
             let
-              names = map (\output -> file-name (address-of output)) outputs
+              names = map file-of outputs
               wanted = table/from-pairs (map (\name -> (name, ())) names)
               stale = filter (\name -> name /= "" && is-none (table/lookup-str name wanted)) (maybe [] scan/string-lines record)
             removed <- remove-each folder now stale 0
@@ -158,11 +169,12 @@ write-each: String -> table/HashMap String files/File -> List Output -> Nat -> [
 write-each folder now outputs changed = case outputs of
   [] -> Ok changed
   output : rest -> do
-    let name = file-name (address-of output)
+    let name = file-of output
     done <- (case output of
       Page _ content -> put (under folder name) (string/to-bytes (safe-html-raw content))
       File _ content -> put (under folder name) content
       Moved _ to -> put (under folder name) (string/to-bytes (redirect-page to))
+      From _ _ _ -> Ok False
       Copy _ from -> copy-newer from (under folder name) (table/lookup-str name now))
     case done of
       Err what -> Err what

@@ -131,7 +131,8 @@ def plain(home: Path) -> None:
     check("its pages", {"index.html", "posts/hello/index.html", "posts/index.html", "tags/first/index.html", "404.html"} <= made, made)
     check("no feed without an address", not any(name.endswith(".xml") for name in made), made)
 
-    write(site / "site.toml", 'title = "A & B"\naddress = "https://example.org/"\nauthor = "Some One"\nlanguage = "en-AU"\nzone = "+11:00"\n')
+    known = 'title = "A & B"\naddress = "https://example.org/"\nauthor = "Some One"\nlanguage = "en-AU"\nzone = "+11:00"\n'
+    write(site / "site.toml", known)
     write(posts / "draft.md", "---\ntitle: Hidden words\ndate: 2026-12-01\ndraft: true\ntags: [hidden]\n---\n\n![](hidden.svg)\n")
     write(posts / "hidden.svg", "<svg/>")
     write(posts / "für dich.md", "---\ntitle: Für & dich\ndate: 2026-12-03T09:30:00\n---\n\n[There](hello.md#code)\n")
@@ -285,6 +286,19 @@ tags: [first]
     code, said = run(site, "build", "--out", "elsewhere")
     check("a folder with other files is left alone", code == 1 and names(site / "elsewhere") == {"mine.txt"}, said)
     check("check", run(site, "check")[0] == 0)
+    own_layout(site)
+    settings = {
+        "a misspelt name": ('author = "A"\n\ntitel = "B"\n', 'site.toml:3: "titel" isn\'t a field here. There are title, description, address, author, language, zone\n'),
+        "no words": ("title = [1, 2]\n", 'site.toml:1: "title" should be words, and it\'s a list\n'),
+        "half an address": ('title = "A"\naddress = "example.org"\n', 'site.toml:2: "address" should be an address such as https://example.org, and it\'s "example.org"\n'),
+        "no quotes": ("title = A & B\n", "site.toml:1: "),
+        "one name twice": ('title = "A"\ntitle = "B"\n', "site.toml:1: there are two of title\n"),
+    }
+    for name, (words, expected) in settings.items():
+        write(site / "site.toml", words)
+        code, said = run(site, "check")
+        check("settings: " + name, code == 1 and (said == expected or expected.endswith(": ") and said.startswith(expected)), said)
+    write(site / "site.toml", known)
 
     server = Server(site, "dev")
     server.listen()
@@ -402,6 +416,42 @@ tags: [first]
     check("words that make no sense", all(found[words][0] == 64 and found[words][1].startswith(said) for words, said in wrong.items()), found)
 
 
+LAYOUT = """<!doctype html>
+<html lang="{{.language}}">
+<title>{{if eq .here "/"}}{{.site}}{{else}}{{.title}} at {{.site}}{{end}}</title>
+{{.head}}
+{{range .menu}}<a href="{{.address}}"{{if eq .address $.here}} aria-current="page"{{end}}>{{.name}}</a>{{end}}
+<main>{{.content}}</main>
+<p>{{.author}}</p>
+"""
+
+
+def own_layout(site: Path) -> None:
+    """A layout that somebody has written, without a program."""
+    write(site / "layout.html", LAYOUT)
+    code, said = run(site, "build")
+    page = (site / "dist/posts/index.html").read_text()
+    check("a layout: its pages", code == 0 and page.startswith('<!doctype html>\n<html lang="en-AU">\n<title>Posts at A &amp; B</title>'), said + page)
+    check("a layout: the menu", '\n<a href="/posts/" aria-current="page">Posts</a>\n<main><h1>Posts</h1>' in page, page)
+    check("a layout: the head", '<link rel="canonical" href="https://example.org/posts/">' in page and 'href="/feed.xml"' in page, page)
+    check("a layout: the start", "<title>A &amp; B</title>" in (site / "dist/index.html").read_text())
+    mistakes = {
+        "a misspelt name": ("{{.titel}}{{.content}}", "layout.html:1: there's no {{.titel}} here. There are site, title, "),
+        "no content": ("<p>\n{{.title}}", "layout.html: there's no {{.content}}, which stands for the text of a page\n"),
+        "no end of a brace": ("\n{{.title}\n{{.content}}", "layout.html:2: this {{ has no }}\n"),
+        "no end of a part": ("{{if .title}}{{.content}}", "layout.html: an {{if …}}, {{range …}} or {{with …}} has no {{end}}\n"),
+        "a function that isn't there": ("\n\n{{shout .title}}{{.content}}", 'layout.html:3: function "shout" not defined\n'),
+        "a name in the wrong place": ("{{range .menu}}{{.title}}{{end}}{{.content}}", "layout.html: inside of {{range .menu}} there are only .name and .address"),
+        "HTML without an end": ('{{.content}}<a href="', "layout.html: the HTML ends inside of a tag"),
+        "a dead link": ('{{.content}}<a href="/gone/">Gone</a>', ": a link leads nowhere: /gone/, and on "),
+    }
+    for name, (words, expected) in mistakes.items():
+        write(site / "layout.html", words)
+        code, said = run(site, "check")
+        check("a layout: " + name, code == 1 and expected in said and said.count("\n") == 1, said)
+    (site / "layout.html").unlink()
+
+
 def slides(home: Path) -> None:
     run(home, "new", "lectures")
     site = home / "lectures"
@@ -457,11 +507,11 @@ tags: [first]
     check("unlisted: the pages are there, and ask search engines to leave them out", code == 0 and all('<meta name="robots" content="noindex">' in (dist / name).read_text() for name in quiet), said)
     others = {name: (dist / name).read_text() for name in names(dist) - quiet - {"posts/about/index.html"} if name.endswith((".html", ".xml"))}
     check("unlisted: no menu, list, tag, feed or sitemap has them", len(others) > 8 and not any("nseen" in name + text or "/quiet/" in text for name, text in others.items()), sorted(others))
-    check("unlisted: only they say so", not any("noindex" in text for text in others.values()))
+    check("unlisted: only they say so", [name for name, text in others.items() if "noindex" in text] == ["404.html"])
     styles = re.findall(r'rel="stylesheet" href="([^"]+)"', (dist / "talks/bread/index.html").read_text())
     check("slides: the site's own look comes last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
     mistakes = {
-        "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.deck\.mdx: this has the address /talks/bread/ like content/talks/bread\.md"),
+        "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.md: this has the address /talks/bread/ like content/talks/bread\.deck\.mdx"),
         "a mistake on a slide": ("bad.deck.mdx", "# A\n\n---\n\n{/* _klass: b */}\n", r"content/talks/bad\.deck\.mdx:5: there's no _klass for a slide"),
         "a missing part": ("bad.deck.mdx", "# A\n\n{/* @include _parts/nope.mdx */}\n", r"content/talks/bad\.deck\.mdx:3: there's no file content/talks/_parts/nope\.mdx"),
         "a missing background": ("bad.deck.mdx", "![bg](nope.avif)\n", r"content/talks/bad\.deck\.mdx:1: there's no file content/talks/nope\.avif"),
@@ -499,49 +549,70 @@ main = do
 """
 
 
-CLUB = """import text/show (nat-to-string)
+MORE = """import category/applicative (pure)
 import web/html as Html
+import web/types (SafeHtml)
 import syntax web/html as html
 
-import maratus/decode (number, required, text)
+import maratus/decode (Decoder, number, required, text)
 import maratus/markdown/components (usual)
-import maratus/plain (Changes, Kind, Look, kind, link, neighbours, plain-with, unchanged, usual-look)
-import maratus/site (Copy, program)
-import maratus/theme (Frame, frame, shown-number)
+import maratus/markdown/tree (Use)
+import maratus/problem (Checked)
+import maratus/theme (shown-number)
+import maratus/words (split)
 
-main: [IO] Int
-main = program (plain-with (\\setting -> Ok (Changes
-  { kinds = [walks, talks]
-  , around = if setting.drafts then (\\_ content -> content)
-      else (\\about content -> frame (Frame { ..about, menu = ("First", "/extra/") : about.menu }) content)
-  , shows = \\use content -> if use.name == "Loud" then Ok (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
-  , others = \\page -> [page "/extra/" "Extra" "One more" (html!{<p>No file makes this.</p>}), Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"]
-  })))
+data More
+  | Walk F64
+  | Talk String
+  | Neither
 
-walks: Kind
-walks = kind "walks" (required "length" number) (Look
-  { above = \\all one -> html!{<p>{nat-to-string (list-size all)} walks, {shown-number 1 one.more} km</p>}
-  , below = \\all one ->
-      let (before, after) = neighbours all one
-      in html!{<nav>{maybe Html/HtmlEmpty link before}|{maybe Html/HtmlEmpty link after}</nav>}
-  , list = \\all -> html!{<ol>{map (\\one -> html!{<li>{link one} {shown-number 1 one.more}</li>}) all}</ol>}
-  })
+more: (name: String) -> Decoder More
+more name = case split "/" name of
+  "walks" : _ -> map Walk (required "length" number)
+  "talks" : _ -> map Talk (required "place" text)
+  _ -> pure Neither
 
-list-size: List a -> Nat
-list-size values = foldl (\\count _ -> count + 1) 0 values
+shows: Use -> SafeHtml -> Checked SafeHtml
+shows use content = if use.name == "Loud" then Ok (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
 
-talks: Kind
-talks = kind "talks" (required "place" text) usual-look
+said: More -> Html/HtmlNode
+said one = case one of
+  Walk length -> html!{<b>{shown-number 1 length} km</b>}
+  Talk place -> html!{<b>{place}</b>}
+  Neither -> Html/HtmlEmpty
 """
 
 
-def kinds(home: Path) -> None:
-    """A program that changes the usual site."""
-    run(home, "new", "club")
+def edit(file: Path, *changes: tuple[str, str]) -> None:
+    text = file.read_text()
+    for old, new in changes:
+        assert text.count(old) == 1, (file, old, text.count(old))
+        text = text.replace(old, new)
+    write(file, text)
+
+
+def club(home: Path) -> None:
+    """The program of a site whose files say more, and that has other pages too."""
+    run(home, "new", "club", "--code")
     site = home / "club"
-    template = (TEMPLATES / "pages/package.toml").read_text()
-    write(site / "package.toml", template.replace("@NAME@", "club").replace("@VERSION@", "0.1.0"))
-    write(site / "src/main.cinch", CLUB)
+    write(site / "src/more.cinch", MORE)
+    edit(
+        site / "src/main.cinch",
+        ("import maratus/articles (articles, menu)", "import maratus/articles (articles-with, menu)"),
+        ("import maratus/site (Output,", "import maratus/site (Copy, Output,"),
+        ("import pages (feeds, pages)", "import more (more, shows)\nimport pages (feeds, pages)"),
+        ("articles setting", "articles-with more shows setting"),
+        ("menu = menu found.all", 'menu = ("First", "/extra/") : menu found.all'),
+        ("    [files\n", '    [[Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"]\n    , files\n'),
+    )
+    edit(
+        site / "src/pages.cinch",
+        ("import layout (About, Sheet)", "import layout (About, Sheet)\nimport more (More, said)"),
+        ("type Text = Article Unit", "type Text = Article More"),
+        ("  {about one}\n", "  {about one}{said one.more}\n"),
+        ("{one.title}</a>{draft one.is-draft}", "{one.title}</a>{draft one.is-draft} {said one.more}"),
+        (", [missing] ]", ', [page "/extra/" "Extra" (html!{<p>No file makes this.</p>}), missing] ]'),
+    )
     write(site / "site.toml", 'title = "Club"\naddress = "https://example.org"\n')
     write(site / "public/same.txt", "same")
     walks = {
@@ -556,23 +627,20 @@ def kinds(home: Path) -> None:
     write(site / "content/walks/index.md", "---\nlength: 0\nunlisted: true\n---\n\n# All walks\n\nThey start at nine.\n")
     write(site / "content/talks/moss.mdx", '---\nplace: Hall\ndescription: Green\n---\n\n<Loud>\nHello [ridge](../walks/ridge.md)\n</Loud>\n')
     status, said = run(site, "build")
-    check("kinds: a build", status == 0 and " and 6 other files" in said, said)
+    check("types: a build", status == 0, said)
     page = lambda name: (site / "dist" / name / "index.html").read_text()  # noqa: E731
     found = page("walks")
-    ordered = '<ol><li><a href="/walks/2026/creek/">Creek</a> 9.2</li><li><a href="/walks/coast/">Coast &amp; cliffs</a> 6.5</li><li><a href="/walks/ridge/">Ridge</a> 12</li></ol>'
-    check("kinds: a list below the folder's text", ordered in found and found.index("start at nine") < found.index("<ol>"), found)
+    places = [found.find(one) for one in ("start at nine", ">Creek</a>", "<b>9.2 km</b>", ">Coast &amp; cliffs</a>", "<b>6.5 km</b>", ">Ridge</a>", "<b>12 km</b>")]
+    check("types: what files say is in the list below the folder's text", -1 not in places and places == sorted(places), found)
     found = page("walks/coast")
-    check("kinds: above and below a text", 0 < found.find("<p>3 walks, 6.5 km</p>") < found.find("Words.") < found.find('<nav><a href="/walks/2026/creek/">Creek</a>|<a href="/walks/ridge/">Ridge</a></nav>'), found)
-    check("kinds: the ends of the list", '<nav><a href="/walks/coast/">Coast &amp; cliffs</a>|</nav>' in page("walks/ridge") and '<nav>|<a href="/walks/coast/">Coast &amp; cliffs</a></nav>' in page("walks/2026/creek"))
-    check("kinds: the usual list", '<ul class="stories" role="list"><li><span><a href="/talks/moss/">Moss</a></span><p>Green</p></li></ul>' in page("talks"), page("talks"))
-    check("kinds: a component of its own", '<strong><p>Hello <a href="/walks/ridge/">ridge</a></p>' in page("talks/moss"), page("talks/moss"))
-    check("kinds: tags and feeds as usual", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
+    check("types: and on their pages", 0 < found.find("<b>6.5 km</b>") < found.find("Words."), found)
+    check("types: another kind", "<b>Hall</b>" in page("talks") and "<p>Green</p>" in page("talks"), page("talks"))
+    check("types: a component of its own", '<strong><p>Hello <a href="/walks/ridge/">ridge</a></p>' in page("talks/moss"), page("talks/moss"))
+    check("types: tags and feeds as usual", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
     places = (site / "dist/sitemap.xml").read_text()
-    check("kinds: another page, in the menu and the sitemap", "<h1>Extra</h1><p>No file" in page("extra") and '<li><a href="/extra/" aria-current="page">First</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
+    check("types: another page, in the menu and the sitemap", "<h1>Extra</h1><p>No file" in page("extra") and '<li><a href="/extra/" aria-current="page">First</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
     status, said = run(site, "build", "--drafts", "--out", "with-drafts")
-    drafts = site / "with-drafts"
-    check("kinds: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> 1<' in (drafts / "walks/index.html").read_text(), said)
-    check("kinds: the usual styles are only there if a page has them", (site / "dist/theme.css").exists() and not (drafts / "theme.css").exists())
+    check("types: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> <b>1 km<' in (site / "with-drafts/walks/index.html").read_text(), said)
     mistakes = {
         "a wrong value": ("content/walks/steep.md", "---\nlength: far\n---\n", 'content/walks/steep.md:2: "length" should be a number'),
         "two pages for an address": ("content/extra.md", "Hello\n", "two pages have the address /extra/"),
@@ -581,27 +649,60 @@ def kinds(home: Path) -> None:
     for name, (file, words, expected) in mistakes.items():
         write(site / file, words)
         status, said = run(site, "check")
-        check("kinds: " + name, status == 1 and expected in said and said.count("\n") == 1, said)
+        check("types: " + name, status == 1 and expected in said and said.count("\n") == 1, said)
         (site / file).unlink()
 
 
+def everything(site: Path) -> None:
+    """What a site can have without a program."""
+    write(site / "site.toml", 'title = "A & B"\ndescription = "All of it"\naddress = "https://example.org/"\nauthor = "Some One"\nlanguage = "en-AU"\nzone = "+11:00"\n')
+    files = {
+        "notes/index.md": "---\nmenu: false\n---\n\n# Notes\n\n[A note](deep/er/one.md)\n",
+        "notes/deep/er/one.md": "---\ndate: 2026-12-02\nupdated: 2026-12-05\ntags: [Für dich, two]\ndescription: One & only\n---\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n## Part\n\n![A dot](dot.svg)\n",
+        "notes/deep/er/dot.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        "für dich.md": ":::tip\nHello\n:::\n",
+        "quiet.md": "---\nunlisted: true\ntags: [none]\n---\n\nQuiet.\n",
+        "later.md": "---\ndraft: true\n---\n\nLater.\n",
+        "talk.deck.mdx": "---\ndate: 2026-12-03\n---\n\n# A talk\n\n---\n\nWords.\n",
+    }
+    for name, text in files.items():
+        write(site / "content" / name, text)
+    write(site / "public/favicon.svg", files["notes/deep/er/dot.svg"])
+    write(site / "public/site.css", ":root { --accent: teal; }\n")
+    write(site / "public/deck.css", ":root { --accent: teal; }\n")
+
+
 def code(home: Path) -> None:
+    run(home, "new", "same")
+    everything(home / "same")
+    status, said = run(home / "same", "build", "--drafts", "--out", "before")
+    check("a site before it has a program", status == 0, said)
+    status, said = run(home / "same", "new", "--code")
+    check("a program for it", status == 0 and "the same as before" in said, said)
+    status, said = run(home / "same", "new", "--code")
+    check("a program doesn't replace one", status == 1 and said == "package.toml is there already\n", said)
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
     source = (site / "src/pages.cinch").read_text()
-    main = site / "src/main.cinch"
-    write(main, main.read_text()
-        .replace("import maratus/site (Output,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (Copy, File, Output,")
-        .replace('[Page "/"', '[Copy "/notes.txt" "elsewhere/notes.txt", File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]), Page "/"'))
+    around = (site / "src/layout.cinch").read_text()
+    edit(
+        site / "src/main.cinch",
+        ("import maratus/site (Output,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (Copy, File, Output,"),
+        ("    [files\n", '    [[Copy "/notes.txt" "elsewhere/notes.txt", File "/sitemap-index.xml" (sitemap-index "https://example.org" ["/a&b.xml"])]\n    , files\n'),
+    )
     manifest = site / "package.toml"
     write(manifest, manifest.read_text() + 'watches = ["elsewhere"]\n')
     write(site / "elsewhere/notes.txt", "one")
     mistakes = {
-        "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
-        "a field that isn't there": (source.replace("entry.front.title}</a>", "entry.front.titel}</a>"), "titel", source.split("entry.front.title}</a>")[0].count("\n") + 1),
-        "a missing module": (source.replace("import maratus/theme", "import maratus/themes"), "no module called maratus/themes", source.split("import maratus/theme")[0].count("\n") + 1),
-        "a mistake in the syntax": (source + "\nx = (1 +\n", "", source.count("\n") + 3),
+        name: (source.replace(old, new), words, source.split(old)[0].count("\n") + 1)
+        for name, old, new, words in (
+            ("a mistake in a template", "{shown-date (date-part time)}{changed}", "{shown-day (date-part time)}{changed}", "shown-day"),
+            ("a field that isn't there", "{one.description}</p>", "{one.descriptoin}</p>", "descriptoin"),
+            ("a missing module", "import maratus/theme (", "import maratus/themes (", "no module called maratus/themes"),
+        )
     }
+    assert all(text != source for text, _, _ in mistakes.values())
+    mistakes["a mistake in the syntax"] = (source + "\nx = (1 +\n", "", source.count("\n") + 3)
     # Compiling is slow, so everything that can happens at the same time.
     with ThreadPoolExecutor(min(32, os.cpu_count() or 1)) as pool:
         shutil.copytree(site, home / "tested")
@@ -609,7 +710,8 @@ def code(home: Path) -> None:
         shutil.copytree(site, home / "crashed")
         write(home / "crashed/tests/crash.cinch", CRASH)
         crashed = pool.submit(run, home / "crashed", "test", "crash")
-        changed = pool.submit(kinds, home)
+        changed = pool.submit(club, home)
+        same = pool.submit(run, home / "same", "build", "--drafts")
         run(home, "new", "lunch", "--live")
         # It can name a package that Maratus brings along, and gets the same one.
         manifest = home / "lunch/package.toml"
@@ -628,10 +730,6 @@ def code(home: Path) -> None:
         check("a build", status == 0 and {"index.html", "posts/hello/index.html"} <= names(site / "dist"), said)
         places = [one.text for one in xml.parse(site / "dist/sitemap-index.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
         check("a file of its own, with a list of sitemaps", places == ["https://example.org/a&b.xml"], places)
-        page = (site / "dist/posts/hello/index.html").read_text()
-        check("the program's own layout", "<main><h1>Hello</h1>" in page, page)
-        styles = re.findall(r'<link rel="stylesheet" href="/(assets/site\.[0-9a-f]+\.css)">', page)
-        check("the program's own styles", len(styles) == 1 and (site / "dist" / styles[0]).read_text() == (site / "assets/site.css").read_text(), page)
         start = time.monotonic()
         status, said = run(site, "build")
         check("a build with no changes", " 0 changed" in said and time.monotonic() - start < 2, said)
@@ -645,15 +743,21 @@ def code(home: Path) -> None:
         status, said = run(site, "build")
         check("a misspelt field", status == 1 and 'content/posts/secret.md:4: "drafft" isn\'t a field here' in said, said)
         secret.unlink()
-        write(site / "content/posts/lost.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Nowhere](nowhere/) and [gone](/gone/)\n")
-        write(site / "content/posts/lost-too.md", "---\ntitle: Lost too\ndate: 2026-12-27\n---\n\n[Gone](/gone/)\n")
+        write(site / "content/posts/lost.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Nowhere](nowhere/)\n")
         status, said = run(site, "build")
-        check("a link that leads nowhere", status == 1 and "content/posts/lost.md:6: a link leads nowhere: nowhere/" in said, said)
-        check("the same dead link on two pages", all(f"content/posts/{name}.md:6: a link leads nowhere: /gone/" in said for name in ("lost", "lost-too")), said)
+        check("a link that leads nowhere", status == 1 and "content/posts/lost.md:6: there's no file content/posts/nowhere for this link: nowhere/" in said, said)
+        for name in ("lost", "lost-too"):
+            write(site / f"content/posts/{name}.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Gone](/gone/)\n")
+        status, said = run(site, "build")
+        check("the same dead link on two pages", status == 1 and all(f"content/posts/{name}.md:6: a link leads nowhere: /gone/" in said for name in ("lost", "lost-too")), said)
         for name in ("lost", "lost-too"):
             (site / f"content/posts/{name}.md").unlink()
         status, said = tested.result()
         check("its tests", status == 0 and "2 passed" in said, said)
+        status, said = same.result()
+        before, after = ({name: (home / "same" / folder / name).read_bytes() for name in names(home / "same" / folder)} for folder in ("before", "dist"))
+        different = [name for name in before.keys() | after.keys() if before.get(name) != after.get(name)]
+        check("the program makes the same site as the command", status == 0 and len(after) > 20 and not different, (said, different))
         changed.result()
         status, said = crashed.result()
         check("a test that crashes", status == 139 and "before\n" in said and said.endswith("The program crashed\n"), said)
@@ -705,28 +809,28 @@ def code(home: Path) -> None:
     subprocess.run(["cp", "-p", COMMAND, again], check=True)
     again.replace(COMMAND)
     first = server.get("/")[2]
-    file = site / "src/pages.cinch"
+    file = site / "src/layout.cinch"
     at = time.monotonic()
     write(site / "elsewhere/notes.txt", "two")
     found = server.next("changed", at)
     check("dev: a change outside the usual folders", found and found[0] == ["/notes.txt"] and server.get("/notes.txt")[2] == "two", found)
     at = time.monotonic()
-    write(file, source.replace("<main>", "<main nope={gone}>"))
+    write(file, around.replace("<main ", "<main nope={gone} "))
     found = server.next("problems", at, 60)
-    check("dev: a mistake in the program shows in the page", found and "src/pages.cinch:" in str(found[0]), found)
+    check("dev: a mistake in the program shows in the page", found and "src/layout.cinch:" in str(found[0]), found)
     check("dev: the last program that worked goes on", server.get("/")[2] == first)
     said = len(server.said)
-    write(file, source.replace("<main>", '<main class="old">'))
+    write(file, around.replace("<main ", '<main class="old" '))
     time.sleep(3)
     at = time.monotonic()
     write(site / "content/posts/hello.md", "---\ntitle: Meanwhile\ndate: 2026-12-27\n---\n\nHello\n")
     found = server.next("changed", at)
-    check("dev: a text can change while the program is compiled", found and found[0] == ["/", "/posts/hello/"] and "Meanwhile" in server.get("/")[2], found)
+    check("dev: a text can change while the program is compiled", found and set(found[0]) == {"/", "/posts/", "/posts/hello/", "/tags/", "/tags/first/"} and "Meanwhile" in server.get("/")[2], found)
     time.sleep(1)
     at = time.monotonic()
-    write(file, source.replace("<main>", '<main class="new">'))
+    write(file, around.replace("<main ", '<main class="new" '))
     found = server.next("changed", at, 90)
-    check(f"dev: a new program takes over ({found[1] if found else 99:.0f} s), and pages hear what's different", found and found[0] == ["/", "/posts/hello/"] and 'class="new"' in server.get("/")[2], found)
+    check(f"dev: a new program takes over ({found[1] if found else 99:.0f} s), and pages hear what's different", found and set(found[0]) == {"/", "/404.html", "/posts/", "/posts/hello/"} and 'class="new"' in server.get("/")[2], found)
     more = [line.split(" in ")[0].strip() for line in server.said[said:] if line.startswith("compil")]
     check("dev: a second change doesn't wait for the first", more[:3] == ["compiling", "compiling", "compiled"], more)
     server.stop()

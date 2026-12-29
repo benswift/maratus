@@ -9,24 +9,26 @@ import text/scan as scan
 import text/show (nat-to-string)
 import text/time/iso as iso
 
+import maratus/addresses (link-to)
 import maratus/build (Built, Meanwhile, Order, build-unless)
 import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/memory (free, set-word, word-at, zeroed)
-import maratus/plain (plain)
 import maratus/problem (Checked, Problem, describe, problem)
 import maratus/process as process
 import maratus/program (problems-setting, serving)
 import maratus/project (Package, framework, inputs, manifest-name, packages, watched)
 import maratus/serve (Program)
 import maratus/serve/sockets (free-port)
-import maratus/site (Setting, program-with)
+import maratus/site (Setting, made-by, program-with, site)
 import maratus/site/output (Copy, Output)
 import maratus/site/preview (show-folder, work-on)
 import maratus/terminal (
   Known, arguments, complain, complain-of, has, misused, option, say, understood
 )
-import maratus/words (replace, split, without-end)
+import maratus/words (replace, split, without-end, without-start)
+
+import plain (make)
 
 main: Program Int
 main = do
@@ -80,9 +82,11 @@ helps =
 
     Makes a folder with a project: Markdown that's a site as it is, unless you want
 
-      --code  a site with a layout and types of its own, in Cinch
+      --code  the same site with the program that makes it, for you to change
       --live  an application whose pages stay connected to it
       --data  such an application with a database of SQLite
+
+    In the folder of a site, `maratus new --code` adds the program to it.
     """)
   , ("dev", """
     maratus dev [OPTION]...
@@ -241,13 +245,13 @@ without-code words = do
       1
     "dev" : rest -> do
       asked <- understood while-working rest
-      work-on usual-sources (\_ -> plain.make (Setting { drafts = not (has "no-drafts" asked), developing = True })) asked
+      work-on usual-sources (\_ -> made-by (site make) (Setting { drafts = not (has "no-drafts" asked), developing = True })) asked
     "serve" : rest -> show rest
-    _ -> program-with plain words
+    _ -> program-with (site make) words
 
 -- | What a site is made from, if its manifest doesn't name more. They don't have to be there.
 usual-sources: List String
-usual-sources = ["content", "assets", "public", "data", "site.toml"]
+usual-sources = ["content", "assets", "public", "data", "site.toml", "layout.html"]
 
 -- | The options for a site that somebody works on.
 while-working: Known
@@ -287,45 +291,79 @@ files-from words folder = do
 
 -- | The address of a file in the folder of a site.
 address-in: (name: String) -> String
-address-in name = case without-end "index.html" name of
-  Some folder | folder == "" || scan/string-ends-with "/" folder -> "/" <> folder
-  _ -> "/" <> name
+address-in name = "/" <> link-to (case without-end "index.html" name of
+  Some folder | folder == "" || scan/string-ends-with "/" folder -> folder
+  _ -> name)
 
 -- New projects
 
 new-project: List String -> [IO] Int
 new-project words = do
   asked <- understood [("code", ""), ("live", ""), ("data", "")] words
-  let kind = if has "data" asked then "data" else if has "live" asked then "live" else if has "code" asked then "pages" else "site"
+  let
+    templates = case () of
+      _ | has "data" asked -> ["data"]
+      _ | has "live" asked -> ["live"]
+      _ | has "code" asked -> ["site", "code"]
+      _ -> ["site"]
+  there <- files/exists "content"
   case asked.plain of
     [name] -> do
-      there <- files/exists name
-      found <- framework
-      case found of
-        _ | there -> do
-          complain (name <> " is there already")
-          1
-        None -> do
-          complain "The templates are in the folder of Maratus, and this command isn't. Set MARATUS_HOME to that folder"
-          1
-        Some (home, version) -> do
-          date <- today ()
-          let
-            template = under home ("templates/" <> kind)
-            told =
-              [("@NAME@", last-part name), ("@VERSION@", version), ("@DATE@", date)]
-          listed <- files/below template
-          made <- fill template name told listed
-          case made of
-            Err what -> do
-              complain what
-              1
-            Ok _ -> do
-              say (name <> " is ready. Next:\n\n  cd " <> name <> "\n  maratus dev")
-              0
+      taken <- files/exists name
+      if taken then no-project (name <> " is there already")
+        else from-templates templates name (last-part name) (name <> " is ready. Next:\n\n  cd " <> name <> "\n  maratus dev")
+    [] | there && templates == ["site", "code"] -> do
+      here <- absolute "."
+      own-layout <- files/exists "layout.html"
+      let same = if own-layout then ". Its layout is in src/layout.cinch, and it doesn't use layout.html" else ", the same as before"
+      from-templates ["code"] "." (last-part here) (string/concat-all ["The program in src makes this site now", same, ". Next:\n\n  maratus dev"])
     _ -> do
       complain "Say what to call it: maratus new NAME [--code | --live | --data]"
       misused
+
+no-project: (why: String) -> [IO] Int
+no-project why = do
+  complain why
+  1
+
+-- | Fill a folder from some templates, unless that would write over a file.
+from-templates: (templates: List String) -> (folder: String) -> (name: String) -> (done: String) -> [IO] Int
+from-templates templates folder name done = do
+  found <- framework
+  case found of
+    None -> no-project "The templates are in the folder of Maratus, and this command isn't. Set MARATUS_HOME to that folder"
+    Some (home, version) -> do
+      date <- today ()
+      listed <- each-template (map (\one -> under home ("templates/" <> one)) templates) folder []
+      taken <- first-there (map (\(_, to) -> to) listed)
+      case taken of
+        Some file -> no-project (without-dot file <> " is there already")
+        None -> do
+          made <- fill [("@NAME@", name), ("@VERSION@", version), ("@DATE@", date)] listed
+          case made of
+            Err what -> no-project what
+            Ok _ -> do
+              say done
+              0
+
+-- | The files of these templates, and where each belongs.
+each-template: List String -> (folder: String) -> List (String, String) -> [IO] List (String, String)
+each-template templates folder found = case templates of
+  [] -> found
+  one : rest -> do
+    listed <- files/below one
+    each-template rest folder (append found (map (\file ->
+      (under one file.name, under folder (if file.name == "gitignore" then ".gitignore" else file.name))) listed))
+
+first-there: List String -> [IO] Option String
+first-there names = case names of
+  [] -> None
+  name : rest -> do
+    there <- files/exists name
+    if there then Some name else first-there rest
+
+without-dot: String -> String
+without-dot file = maybe file identity (without-start "./" file)
 
 foreign import ccall "localtime_r" local-time: (seconds: I64) -> (parts: I64) -> [IO] I64
 
@@ -343,16 +381,16 @@ today _ = do
   free memory
   maybe "2000-01-01" (\now -> iso/date-to-string (date-part now)) (from-epoch-seconds-nanos-utc (wrapping-add-i64 seconds ahead) 0)
 
-fill: (template: String) -> (target: String) -> List (String, String) -> List files/File -> [IO] Result String Unit
-fill template target told listed = case listed of
+-- | Write each of these files from its template, with these words in place of their marks.
+fill: List (String, String) -> List (String, String) -> [IO] Result String Unit
+fill told listed = case listed of
   [] -> Ok ()
-  file : rest -> do
-    source <- files/read-text (under template file.name)
-    let name = if file.name == "gitignore" then ".gitignore" else file.name
-    done <- files/write (under target name) (string/to-bytes (foldl (\text (mark, words) -> replace mark words text) (maybe "" identity source) told))
+  (from, to) : rest -> do
+    source <- files/read-text from
+    done <- files/write to (string/to-bytes (foldl (\text (mark, words) -> replace mark words text) (maybe "" identity source) told))
     case done of
       Err what -> Err what
-      Ok _ -> fill template target told rest
+      Ok _ -> fill told rest
 
 -- Projects with a program
 

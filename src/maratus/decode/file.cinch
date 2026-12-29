@@ -1,0 +1,68 @@
+-- Typed values from a file of data, such as the settings of a site:
+--
+--     about <-? from-file about "site.toml"
+import algebra/semigroup
+import data/int as int
+import data/list (find-index)
+import data/string as string
+import text/scan as scan
+import text/toml as toml
+
+import maratus/decode (Decoder)
+import maratus/files as files
+import maratus/problem (Checked, in-file, problem)
+import maratus/words (before, split)
+import maratus/yaml (Field, Fields, Flag, Fraction, Items, Mistake, Nothing, Value, Whole, Words)
+import maratus/yaml as yaml
+
+export from-file
+
+-- | What's in a file with TOML, YAML or JSON, which its name ends with. A file that isn't there
+-- is like an empty one, so it only has to be there if the decoder needs something from it.
+from-file: Decoder a -> (file: String) -> [IO] Checked a
+from-file decoder file = do
+  source <- files/read-text file
+  case source of
+    None -> case decoder.run (Value { line = 0, content = Nothing }) of
+      Ok found -> Ok found
+      Err _ -> Err [problem file 0 "there's no such file"]
+    Some words -> do
+      read <- (if scan/string-ends-with ".toml" file then from-toml words else yaml/read 1 words)
+      case read of
+        Err mistake -> Err [problem file mistake.at mistake.what]
+        Ok value -> in-file file (decoder.run value)
+
+-- TOML as YAML, which has the same kinds of values
+
+from-toml: String -> Result Mistake Value
+from-toml source = case toml/decode source of
+  Err (toml/Syntax line what) -> Err (Mistake { at = line, what })
+  Err (toml/DuplicateKey name) -> Err (Mistake { at = line-of source name, what = "there are two of " <> name })
+  Err _ -> Err (Mistake { at = 0, what = "this isn't TOML" })
+  Ok (toml/TTable rows) -> Ok (Value { line = 1, content = Fields (map (\(name, value) ->
+    Field { name, value = from-value (line-of source name) value }) rows) })
+  Ok _ -> Err (Mistake { at = 0, what = "this isn't TOML" })
+
+-- | What's in a table or a list has the line where that starts, because the library doesn't say
+-- more.
+from-value: (line: Nat) -> toml/Value -> Value
+from-value line value = Value { line, content = case value of
+  toml/TString words -> Words words
+  toml/TInteger number -> maybe (Words (string/from-int number)) Whole (int/checked-to-i64 number)
+  toml/TFloat number -> Fraction number
+  toml/TBool held -> Flag held
+  toml/TDateTime words -> Words words
+  toml/TDate words -> Words words
+  toml/TTime words -> Words words
+  toml/TArray values -> Items (map (from-value line) values)
+  toml/TTable rows -> Fields (map (\(name, inner) -> Field { name, value = from-value line inner }) rows) }
+
+-- | The first line that gives this name a value or starts its table, or 0.
+line-of: (source: String) -> (name: String) -> Nat
+line-of source name =
+  let
+    starts = concat-map (\mark -> [mark <> name <> "]", mark <> name <> "."]) ["", "[", "[["]
+    is-its = \line ->
+      let word = scan/string-strip (before "=" line)
+      in word == name || any (\start -> scan/string-starts-with start word) starts
+  in maybe 0 (_ + 1) (find-index is-its (split "\n" source))

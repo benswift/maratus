@@ -8,6 +8,7 @@
 //   one, or until the guide ends. With `fails` after `sh`, the last line has to
 // - `text` is a part of what the commands before it wrote, with … for anything
 // - a block with title="FILE" is a whole file, which is written there
+// - `diff` with a title is a change of that file. A line with only … leads to the next place
 // - `json` is what goes over the wire, for the checks to compare
 // - any other block has to be in a file of the project or of this repository, apart from the
 //   white space. A line with only … leaves something out
@@ -55,6 +56,21 @@ function blocks(source) {
   }
   if (open) throw new Error(`the block in line ${open.line} doesn't end`);
   return found;
+}
+
+/** A text after these changes, each of which has to fit whole lines in one place. */
+function changed(source, lines) {
+  const places = [[]];
+  for (const line of lines) line === "…" ? places.push([]) : places.at(-1).push(line);
+  for (const place of places) {
+    const without = (mark) =>
+      place.filter((line) => line[0] !== mark).map((line) => line.slice(1)).join("\n");
+    const before = `\n${without("+")}\n`;
+    const count = `\n${source}`.split(before).length - 1;
+    if (count !== 1) throw new Error(`this is there ${count} times:${before}`);
+    source = `\n${source}`.replace(before, () => `\n${without("-")}\n`).slice(1);
+  }
+  return source;
 }
 
 /** What's wrong with the links to files in one of them, and to their headings. */
@@ -180,7 +196,10 @@ async function follow(name, home) {
       const text = block.lines.join("\n");
       const problem = (what) => wrong.push(`${basename(file)}:${block.line}: ${what}`);
       if (block.skip) said = "";
-      else if (block.title) {
+      else if (block.language === "diff") {
+        const changes = join(folder, block.title);
+        writeFileSync(changes, changed(readFileSync(changes, "utf8"), block.lines));
+      } else if (block.title) {
         mkdirSync(dirname(join(folder, block.title)), { recursive: true });
         writeFileSync(join(folder, block.title), `${text}\n`);
       } else if (block.language === "sh") {
@@ -271,6 +290,13 @@ const checks = {
         existsSync(join(folder, "dist", name)),
       ),
     );
+    expect(
+      "it has a layout of its own",
+      ["<title>Compost in The garden</title>", '<li><a href="/posts/">Posts</a></li>', "<p>Grown by Vera</p>"].every((part) =>
+        read("dist/posts/compost/index.html").includes(part),
+      ),
+      read("dist/posts/compost/index.html"),
+    );
     const page = await open(`${server.address}/posts/compost/`);
     // The server looks for changes a few times a second, and then the page loads again.
     await page.until(shows, { given: ["h1", "Compost"] });
@@ -347,23 +373,23 @@ const checks = {
     const wrong = [...(await vera.differences()), ...(await edda.differences())];
     expect("the pages are what the server has sent", !wrong.length, wrong);
   },
-  async "site-with-a-program"({ folder, read, expect }) {
-    const page = (name) => read(`../kitchen/dist/${name}index.html`);
+  async "site-with-a-program"({ read, expect }) {
+    const page = (name) => read(`dist/${name}index.html`);
     expect("a recipe says how long it takes", page("recipes/pancakes/").includes("<p>20 minutes, easy</p>"));
     expect(
       "it's in the list, and under its tag",
-      page("recipes/").includes('<li><a href="/recipes/pancakes/">Pancakes</a>, 20 minutes, easy</li>') &&
-        page("tags/breakfast/").includes('<a href="/recipes/pancakes/">Pancakes</a>'),
+      ["recipes/", "tags/breakfast/"].every((name) =>
+        /<a href="\/recipes\/pancakes\/">Pancakes<\/a><\/span>\s*<p>20 minutes, easy<\/p>/.test(page(name)),
+      ),
+      page("recipes/"),
     );
     expect(
-      "the site's own look, with everything in the menu",
-      page("").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li></ul></nav>') &&
-        page("").includes('<footer class="page-foot"><p>Cooked and written by Edda</p></footer>') &&
-        existsSync(join(folder, "../kitchen/dist/theme.css")),
+      "its own layout, with everything in the menu",
+      page("").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li><li><a href="/cups/">Cups</a></li></ul></nav>') &&
+        page("").includes('<footer class="page-foot"><p>Cooked and written by Edda</p></footer>'),
       page(""),
     );
-    expect("a page that no file makes", page("measures/").includes("<li>3 cups are 750 ml</li>"));
-    expect("a site from the start", read("dist/posts/hello/index.html").includes("<main><h1>Hello</h1>"));
+    expect("a page from other data", page("cups/").includes("<tr><td>Sugar</td><td>200</td></tr>"), page("cups/"));
   },
 };
 

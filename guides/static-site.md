@@ -78,9 +78,9 @@ language = "en"
 address = "https://garden.example.org"
 ```
 
-With an `address`, `maratus build` also makes feeds at `/feed.xml` (Atom) and
-`/rss.xml`, and a `/sitemap.xml`. `zone` is the time zone of the dates in them,
-such as `"+11:00"`.
+With an `address`, the site also has feeds at `/feed.xml` (Atom) and `/rss.xml`,
+and a `/sitemap.xml`. `zone` says how far the dates in them are from UTC, as in
+`"+11:00"`.
 
 ## Mistakes
 
@@ -146,4 +146,54 @@ so your rules go before it, however short their selectors are. Its properties ar
 at the top of [theme.css](../client/theme.css). To start from nothing, put your
 own `theme.css` in `public`, which replaces it.
 
-For other HTML, the site needs [a program](site-with-a-program.md).
+## Your own layout
+
+A file `layout.html` is the page around each text:
+
+```html title="layout.html"
+<!doctype html>
+<html lang="{{.language}}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.title}} in {{.site}}</title>
+    <link rel="stylesheet" href="/theme.css">
+    <link rel="stylesheet" href="/site.css">
+    {{.head}}
+  </head>
+  <body>
+    <header class="page-head">
+      <a class="site" href="/">{{.site}}</a>
+      <nav>
+        <ul>
+          {{range .menu}}<li><a href="{{.address}}">{{.name}}</a></li>{{end}}
+        </ul>
+      </nav>
+    </header>
+    <main>{{.content}}</main>
+    <footer class="page-foot"><p>Grown by {{.author}}</p></footer>
+  </body>
+</html>
+```
+
+| In the layout | What it stands for |
+| --- | --- |
+| `{{.content}}` | the text of the page with its title, or a list. Every layout needs it |
+| `{{.head}}` | the icon, and what search engines and programs for feeds look for |
+| `{{.title}}` and `{{.description}}` | what the page says about itself |
+| `{{.site}}`, `{{.author}}` and `{{.language}}` | what `site.toml` says |
+| `{{.here}}` | the address of the page |
+| `{{range .menu}}…{{end}}` | what's in between for each entry of the menu, which has a `{{.name}}` and an `{{.address}}` |
+
+This is the language of [Go's templates](https://pkg.go.dev/text/template), which
+has conditions too: `{{if eq .address $.here}}aria-current="page"{{end}}` marks
+the entry for this page. Between `{{range …}}` and `{{end}}`, the names for the
+page need the `$`. Slides keep their own look, for which there's
+[deck.css](decks.md#a-look-of-your-own).
+
+```sh
+maratus build
+```
+
+If the files should say more than other pages do, or a page doesn't come from a
+text, give the site [a program](site-with-a-program.md).

@@ -8,105 +8,117 @@ import text/time/iso as iso
 import text/time/strtime as strtime
 import web/types (SafeHtml, safe-html-raw)
 
+import maratus/addresses (absolute, change)
+
 export Feed (..), Story (..), atom, rss
 
--- | Every address in a feed has to be whole, those in the content too: see `absolute` and
--- `change` in `maratus/addresses`.
+-- | What's new on a site.
 data Feed = {
   title: String,
   description: String,
-  -- | The site, and the feed itself.
+  -- | Where the site is, as in `https://example.org`.
   home: String,
-  address: String,
   author: String,
   language: String,
+  -- | How far its times are from UTC, as in `+11:00`, or `Z`.
+  zone: String,
+  -- | The newest first.
   stories: List Story,
 }
 
 -- | An entry of a feed.
 data Story = {
   title: String,
+  -- | Where it is in the site, as in `/posts/hello/`.
   address: String,
-  -- | What never changes about it. Readers show a story again if this does.
+  -- | What never changes about it, such as the first address that it had. Readers show a story
+  -- again if this does.
   id: String,
   published: DateTime,
   updated: Option DateTime,
-  -- | Both times are this far from UTC, as in `+11:00`, or `Z`.
-  zone: String,
   summary: String,
+  -- | Its text, if readers should have all of it. The links in it can be like those on its page.
   content: Option SafeHtml,
   tags: List String,
 }
 
--- | The feed as Atom, which most readers take. Its type is `application/atom+xml`.
-atom: Feed -> Bytes
-atom feed = string/to-bytes (scan/join "\n" (filter (\line -> line /= "")
+-- | The feed as Atom, which most readers take, for this address in the site. Its type is
+-- `application/atom+xml`.
+atom: (address: String) -> Feed -> Bytes
+atom address feed = string/to-bytes (scan/join "\n" (filter (\line -> line /= "")
   ["<?xml version=\"1.0\" encoding=\"utf-8\"?>"
   , "<feed xmlns=\"http://www.w3.org/2005/Atom\"" <> attribute "xml:lang" feed.language <> ">"
   , element "title" feed.title
   , element "subtitle" feed.description
-  , "<link rel=\"alternate\" type=\"text/html\"" <> attribute "href" feed.home <> "/>"
-  , "<link rel=\"self\" type=\"application/atom+xml\"" <> attribute "href" feed.address <> "/>"
-  , element "id" feed.home
-  , element "updated" (maybe "1970-01-01T00:00:00Z" identity (head (map last-change feed.stories)))
+  , "<link rel=\"alternate\" type=\"text/html\"" <> attribute "href" (feed.home <> "/") <> "/>"
+  , "<link rel=\"self\" type=\"application/atom+xml\"" <> attribute "href" (feed.home <> address) <> "/>"
+  , element "id" (feed.home <> "/")
+  , element "updated" (maybe "1970-01-01T00:00:00Z" identity (head (map (last-change feed.zone) feed.stories)))
   , if feed.author == "" then "" else "<author>" <> element "name" feed.author <> "</author>"
-  , scan/join "\n" (map atom-entry feed.stories)
+  , scan/join "\n" (map (atom-entry feed) feed.stories)
   , "</feed>\n"
   ]))
 
-last-change: Story -> String
-last-change story = moment (maybe story.published identity story.updated) story.zone
+last-change: (zone: String) -> Story -> String
+last-change zone story = moment zone (maybe story.published identity story.updated)
 
-moment: DateTime -> (zone: String) -> String
-moment time zone = iso/datetime-to-string time <> zone
+moment: (zone: String) -> DateTime -> String
+moment zone time = iso/datetime-to-string time <> zone
 
-atom-entry: Story -> String
-atom-entry story = scan/join "\n" (filter (\line -> line /= "")
+-- | An id can also be something else than an address.
+id-of: Feed -> Story -> String
+id-of feed story = if scan/string-starts-with "/" story.id then feed.home <> story.id else story.id
+
+content-of: Feed -> Story -> Option String
+content-of feed story = map (\content -> change (absolute feed.home story.address) (safe-html-raw content)) story.content
+
+atom-entry: Feed -> Story -> String
+atom-entry feed story = scan/join "\n" (filter (\line -> line /= "")
   ["<entry>"
   , element "title" story.title
-  , "<link rel=\"alternate\" type=\"text/html\"" <> attribute "href" story.address <> "/>"
-  , element "id" story.id
-  , element "published" (moment story.published story.zone)
-  , element "updated" (last-change story)
+  , "<link rel=\"alternate\" type=\"text/html\"" <> attribute "href" (feed.home <> story.address) <> "/>"
+  , element "id" (id-of feed story)
+  , element "published" (moment feed.zone story.published)
+  , element "updated" (last-change feed.zone story)
   , string/concat-all (map (\tag -> "<category" <> attribute "term" tag <> "/>") story.tags)
   , element "summary" story.summary
-  , maybe "" (\content -> "<content type=\"html\">" <> escaped (safe-html-raw content) <> "</content>") story.content
+  , maybe "" (\content -> "<content type=\"html\">" <> escaped content <> "</content>") (content-of feed story)
   , "</entry>"
   ])
 
--- | The feed as RSS 2.0, for readers that need it.
-rss: Feed -> Bytes
-rss feed = string/to-bytes (scan/join "\n" (filter (\line -> line /= "")
+-- | The feed as RSS 2.0, for readers that need it. Its type is `application/rss+xml`.
+rss: (address: String) -> Feed -> Bytes
+rss address feed = string/to-bytes (scan/join "\n" (filter (\line -> line /= "")
   ["<?xml version=\"1.0\" encoding=\"utf-8\"?>"
   , "<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">"
   , "<channel>"
   , element "title" feed.title
   , "<description>" <> escaped feed.description <> "</description>"
-  , element "link" feed.home
-  , "<atom:link rel=\"self\" type=\"application/rss+xml\"" <> attribute "href" feed.address <> "/>"
+  , element "link" (feed.home <> "/")
+  , "<atom:link rel=\"self\" type=\"application/rss+xml\"" <> attribute "href" (feed.home <> address) <> "/>"
   , element "language" feed.language
-  , scan/join "\n" (map rss-item feed.stories)
+  , scan/join "\n" (map (rss-item feed) feed.stories)
   , "</channel>\n</rss>\n"
   ]))
 
-rss-item: Story -> String
-rss-item story = scan/join "\n" (filter (\line -> line /= "")
+rss-item: Feed -> Story -> String
+rss-item feed story = scan/join "\n" (filter (\line -> line /= "")
   ["<item>"
   , element "title" story.title
-  , element "link" story.address
-  , "<guid isPermaLink=\"" <> (if story.id == story.address then "true" else "false") <> "\">" <> escaped story.id <> "</guid>"
-  , element "pubDate" (mail-date story)
+  , element "link" (feed.home <> story.address)
+  , "<guid isPermaLink=\"" <> (if story.id == story.address then "true" else "false") <> "\">" <> escaped (id-of feed story) <> "</guid>"
+  , element "pubDate" (mail-date feed.zone story.published)
   , string/concat-all (map (element "category") story.tags)
   , element "description" story.summary
-  , maybe "" (\content -> "<content:encoded>" <> escaped (safe-html-raw content) <> "</content:encoded>") story.content
+  , maybe "" (\content -> "<content:encoded>" <> escaped content <> "</content:encoded>") (content-of feed story)
   , "</item>"
   ])
 
 -- | A time as in mail: `Tue, 12 Mar 2024 10:30:00 +1100`, or with `GMT` at the end.
-mail-date: Story -> String
-mail-date story =
-  let zone = if story.zone == "Z" then "GMT" else string/concat-all (scan/string-split-on ":" story.zone)
-  in maybe "" (\time -> time <> " " <> zone) (to-option (strtime/datetime-strftime "%a, %d %b %Y %H:%M:%S" story.published))
+mail-date: (zone: String) -> DateTime -> String
+mail-date zone time =
+  let shift = if zone == "Z" then "GMT" else string/concat-all (scan/string-split-on ":" zone)
+  in maybe "" (\words -> words <> " " <> shift) (to-option (strtime/datetime-strftime "%a, %d %b %Y %H:%M:%S" time))
 
 element: (name: String) -> (words: String) -> String
 element name words = if words == "" then "" else "<" <> name <> ">" <> escaped words <> "</" <> name <> ">"

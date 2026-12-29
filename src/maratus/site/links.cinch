@@ -1,47 +1,60 @@
 -- Finds links that lead nowhere in a finished site.
 import algebra/semigroup
 import data/hash-map as table
+import data/list (length-nat, nub)
+import data/nat as nat
+import data/string as string
 import text/scan as scan
+import text/show (nat-to-string)
 import web/types (safe-html-raw)
 
 import maratus/addresses (absolute, attributes, decoded, ids, parts, shown-in)
-import maratus/content (Entry)
-import maratus/markdown/links (targets)
-import maratus/markdown/tree (Document)
 import maratus/problem (Checked, Problem, problem)
-import maratus/site/output (Output, Page, address-of, file-name)
+import maratus/site/output (From, Output, Page, file-name, file-of)
 import maratus/words (without-start)
 
-export Broken (..), Origin (..), broken, check-links, origins
+export Broken (..), broken, check-links
 
 -- | An address on a page that leads nowhere, and what's wrong with it.
 data Broken = { page: String, address: String, what: String }
 
--- | A dead link as a problem of the page that it's on.
-problem-of: Broken -> Problem
-problem-of one = problem one.page 0 (one.what <> ": " <> one.address)
+-- | The files of the site, or a problem for each link and picture that leads nowhere in it. Every
+-- `From` helps to say where that is, and isn't needed afterwards.
+check-links: List Output -> Checked (List Output)
+check-links outputs =
+  let made = filter-map (\one -> case one of
+        From _ _ _ -> None
+        _ -> Some one) outputs
+  in case broken made of
+    [] -> Ok made
+    found ->
+      let
+        sources = table/from-pairs (filter-map (\one -> case one of
+          From page file links -> Some (page, (file, links))
+          _ -> None) outputs)
+        written = filter-map (in-its-file sources) found
+        around = filter (\one -> is-none (in-its-file sources one)) found
+      in Err (append written (map (on-pages around) (nub (map (\one -> (one.address, one.what)) around))))
 
--- | Where a page comes from: its address, and the file with its text.
-data Origin = { page: String, file: String, text: Document }
+-- | A link that's in the text of a page.
+in-its-file: table/HashMap String (String, List (String, Nat)) -> Broken -> Option Problem
+in-its-file sources one = do
+  (file, links) <-? table/lookup-str one.page sources
+  line <-? lookup one.address links
+  Some (problem file line (one.what <> ": " <> one.address))
 
--- | Where the pages of these entries come from. The function gives the address of each.
-origins: (Entry a -> String) -> List (Entry a) -> List Origin
-origins address entries = map (\one -> Origin { page = address one, file = one.file, text = one.body }) entries
-
--- | The same with the line in the file, if the page comes from one of these.
-problem-in: List Origin -> Broken -> Problem
-problem-in from one = case find (\origin -> origin.page == one.page) from of
-  None -> problem-of one
-  Some origin ->
-    let line = maybe 0 (\target -> target.line) (find (\target -> target.address == one.address) (targets origin.text))
-    in Problem { ..problem-of one, file = origin.file, line }
-
--- | The same outputs, or a problem for each link and picture that leads nowhere in the site.
--- It names the file and the line for pages that come from one of these.
-check-links: List Origin -> List Output -> Checked (List Output)
-check-links from outputs = case broken outputs of
-  [] -> Ok outputs
-  found -> Err (map (problem-in from) found)
+-- | A link in what's around the text, such as a menu, is often on every page. This is for an
+-- address and what's wrong with it.
+on-pages: List Broken -> (String, String) -> Problem
+on-pages found (address, what) =
+  let
+    pages = filter-map (\one -> if one.address == address && one.what == what then Some one.page else None) found
+    others = case length-nat pages of
+      0 -> ""
+      1 -> ""
+      2 -> ", and on another page"
+      count -> string/concat-all [", and on ", nat-to-string (nat/saturating-sub count 1), " other pages"]
+  in problem (maybe "" decoded (head pages)) 0 (string/concat-all [what, ": ", address, others])
 
 -- | The links and pictures on these pages that lead nowhere in the site.
 broken: List Output -> List Broken
@@ -54,8 +67,8 @@ broken outputs =
           found = attributes source
         in Some (address, shown-in source found, ids source found)
       _ -> None) outputs
-    files = table/from-pairs (map (\one -> (file-name (address-of one), ())) outputs)
-    marks = table/from-pairs (map (\(address, _, ids) -> (file-name address, table/from-pairs (map (\id -> (id, ())) ids))) pages)
+    files = table/from-pairs (map (\one -> (file-of one, ())) outputs)
+    marks = table/from-pairs (map (\(address, _, ids) -> (file-name (decoded address), table/from-pairs (map (\id -> (id, ())) ids))) pages)
     -- What starts with `/` means the same on every page, and most pages have the same ones.
     shared = table/from-pairs (concat-map (\(_, shown, _) -> map (\address -> (address, ())) (filter is-whole shown)) pages)
     known = table/from-pairs (map (\(address, _) -> (address, wrong-with files marks "/" address)) (table/to-list shared))

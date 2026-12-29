@@ -9,7 +9,7 @@ import text/scan as scan
 import text/show (nat-to-string)
 import web/types (safe-html-raw)
 
-import maratus/addresses (encoded, link-to)
+import maratus/addresses (decoded, encoded, link-to)
 import maratus/develop (changed, problems)
 import maratus/develop/watch (Watch, look, watching)
 import maratus/files as files
@@ -20,7 +20,7 @@ import maratus/program (start-with)
 import maratus/serve (Answer, App, Program, Reply, app-with)
 import maratus/serve/folder (from-folder, wanted, with-file)
 import maratus/site/output (
-  Copy, File, Moved, Output, Page, address-of, distinct, faults, file-name
+  Copy, File, Moved, Output, Page, address-of, distinct, faults, file-name, file-of
 )
 import maratus/terminal (Words, complain, complain-of, say)
 
@@ -112,15 +112,15 @@ by-name outputs found = case outputs of
     file <- (case output of
       Copy _ from -> files/about from
       _ -> None)
-    by-name rest (table/insert-str (file-name (address-of output)) (Placed { output, stamp = map (\one -> (one.size, one.changed)) file }) found)
+    by-name rest (table/insert-str (file-of output) (Placed { output, stamp = map (\one -> (one.size, one.changed)) file }) found)
 
--- | The addresses whose content isn't what it was.
+-- | The addresses whose content isn't what it was, as people read them.
 changes: table/HashMap String Placed -> table/HashMap String Placed -> List String
 changes old new = append
   (filter-map (\(name, now) -> case table/lookup-str name old of
     Some before | is-same before now -> None
-    _ -> Some (address-of now.output)) (table/to-list new))
-  (filter-map (\(name, before) -> if is-some (table/lookup-str name new) then None else Some (address-of before.output)) (table/to-list old))
+    _ -> Some (decoded (address-of now.output))) (table/to-list new))
+  (filter-map (\(name, before) -> if is-some (table/lookup-str name new) then None else Some (decoded (address-of before.output))) (table/to-list old))
 
 is-same: Placed -> Placed -> Bool
 is-same before now = case (before.output, now.output) of
@@ -148,11 +148,12 @@ answer preview request = case wanted request of
 shown: Nat -> Output -> [IO] Answer
 shown status output = case output of
   Page _ content -> Reply (http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content)))
-  File address content -> Reply (http/response-bytes status (content-type (file-name address)) content)
+  File _ content -> Reply (http/response-bytes status (content-type (file-of output)) content)
   Moved _ to -> Reply (http/response-redirect 302 (encoded to))
-  Copy address from -> do
+  From _ _ _ -> Reply (http/response-text 404 "Not found")
+  Copy _ from -> do
     known <- files/about from
     found <- (case known of
-      Some there -> with-file there (http/response-bytes status (content-type (file-name address)) (bytes/new 0))
+      Some there -> with-file there (http/response-bytes status (content-type (file-of output)) (bytes/new 0))
       None -> None)
     maybe (Reply (http/response-text 404 "Not found")) identity found

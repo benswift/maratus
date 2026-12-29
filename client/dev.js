@@ -1,7 +1,14 @@
 // For pages that somebody is working on: load them again when they have changed, and show
 // what's wrong when they can't be made.
 (() => {
-  const here = (address) => decodeURI(new URL(address, location.href).pathname);
+  const here = (address) => {
+    const path = new URL(address, location.href).pathname;
+    try {
+      return decodeURIComponent(path);
+    } catch {
+      return path;
+    }
+  };
   const source = new EventSource("/_maratus/changes");
   let lost = false;
   source.onerror = () => { lost = true; };

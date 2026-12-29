@@ -1,0 +1,129 @@
+-- The layout of a site whose author has written `layout.html` instead of a program. It's HTML with
+-- the parts of a page in double braces, and takes what else Go's templates have:
+--
+--     <title>{{.title}}</title>
+--     {{range .menu}}<a href="{{.address}}">{{.name}}</a>{{end}}
+--     <main>{{.content}}</main>
+import algebra/semigroup
+import data/list (length-nat)
+import data/nat as nat
+import data/string as string
+import text/html-template as template
+import text/scan as scan
+import text/strconv (atoi)
+import text/template (MissingKeyError, TvString)
+import web/html as Html
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+
+import maratus/problem (Checked, Problem, problem)
+import maratus/words (after, before, pieces, replace, split, without-start)
+
+import layout (Around, Sheet, head, layout)
+
+export own-layout
+
+-- | These pages with the layout from a file, which has this in it. Slides have their own.
+own-layout: (file: String) -> Around -> List Sheet -> (source: String) -> Checked (List SafeHtml)
+own-layout file around sheets source = do
+  let
+    used = names-in source
+    wrong = filter-map (\(line, name) -> if elem name names then None
+      else Some (problem file line (string/concat-all ["there's no {{.", name, "}} here. There are ", scan/join ", " names]))) used
+    missing = if any (\(_, name) -> name == "content") used then []
+      else [problem file 0 "there's no {{.content}}, which stands for the text of a page"]
+  _ <-? (case append (unclosed file source) (append wrong missing) of
+    [] -> Ok ()
+    found -> Err found)
+  ready <-? map-err (problem-in file) (template/parse (template/missing-key (template/new file) MissingKeyError) source)
+  each-filled file ready around sheets []
+
+-- | A mistake would come up in most pages, so the first one is enough.
+each-filled: (file: String) -> template/HtmlTemplate -> Around -> List Sheet -> List SafeHtml -> Checked (List SafeHtml)
+each-filled file ready around sheets found = case sheets of
+  [] -> Ok (reverse found)
+  one : rest -> do
+    whole <-? (if one.is-deck then Ok (layout around one) else filled file ready (parts around one))
+    each-filled file ready around rest (whole : found)
+
+-- | What stands for each name.
+parts: Around -> Sheet -> List (String, template/Value)
+parts around one =
+  let known = around.about
+  in [("site", words known.title)
+     , ("title", words one.title)
+     , ("description", words one.description)
+     , ("language", words known.language)
+     , ("author", words known.author)
+     , ("here", words one.address)
+     , ("menu", template/list (map (\(name, address) -> template/map [("name", words name), ("address", words address)]) around.menu))
+     , ("head", as-html (Html/render-html-safe (head around one)))
+     , ("content", as-html one.content)]
+
+-- | An entry of the menu has a name and an address.
+names: List String
+names = ["site", "title", "description", "language", "author", "here", "menu", "name", "address", "head", "content"]
+
+words: String -> template/Value
+words text = template/from-template (TvString text)
+
+as-html: SafeHtml -> template/Value
+as-html content = template/safe-html (safe-html-raw content)
+
+filled: (file: String) -> template/HtmlTemplate -> List (String, template/Value) -> Checked SafeHtml
+filled file ready known = case template/execute ready (template/map known) of
+  Err mistake -> Err (problem-in file mistake)
+  Ok made -> Ok (unsafe-raw-html (maybe "" identity (string/from-bytes made)))
+
+-- | The library's message starts with `template: layout.html:3: `, or has no line.
+problem-in: (file: String) -> template/Error -> List Problem
+problem-in file mistake =
+  let
+    said = template/error-message mistake
+    rest = maybe said identity (without-start (string/concat-all ["template: ", file, ":"]) said)
+    line = to-option (atoi (before ":" rest))
+    what = scan/string-strip (if is-none line then rest else maybe rest identity (after ":" rest))
+    clearer = maybe what (\(_, words) -> words) (find (\(mark, _) -> scan/string-contains mark what) in-other-words)
+  in [problem file (maybe 0 identity (nat/checked-from-i64 (maybe 0 identity line))) clearer]
+
+-- | What the library says of the usual mistakes, and the same for somebody who doesn't know it.
+in-other-words: List (String, String)
+in-other-words =
+  [("unexpected EOF", "an {{if …}}, {{range …}} or {{with …}} has no {{end}}")
+  , ("ends in a non-text context", "the HTML ends inside of a tag, a quoted value, a script or a style")
+  , ("map has no entry for key", "inside of {{range .menu}} there are only .name and .address, which aren't anywhere else. The others have a $ there, as in {{$.title}}")
+  ]
+
+-- | The braces that don't end before others start.
+unclosed: (file: String) -> (source: String) -> List Problem
+unclosed file source = filter-map (\(line, piece) -> if scan/string-contains "}}" piece then None
+  else Some (problem file line "this {{ has no }}")) (actions source)
+
+-- | The names that a layout uses, with their lines. The library only finds one that doesn't exist
+-- while it makes a page, and doesn't know the line then.
+names-in: (source: String) -> List (Nat, String)
+names-in source = concat-map (\(line, piece) ->
+  if scan/string-contains "}}" piece then map (\name -> (line, name)) (used-in (before "}}" piece)) else []) (actions source)
+
+-- | What follows each `{{`, up to the next one, and its line.
+actions: (source: String) -> List (Nat, String)
+actions source =
+  let
+    breaks = \text -> nat/saturating-sub (length-nat (split "\n" text)) 1
+    (_, all) = foldl (\(line, found) piece -> (line + breaks piece, (line, piece) : found))
+      (1 + breaks (before "{{" source), []) (drop 1 (split "{{" source))
+  in reverse all
+
+-- | `menu`, or `address` and `here`, for `range .menu` and `if eq .address $.here`.
+used-in: (action: String) -> List String
+used-in action =
+  let
+    outside = scan/join " " (without-quoted (split "\"" action))
+    bare = foldl (\text mark -> replace mark " " text) outside ["(", ")", "|", ",", "="]
+    is-name = \name -> name /= "" && not (scan/string-starts-with "/*" action) && is-none (to-option (atoi name))
+  in filter is-name (concat-map (\word -> drop 1 (split "." word)) (pieces bare))
+
+-- | Every other part of a text between quotes, from the first.
+without-quoted: List String -> List String
+without-quoted parts = case parts of
+  first : _ : rest -> first : without-quoted rest
+  _ -> parts

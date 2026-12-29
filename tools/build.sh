@@ -4,7 +4,8 @@
 #
 #     tools/build.sh PROGRAM.cinch OUTPUT [OPTION]...
 #
-# Options go to the compiler. CINCH_HOME is the compiler's checkout. With RELEASE=1, it's built
+# If the program is called main.cinch, the modules beside it belong to it. Options go to the
+# compiler. CINCH_HOME is the compiler's checkout. With RELEASE=1, it's built
 # like `maratus build --release`. If nothing that the program is made of has changed, there's
 # nothing to do.
 set -eu
@@ -19,9 +20,11 @@ clang=$CINCH_HOME/../llvm/bin/clang
 [ -x "$clang" ] || clang=clang
 [ "${RELEASE:-}" != 1 ] || { export CINCH_BASE_ARTIFACT=0 && set -- --opt-level 3 "$@"; }
 made="$main $CINCH_HOME $*"
+beside=$main
+[ "$(basename "$main")" != main.cinch ] || beside=$(dirname "$main")
 
 if [ -x "$output" ] && [ "$(cat "$work/made" 2>/dev/null)" = "$made" ] &&
-    [ -z "$(find -L "$main" package.toml src vendor client tools -newer "$output" -print | head -1)" ]; then
+    [ -z "$(find -L "$beside" package.toml src vendor client tools -newer "$output" -print | head -1)" ]; then
     exit 0
 fi
 
@@ -31,7 +34,11 @@ mkdir -p "$root" "$work/native"
 for entry in src/* "$CINCH_HOME"/packages/web/src/*; do
     ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
 done
-ln -s "$main" "$root/main.cinch"
+if [ "$beside" = "$main" ]; then
+    ln -s "$main" "$root/main.cinch"
+else
+    for entry in "$beside"/*.cinch; do ln -s "$entry" "$root/"; done
+fi
 printf 'schema = 2\nname = "maratus/build"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
 
 sh tools/native.sh "$clang" "$work/native" "$work/native.a"
