@@ -1,0 +1,446 @@
+-- What the compiler says about a mistake, as a problem in the real file: at its place, with the
+-- line, in plainer words for what people run into most, and with the module that has a name
+-- that's missing. A message that isn't known here stays as it is.
+--
+-- This compiler says "expected X, got Y" the wrong way round. The one that's written in Cinch says
+-- it right and has clearer messages, so much of this can go once programs build with that.
+import algebra/semigroup
+import data/char as char
+import data/list (concat, last, nub, sort-by)
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+
+import maratus/files (under)
+import maratus/files as files
+import maratus/markup (nearer)
+import maratus/problem (Problem, problem)
+import maratus/project (Package, compiler, packages)
+import maratus/words (
+  after, before, natural-number, replace, split, with-article, without-end, without-start
+)
+
+export explained, plainer
+
+-- | The problem that a compiler's message is about. The links say which file each one in its
+-- folder `root` really is, and the packages which modules a program can use.
+explained: (root: String) -> (links: List (String, String)) -> List Package -> String -> [IO] List Problem
+explained root links needed said = do
+  let
+    words = scan/string-strip said
+    text = maybe words identity (without-start "cinch: " words)
+  case (located text, missing-module text) of
+    (Some found, _) -> do
+      home <- compiler
+      real <- files/link-target (case (without-start "cinch/stdlib/" found.file, home) of
+        -- A file of the compiler's own library, which isn't in the folder of the program
+        (Some name, Ok checkout) -> checkout <> "/packages/stdlib/" <> name
+        _ -> under root found.file)
+      there <- files/read-text real
+      let
+        source = maybe "" identity there
+        at = if found.line == 0 then by-name found source else nearer source found
+        words-there = plainer (word-at at.line at.column source) at.what
+      hint <- hint-for at source links needed
+      [Problem { ..at, file = real, what = string/concat-all [words-there, hint, excerpt at.line at.column source] }]
+    (None, Some name) -> do
+      found <- importer name links
+      case found of
+        Some place -> [place]
+        None -> [problem "" 0 ("there's no module called " <> name)]
+    _ | scan/string-starts-with "memory allocation of" text -> [problem "" 0 "the compiler ran out of memory here. It gets 16 GB"]
+    _ -> [problem "" 0 text]
+
+-- Plainer words
+
+-- | What the compiler says in plainer words. `there` is the word at the place that it's about.
+plainer: (there: String) -> String -> String
+plainer there what =
+  let first = before "\n" what
+  in case scan/string-words first of
+    _ | scan/string-contains "type mismatch: expected " first -> mismatch what
+    "effect" : "rows" : "do" : "not" : "match:" : _ -> effects what
+    "no" : "instance" : "for" : class : name -> maybe what identity (lacking class (scan/join " " name))
+    "there" : "is" : "no" : "fixity" : _ -> operator (between-ticks 0 first)
+    "expected" : "`else`," : _ | there == "else" -> "indent `else` further than its `if`"
+    "expected" : rest | is-keyword there (maybe "" identity (last rest)) -> string/concat-all ["`", there, "` is a keyword, so nothing can have that name"]
+    "non-exhaustive" : "patterns:" : _ -> string/concat "there's no alternative for "
+      (replace "constructor " "" (before " is not covered by" (maybe "" identity (after "patterns: " first))))
+    "missing" : "signature" : "for" : name : _ -> string/concat-all ["`", name, "` needs its type on the line above, as in ", name, ": Int -> String"]
+    "record" : "construction" : "is" : "missing" : _ : names -> string/concat-all [scan/join " " names, " is missing here"]
+    "integer" : "literal" : "cannot" : "have" : "type" : name -> string/concat-all ["this is a number, and ", a-type (scan/join " " name), " is needed here"]
+    "field" : _ : "of" : name : "is" : "not" : "readable" : "here:" : place : _ -> string/concat-all ["the fields of ", with-article name, " can only be read in ", place]
+    "List" : "is" : "not" : "a" : "record;" : _ -> "a List has no fields. Go through its entries first, as with `map`"
+    "Option" : "is" : "not" : "a" : "record;" : _ -> "an Option has no fields. Look first whether there's something in it, as with a `case`"
+    "unknown" : "record" : "field" : name : "on" : _ -> case split " (did you mean" first of
+      [_] -> string/concat-all ["there's no field ", name]
+      _ -> string/concat-all ["there's no field ", name, ". The fields are ", before " (did you mean" (maybe "" identity (after " on " first))]
+    "cannot" : "apply" : "a" : "value" : "of" : "type" : _ -> string/concat-all
+      ["this is one argument too many, or a bracket is missing. What's before it is ", a-type (maybe "" identity (after "of type " first))]
+    "discarding" : "a" : "`Result`-typed" : _ -> "this gives a Result, and nothing looks at it. Bind it with `<-?`, or with `<-` and then use a `case`"
+    name : "is" : "not" : "proved" : "terminating:" : _ -> string/concat-all
+      ["the compiler can't tell that ", name, " ends. Something has to get smaller each time it calls itself. If it's meant to go on, write #[diverges] above its type"]
+    _ -> case after "the obligation `" first of
+      Some rest -> let rule = before "`" rest in string/concat-all ["this needs `", rule, "`, and nothing here says so. Ask before, as in: if ", rule, " then …"]
+      None -> what
+
+-- | What's between the marks around the word at this place, counted from 0.
+between-ticks: Nat -> String -> String
+between-ticks at text = maybe "" identity (nth (at * 2 + 1) (split "`" text))
+
+-- | The type of what's written there, and the one that's needed. If they're parts of bigger
+-- types, the message has those too.
+two-types: (first: String) -> (mark: String) -> String -> (String, String)
+two-types first mark what = case after "while unifying " what of
+  Some rest -> (between-ticks 0 rest, between-ticks 1 rest)
+  None ->
+    let line = before "\n" (maybe "" identity (after first what))
+    in (before mark line, maybe "" identity (after mark line))
+
+mismatch: String -> String
+mismatch what =
+  let
+    (here, needed) = two-types "expected " ", got " what
+    lacks-one = is-function here && not (is-function needed) && first-word (result-of here) == first-word needed
+  in string/concat-all ["this is ", a-type here, ", and ", a-type needed, " is needed here", if lacks-one then ". An argument is missing" else ""]
+
+-- | What a function gives in the end, without its effects.
+result-of: String -> String
+result-of name =
+  let end = maybe name identity (last (split " -> " name))
+  in maybe end identity (after "] " end)
+
+first-word: String -> String
+first-word name = maybe "" (scan/string-take-while (_ /= ')')) (head (scan/string-words name))
+
+effects: String -> String
+effects what =
+  let (here, needed) = two-types "match: " " vs " what
+  in if scan/string-starts-with "[" here then string/concat-all
+      ["this has the effects ", without-numbers needed, ", and its type ", if here == "[]" then "has none" else "only has " <> without-numbers here]
+    else mismatch what <> (if scan/string-contains "[" needed then ". A lambda fits, such as \\one -> act one"
+      else ". The library's `map`, `filter` and folds only take functions without effects")
+
+-- | A type as in `a Nat`, `a function (Int -> String)` or `(Nat, Int)`.
+a-type: String -> String
+a-type name =
+  let known = without-numbers name
+  in case string/unpack known of
+    first : _ | first == '(' -> if is-function known then "a function " <> known else known
+    first : _ | char/is-ascii-lower first -> string/concat-all ["`", known, "`, which stands for any type"]
+    _ -> with-article known
+
+-- | Whether there's an arrow between the outer brackets of a type.
+is-function: String -> Bool
+is-function name =
+  let (_, _, found) = foldl (\(depth, before-it, found) c ->
+        (if c == '(' then depth + 1 else if c == ')' then nat/saturating-sub depth 1 else depth
+        , c
+        , found || depth == 1 && before-it == '-' && c == '>')) (0, ' ', False) (string/unpack name)
+  in found
+
+-- | The compiler has a number for each type that it doesn't know yet, as in `?m12`, and for each
+-- one that a signature leaves open, as in `a#12`.
+without-numbers: String -> String
+without-numbers name =
+  let marked = \mark instead text -> case split mark text of
+        first : rest -> string/concat-all (first : concat-map (\one -> [instead, scan/string-drop-while char/is-ascii-digit one]) rest)
+        [] -> ""
+  in marked "#" "" (marked "?m" "_" (marked "..?r" "" (marked ", ..?r" "" name)))
+
+-- | What to write instead of something that a type hasn't got.
+lacking: (class: String) -> (name: String) -> Option String
+lacking class name = case (lookup class [("Add", "add"), ("Sub", "sub"), ("Mul", "mul")], class) of
+  (Some "add", _) | name == "String" -> Some "texts are joined with `<>`, which needs import algebra/semigroup"
+  (Some what, _) | elem name ["I64", "I32", "U64", "U32"] -> Some (string/concat-all
+    [with-article name, " can't be used with this sign. Use wrapping-", what, "-", scan/string-downcase-ascii name, ", or count with Int or Nat"])
+  (_, "Eq") | is-own name -> Some (string/concat-all ["two of ", name, " can't be compared yet. Write deriving (Eq) below its declaration"])
+  (_, "Show") | is-own name -> Some (string/concat-all [with-article name, " can't be shown yet. Write deriving (Show) below its declaration"])
+  (_, "Show") | scan/string-starts-with "(" name -> Some (string/concat-all
+    ["the library can't show ", a-type (string/slice-bytes name 1 (nat/saturating-sub (string/byte-length name) 1)), ". In a test, compare it with `==`: assert \"the names\" (found == [\"a\", \"b\"])"])
+  (_, "Ord") | name == "F64" -> Some "an F64 can't be compared with `<`. Use flt-f64"
+  _ -> None
+
+-- | Whether it can be a type of the program. The compiler's own are known, or have parameters.
+is-own: String -> Bool
+is-own name = not (scan/string-contains " " name) && not (scan/string-contains "#" name) && not (elem name ["F64", "F32"])
+
+operator: String -> String
+operator name = case name of
+  "<>" -> "`<>` needs import algebra/semigroup"
+  "++" -> "texts and lists are joined with `<>`, which needs import algebra/semigroup"
+  ">>=" -> "`>>=` needs import category/monad ((>>=))"
+  "!=" -> "\"not equal\" is written /="
+  _ -> string/concat-all ["there's no operator `", name, "`"]
+
+-- | Whether somebody wanted to call something by a word of the grammar. The compiler says it as in
+-- `found Own`. The words in the list are more likely there by themselves, after another mistake.
+is-keyword: (there: String) -> (found: String) -> Bool
+is-keyword there found =
+  let name = scan/string-downcase-ascii found
+  in there /= "" && (name == there || name == there <> "kw")
+    && not (elem there ["if", "then", "else", "case", "of", "let", "in", "where", "do", "import", "export", "data"])
+
+-- Where a name is
+
+-- | What to add to a message that names something: the module that has it, the fields that a
+-- record has, or that something else has the same name.
+hint-for: Problem -> (source: String) -> (links: List (String, String)) -> List Package -> [IO] String
+hint-for at source links needed = case (missing at.what, scan/string-words (before "\n" at.what)) of
+  (Some name, _) -> where-to-find name source links needed
+  (_, ["unknown", "record", "field", _, "on", type-name]) -> do
+    known <- modules-of links needed
+    declared <- with-word ("data " <> type-name) known []
+    let
+      -- Several modules can have a type with this name. The file's own comes first.
+      imported = filter (\(one, _) -> scan/string-contains ("import " <> one.name) source) declared
+      records = map (fields-of type-name) (source : map (\(_, text) -> text) (append imported declared))
+    string/concat-all [" in ", with-article type-name
+      , maybe "" (\fields -> ". It has " <> scan/join ", " fields) (find (\fields -> not (is-empty fields)) records)]
+  _ | scan/string-contains "type mismatch: " at.what -> do
+    let name = word-at at.line at.column source
+    known <- modules-of links needed
+    others <- (if name == "" || scan/string-contains (name <> ":") source then [] else having name (filter (\one -> scan/string-starts-with "maratus/" one.name) known))
+    case others of
+      place : _ | not (imports name source) -> string/concat-all [". There's another `", name, "` in ", place]
+      _ -> ""
+  _ -> ""
+
+-- | Whether a line at the top names this.
+imports: (name: String) -> (source: String) -> Bool
+imports name source =
+  let (top, _) = span (\line -> not (scan/string-contains ": " line)) (scan/string-lines source)
+  in elem name (concat-map (\line -> scan/string-words (replace "," " " (replace "(" " " (replace ")" " " line)))) top)
+
+-- | The names of a record's fields, going by its declaration.
+fields-of: (type-name: String) -> (source: String) -> List String
+fields-of type-name source =
+  let
+    is-start = \line -> case scan/string-words line of
+      "data" : name : _ -> name == type-name
+      _ -> False
+    (_, rest) = break is-start (scan/string-lines source)
+    body = string/join (filter (\line -> not (scan/string-starts-with "--" (scan/string-strip line))) (take 40 rest)) " "
+    inside = before "}" (maybe "" identity (after "= {" body))
+  in filter-map (\part -> case split ":" part of
+    name : _ : _ -> last (scan/string-words name)
+    _ -> None) (split "," inside)
+
+-- | The name that isn't there, if that's the mistake.
+missing: String -> Option String
+missing what = case scan/string-words what of
+  "unknown" : kind : name : _ | elem kind ["name", "type"] -> Some name
+  _ | scan/string-contains "` has no member `" what -> Some (between-ticks 1 what)
+  _ -> None
+
+-- | A module, its file, and whether this program can import it.
+data Known = { name: String, file: String, is-open: Bool }
+
+-- | What to add to the message, if a module of the project, of its packages or of the library
+-- has the name.
+where-to-find: (name: String) -> (source: String) -> (links: List (String, String)) -> List Package -> [IO] String
+where-to-find name source links needed = do
+  all <- modules-of links needed
+  case split "/" name of
+    [_] -> do
+      found <- having name all
+      case found of
+        [] -> ""
+        first : others -> string/concat-all [". It's in ", first, and-others others, ", as in: import ", first, " (", name, ")"]
+    parts -> do
+      let
+        short = maybe name identity (last parts)
+        prefix = maybe "" identity (without-end ("/" <> short) name)
+      found <- having short (filter (\one -> one.name == prefix || scan/string-ends-with ("/" <> prefix) one.name) all)
+      case found of
+        first : _ | not (scan/string-contains ("import " <> first) source) -> string/concat-all [". Write: import ", first, " as ", prefix]
+        _ -> ""
+
+and-others: List String -> String
+and-others names = case names of
+  [] -> ""
+  [one] -> " and " <> one
+  one : rest -> string/concat-all [", ", one, and-others rest]
+
+modules-of: (links: List (String, String)) -> List Package -> [IO] List Known
+modules-of links needed = case needed of
+  [] -> []
+  project : others -> do
+    home <- compiler
+    library <- (case home of
+      Ok checkout -> packages (checkout <> "/packages/stdlib")
+      Err _ -> Err [])
+    let
+      ours = filter-map (\(name, real) -> case without-end ".cinch" name of
+        Some short | short /= "main" && scan/string-starts-with (project.folder <> "/") real -> Some (Known { name = short, file = real, is-open = True })
+        _ -> None) links
+      listed = \from -> map (\one -> Known { name = one.name, file = under from.folder one.file, is-open = one.exposed }) from.modules
+      is-usual = \one -> not (any (\start -> scan/string-starts-with start one.name) ["prim/", "meta/", "foreign/"])
+      theirs = concat-map listed (case library of
+        Ok all -> all
+        Err _ -> [])
+    concat [ours, concat-map listed others, filter is-usual theirs]
+
+-- | At most three of the modules that export a name, or the type of a constructor with this name.
+having: (name: String) -> List Known -> [IO] List String
+having name all = do
+  sources <- with-word name all []
+  let types = nub (filter-map (\(_, source) -> type-with name source) sources)
+  found <- (case (exporting name sources, types) of
+    ([], type-name : _) -> do
+      others <- with-word (type-name <> " (..)") all []
+      -- Another type can have the same name.
+      let is-that = \source -> is-some (type-with name source)
+            || not (any (\end -> scan/string-contains (string/concat-all ["data ", type-name, end]) source) ["\n", " "])
+      exporting type-name (filter (\(_, source) -> is-that source) others)
+    (direct, _) -> direct)
+  take 3 found
+
+exporting: (name: String) -> List (Known, String) -> List String
+exporting name sources = filter-map (\(one, source) -> if one.is-open && elem name (exported source) then Some one.name else None) sources
+
+with-word: (word: String) -> List Known -> List (Known, String) -> [IO] List (Known, String)
+with-word word all found = case all of
+  [] -> reverse found
+  one : rest -> do
+    source <- files/read-text one.file
+    with-word word rest (case source of
+      Some text | scan/string-contains word text -> (one, text) : found
+      _ -> found)
+
+-- | The names that a module exports. One without an `export` line exports all that it declares.
+exported: (source: String) -> List String
+exported source =
+  let
+    lines = scan/string-lines source
+    said = concat-map (\line -> scan/string-words (replace "," " " line)) (export-lines False lines)
+    declared = filter-map (\line -> if scan/string-starts-with " " line || not (scan/string-contains ": " line) then None else Some (before ":" line)) lines
+  in if is-empty said then declared else map (\word -> maybe word identity (last (split "/" word))) said
+
+export-lines: (is-inside: Bool) -> List String -> List String
+export-lines is-inside lines = case lines of
+  [] -> []
+  line : rest | scan/string-starts-with "export" line -> string/slice-bytes line 6 (string/byte-length line) : export-lines True rest
+  line : rest | is-inside && scan/string-starts-with " " line -> line : export-lines True rest
+  _ : rest -> export-lines False rest
+
+-- | The type that declares a constructor.
+type-with: (constructor: String) -> (source: String) -> Option String
+type-with constructor source =
+  let
+    names = \words -> case words of
+      "|" : name : _ -> name == constructor
+      _ -> False
+    (_, found) = foldl (\(current, found) line ->
+      let words = scan/string-words line
+      in case words of
+        "data" : name : _ -> (name, found)
+        _ | is-none found && names words -> (current, Some current)
+        _ -> (current, found)) ("", None) (scan/string-lines source)
+  in found
+
+-- | The name at a place.
+word-at: (line: Nat) -> (column: Nat) -> String -> String
+word-at line column source = case nth line ("" : scan/string-lines source) of
+  Some found | line > 0 && column > 0 ->
+    scan/string-take-while (\c -> char/is-ascii-alpha-numeric c || c == '-') (string/slice found (nat/saturating-sub column 1) (string/length found))
+  _ -> ""
+
+-- Places
+
+-- | Where the compiler says that the mistake is: `3:15: what's wrong (in shapes.cinch)`, or
+-- `shapes.cinch: 3:15: what's wrong` if it's in the syntax.
+located: String -> Option Problem
+located text =
+  let (what, name) = ending text
+  in case (name, positioned what, after ".cinch: " text) of
+    (Some file, Some (line, column, message), _) -> Some (Problem { file, line, column, what = message })
+    (Some file, None, _) -> Some (problem file 0 what)
+    (None, _, Some rest) -> case positioned rest of
+      Some (line, column, message) -> Some (Problem { file = before ".cinch: " text <> ".cinch", line, column, what = message })
+      None -> None
+    _ -> None
+
+positioned: String -> Option (Nat, Nat, String)
+positioned text = case split ":" text of
+  line : column : _ : _ -> case (natural-number line, natural-number column) of
+    (Some at, Some across) ->
+      Some (at, across, scan/string-strip (string/slice-bytes text (string/byte-length line + string/byte-length column + 2) (string/byte-length text)))
+    _ -> None
+  _ -> None
+
+-- | Some messages have no line, such as "`effect/stm` has no member `TVar` to import" or
+-- "unknown name Taken". Take the first one with the name that comes first.
+by-name: Problem -> String -> Problem
+by-name found source =
+  let name = case scan/string-words found.what of
+        "unknown" : _ : one : _ -> one
+        _ -> between-ticks 0 found.what
+  in case place-of name (scan/string-lines source) 1 of
+    Some (line, column) | name /= "" -> Problem { ..found, line, column }
+    _ -> found
+
+place-of: String -> List String -> (line: Nat) -> Option (Nat, Nat)
+place-of name lines line = case lines of
+  [] -> None
+  one : rest ->
+    let start = before name one
+    in if start /= one && not (part-of-name (string/slice-bytes one 0 (string/byte-length start)) True)
+          && not (part-of-name (maybe "" identity (after name one)) False)
+      then Some (line, string/byte-length start + 1)
+      else place-of name rest (line + 1)
+
+-- | Whether a text ends, or starts, with a letter that could be part of a name.
+part-of-name: String -> (at-end: Bool) -> Bool
+part-of-name text at-end =
+  let
+    size = string/byte-length text
+    one = if at-end then string/slice-bytes text (nat/saturating-sub size 1) size else string/slice-bytes text 0 1
+  in one /= "" && scan/string-contains one "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+missing-module: String -> Option String
+missing-module text = case without-start "module " text of
+  Some rest | scan/string-contains " is imported, but " rest -> Some (before " " rest)
+  _ -> None
+
+-- | The line that imports a module.
+importer: String -> (links: List (String, String)) -> [IO] Option Problem
+importer name links = case links of
+  [] -> None
+  (_, real) : rest | not (scan/string-ends-with ".cinch" real) -> importer name rest
+  (_, real) : rest -> do
+    source <- files/read-text real
+    case place-of ("import " <> name) (maybe [] scan/string-lines source) 1 of
+      Some (line, column) -> Some (Problem { file = real, line, column, what = "there's no module called " <> name <> maybe "" (excerpt line column) source })
+      None -> importer name rest
+
+-- | A message, and the file that it names at its end.
+ending: String -> (String, Option String)
+ending text = case split " (in " text of
+  [] -> (text, None)
+  [_] -> (text, None)
+  parts ->
+    let name = last-of parts
+    in if scan/string-ends-with ")" name
+      then (string/slice-bytes text 0 (nat/saturating-sub (string/byte-length text) (string/byte-length name + 5)), Some (before ")" name))
+      else (text, None)
+
+last-of: List String -> String
+last-of parts = case parts of
+  [] -> ""
+  [one] -> one
+  _ : rest -> last-of rest
+
+-- | The line, and a mark below the column if there is one.
+excerpt: (line: Nat) -> (column: Nat) -> String -> String
+excerpt line column source = case nth line ("" : scan/string-lines source) of
+  Some found | line > 0 ->
+    let
+      margin = nat-to-string line
+      pointer = if column == 0 then [] else ["\n  ", spaces (string/byte-length margin), " | ", spaces (nat/saturating-sub column 1), "^"]
+    in string/concat-all (append ["\n\n  ", margin, " | ", found] pointer)
+  _ -> ""
+
+spaces: Nat -> String
+spaces count = string/concat-all (replicate count " ")

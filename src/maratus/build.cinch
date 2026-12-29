@@ -14,7 +14,7 @@ import text/show (nat-to-string)
 
 import maratus/files (File, absolute, under)
 import maratus/files as files
-import maratus/markup as markup
+import maratus/messages (explained)
 import maratus/problem (Checked, Problem, problem)
 import maratus/process as process
 import maratus/project (Package, Plugin, compiler, framework, inputs, packages-with)
@@ -126,7 +126,7 @@ each-result root links given found = case given of
   (name, ((_, place), (status, said))) : rest ->
     if status == 0 then each-result root links rest ((name, Ok place) : found)
       else do
-        problems <- explained root links said
+        problems <- explained root links [] said
         each-result root links rest ((name, Err problems) : found)
 
 -- | How to run the compiler in a folder. Some code makes it take all the memory that it can
@@ -210,7 +210,7 @@ make-alone verb meanwhile order = do
           case placed of
             Err problems -> Some (Err problems)
             Ok _ -> do
-              outcome <- compile verb meanwhile.give-up one.checkout root one.links one.made order
+              outcome <- compile verb meanwhile.give-up root one order
               case outcome of
                 None -> None
                 Some (Err problems) -> Some (Err problems)
@@ -390,13 +390,13 @@ stamp-of file = do
 
 -- Compiling
 
-compile: String -> (give-up: Unit -> [IO] Bool) -> (checkout: String) -> (root: String) -> Links -> Native -> Order -> [IO] Option (Checked Unit)
-compile verb give-up checkout root links made order = do
+compile: String -> (give-up: Unit -> [IO] Bool) -> (root: String) -> Plan -> Order -> [IO] Option (Checked Unit)
+compile verb give-up root plan order = do
   let
     -- The library that's compiled already would stay as it is, so a release leaves it out.
     (settings, options) = if order.release then (["CINCH_BASE_ARTIFACT=0"], ["--opt-level", "3"]) else ([], [])
     part = under order.work "program"
-    objects = concat-map (\archive -> ["--native-object", archive]) made.archives
+    objects = concat-map (\archive -> ["--native-object", archive]) plan.made.archives
     link-options = if verb == "build" then append objects ["-o", part] else []
     unfinished = under order.work "unfinished"
   -- What a compiler that was stopped has written may be half of a file.
@@ -404,13 +404,13 @@ compile verb give-up checkout root links made order = do
   if cut-short then each-removed (map (\end -> part <> ".ll" <> end) ["", ".query-cache.json", ".query-cache.json.instantiations"]) else ()
   noted <- files/write unfinished (string/to-bytes "")
   ignore noted
-  outcome <- process/output-unless give-up (under order.work "said") (cinch-in root checkout settings (concat [[verb, "main.cinch"], link-options, options]))
+  outcome <- process/output-unless give-up (under order.work "said") (cinch-in root plan.checkout settings (concat [[verb, "main.cinch"], link-options, options]))
   case outcome of
     None -> None
     Some (status, said) -> do
       files/remove unfinished
       if status /= 0 then do
-          found <- explained root links said
+          found <- explained root plan.links plan.needed said
           Some (Err found)
         else if verb /= "build" then Some (Ok ())
         else do
@@ -424,121 +424,3 @@ each-removed names = case names of
   name : rest -> do
     files/remove name
     each-removed rest
-
--- | The compiler's message about the real file, with the line that it's about.
-explained: (root: String) -> Links -> String -> [IO] List Problem
-explained root links said = do
-  let
-    words = scan/string-strip said
-    text = maybe words identity (without-start "cinch: " words)
-  case (located text, missing-module text) of
-    (Some found, _) -> do
-      home <- compiler
-      real <- files/link-target (case (without-start "cinch/stdlib/" found.file, home) of
-        -- A file of the compiler's own library, which isn't in the folder of the program
-        (Some name, Ok checkout) -> checkout <> "/packages/stdlib/" <> name
-        _ -> under root found.file)
-      source <- files/read-text real
-      let nearer = maybe found (\source -> if found.line == 0 then by-name found source else markup/nearer source found) source
-      [Problem { ..nearer, file = real, what = nearer.what <> maybe "" (excerpt nearer.line nearer.column) source }]
-    (None, Some name) -> do
-      found <- importer name links
-      case found of
-        Some place -> [place]
-        None -> [problem "" 0 ("there's no module called " <> name)]
-    _ | scan/string-starts-with "memory allocation of" text -> [problem "" 0 "the compiler ran out of memory here. It gets 16 GB"]
-    _ -> [problem "" 0 text]
-
--- | Where the compiler says that the mistake is: `3:15: what's wrong (in shapes.cinch)`, or
--- `shapes.cinch: 3:15: what's wrong` if it's in the syntax.
-located: String -> Option Problem
-located text =
-  let (what, name) = ending text
-  in case (name, positioned what, after ".cinch: " text) of
-    (Some file, Some (line, column, message), _) -> Some (Problem { file, line, column, what = message })
-    (Some file, None, _) -> Some (problem file 0 what)
-    (None, _, Some rest) -> case positioned rest of
-      Some (line, column, message) -> Some (Problem { file = before ".cinch: " text <> ".cinch", line, column, what = message })
-      None -> None
-    _ -> None
-
-positioned: String -> Option (Nat, Nat, String)
-positioned text = case split ":" text of
-  line : column : _ : _ -> case (natural-number line, natural-number column) of
-    (Some at, Some across) ->
-      Some (at, across, scan/string-strip (string/slice-bytes text (string/byte-length line + string/byte-length column + 2) (string/byte-length text)))
-    _ -> None
-  _ -> None
-
--- | Some messages have no line, such as "`effect/stm` has no member `TVar` to import". Take
--- the first one with the name that comes first.
-by-name: Problem -> String -> Problem
-by-name found source = case split "`" found.what of
-  _ : name : _ -> case place-of name (scan/string-lines source) 1 of
-    Some (line, column) -> Problem { ..found, line, column }
-    None -> found
-  _ -> found
-
-place-of: String -> List String -> (line: Nat) -> Option (Nat, Nat)
-place-of name lines line = case lines of
-  [] -> None
-  one : rest ->
-    let start = before name one
-    in if start /= one && not (part-of-name (string/slice-bytes one 0 (string/byte-length start)) True)
-          && not (part-of-name (maybe "" identity (after name one)) False)
-      then Some (line, string/byte-length start + 1)
-      else place-of name rest (line + 1)
-
--- | Whether a text ends, or starts, with a letter that could be part of a name.
-part-of-name: String -> (at-end: Bool) -> Bool
-part-of-name text at-end =
-  let
-    size = string/byte-length text
-    one = if at-end then string/slice-bytes text (nat/saturating-sub size 1) size else string/slice-bytes text 0 1
-  in one /= "" && scan/string-contains one "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
-
-missing-module: String -> Option String
-missing-module text = case without-start "module " text of
-  Some rest | scan/string-contains " is imported, but " rest -> Some (before " " rest)
-  _ -> None
-
--- | The line that imports a module.
-importer: String -> Links -> [IO] Option Problem
-importer name links = case links of
-  [] -> None
-  (_, real) : rest | not (scan/string-ends-with ".cinch" real) -> importer name rest
-  (_, real) : rest -> do
-    source <- files/read-text real
-    case place-of ("import " <> name) (maybe [] scan/string-lines source) 1 of
-      Some (line, column) -> Some (Problem { file = real, line, column, what = "there's no module called " <> name <> maybe "" (excerpt line column) source })
-      None -> importer name rest
-
--- | A message, and the file that it names at its end.
-ending: String -> (String, Option String)
-ending text = case split " (in " text of
-  [] -> (text, None)
-  [_] -> (text, None)
-  parts ->
-    let name = last-of parts
-    in if scan/string-ends-with ")" name
-      then (string/slice-bytes text 0 (nat/saturating-sub (string/byte-length text) (string/byte-length name + 5)), Some (before ")" name))
-      else (text, None)
-
-last-of: List String -> String
-last-of parts = case parts of
-  [] -> ""
-  [one] -> one
-  _ : rest -> last-of rest
-
--- | The line, and a mark below the column if there is one.
-excerpt: (line: Nat) -> (column: Nat) -> String -> String
-excerpt line column source = case nth line ("" : scan/string-lines source) of
-  Some found | line > 0 ->
-    let
-      margin = nat-to-string line
-      pointer = if column == 0 then [] else ["\n  ", spaces (string/byte-length margin), " | ", spaces (nat/saturating-sub column 1), "^"]
-    in string/concat-all (append ["\n\n  ", margin, " | ", found] pointer)
-  _ -> ""
-
-spaces: Nat -> String
-spaces count = string/concat-all (replicate count " ")

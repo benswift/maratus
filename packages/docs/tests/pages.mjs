@@ -47,7 +47,7 @@ async function reading() {
   const about = json(join(data, "package.json"));
   same("the name and version are those of the manifest", [about.name, about.version], ["test/shapes", "1.2.0"]);
   const problems = Object.fromEntries(about.modules.map(({ name, problem }) => [name, problem]));
-  check("a mistake in a module is told with its place", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: type mismatch"), problems["shapes/broken"]);
+  check("a mistake in a module is told with its place", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: this is a String, and an Int is needed here"), problems["shapes/broken"]);
   check("a module that needs it is left out too", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
   same("the others are fine", [problems.shapes, problems["shapes/round"], problems["shapes/plain"]], [null, null, null]);
   same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "square", true], ["shapes.corner", "wrong", false]]);

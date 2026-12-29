@@ -1,0 +1,102 @@
+"""What `maratus check` says about mistakes that are common for people who are new to Cinch.
+
+    python3 tests/messages.py COMMAND
+
+Each case is a small program with one mistake, and has the place and the words that the
+command has to give. The compiler says these things in its own words, which change, and then
+`maratus/messages` doesn't know them any more.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+COMMAND = str(Path(sys.argv[1]).resolve())
+MANIFEST = """schema = 2
+name = "example/wrong"
+version = "0.1.0"
+
+[dependencies]
+"benswift/maratus" = "0.1.0"
+
+[maratus]
+main = "src/main.cinch"
+"""
+ACT = "act: Int -> [IO] Int\nact n = n\n\n"
+TAKE = "take-text: String -> Int\ntake-text _ = 1\n\n"
+SOUP = "data Choice = { name: String, votes: Nat }\n\n"
+KIND = "data Kind\n  | One\n  | Two Int\n\n"
+
+# The program without its `main`, the place of the mistake, and the message
+CASES = {
+    # Types, which the compiler names the wrong way round
+    "an argument": (TAKE + "wrong: Nat -> Int\nwrong n = take-text n\n", "5:21", "this is a Nat, and a String is needed here"),
+    "a result": ("wrong: Int -> [IO] String\nwrong n = do\n  let text = \"a\"\n  Some text\n", "4:3", "this is an Option _, and a String is needed here"),
+    "a list": ("wrong: List Int -> List Nat\nwrong all = all\n", "2:13", "this is a List Int, and a List Nat is needed here"),
+    "a missing argument": ("add: Int -> Int -> Int\nadd a b = a + b\n\nwrong: Int -> Int\nwrong n = add n\n", "5:11", "this is a function (Int -> Int), and an Int is needed here. An argument is missing"),
+    "a function with a pair": ("add: (Int, Int) -> Int\nadd (a, b) = a + b\n\nwrong: (Int, Int)\nwrong = add\n", "5:9", "this is a function ((Int, Int) -> Int), and (Int, Int) is needed here"),
+    "one argument too many": ("add: Int -> Int\nadd a = a\n\nwrong: Int -> Int\nwrong n = add n n\n", "5:17", "this is one argument too many, or a bracket is missing. What's before it is an Int"),
+    "any type": ("wrong: a -> String\nwrong n = n\n", "2:11", "this is `a`, which stands for any type, and a String is needed here"),
+    "a number for a text": (TAKE + "wrong: Int\nwrong = take-text 1\n", "5:19", "this is a number, and a String is needed here"),
+    # Records
+    "a field that isn't there": (SOUP + "wrong: Choice -> Nat\nwrong one = one.vote\n", "4:17", "there's no field vote in a Choice. It has name, votes"),
+    "a new record with a wrong field": (SOUP + 'wrong: Choice\nwrong = Choice { nam = "a", votes = 1 }\n', "4:18", "there's no field nam. The fields are name, votes"),
+    "a new record without a field": (SOUP + 'wrong: Choice\nwrong = Choice { name = "a" }\n', "4:9", "votes is missing here"),
+    "a field of an option": (SOUP + "wrong: Option Choice -> Nat\nwrong one = one.votes\n", "4:13", "an Option has no fields. Look first whether there's something in it, as with a `case`"),
+    "a name that means something else": ("wrong: Int -> Int\nwrong n = delete n\n", "2:11", "this is a function (Map Int _ -> Map Int _), and an Int is needed here. There's another `delete` in maratus/resource"),
+    # Effects
+    "effects that the type hasn't got": (ACT + "wrong: Int -> Int\nwrong n = act n\n", "5:1", "this has the effects [IO], and its type has none"),
+    "effects in map": (ACT + "wrong: List Int -> [IO] List Int\nwrong all = map act all\n", "5:17", "this is a function (Int -> [IO] Int), and a function (Int -> _) is needed here. The library's `map`, `filter` and folds only take functions without effects"),
+    "a pure function by name": ("use: (Int -> [IO] Int) -> [IO] Int\nuse f = f 1\n\nadd: Int -> Int -> Int\nadd a b = a + b\n\nwrong: Int -> [IO] Int\nwrong n = use (add n)\n", "8:16", "this is a function (Int -> Int), and a function (Int -> [IO] Int) is needed here. A lambda fits, such as \\one -> act one"),
+    "a result that nobody looks at": ("act: Int -> [IO] Result String Int\nact n = Ok n\n\nwrong: Int -> [IO] Int\nwrong n = do\n  act n\n  1\n", "6:3", "this gives a Result, and nothing looks at it. Bind it with `<-?`, or with `<-` and then use a `case`"),
+    # Signs
+    "a sum of machine words": ("wrong: I64 -> I64\nwrong hour = hour + 1\n", "2:19", "an I64 can't be used with this sign. Use wrapping-add-i64, or count with Int or Nat"),
+    "a sum of texts": ('wrong: String -> String\nwrong name = name + "a"\n', "2:19", "texts are joined with `<>`, which needs import algebra/semigroup"),
+    "texts without the import": ('wrong: String -> String\nwrong name = name <> "a"\n', "2:19", "`<>` needs import algebra/semigroup"),
+    "not equal": ("wrong: Int -> Bool\nwrong n = n != 1\n", "2:13", '"not equal" is written /='),
+    "values of a type that can't be compared": (KIND + "wrong: Kind -> Bool\nwrong one = one == One\n", "6:17", "two of Kind can't be compared yet. Write deriving (Eq) below its declaration"),
+    "a list in a test": ('import effect/test (Check, assert-eq)\n\nwrong: List String -> Check\nwrong all = assert-eq "the names" ["a"] all\n', "4:13", 'the library can\'t show a List String. In a test, compare it with `==`: assert "the names" (found == ["a", "b"])'),
+    "a difference below zero": ("wrong: Nat -> Nat\nwrong n = n - 1\n", "2:11", "this needs `1 <= n`, and nothing here says so. Ask before, as in: if 1 <= n then …"),
+    # Names
+    "a keyword": ("wrong: Int -> Int\nwrong own = own\n", "2:7", "`own` is a keyword, so nothing can have that name"),
+    "a keyword that's bound": (ACT + "wrong: Int -> [IO] Int\nwrong n = do\n  own <- act n\n  own\n", "6:3", "`own` is a keyword, so nothing can have that name"),
+    "a name of the framework": ('wrong: Int\nwrong = edit "a"\n', "2:9", "unknown name edit. It's in maratus/resource, as in: import maratus/resource (edit)"),
+    "a name of the library": ("wrong: String -> String\nwrong text = string-strip text\n", "2:14", "unknown name string-strip. It's in text/scan, as in: import text/scan (string-strip)"),
+    "a type of the framework": ("wrong: Migrations -> Int\nwrong _ = 1\n", "1:8", "unknown type Migrations. It's in maratus/data, as in: import maratus/data (Migrations)"),
+    "a constructor": ("wrong: Int\nwrong = case Taken 1 of\n  _ -> 1\n", "2:14", "unknown name Taken. It's in maratus/live and maratus/data, as in: import maratus/live (Taken)"),
+    "a name with its module": ('wrong: Int\nwrong = string/length "a"\n', "2:9", "unknown name string/length. Write: import data/string as string"),
+    "a name that a module hasn't got": ("import maratus/data (Step)\n\nwrong: Int\nwrong = 1\n", "1:8", "`maratus/data` has no member `Step` to import (as `Step`). It's in maratus/live, maratus/testing/story and data/producer, as in: import maratus/live (Step)"),
+    "a name that nothing has": ("wrong: Int\nwrong = nothing-there\n", "2:9", "unknown name nothing-there"),
+    # Forms
+    "a missing alternative": (KIND + "wrong: Kind -> Int\nwrong one = case one of\n  One -> 1\n", "6:13", "there's no alternative for Two"),
+    "an else below its if": (ACT + "wrong: Int -> [IO] Int\nwrong n = do\n  m <- act n\n  if m == 1 then 1\n  else 2\n", "8:3", "indent `else` further than its `if`"),
+    "a function without a type": ("wrong n = n\n", "1:1", "`wrong` needs its type on the line above, as in wrong: Int -> String"),
+    "a loop": ("wrong: Int -> Int\nwrong n = wrong (n + 1)\n", "2:1", "the compiler can't tell that `wrong` ends. Something has to get smaller each time it calls itself. If it's meant to go on, write #[diverges] above its type"),
+}
+
+
+def said(place: Path, number: int, program: str) -> str:
+    project = place / str(number)
+    (project / "src").mkdir(parents=True)
+    (project / "package.toml").write_text(MANIFEST)
+    # What's wrong is in a module, as most mistakes are.
+    (project / "src/wrong.cinch").write_text(program)
+    (project / "src/main.cinch").write_text("import wrong as wrong\n\nmain: Int\nmain = 0\n")
+    ran = subprocess.run([COMMAND, "check"], cwd=project, capture_output=True, text=True, timeout=300, check=False)
+    return ran.stdout + ran.stderr if ran.returncode == 1 else f"it ended with {ran.returncode}: {ran.stdout}{ran.stderr}"
+
+
+failures = 0
+with tempfile.TemporaryDirectory(prefix="maratus-messages-") as folder, ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    found = {name: pool.submit(said, Path(folder), number, program) for number, (name, (program, _, _)) in enumerate(CASES.items())}
+    for name, (_, place, words) in CASES.items():
+        text = found[name].result()
+        line = f"src/wrong.cinch:{place}: {words}\n"
+        if line not in text:
+            failures += 1
+            print(f"FAIL {name}\n  wanted {line}  got    {text.strip()}")
+print(f"{failures} of {len(CASES)} FAILED" if failures else f"all {len(CASES)} messages are as they should be")
+sys.exit(1 if failures else 0)

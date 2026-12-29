@@ -2,7 +2,8 @@
 # Build and run the framework's tests: tests/run.sh [NAME]... With RELEASE=1, their programs are
 # built as for a release.
 # They are parts, system, arriving, markdown, decks, highlight, form, uploads, story, fields,
-# connection, assets, live, floods, downloads, site, code, browser, slides, data, refuse and schema.
+# connection, assets, live, floods, downloads, site, code, messages, browser, slides, data, refuse
+# and schema.
 # Without a name, all of them run. `pages` stands for those that open connections or browsers, and
 # `programs` for the others. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
@@ -73,6 +74,7 @@ run() {
         downloads) program downloads && alone node tests/downloads.mjs "$bin/downloads" ;;
         site) built command && uv run tests/site.py bin/maratus plain ;;
         code) built command && alone uv run tests/site.py bin/maratus code ;;
+        messages) built command && alone uv run tests/messages.py bin/maratus ;;
         browser) built command && built counter && alone node tests/browser.mjs bin/maratus "$bin/counter" ;;
         slides) built command && built maratus-slides && alone uv run tests/slides.py bin/maratus ;;
         data) built command && alone sh tests/data/run.sh ;;
@@ -101,7 +103,7 @@ start() {
     } &
 }
 
-programs="parts system arriving markdown highlight form uploads story connection assets site code data refuse schema"
+programs="parts system arriving markdown highlight form uploads story connection assets site code messages data refuse schema"
 pages="decks fields live floods downloads browser slides"
 # shellcheck disable=SC2086 # one word for each part
 case "$*" in
@@ -110,7 +112,7 @@ case "$*" in
     pages) set -- $pages ;;
 esac
 rm -f "$bin/command.result" "$bin/maratus-slides.result" "$bin/counter.result"
-case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
+case " $* " in *" site "* | *" code "* | *" messages "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
 case " $* " in *" slides "* | *" guides "*) start maratus-slides ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they build at the same time.
