@@ -257,6 +257,8 @@ tags: [first]
         "no colon": ("---\ntitle: a\ndate 2026-12-01\ntags: [a]\n---\n", r"bad\.md:3: this line needs a name, a colon and a value"),
         "a list without an end": ("---\ntags: [a, b\ntitle: a\n---\n", r"bad\.md:2: this list has no \] at its end"),
         "a quote without an end": ("---\ntitle: \"a\ndate: 2026-12-01\n---\n", r"bad\.md:2: this quote has no end"),
+        "a space before the front matter": (" ---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
+        "an empty line before it": ("\n---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
         "nothing closes the front matter": ("---\ntitle: a\n", r"bad\.md:1: "),
         "a link to a draft": ("[a](draft.md)\n", r"bad\.md:1: this links to a draft"),
         "a missing picture": ("a\n\n![a](no.png)\n", r"bad\.md:3: there's no file content/posts/no\.png"),
