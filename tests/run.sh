@@ -88,11 +88,13 @@ built() {
 }
 
 # Run a test in the background, with a log and a result. One that ends with 77 can't run here.
+begun=$(date +%s)
 start() {
     {
         result=passed
         run "$1" >"$bin/$1.log" 2>&1 || { [ $? = 77 ] && result=skipped || result=failed; }
         echo $result >"$bin/$1.result"
+        echo "$1: $result after $(($(date +%s) - begun)) s"
     } &
 }
 
@@ -107,8 +109,7 @@ wait
 failed=0
 for name in "$@"; do
     result=$(cat "$bin/$name.result")
-    echo "$name: $result"
-    [ "$result" = passed ] || tail -40 "$bin/$name.log"
+    [ "$result" = passed ] || { echo && echo "$name: $result" && tail -40 "$bin/$name.log"; }
     [ "$result" != failed ] || failed=1
 done
 if [ "${RELEASE:-}" = 1 ]; then
