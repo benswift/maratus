@@ -39,7 +39,7 @@ def check(name: str, ok: object, more: object = "") -> None:
 
 
 def run(folder: Path, *words: str, **settings: str) -> tuple[int, str]:
-    done = subprocess.run([COMMAND, *words], cwd=folder, env=os.environ | settings, capture_output=True, text=True, timeout=300)
+    done = subprocess.run([COMMAND, *words], cwd=folder, env=os.environ | settings, capture_output=True, text=True, timeout=900)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -602,7 +602,7 @@ def code(home: Path) -> None:
         "a mistake in the syntax": (source + "\nx = (1 +\n", "", source.count("\n") + 3),
     }
     # Compiling is slow, so everything that can happens at the same time.
-    with ThreadPoolExecutor() as pool:
+    with ThreadPoolExecutor(min(32, os.cpu_count() or 1)) as pool:
         shutil.copytree(site, home / "tested")
         tested = pool.submit(run, home / "tested", "test")
         shutil.copytree(site, home / "crashed")

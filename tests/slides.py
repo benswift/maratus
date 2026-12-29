@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -664,7 +665,7 @@ def mistakes(site: Site, home: Path) -> None:
         got == (1, "There's no Chrome or Chromium here. CHROME can say where one is\n"),
         got,
     )
-    got = site.run("slides", "check", "full", CHROME="/bin/false")
+    got = site.run("slides", "check", "full", CHROME=shutil.which("false"))
     check(
         "something that isn't Chrome: it says so",
         got == (1, "Chrome doesn't start, and ends with 1\n"),
@@ -763,6 +764,7 @@ def interrupted(site: Site) -> None:
         had = [one.name for one in slow.left.iterdir()]
         stop(running.pid)
         running.wait(10)
+        end = time.monotonic() + 20
         while (
             any(map(is_there, below)) or any(slow.left.iterdir())
         ) and time.monotonic() < end:

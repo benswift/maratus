@@ -7,7 +7,8 @@
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
 # guides need a Chrome, which CHROME can name. browser, decks and fields also use a Firefox if
 # there's one. JOBS is how many of the programs are compiled at the same time, one for each
-# processor but 12 at most unless it's set. Each takes 1 GB of memory.
+# processor but 12 at most unless it's set. Each takes 1 GB of memory. With fewer than 12
+# processors, tests that measure, use a browser or compile by themselves run one at a time.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
@@ -20,16 +21,31 @@ pipe=$(mktemp -d "$bin/jobs.XXXXXX")
 mkfifo "$pipe/jobs"
 exec 3<>"$pipe/jobs"
 rm -r "$pipe"
-while [ "$jobs" -gt 0 ]; do
-    echo >&3
-    jobs=$((jobs - 1))
-done
+give() { for _ in $(seq "$1"); do echo >&3; done; }
+take() { for _ in $(seq "$1"); do read -r _ <&3; done; }
+give "$jobs"
 
 program() {
-    read -r _ <&3
+    take 1
     status=0
     sh tools/build.sh "tests/programs/$1.cinch" "$bin/$1" || status=$?
-    echo >&3
+    give 1
+    return $status
+}
+
+# A folder that only one test can make at a time
+rm -rf "$bin/alone"
+alone() {
+    if [ "$processors" -ge 12 ]; then
+        "$@"
+        return
+    fi
+    until mkdir "$bin/alone" 2>/dev/null; do sleep 0.5; done
+    take "$jobs"
+    status=0
+    "$@" || status=$?
+    give "$jobs"
+    rmdir "$bin/alone"
     return $status
 }
 
@@ -41,26 +57,26 @@ run() {
         system) program system && uv run tests/system.py "$bin/system" ;;
         arriving) program arriving && "$bin/arriving" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
-        decks) program decks && "$bin/decks" && node tests/decks.mjs "$bin/decks" "$bin/talks" ;;
+        decks) program decks && "$bin/decks" && alone node tests/decks.mjs "$bin/decks" "$bin/talks" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
         story) program story && "$bin/story" ;;
-        fields) program fields && node tests/fields.mjs "$bin/fields" ;;
+        fields) program fields && alone node tests/fields.mjs "$bin/fields" ;;
         connection) program connection ;;
         assets) program assets && uv run tests/assets.py "$bin/assets" ;;
         counter) program counter ;;
-        live) built counter && node tests/live.mjs "$bin/counter" ;;
-        floods) built counter && node tests/floods.mjs "$bin/counter" ;;
-        downloads) program downloads && node tests/downloads.mjs "$bin/downloads" ;;
+        live) built counter && alone node tests/live.mjs "$bin/counter" ;;
+        floods) built counter && alone node tests/floods.mjs "$bin/counter" ;;
+        downloads) program downloads && alone node tests/downloads.mjs "$bin/downloads" ;;
         site) built command && uv run tests/site.py bin/maratus plain ;;
-        code) built command && uv run tests/site.py bin/maratus code ;;
-        browser) built command && built counter && node tests/browser.mjs bin/maratus "$bin/counter" ;;
-        slides) built command && built maratus-slides && uv run tests/slides.py bin/maratus ;;
-        data) built command && sh tests/data/run.sh ;;
-        refuse) built command && (cd tests/refuse && maratus build) ;;
-        schema) node tests/schema.mjs ;;
-        guides) built command && built maratus-slides && node tests/guides.mjs bin/maratus "$bin/guides" ;;
+        code) built command && alone uv run tests/site.py bin/maratus code ;;
+        browser) built command && built counter && alone node tests/browser.mjs bin/maratus "$bin/counter" ;;
+        slides) built command && built maratus-slides && alone uv run tests/slides.py bin/maratus ;;
+        data) built command && alone sh tests/data/run.sh ;;
+        refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
+        schema) alone node tests/schema.mjs ;;
+        guides) built command && built maratus-slides && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
