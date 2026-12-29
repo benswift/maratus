@@ -143,7 +143,7 @@ description: All kinds of links
 tags: [first, C++ & more]
 ---
 
-[one](hello.md) [two](./für%20dich.md) [three](<für dich.md>) [four](#a-part) [five](https://example.net/?a=1&b=2)
+[one](hello.md) [two](./für%20dich.md) [three](<für dich.md>) [four](#a-part) [same](#same) [five](https://example.net/?a=1&b=2)
 ![six](my%20picture.svg "Six") <a href="hello.md#code">seven</a> <img src="my picture.svg" alt="eight">
 
 ## A part
@@ -161,6 +161,8 @@ def f(): return "<b>"
 ## 🏰
 
 ## Content
+
+## Words that *change* {#same}
 """)
     write(posts / "parts.mdx", """---
 title: Parts
@@ -204,6 +206,7 @@ tags: [first]
     check("links between files", page.count('href="/posts/hello/"') == 1 and page.count('href="/posts/f%C3%BCr%20dich/"') == 2 and 'href="/posts/hello/#code"' in page, page)
     check("pictures beside a page", page.count('src="/posts/my%20picture.svg"') == 2 and "posts/my picture.svg" in made, page)
     check("ids of headings", all(page.count(f'id="{one}"') == 1 for one in ("a-part", "a-part-1", "content", "Content")) and "<h2>🏰</h2>" in page, page)
+    check("an id of the author's own", '<h2 id="same">Words that <em>change</em>' in page and "{#" not in page, page)
     check("colours in code", '<span class="hl-keyword">def</span>' in page and "&lt;b&gt;" in page, page)
     check("titles are text", "<h1>Links &lt;here&gt;</h1>" in page and "<title>Links &lt;here&gt; · A &amp; B</title>" in page, page)
     check("what a page says of itself", all(one in page for one in ('lang="en-AU"', '<link rel="canonical" href="https://example.org/posts/links/">', '<meta name="description" content="All kinds of links">')), page)

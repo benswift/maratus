@@ -50,7 +50,8 @@ Straight quotes become curly ones, `--` and `---` become dashes, and `...`
 becomes an ellipsis. Code stays as it is.
 
 Every heading has an id, made as on GitHub: `## Code with a title` is
-`#code-with-a-title`. A second one with the same words gets `-1` at its end.
+`#code-with-a-title`. A second one with the same words gets `-1` at its end. To
+choose one, end the heading with it, as in `## What's new in 2026 {#new}`.
 
 ## Callouts
 

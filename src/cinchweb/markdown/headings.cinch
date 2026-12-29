@@ -4,9 +4,11 @@ import algebra/semigroup
 import data/hash-map as table
 import data/string as string
 import data/unicode as unicode
+import text/scan as scan
 import text/show (nat-to-string)
 
-import cinchweb/markdown/tree (Document, Heading, Node, carry-blocks, plain-text)
+import cinchweb/markdown/tree (Document, Heading, Inline, Node, Text, carry-blocks, plain-text)
+import cinchweb/words (after, before, without-end)
 
 export Section (..), with-ids, sections, slug
 
@@ -14,7 +16,8 @@ export Section (..), with-ids, sections, slug
 data Section = { level: Nat, id: String, title: String }
 
 -- | Ids as GitHub makes them: `What's new?` becomes `whats-new`, and a second one
--- `whats-new-1`. A heading that has an id keeps it, and one without letters or digits gets none.
+-- `whats-new-1`. One that ends in `{#new}` gets `new`, so that links to it outlast its words.
+-- A heading that has an id keeps it, and one without letters or digits gets none.
 with-ids: Document -> Document
 with-ids document =
   let (_, content) = carry-blocks with-id table/empty document.content
@@ -22,13 +25,25 @@ with-ids document =
 
 with-id: table/HashMap String Nat -> Node -> (table/HashMap String Nat, List Node)
 with-id used node = case node.block of
-  Heading level None content -> case slug (plain-text content) of
-    "" -> (used, [node])
-    wanted ->
-      let (id, after) = unused wanted used
-      in (after, [Node { line = node.line, block = Heading level (Some id) content }])
+  Heading level None content ->
+    let headed = \id shown -> [Node { line = node.line, block = Heading level (Some id) shown }]
+    in case (named content, slug (plain-text content)) of
+      (Some (id, shown), _) -> (table/insert-str id 0 used, headed id shown)
+      (None, "") -> (used, [node])
+      (None, wanted) -> let (id, now) = unused wanted used in (now, headed id content)
   Heading _ (Some id) _ -> (table/insert-str id 0 used, [node])
   _ -> (used, [node])
+
+-- | The id in the `{#id}` at the end of a heading, and what's before it.
+named: List Inline -> Option (String, List Inline)
+named content = case reverse content of
+  Text text : earlier -> do
+    from-id <-? after "{#" text
+    id <-? without-end "}" from-id
+    if id /= "" && all in-id (string/unpack id)
+      then Some (id, reverse (Text (scan/string-rstrip (before "{#" text)) : earlier))
+      else None
+  _ -> None
 
 -- | The id, or the first of `id-1`, `id-2` and so on that isn't taken.
 #[diverges]
@@ -46,8 +61,11 @@ unused wanted used = case table/lookup-str wanted used of
 slug: String -> String
 slug words = string/pack (filter-map (\char -> case () of
   _ | char == ' ' -> Some '-'
-  _ | char == '-' || char == '_' || unicode/is-letter char || unicode/is-digit char || unicode/is-mark char -> Some (unicode/to-lower char)
+  _ | in-id char -> Some (unicode/to-lower char)
   _ -> None) (string/unpack words))
+
+in-id: Char -> Bool
+in-id char = char == '-' || char == '_' || unicode/is-letter char || unicode/is-digit char || unicode/is-mark char
 
 -- | The headings outside quotes and lists that have an id, in order.
 sections: Document -> List Section
