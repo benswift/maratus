@@ -4,7 +4,7 @@
 -- which types the parameters and results of a statement have. This says which of its columns
 -- hold more than a number or a text: an id, a flag, a day, a moment or one of some texts.
 import algebra/semigroup
-import data/list (concat, indexed, length-nat, sort-by)
+import data/list (concat, indexed, length-nat, nub, sort-by)
 import data/string as string
 import text/scan as scan
 
@@ -21,7 +21,7 @@ import checker/source (Place, Source, Typing, error-line)
 import checker/source as source
 import checker/stand-ins (stand-in-for)
 import checker/syntax (Calls, Creates, Expr, Is, Named, read)
-import checker/tokens (Token, is-sign, is-word, named, tokens)
+import checker/tokens (Token, is-literal, is-sign, is-word, named, tokens)
 import checker/uses (broken-in)
 import checker/values (Class, class-name)
 import checker/values as values
@@ -61,12 +61,13 @@ facts-on db files statements = do
   past <- history db [may-see] files files (Known { before = "", released = None })
   migrations <-? map-err (map from-checker) past
   stored <-? explained (schema/read db [may-see])
+  raises <-? explained (raised db)
   let
     rules = grammar ()
     all = checked rules stored
     comments = reverse (concat-map (\(_, sql) -> reverse (comments-in sql)) files)
     ordinary = filter (\one -> one.shape == Ordinary && not (scan/string-starts-with "sqlite_" one.name)) all.tables
-  tables <-? all-of (map (table-of rules all comments) ordinary)
+  tables <-? all-of (map (table-of rules all comments raises) ordinary)
   let
     (asked, misread) = source/read "statements.sql" statements
     types = concat-map typings tables
@@ -109,8 +110,8 @@ from-checker one = problem one.place.file one.place.line one.why
 
 -- Tables
 
-table-of: Grammar -> Schema -> (comments: List (String, List String)) -> schema/Table -> Checked Table
-table-of rules all comments table =
+table-of: Grammar -> Schema -> (comments: List (String, List String)) -> (raises: List (String, String)) -> schema/Table -> Checked Table
+table-of rules all comments raises table =
   let
     said = maybe [] identity
     allowed = case read rules (tokens table.sql) of
@@ -123,7 +124,7 @@ table-of rules all comments table =
       Err problems -> Err problems
       Ok found -> Ok (Table
         { name = table.name, comment = said (lookup table.name comments), columns = found
-        , references = map (reference-in all) table.references, rules = rules-of table found })
+        , references = map (reference-in all) table.references, rules = rules-of table found raises })
 
 reference-in: Schema -> Reference -> facts/Reference
 reference-in all one = facts/Reference
@@ -179,13 +180,34 @@ is-day column condition = case condition of
 
 -- | The names that a program gets when a write breaks a rule of the table, each with the column to
 -- blame. `maratus/data/sqlite` makes the same names of SQLite's messages.
-rules-of: schema/Table -> List Column -> List Constraint
-rules-of table columns =
+rules-of: schema/Table -> List Column -> (raises: List (String, String)) -> List Constraint
+rules-of table columns raises =
   let
     key = maybe [] (\name -> [(table.name <> "_pkey", name)]) (last (keys table))
     unique = filter-map (unique-rule table) (filter (\one -> one.unique && one.origin /= "pk") table.indexes)
     checks = filter-map (check-rule table columns) (checks-in table.sql None 0 [] (tokens table.sql))
-  in map (\(name, column) -> Constraint { name, column, usual = name }) (sort-by-name (concat [key, unique, checks]))
+    is-its = \name -> scan/string-downcase-ascii name == scan/string-downcase-ascii table.name
+    raised-here = nub (filter-map (\(on, name) -> if is-its on then Some (name, "") else None) raises)
+    others = concat [key, unique, checks]
+    more = filter (\(name, _) -> is-none (lookup name others)) raised-here
+  in map (\(name, column) -> Constraint { name, column, usual = name }) (sort-by-name (append others more))
+
+-- | What the triggers say when they stop a change, as in `RAISE(ABORT, 'booking_overlap')`, each
+-- with its table. That's the name of a rule too.
+raised: Ref (Conn ReadWrite) -> [IO] Result Error (List (String, String))
+raised db = do
+  triggers <-? sqlite/query db (sqlite/dynamic "SELECT tbl_name, sql FROM sqlite_schema WHERE type = 'trigger'" (\row -> do
+    table <-? sqlite/text row 0
+    sql <-? sqlite/text row 1
+    Ok (table, sql))) []
+  Ok (concat-map (\(table, sql) -> map (\name -> (table, name)) (raised-in (tokens sql))) triggers)
+
+raised-in: List Token -> List String
+raised-in words = case words of
+  [] -> []
+  raise : open : _ : comma : name : rest | is-word "RAISE" raise && is-sign "(" open && is-sign "," comma && is-literal name ->
+    name.text : raised-in rest
+  _ : rest -> raised-in rest
 
 sort-by-name: List (String, String) -> List (String, String)
 sort-by-name rules = sort-by (\(one, _) (other, _) -> if one < other then LT else if other < one then GT else EQ) rules
