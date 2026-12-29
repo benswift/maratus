@@ -107,14 +107,16 @@ for (const name of ["/big.bin", "/made"]) {
   // Whoever takes nothing keeps neither memory nor a file open for long.
   const count = name === "/made" ? 3 : 200, from = performance.now();
   let most = 0;
-  const stuck = repeat(count, () => ask(name, () => {}));
+  const stuck = [];
+  repeat(count, () => ask(name, (socket) => stuck.push(socket)));
   const watch = setInterval(() => { most = Math.max(most, memory()); }, 50);
   await pause(1000);
   const meanwhile = open();
   await pause(4000);
   clearInterval(watch);
   check(`${count} who stop reading ${name}`, open() === before && most < (name === "/made" ? 120 : 60), `${most} MB and ${meanwhile} files meanwhile, ${open()} files after ${Math.round((performance.now() - from) / 1000)} s`);
-  void stuck;
+  // What they haven't read is in the system's memory for the network, and macOS has little of it.
+  for (const socket of stuck) socket.destroy();
 }
 {
   // Somebody who's fast doesn't delay the others.

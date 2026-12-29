@@ -7,6 +7,7 @@
 // in FOLDER, and serves it.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
 import { firefox, whichFirefox } from "./tools/firefox.mjs";
@@ -651,14 +652,18 @@ async function run(where, name, test) {
 }
 
 try {
-  // Each page in Firefox is a process of its own, so there are only a few at a time.
-  const left = Object.entries(everywhere);
-  await Promise.all([
-    ...Object.entries({ ...everywhere, ...onlyInChrome }).map((one) => run("Chrome", ...one)),
-    ...Array.from({ length: browsers.Firefox ? 4 : 0 }, async () => {
-      for (let one; (one = left.shift());) await run("Firefox", ...one);
+  const tests = { Chrome: { ...everywhere, ...onlyInChrome }, Firefox: everywhere };
+  // How many run at the same time. Each page in Firefox is a process of its own.
+  const lanes =
+    availableParallelism() < 12 ? { Chrome: 2, Firefox: 1 } : { Chrome: 24, Firefox: 4 };
+  await Promise.all(
+    Object.keys(browsers).flatMap((where) => {
+      const left = Object.entries(tests[where]);
+      return Array.from({ length: lanes[where] }, async () => {
+        for (let one; (one = left.shift());) await run(where, ...one);
+      });
     }),
-  ]);
+  );
 } finally {
   await Promise.all(Object.values(browsers).map((one) => one.close()));
   server.kill();
