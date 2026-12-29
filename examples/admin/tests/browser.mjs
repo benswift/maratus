@@ -75,6 +75,8 @@ const handy = (browser, server, page, close = page.close) => Object.assign(page,
   async push(label) {
     await page.agrees();
     await page.run((label) => {
+      // Until a new page has been laid out, Firefox says that nothing on it is visible.
+      document.body.getBoundingClientRect();
       const button = [...document.querySelectorAll("main button")].find((one) => one.checkVisibility() && !one.classList.contains("unseen") && one.textContent.startsWith(label));
       if (!button) throw new Error(`there's no button ${label}`);
       button.focus();
