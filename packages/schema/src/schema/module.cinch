@@ -1,0 +1,421 @@
+-- The module that `maratus schema` writes, laid out as `cinch fmt` leaves it.
+import algebra/semigroup
+import data/char as char
+import data/list (concat, indexed, nub, zip)
+import data/nat as nat
+import data/string as string
+import meta/compiler (kebab-case)
+import text/scan as scan
+
+import maratus/problem (Problem, problem)
+import maratus/words (replace, split, without-end)
+
+import checker/names (apart, field-name, type-name)
+import schema/facts (
+  Column, Day, Facts, Flag, Given, Holds, IdOf, Moment, OneOf, Piece, Said, Seen, Statement, Step,
+  Table, Value, Whole, Words
+)
+
+export module-of, same-options, type-in, is-made
+
+-- | The text of the module, and the names that would be in it twice.
+module-of: Facts -> (String, List String)
+module-of facts =
+  let
+    names = concat-map (\block -> filter-map defined block) (body [] facts)
+    blocks = body names facts
+  in (written names blocks, nub (repeated names))
+
+repeated: List String -> List String
+repeated names = case names of
+  [] -> []
+  name : rest -> if elem name rest then name : repeated rest else repeated rest
+
+-- | The type or the value that a line starts to define.
+defined: (line: String) -> Option String
+defined line = case scan/string-words line of
+  "data" : name : _ | scan/string-starts-with "data " line -> Some name
+  first : _ | scan/string-starts-with first line -> case without-end ":" first of
+    Some name | name /= "" && not (scan/string-starts-with "-" name) -> Some name
+    _ -> None
+  _ -> None
+
+-- | The first lines of the module. They also tell it from one that's written by hand.
+heading: List String
+heading =
+  ["-- The tables and statements of the database, with their types. `maratus schema` writes this"
+  , "-- file, so change the migrations or statements.sql and run it again."]
+
+is-made: (text: String) -> Bool
+is-made text = any (\line -> scan/string-contains "`maratus schema`" line) (take 2 (scan/string-lines text))
+
+-- | What the module can import. If a table or a statement has one of these names, the module uses
+-- the other one through the alias.
+library: List (String, String, List String)
+library =
+  [("data/time/date", "date", ["Date"])
+  , ("data/time/timestamp", "timestamp", ["Timestamp"])
+  , ("maratus/data", "db", ["Days", "Flags", "Moments", "Say", "Texts", "Wholes"])
+  , ("maratus/data/table", "table"
+    , ["Choice", "Command", "Field", "Id", "Lookup", "Migrations", "Step", "Table", "cell-at", "field", "joined", "one-of", "put", "with-default"])
+  ]
+
+-- | A name of the library, in a module that has these names of its own.
+the: (ours: List String) -> String -> String
+the ours name = if not (elem name ours) then name
+  else maybe name (\(_, alias, _) -> alias <> "/" <> name) (find (\(_, _, names) -> elem name names) library)
+
+written: (ours: List String) -> (body: List (List String)) -> String
+written ours blocks =
+  let
+    text = scan/join "\n\n" (map (\block -> scan/join "\n" block) blocks)
+    imports = map (\one -> imported ours text one) library
+    of-cinch = concat (take 2 imports)
+    of-maratus = concat (drop 2 imports)
+    first = if is-empty of-cinch then [append heading of-maratus] else [append heading of-cinch, of-maratus]
+  in scan/join "\n\n" (append (map (\block -> scan/join "\n" block) first) [text]) <> "\n"
+
+imported: (ours: List String) -> (text: String) -> (String, String, List String) -> List String
+imported ours text (from, alias, names) =
+  let
+    used = filter (\name -> not (elem name ours) && mentions name text) names
+    short = "import " <> from <> " (" <> scan/join ", " used <> ")"
+    -- Every column has something like `table/whole`.
+    is-aliased = alias == "table" || any (\name -> mentions (alias <> "/" <> name) text) names
+  in append
+    (case () of
+      _ | is-empty used -> []
+      _ | string/length short <= width -> [short]
+      _ -> ["import " <> from <> " (\n  " <> scan/join ",\n  " (wrapped 3 used) <> "\n)"])
+    (if is-aliased then ["import " <> from <> " as " <> alias] else [])
+
+-- | Whether a name stands somewhere, and not as a part of another one.
+mentions: (name: String) -> (text: String) -> Bool
+mentions name text =
+  let
+    parts = split name text
+    ends = map (\(before, after) -> not (joins (last (string/unpack before))) && not (joins (head (string/unpack after)))) (zip parts (drop 1 parts))
+  in any identity ends
+
+joins: Option Char -> Bool
+joins letter = case letter of
+  None -> False
+  Some c -> char/is-ascii-alpha-numeric c || c == '-' || c == '/' || c == '_'
+
+-- The parts of the module
+
+body: (ours: List String) -> Facts -> List (List String)
+body ours facts = concat
+  [[["-- Tables"]], concat-map (table ours) facts.tables
+  , if is-empty facts.statements then [] else ["-- Statements"] : statements ours [] facts.statements
+  , [["-- Migrations"], migrations ours facts]
+  ]
+
+table: (ours: List String) -> Table -> List (List String)
+table ours one =
+  let
+    type-of = tag one.name
+    value = value-of one.name
+    record = type-name value <> "Fields"
+    columns = zip (apart (map (\column -> field-name column.name) one.columns)) one.columns
+    slots = map (\(name, column) -> (column.comment, name
+      , the ours "Field" <> " " <> type-of <> " " <> bracketed (type-in ours column.holds column.is-optional))) columns
+  in concat
+    [[append (documented one.comment) ["data " <> type-of], record-of record slots
+      , (value <> ": " <> record) : fields (value <> " = " <> record) 2 (map (field-of ours one.name) columns)
+      , concat
+        [[value <> "-table: " <> the ours "Table" <> " " <> type-of, value <> "-table = " <> the ours "Table", "  { name = " <> literal one.name]
+        , filled "  , columns =" (map (\(name, _) -> value <> "." <> name <> ".column") columns)
+        , filled "  , rules =" (map (\(name, column) -> "(" <> literal name <> ", " <> literal column <> ")") one.rules)
+        , ["  }"]
+        ]]
+    , concat-map (choices ours one.name) columns
+    ]
+
+field-of: (ours: List String) -> (table: String) -> (String, Column) -> String
+field-of ours table (name, column) = scan/join " |> " (concat
+  [[name <> " = " <> the ours "field" <> " " <> literal table <> " " <> literal column.name <> " " <> held column.holds column.is-optional]
+  , if column.has-default then [the ours "with-default"] else []
+  , if is-empty column.texts then [] else [the ours "one-of" <> " [" <> scan/join ", " (map literal column.texts) <> "]"]
+  ])
+
+-- | What a column can be, if its table lists that.
+choices: (ours: List String) -> (table: String) -> (String, Column) -> List (List String)
+choices ours table (name, column) = if is-empty column.texts then [] else
+  let
+    type-of = type-name (table <> "_" <> column.name)
+    value = value-of table <> "-" <> plain name
+    all = options name column
+  in [["-- | What `" <> table <> "." <> column.name <> "` can be.", "data " <> type-of]
+    , record-of (type-of <> "Options") (map (\(option, _) -> ([], option, the ours "Choice" <> " " <> type-of)) all)
+    , (value <> ": " <> type-of <> "Options") : fields (value <> " = " <> type-of <> "Options") 2
+        (map (\(option, words) -> option <> " = " <> the ours "Choice" <> " " <> literal words) all)
+    ]
+
+-- | The texts that a column can be, each with a name.
+options: (name: String) -> Column -> List (String, String)
+options name column = map (\(at, words) -> (option-name (plain name) at words, words)) (indexed column.texts)
+
+-- | The name of a column without what tells it from a word of Cinch.
+plain: (name: String) -> String
+plain name = maybe name identity (without-end "-col" name)
+
+-- | What's wrong if two of the texts would have the same name.
+same-options: Facts -> List Problem
+same-options facts = concat-map (\one -> concat-map (\column ->
+  map (\name -> problem "" 0 (one.name <> "." <> column.name <> ": two of its texts would be called " <> name <> " in the module"))
+    (nub (repeated (map (\(name, _) -> name) (options (field-name column.name) column))))) one.columns) facts.tables
+
+-- | The name for one of the texts: `not-found` for 'not found'. What can't be a name has that of
+-- its column in front, as in `year2026` or `kind-case`, and a text without a letter or a digit has
+-- its place in the list.
+option-name: (column: String) -> Nat -> String -> String
+option-name column at words =
+  let
+    name = kebab-case words
+    usual = field-name name
+  in case string/unpack name of
+    [] -> column <> string/from-nat (at + 1)
+    first : _ | char/is-ascii-digit first -> column <> name
+    _ -> if usual == name <> "-col" then column <> "-" <> name else usual
+
+statements: (ours: List String) -> (rows: List String) -> List Statement -> List (List String)
+statements ours rows all = case all of
+  [] -> []
+  one : rest ->
+    let row = maybe [] (\name -> [name]) one.row
+    in append (statement ours rows one) (statements ours (append row rows) rest)
+
+-- | A statement, with the types that it needs. Statements that give the same columns can share
+-- the type of their rows.
+statement: (ours: List String) -> (rows: List String) -> Statement -> List (List String)
+statement ours rows one =
+  let
+    params = type-name one.name <> "Params"
+    has-params = length-of one.takes > 1
+    slots values = map (\(name, value) -> ([], name, type-in ours value.holds value.is-optional)) (named values)
+    single values = maybe "Unit" (\value -> bracketed (type-in ours value.holds value.is-optional)) (head values)
+    cells = map (\(at, value) -> the ours "cell-at" <> " " <> held value.holds value.is-optional <> " " <> string/from-nat at <> " row") (indexed one.gives)
+    (kind, returns, sql, read) = if one.is-reading then ("Lookup", "kinds", "sql", "read") else ("Command", "returns", "does", "gives")
+  in concat
+    [if has-params then [record-of params (slots one.takes)] else []
+    , case one.row of
+        Some name | not (elem name rows) -> [record-of name (slots one.gives)]
+        _ -> []
+    , [concat
+      [documented one.comment
+      , [one.name <> ": " <> the ours kind <> " " <> (if has-params then params else single one.takes) <> " " <> maybe (single one.gives) identity one.row
+        , one.name <> " = " <> the ours kind
+        , "  { " <> returns <> " = [" <> scan/join ", " (map (\value -> the ours (kept value.holds)) one.gives) <> "]"
+        ]
+      , query ours ("  , " <> sql <> " =") one
+      , case one.row of
+          Some name -> fields ("  , " <> read <> " = \\row -> " <> name) 6 (map (\((field, _), cell) -> field <> " = " <> cell) (zip (named one.gives) cells))
+          None -> ["  , " <> read <> " = " <> maybe "\\_ -> ()" ("\\row -> " <> _) (head cells)]
+      , ["  }"]
+      ]]
+    ]
+
+named: List Value -> List (String, Value)
+named values = map (\value -> (field-name value.name, value)) values
+
+-- | The function that makes the SQL, with a line for each line of the statement.
+query: (ours: List String) -> (start: String) -> Statement -> List String
+query ours start one =
+  let
+    has is-it = any is-it one.pieces
+    sees = if has (\piece -> case piece of
+      Seen _ _ -> True
+      _ -> False) then "sees" else "_"
+    given = if has (\piece -> case piece of
+      Given _ -> True
+      _ -> False) then "given" else "_"
+    lines = foldl (\so-far piece -> with-piece ours (named one.takes) so-far piece) [[]] one.pieces
+  in listed (start <> " \\" <> sees <> " " <> given <> " -> " <> the ours "joined")
+    (concat-map (\line -> wrapped 8 (reverse line)) (reverse lines))
+
+-- | Add a piece to the last line. Both the lines and what's in them are backwards.
+with-piece: (ours: List String) -> List (String, Value) -> List (List String) -> Piece -> List (List String)
+with-piece ours takes lines piece = case piece of
+  Seen name alias -> on-last ("sees " <> literal name <> " " <> literal alias) lines
+  Given at -> case drop at takes of
+    (field, value) : _ -> on-last (the ours "put" <> " " <> held value.holds value.is-optional <> " given" <> (if length-of takes > 1 then "." <> field else "")) lines
+    [] -> lines
+  Said words -> foldl (\so-far (at, line) ->
+    let text = if at == 0 then line else "\n" <> line
+    in if at == 0 then (if text == "" then so-far else on-last (say ours text) so-far) else [say ours text] : so-far) lines (indexed (split "\n" words))
+
+say: (ours: List String) -> String -> String
+say ours text = "[" <> the ours "Say" <> " " <> literal text <> "]"
+
+on-last: String -> List (List String) -> List (List String)
+on-last part lines = case lines of
+  last : before -> (part : last) : before
+  [] -> [[part]]
+
+migrations: (ours: List String) -> Facts -> List String
+migrations ours facts = concat
+  [["migrations: " <> the ours "Migrations", "migrations = " <> the ours "Migrations"]
+  , listed "  { sqlite =" (steps ours facts.sqlite)
+  , ["  , shape = " <> (if facts.shape == "" then "\"\"" else verbatim "JSON" 6 "" (replace "\"],[\"" "\"],\n[\"" facts.shape <> "\n"))]
+  , listed "  , postgres =" (steps ours facts.postgres)
+  , ["  }"]
+  ]
+
+steps: (ours: List String) -> List Step -> List String
+steps ours all = map (\(at, one) -> string/concat-all
+  [the ours "Step", " { number = ", string/from-nat (at + 1), ", name = ", literal one.name, ", checksum = ", literal one.checksum
+  , ", fingerprint = ", literal one.fingerprint, ", sql = ", verbatim "SQL" 8 " }" one.sql]) (indexed all)
+
+-- Names and types
+
+-- | What tells the rows of a table from others, such as `Person`. A type can't have one of
+-- Cinch's own names, or hide one that most modules use.
+tag: (table: String) -> String
+tag table =
+  let name = type-name table
+  in if elem name taken then name <> "Table" else name
+
+taken: List String
+taken =
+  ["Array", "Bool", "Bytes", "Char", "Code", "F32", "F64", "I8", "I16", "I32", "I64", "Int", "Later", "Lazy", "List", "Managed", "Mut", "Name"
+  , "Nat", "Option", "Owned", "Query", "Ref", "Result", "Rule", "Secret", "Sigma", "String", "Symbol", "Syntax", "Tensor", "Thunk", "U8", "U16"
+  , "U32", "U64", "Unit"]
+
+-- | The name for the columns of a table. A word that Cinch reserves gets another one after it, as
+-- in `module-columns`.
+value-of: (table: String) -> String
+value-of table =
+  let name = field-name table
+  in case without-end "-col" name of
+    Some word | not (scan/string-ends-with "col" (scan/string-downcase-ascii table)) -> word <> "-columns"
+    _ -> name
+
+type-in: (ours: List String) -> Holds -> (is-optional: Bool) -> String
+type-in ours holds is-optional =
+  let type-of = case holds of
+        Whole -> "I64"
+        Words -> "String"
+        Flag -> "Bool"
+        Day -> the ours "Date"
+        Moment -> the ours "Timestamp"
+        IdOf table -> the ours "Id" <> " " <> tag table
+        OneOf table column -> the ours "Choice" <> " " <> type-name (table <> "_" <> column)
+  in if is-optional then "Option " <> bracketed type-of else type-of
+
+-- | What converts a value.
+held: Holds -> (is-optional: Bool) -> String
+held holds is-optional =
+  let name = case holds of
+        Whole -> "whole"
+        Words -> "text"
+        Flag -> "flag"
+        Day -> "day"
+        Moment -> "moment"
+        IdOf _ -> "id"
+        OneOf _ _ -> "choice"
+  in if is-optional then "(table/optional table/" <> name <> ")" else "table/" <> name
+
+-- | How the database keeps it.
+kept: Holds -> String
+kept holds = case holds of
+  Whole -> "Wholes"
+  Words -> "Texts"
+  Flag -> "Flags"
+  Day -> "Days"
+  Moment -> "Moments"
+  IdOf _ -> "Wholes"
+  OneOf _ _ -> "Texts"
+
+-- Layout
+
+width: Nat
+width = 100
+
+length-of: List a -> Nat
+length-of all = foldl (\count _ -> count + 1) 0 all
+
+bracketed: String -> String
+bracketed type-of = if scan/string-contains " " type-of then "(" <> type-of <> ")" else type-of
+
+documented: List String -> List String
+documented lines = map (\(at, line) -> scan/string-rstrip ((if at == 0 then "-- | " else "-- ") <> line)) (indexed lines)
+
+-- | A record, from the comment, the name and the type of each field.
+record-of: String -> List (List String, String, String) -> List String
+record-of name all = concat
+  [["data " <> name <> " = {"]
+  , concat-map (\(comment, field, type-of) -> map ("  " <> _) (append (documented comment) [field <> ": " <> type-of <> ","])) all
+  , ["}"]]
+
+fields: (start: String) -> (indent: Nat) -> List String -> List String
+fields start indent all =
+  let space = spaces indent
+  in concat [[start], map (\(at, one) -> space <> (if at == 0 then "{ " else ", ") <> one) (indexed all), [space <> "}"]]
+
+spaces: Nat -> String
+spaces count = string/concat-all (map (\_ -> " ") (take count (string/unpack "          ")))
+
+-- | A list on one line if there's room, and otherwise with a line for each part.
+listed: (start: String) -> List String -> List String
+listed start all =
+  let
+    short = start <> " [" <> scan/join ", " all <> "]"
+    is-one-line = not (scan/string-contains "\n" short)
+  in case all of
+    _ | is-one-line && string/length short <= width -> [short]
+    [only] | is-one-line -> [start, "      [" <> only <> "]"]
+    _ -> concat [[start], map (\(at, one) -> "      " <> (if at == 0 then "[" else ", ") <> one) (indexed all), ["      ]"]]
+
+-- | As many parts on each line as there's room for beside what else is on it.
+wrapped: (beside: Nat) -> List String -> List String
+wrapped beside parts = reverse (foldl (\lines one -> case lines of
+  last : before | beside + string/length last + 2 + string/length one <= width -> (last <> ", " <> one) : before
+  _ -> one : lines) [] parts)
+
+filled: (start: String) -> List String -> List String
+filled start all = listed start (wrapped 8 all)
+
+literal: String -> String
+literal words = "\"" <> string/concat-all (map escaped (string/unpack words)) <> "\""
+
+escaped: Char -> String
+escaped letter = case () of
+  _ | letter == '\\' -> "\\\\"
+  _ | letter == '"' -> "\\\""
+  _ | letter == '\n' -> "\\n"
+  _ | letter == '\r' -> "\\r"
+  _ | letter == '\t' -> "\\t"
+  _ | is-control letter -> "\\u{" <> hexadecimal (char/code letter) <> "}"
+  _ -> string/pack [letter]
+
+is-control: Char -> Bool
+is-control letter = let code = char/code letter in code < 32 || (code > 126 && code < 160)
+
+-- | A number below 256.
+hexadecimal: Nat -> String
+hexadecimal code = (if code < 16 then "" else hex-digit (nat/div code 16)) <> hex-digit (nat/rem code 16)
+
+hex-digit: Nat -> String
+hex-digit value = string/slice "0123456789abcdef" value (value + 1)
+
+-- | The lines of a text as they are. It has escapes instead if that would change it, because the
+-- compiler takes away what all of them are indented by, and an editor may take away spaces at the
+-- end of a line.
+verbatim: (word: String) -> (indent: Nat) -> (after: String) -> String -> String
+verbatim word indent after text =
+  let
+    lines = maybe [] identity (init (split "\n" text))
+    is-plain = \line -> scan/string-rstrip line == line && not (any (\letter -> is-control letter && letter /= '\t') (string/unpack line))
+    is-same = scan/string-ends-with "\n" text && all is-plain lines
+      && any (\line -> line /= "" && not (scan/string-starts-with " " line) && not (scan/string-starts-with "\t" line)) lines
+    ending = other-than (map scan/string-strip lines) word lines
+    space = spaces indent
+  in if not is-same then literal text <> after
+    else scan/join "\n" (concat [["<<~'" <> ending <> "'" <> after], map (\line -> if line == "" then "" else space <> line) lines, [space <> ending]])
+
+-- | A word that no line consists of. Each try makes it longer than one more line.
+other-than: List String -> String -> (tries: List String) -> String
+other-than lines word tries = case tries of
+  _ : rest | elem word lines -> other-than lines (word <> "X") rest
+  _ -> word

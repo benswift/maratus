@@ -12,7 +12,7 @@
 const width = 100;
 
 /** The first lines of the module. They also tell it from one that's written by hand. */
-const heading = `-- The tables and statements of both databases, with their types. \`maratus schema\` writes this
+const heading = `-- The tables and statements of the database, with their types. \`maratus schema\` writes this
 -- file, so change the migrations or statements.sql and run it again.`;
 
 /** What the module imports. If a table or a statement has one of these names, the module uses

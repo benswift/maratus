@@ -1,0 +1,114 @@
+-- Writes a Cinch module with the tables and statements of a project. `maratus schema` runs this.
+--
+-- It runs the migrations in migrations/sqlite on a database in memory, and checks the project's
+-- statements.sql on the tables that they make. The module is src/schema.cinch, or another
+-- schema.cinch below src if this has written it before.
+import algebra/semigroup
+import data/list (length-nat)
+import data/string as string
+import text/scan as scan
+
+import maratus/files (below, read-text, write)
+import maratus/problem (Problem, problem)
+import maratus/serve (Program)
+import maratus/terminal (
+  Words, arguments, complain, complain-of, has, misused, say, understood
+)
+
+import schema/facts (Facts)
+import schema/module (is-made, module-of, same-options)
+import schema/sqlite (facts-of)
+
+main: Program Int
+main = do
+  words <- arguments
+  case words of
+    -- `maratus build` ends with this, and there's nothing left to do.
+    "build" : _ -> 0
+    _ -> do
+      asked <- understood [("check", "")] words
+      update asked
+
+update: Words -> [IO] Int
+update asked = case asked.plain of
+  word : _ -> do
+    complain ("There's nothing here called " <> word <> ", only --check")
+    misused
+  [] -> do
+    outcome <- made
+    case outcome of
+      Err problems -> do
+        complain-of problems
+        1
+      Ok wanted -> finish (has "check" asked) wanted
+
+-- | The module as it should be: its file, its text, and what's in it.
+data Made = { name: String, text: String, count: String }
+
+made: [IO] Result (List Problem) Made
+made = do
+  name <-? output
+  migrations <- scripts "migrations/sqlite"
+  _ <-? if is-empty migrations then Err [problem "" 0 "There have to be migrations in migrations/sqlite"] else Ok ()
+  stated <- read-text "statements.sql"
+  facts <-? facts-of migrations (maybe "" identity stated)
+  let (text, twice) = module-of facts
+  case append (map (same name) twice) (same-options facts) of
+    [] -> Ok (Made { name, text, count = counted facts })
+    problems -> Err problems
+
+-- | Where the module goes. This command can't replace a file that somebody else wrote.
+output: [IO] Result (List Problem) String
+output = do
+  all <- below "src"
+  modules <- read-each (filter (\name -> name == "schema.cinch" || scan/string-ends-with "/schema.cinch" name) (map (\one -> one.name) all)) "src/"
+  let ours = map (\(name, _) -> name) (filter (\(_, text) -> is-made text) modules)
+  case ours of
+    [one] -> Ok one
+    _ : _ -> Err [problem "" 0 (scan/join " and " ours <> " are both from this command. Delete one of them")]
+    [] | any (\(name, _) -> name == "src/schema.cinch") modules ->
+      Err [problem "" 0 "src/schema.cinch isn't from this command, which would replace it. Give it another name"]
+    [] -> Ok "src/schema.cinch"
+
+-- | Every script in a folder, by its name and with its text.
+scripts: (folder: String) -> [IO] List (String, String)
+scripts folder = do
+  all <- below folder
+  read-each (filter (\name -> scan/string-ends-with ".sql" name && not (scan/string-contains "/" name)) (map (\one -> one.name) all)) (folder <> "/")
+
+read-each: List String -> (start: String) -> [IO] List (String, String)
+read-each names start = case names of
+  [] -> []
+  name : rest -> do
+    text <- read-text (start <> name)
+    more <- read-each rest start
+    (start <> name, maybe "" identity text) : more
+
+same: (file: String) -> (name: String) -> Problem
+same file name = problem "" 0 (file <> " would have two things called " <> name <> ". Rename a table, a column or a statement")
+
+counted: Facts -> String
+counted facts =
+  let many = \count what -> string/from-nat count <> " " <> what <> (if count == 1 then "" else "s")
+  in many (length-nat facts.tables) "table" <> " and " <> many (length-nat facts.statements) "statement"
+
+-- | Write the module if it has changed, or only say that it has.
+finish: (is-check: Bool) -> Made -> [IO] Int
+finish is-check wanted = do
+  before <- read-text wanted.name
+  case () of
+    _ | before == Some wanted.text -> do
+      say (wanted.name <> ": " <> wanted.count)
+      0
+    _ | is-check -> do
+      complain (wanted.name <> " doesn't fit the migrations and statements any more. Run `maratus schema`")
+      1
+    _ -> do
+      written <- write wanted.name (string/to-bytes wanted.text)
+      case written of
+        Err why -> do
+          complain (wanted.name <> ": " <> why)
+          1
+        Ok _ -> do
+          say (wanted.name <> ": " <> wanted.count)
+          0

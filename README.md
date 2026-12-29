@@ -116,8 +116,9 @@ a Firefox too, if there's one. `CHROME` and `FIREFOX` can name them.
 
 - `src/`, `client/` and `command/` are the framework, its scripts for browsers
   and the command. `templates/` has what `maratus new` copies
-- `packages/docs/` makes manuals, and `packages/vite-plugin-cinch/` imports Cinch
-  as WebAssembly in a Vite project
+- `packages/schema/` writes the module with the tables and statements of a project's
+  database, `packages/docs/` makes manuals, and `packages/vite-plugin-cinch/`
+  imports Cinch as WebAssembly in a Vite project
 - `upstream/` is for the packages that Maratus uses. `mise run setup` gets them,
   and puts our patches on two of them
 - `vendor/` has the C libraries that read Markdown and YAML

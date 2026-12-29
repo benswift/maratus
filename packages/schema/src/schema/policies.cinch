@@ -1,0 +1,60 @@
+-- Whether a statement says of each table that it uses who may see its rows: with a `may_see`
+-- that every row has to pass, or with a line such as `-- open: account`.
+import algebra/semigroup
+import data/list (concat, find-map)
+
+import maratus/problem (Checked, Fine, Problem, Wrong, all-of)
+
+import schema/facts (Piece, Seen)
+import schema/pieces (are-seen, mark-name)
+
+export Use (..), with-policies
+
+-- | A table or a view in a FROM, or a table that's changed.
+data Use = {
+  table: String,
+  -- | What the statement calls it.
+  alias: String,
+  is-view: Bool,
+  -- | Whether each of its rows has to pass a `may_see`.
+  is-seen: Bool,
+  -- | The names of all that are about it, wherever they are.
+  about: List String,
+}
+
+-- | The parts of a statement with the table that each `may_see` is about. `open` has the tables
+-- that anybody may see all of.
+with-policies: (wrong: String -> Problem) -> (open: List String) -> (sql: String) -> List Use -> List Piece -> Checked (List Piece)
+with-policies wrong open sql uses pieces =
+  let
+    tables = filter (\use -> not use.is-view) uses
+    lost = \alias -> wrong (": may_see(" <> (if alias == "" then "" else alias <> ".") <> "id) is about no table of the statement")
+    placed-all = all-of (placed tables lost 0 pieces)
+    problems = concat
+      [if are-seen sql pieces then [] else [wrong ": may_see takes the id of a table, as in may_see(person.id)"]
+      , case placed-all of
+          Wrong some -> some
+          Fine _ -> []
+      , map (\name -> wrong (" has the line \"-- open: " <> name <> "\", and doesn't use " <> name)) (filter (\name -> not (any (\use -> use.table == name) uses)) open)
+      , map (unsaid wrong) (filter (\use -> not use.is-seen && not (elem use.table open)) uses)
+      ]
+  in if is-empty problems then placed-all else Wrong problems
+
+placed: List Use -> (lost: String -> Problem) -> Nat -> List Piece -> List (Checked Piece)
+placed uses lost at pieces = case pieces of
+  [] -> []
+  Seen _ alias : rest ->
+    let about = find-map (\use -> if elem (mark-name at) use.about then Some (Seen use.table use.alias) else None) uses
+    in maybe (Wrong [lost alias]) Fine about : placed uses lost (at + 1) rest
+  piece : rest -> Fine piece : placed uses lost at rest
+
+-- | What's wrong if nothing says who may see a table.
+unsaid: (wrong: String -> Problem) -> Use -> Problem
+unsaid wrong use =
+  let
+    line = "the line \"-- open: " <> use.table <> "\" if everybody may"
+    policy = "may_see(" <> use.alias <> ".id)"
+  in wrong (case () of
+    _ | use.is-view -> " uses the view " <> use.table <> ", and may_see can only be about a table. Use the tables themselves, or add " <> line <> " see all of it"
+    _ | not (is-empty use.about) -> ": " <> policy <> " keeps no rows out where it is. Put it after WHERE, or after the ON of the join that adds " <> use.alias <> ", with AND between it and the other conditions"
+    _ -> " doesn't say who may see " <> use.alias <> ". Add " <> policy <> " to its conditions, or " <> line)

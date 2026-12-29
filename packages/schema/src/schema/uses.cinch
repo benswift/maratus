@@ -1,0 +1,265 @@
+-- Which tables a statement uses, and which of them only give the rows that somebody may see.
+--
+-- This reads a statement as SQLite does, so it finds what a search in the SQL would miss, such as
+-- a table after a comma, one in a subquery, or the same table twice. Each `may_see` in it has a
+-- number here, as in `may_see_0(p.id)`.
+import data/list as list
+import data/option as option
+import text/scan as scan
+
+import checker/syntax (
+  Arm, Between, Binary, Call, Calls, Cast, Change, Changes, Choice, Collate, Combining, Delete,
+  Exists, Expr, Function, Group, In, InRows, Insert, Is, Item, Join, Like, Named, Reads, Rows,
+  Scalar, Select, Single, Source, Statement, Strange, Table, Unary, Update, Upsert, Vector, Window,
+  With
+)
+import checker/tokens (and-then)
+
+import schema/policies (Use)
+
+export Found (..), Mark, uses-in, conditions
+
+-- | A `may_see` with its number, and the column that it gets, as in `["p", "id"]`.
+type Mark = (String, List String)
+
+data Found = {
+  uses: List Use,
+  -- | Those that are about no table here.
+  marks: List Mark,
+  -- | Whether there's something that can't be read.
+  is-strange: Bool,
+}
+
+nothing: Found
+nothing = Found { uses = [], marks = [], is-strange = False }
+
+both: Found -> Found -> Found
+both one other = Found
+  { uses = append one.uses other.uses
+  , marks = append one.marks other.marks
+  , is-strange = one.is-strange || other.is-strange
+  }
+
+all-of: List Found -> Found
+all-of parts = list/foldr both nothing parts
+
+uses-in: Statement -> Found
+uses-in statement = case statement of
+  Reads rows -> in-select [] rows
+  Changes change -> in-change change
+  _ -> Found { ..nothing, is-strange = True }
+
+-- Expressions. `withs` has the names of the queries in a WITH, which aren't tables.
+
+in-expr: (withs: List String) -> Expr -> Found
+in-expr withs expr = case expr of
+  Unary _ one -> in-expr withs one
+  Binary _ one other -> both (in-expr withs one) (in-expr withs other)
+  Is _ one other -> both (in-expr withs one) (in-expr withs other)
+  Like _ _ one other escape ->
+    both (both (in-expr withs one) (in-expr withs other)) (in-exprs withs escape)
+  Between _ one low high -> both (in-expr withs one) (both (in-expr withs low) (in-expr withs high))
+  In _ one all -> both (in-expr withs one) (in-exprs withs all)
+  InRows _ one rows -> both (in-expr withs one) (in-select withs rows)
+  Exists rows -> in-select withs rows
+  Scalar rows -> in-select withs rows
+  Choice operand branches otherwise ->
+    both (in-exprs withs operand) (both (in-pairs withs branches) (in-exprs withs otherwise))
+  Cast one _ -> in-expr withs one
+  Collate one _ -> in-expr withs one
+  Calls call -> both (Found { ..nothing, marks = option/to-list (mark-of call) }) (both
+    (both (in-exprs withs call.arguments) (in-exprs withs call.order))
+    (both (in-exprs withs call.filter) (in-windows withs call.over)))
+  Vector all -> in-exprs withs all
+  Strange -> Found { ..nothing, is-strange = True }
+  _ -> nothing
+
+in-exprs: (withs: List String) -> List Expr -> Found
+in-exprs withs all = case all of
+  [] -> nothing
+  one : rest -> both (in-expr withs one) (in-exprs withs rest)
+
+in-pairs: (withs: List String) -> List (Expr, Expr) -> Found
+in-pairs withs all = case all of
+  [] -> nothing
+  (one, other) : rest -> both (both (in-expr withs one) (in-expr withs other)) (in-pairs withs rest)
+
+in-windows: (withs: List String) -> List Window -> Found
+in-windows withs all = case all of
+  [] -> nothing
+  one : rest -> both (in-window withs one) (in-windows withs rest)
+
+in-window: (withs: List String) -> Window -> Found
+in-window withs one = both
+  (in-exprs withs one.partition) (both (in-exprs withs one.order) (in-exprs withs one.bounds))
+
+mark-of: Call -> Option Mark
+mark-of call = case call.arguments of
+  [Named column] | scan/string-starts-with "may_see_" call.function -> Some (call.function, column)
+  _ -> None
+
+-- Queries
+
+in-select: (withs: List String) -> Select -> Found
+in-select withs rows =
+  let
+    known = append (map (\(one, _) -> one.name) rows.withs) withs
+    after = both (in-exprs known rows.order) (in-exprs known rows.limit)
+  in both (in-withs known rows.withs) (case rows.arms of
+    -- Only a SELECT by itself has its own tables in the ORDER BY.
+    [(_, only)] -> in-arm known only after
+    arms -> both (in-arms known arms) after)
+
+in-withs: (withs: List String) -> List (With, Select) -> Found
+in-withs withs all = case all of
+  [] -> nothing
+  (_, rows) : rest -> both (in-select withs rows) (in-withs withs rest)
+
+in-arms: (withs: List String) -> List (Combining, Arm) -> Found
+in-arms withs all = case all of
+  [] -> nothing
+  (_, arm) : rest -> both (in-arm withs arm nothing) (in-arms withs rest)
+
+-- | One SELECT, with what's in the parts after it, which can use its columns.
+in-arm: (withs: List String) -> Arm -> (after: Found) -> Found
+in-arm withs arm after =
+  let
+    from = joined withs [] arm.from
+    deciding = append from.deciding (marks-among from.sources arm.filter)
+  in in-query (From { ..from, deciding }) (all-of
+    [in-sources withs arm.from, in-items withs arm.items, in-exprs withs arm.filter
+    , in-exprs withs arm.groups, in-exprs withs arm.having, in-named-windows withs arm.windows
+    , in-rows withs arm.values, after
+    ])
+
+in-items: (withs: List String) -> List Item -> Found
+in-items withs all = case all of
+  [] -> nothing
+  Single one _ : rest -> both (in-expr withs one) (in-items withs rest)
+  _ : rest -> in-items withs rest
+
+in-named-windows: (withs: List String) -> List (String, Window) -> Found
+in-named-windows withs all = case all of
+  [] -> nothing
+  (_, one) : rest -> both (in-window withs one) (in-named-windows withs rest)
+
+in-rows: (withs: List String) -> List (List Expr) -> Found
+in-rows withs all = case all of
+  [] -> nothing
+  one : rest -> both (in-exprs withs one) (in-rows withs rest)
+
+-- | What's inside the sources of a FROM and in the conditions between them.
+in-sources: (withs: List String) -> List (Join, Source) -> Found
+in-sources withs all = case all of
+  [] -> nothing
+  (join, source) : rest ->
+    both (in-exprs withs join.on) (both (in-source withs source) (in-sources withs rest))
+
+in-source: (withs: List String) -> Source -> Found
+in-source withs source = case source of
+  Table _ _ -> nothing
+  Function _ arguments _ -> in-exprs withs arguments
+  Rows rows _ -> in-select withs rows
+  Group inside _ -> in-sources withs inside
+
+-- | What a FROM has. `table` is None for a subquery and the like.
+data Known = { alias: String, table: Option String }
+
+-- | The sources of a query, and the names of those of which each row has to pass a `may_see`.
+data From = { sources: List Known, deciding: List String }
+
+joined: (withs: List String) -> (before: List Known) -> List (Join, Source) -> From
+joined withs before all = case all of
+  [] -> From { sources = before, deciding = [] }
+  (join, source) : rest ->
+    let
+      here = known-in withs source
+      sources = append before here.sources
+      -- A row of the left side is there without the condition in a LEFT JOIN, and one of the
+      -- right side in a RIGHT JOIN.
+      held = append (if join.pads-right then [] else before)
+        (if join.pads-left then [] else here.sources)
+      decided = list/filter (\alias -> list/any (\one -> one.alias == alias) held)
+        (marks-among sources join.on)
+      after = joined withs sources rest
+    in From { ..after, deciding = append here.deciding (append decided after.deciding) }
+
+known-in: (withs: List String) -> Source -> From
+known-in withs source =
+  let only alias table = From { sources = [Known { alias, table }], deciding = [] }
+  in case source of
+    Table path alias ->
+      let
+        name = option/from "" (list/last path)
+        is-table = list/length path > 1 || not (list/elem name withs)
+      in only (option/from name (list/head alias)) (if is-table then Some name else None)
+    Function path _ alias ->
+      only (option/from (option/from "" (list/last path)) (list/head alias)) None
+    Rows _ alias -> only (option/from "" (list/head alias)) None
+    Group inside _ -> joined withs [] inside
+
+-- | The names of the sources whose rows have to pass a `may_see` in these conditions.
+marks-among: List Known -> List Expr -> List String
+marks-among sources all = list/filter-map (\one -> case one of
+  Calls call -> and-then (\(_, column) -> about sources column) (mark-of call)
+  _ -> None) (list/concat-map conditions all)
+
+-- | The conditions that all have to be true.
+conditions: Expr -> List Expr
+conditions expr = case expr of
+  Binary "and" one other -> append (conditions one) (conditions other)
+  _ -> [expr]
+
+-- | The source that the column of a `may_see` is from. Without a name, there has to be only one.
+about: List Known -> (column: List String) -> Option String
+about sources column = case (column, sources) of
+  ([_], [only]) -> Some only.alias
+  ([alias, _], _) | list/any (\one -> one.alias == alias) sources -> Some alias
+  _ -> None
+
+-- | A query once its sources are known. Marks inside it that are about one of them belong here.
+in-query: From -> Found -> Found
+in-query from inside =
+  let
+    use-of = \one -> option/map (\table -> Use
+      { table
+      , alias = one.alias
+      , is-view = False
+      , is-seen = list/elem one.alias from.deciding
+      , about = list/filter-map (\(name, column) ->
+          if about from.sources column == Some one.alias then Some name else None) inside.marks
+      }) one.table
+    others = list/filter (\(_, column) -> option/is-none (about from.sources column)) inside.marks
+  in Found
+    { ..inside, uses = append (list/filter-map use-of from.sources) inside.uses, marks = others }
+
+-- Changes
+
+in-change: Change -> Found
+in-change change =
+  let
+    withs = map (\(one, _) -> one.name) change.withs
+    name = option/from "" (list/last change.table)
+    target = Known { alias = option/from name (list/head change.alias), table = Some name }
+    around = both (in-withs withs change.withs) (in-items withs change.returning)
+  in case change.what of
+    Insert _ rows upserts -> both
+      (in-query (From { sources = [target], deciding = [] })
+        (both around (all-of (map (in-upsert withs) upserts))))
+      (all-of (map (in-select withs) rows))
+    Update settings from filter ->
+      let
+        sources = joined withs [target] from
+        deciding = append sources.deciding (marks-among sources.sources filter)
+      in in-query (From { ..sources, deciding }) (all-of
+        [around, in-settings withs settings, in-sources withs from, in-exprs withs filter])
+    Delete filter -> in-query
+      (From { sources = [target], deciding = marks-among [target] filter })
+      (both around (in-exprs withs filter))
+
+in-settings: (withs: List String) -> List (List String, Expr) -> Found
+in-settings withs all = all-of (map (\(_, one) -> in-expr withs one) all)
+
+in-upsert: (withs: List String) -> Upsert -> Found
+in-upsert withs one = both (in-settings withs one.settings)
+  (in-exprs withs (append one.filter (append one.target one.target-filter)))

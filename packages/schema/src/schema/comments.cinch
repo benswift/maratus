@@ -1,0 +1,72 @@
+-- What the comments in a project's SQL say.
+import algebra/semigroup
+import data/list (nub)
+import text/scan as scan
+
+import maratus/words (split, without-start)
+
+import checker/tokens (Token, any-word, is-sign, is-word, named, tokens)
+
+export Note (..), notes-in, comments-in
+
+-- | The comments of a statement: those above its name, and the tables of which anybody may see
+-- all, from lines such as `-- open: account`.
+data Note = { name: String, comment: List String, open: List String }
+
+-- | The comment lines so far that belong together, and whether they follow a statement's name.
+data Reading = { above: List String, notes: List Note, is-named: Bool }
+
+-- | The notes on the statements in a file.
+notes-in: String -> List Note
+notes-in text = (foldl with-line (Reading { above = [], notes = [], is-named = False }) (scan/string-lines text)).notes
+
+with-line: Reading -> String -> Reading
+with-line so-far line = case (without-start "-- name: " line, so-far.notes) of
+  (Some name, notes) ->
+    let above = reverse so-far.above
+    in Reading { above = [], is-named = True, notes = Note
+      { name = scan/string-strip name
+      , comment = filter (\one -> without-start "open: " one == None) above
+      , open = concat-map opened above
+      } : notes }
+  (None, last : before) | so-far.is-named && scan/string-starts-with "--" line ->
+    Reading { ..so-far, notes = Note { ..last, open = append last.open (opened (commented line)) } : before }
+  _ -> Reading { ..so-far, is-named = False, above = if scan/string-starts-with "--" line then commented line : so-far.above else [] }
+
+opened: (comment: String) -> List String
+opened comment = maybe [] (\names -> map scan/string-strip (split "," names)) (without-start "open: " comment)
+
+-- | What a line says after its `--`.
+commented: String -> String
+commented line =
+  let words = maybe "" identity (without-start "--" (scan/string-strip line))
+  in scan/string-rstrip (maybe words identity (without-start " " words))
+
+-- | What stands above the tables and columns in a file of migrations, by names such as `person`
+-- and `person.email`.
+comments-in: String -> List (String, List String)
+comments-in sql = (foldl with-row (Tables { above = [], table = None, found = [] }) (scan/string-lines sql)).found
+
+data Tables = { above: List String, table: Option String, found: List (String, List String) }
+
+with-row: Tables -> String -> Tables
+with-row so-far line =
+  if scan/string-starts-with "--" (scan/string-strip line) then Tables { ..so-far, above = commented line : so-far.above }
+    else
+      let
+        words = tokens line
+        is-end = any (is-sign ";") words || maybe False (is-sign ")") (head words)
+        (table, name) = case filter (\one -> not (any-word ["IF", "NOT", "EXISTS", "COLUMN"] one)) words of
+          create : what : one : _ | is-word "CREATE" create && is-word "TABLE" what -> (named one, named one)
+          alter : _ : one : add : column : _ | is-word "ALTER" alter && is-word "ADD" add -> (None, joined (named one) (named column))
+          one : _ | scan/string-starts-with " " line || scan/string-starts-with "\t" line -> (so-far.table, joined so-far.table (named one))
+          _ -> (so-far.table, None)
+        found = case (name, so-far.above) of
+          (Some one, _ : _) -> (one, reverse so-far.above) : so-far.found
+          _ -> so-far.found
+      in Tables { above = [], table = if is-end then None else table, found }
+
+joined: Option String -> Option String -> Option String
+joined table column = case (table, column) of
+  (Some one, Some other) -> Some (one <> "." <> other)
+  _ -> None
