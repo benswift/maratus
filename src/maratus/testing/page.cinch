@@ -18,7 +18,8 @@ import maratus/words (pieces, split)
 
 export Element (..), page, elements, matching, text-of, described, exact
 export given, has, is-seen, is-off, name-of, called, usable, fields, labelled, options, boxes
-export form-of, form-fields, together, default-button, form-data, missing, nearest, emptied
+export form-of, form-fields, together, default-button, form-data, field-data, missing, nearest,
+  emptied
 export typed, ticked, picked, answered, form-answered, focused, unfocused, focus-mark, patched
 export rejoined, unsent, joined-words, value, is-ticked, is-same-choice, is-line, raw-text
 
@@ -473,6 +474,10 @@ form-data all form button = concat-map (\one -> case given "name" one of
   Some name | name /= "" && not (is-off one) && belongs all form one -> sent button name one
   _ -> []) all
 
+-- | What the browser's script sends for a field that isn't in a form: the same as if it was.
+field-data: Element -> List (String, String)
+field-data one = maybe [] (\name -> if name == "" then [] else sent None name one) (given "name" one)
+
 sent: (button: Option Element) -> String -> Element -> List (String, String)
 sent button name one = case (one.name, kind one) of
   ("textarea", _) -> [(name, value one)]
@@ -595,7 +600,7 @@ changed at change nodes = case nodes of
   HtmlNodesEnd -> HtmlNodesEnd
 
 -- | The new version of a page, with what stays from the one before, going by the rules of
--- `cinch-live.js` with our patches. What somebody has changed stays until the server has
+-- `client/live.js`. What somebody has changed stays until the server has
 -- answered an event with it, or until the server gives the field another value than before. After
 -- that, a text stays while somebody is in the field and hasn't sent its form, or if the new
 -- version has no `value` for it. An element with `phx-update="ignore"` stays as it is. The new
@@ -617,7 +622,7 @@ carried olds old tree =
       else
         let
           is-typing = given focus-mark old == Some ""
-          keeps-text = is-text old && ((is-typing && not (is-forced new)) || not (has-given new))
+          keeps-text = is-text old && (is-typing || not (has-given new))
           is-new = has new-mark old && can-keep old new && (keeps-text || is-same olds old news new)
           marks = concat
             [mark-of focus-mark old
@@ -657,14 +662,10 @@ counterpart olds old news =
 -- Whether a field can keep what's in it. In a list without keys, a box can become the one of
 -- another row.
 can-keep: (old: Element) -> (new: Element) -> Bool
-can-keep old new = not (is-forced new) && kind new == kind old && (is-text old || given "value" new == given "value" old)
-
-is-forced: Element -> Bool
-is-forced one = has "data-cinch-force-value" one
+can-keep old new = kind new == kind old && (is-text old || given "value" new == given "value" old)
 
 -- | The new version of a page that connects again. It has the state that the server starts with,
--- so a form with a `phx-change` keeps what somebody has put in it, unless it has
--- `phx-auto-recover="ignore"`.
+-- so a form with a `phx-change` keeps what somebody has put in it.
 rejoined: (before: Node) -> (after: Node) -> Node
 rejoined before after =
   let
@@ -684,7 +685,7 @@ is-sent-again one =
     && maybe False is-recovered (nearest (has "phx-change") one)
 
 is-recovered: (form: Element) -> Bool
-is-recovered one = one.name == "form" && has "phx-change" one && given "phx-auto-recover" one /= Some "ignore"
+is-recovered one = one.name == "form" && has "phx-change" one
 
 -- A list can only have what's among its options.
 can-have: (old: Element) -> (new: Element) -> Bool
@@ -717,12 +718,9 @@ without-marks: Element -> Element
 without-marks one = Element { ..one, attributes = filter (\(name, _) -> not (among name [typed-mark, ticked-mark])) one.attributes }
 
 -- Whether what somebody has changed can stay, because the new version has the same for the
--- field as the one before. If it only has none of a group of radio buttons any more, the others
--- of the group are still the same.
+-- field as the one before.
 is-same: List Element -> Element -> List Element -> Element -> Bool
-is-same olds old news new =
-  let after = given-content news new
-  in can-have old new && (after == given-content olds old || (boxes "radio" old && is-empty after && not (has "checked" old)))
+is-same olds old news new = can-have old new && given-content news new == given-content olds old
 
 -- What the server has put in a field.
 given-content: List Element -> Element -> List String

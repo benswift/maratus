@@ -183,14 +183,14 @@ show-poll now = live!{
     <ul role="list">
       @for one in {now.choices} {
         <li phx-key={number one.id}>
-          <button phx-click="vote" phx-value-choice={number one.id}>#{one.name}</button>
-          <output>#{string/from-i64 one.votes}</output>
-          <small>#{one.note}</small>
+          <button phx-click="vote" phx-value-choice={number one.id}>{one.name}</button>
+          <output>{one.votes}</output>
+          <small>{one.note}</small>
           @if {one.is-fetched} {<em>somebody is fetching it</em>} @else {<button phx-click="fetch" phx-value-choice={number one.id}>I'll fetch it</button>}
         </li>
       }
     </ul>
-    <p role="status">#{now.problem}</p>
+    <p role="status">{now.problem}</p>
     <form phx-submit="add">
       <label>Something else <input name="name" value={now.typed.name}></label>
       <label>A note <input name="note" value={now.typed.note}></label>

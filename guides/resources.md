@@ -175,8 +175,8 @@ layout title content = Html/render-html-document (html!{
       <link rel="icon" href="data:,">
       <link rel="stylesheet" href="/_maratus/theme.css">
       <link rel="stylesheet" href="/_maratus/resources.css">
-      <script defer src="/_maratus/resources.js"></script>
       <script defer src="/_maratus/live.js"></script>
+      <script defer src="/_maratus/resources.js"></script>
     </head>
     <body><main>{content}</main></body>
   </html>
@@ -184,8 +184,7 @@ layout title content = Html/render-html-document (html!{
 ```
 
 The links on these pages start with the first parameter of `subject`, so
-`answer` has to use the same word, `books`. `resources.js` has to come before
-`live.js`, which looks for the functions in it when it starts.
+`answer` has to use the same word, `books`.
 
 ```sh
 maratus dev

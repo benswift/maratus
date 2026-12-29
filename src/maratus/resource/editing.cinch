@@ -14,7 +14,7 @@ import web/types (SafeHtml)
 import maratus/data (Db, Failure, explain, reading)
 import maratus/data/table (Id, Nothing)
 import maratus/live (
-  Event, Forbidden, Message, NotFound, Refusal, Step, fields, go, stay
+  Event, Forbidden, Message, NotFound, Refusal, Step, go, stay
 )
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -32,7 +32,7 @@ import maratus/resource/form (
 )
 import maratus/resource/look (
   Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer, nothing,
-  notice-part, part, picks-part, titled
+  notice-part, picks-part, titled
 )
 import maratus/resource/record (rendered)
 import maratus/resource/store (Asked, Chosen, Seen, act, choices, one, titles, topic-of)
@@ -189,14 +189,14 @@ searching name search offers = map (\(one, offer) -> if one == name then (one, O
 happened: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> actor -> Event -> Editing t -> [IO, STM] Step (Editing t)
 happened db about doing actor event state = case event.name of
   "typed" -> do
-    let given = sent (fields event)
+    let given = sent event.fields
     after <- as-sent db about doing actor given state
     let
       check = check-for about doing
       form = foldl (\before name -> left check name before) after.form (split " " (other "left" given))
     stay (Editing { ..after, form = if other "tried" given == "yes" then checked check form else form })
   "save" -> do
-    let given = sent (fields event)
+    let given = sent event.fields
     -- Somebody can press a button twice while the connection is down.
     if state.is-done || added-in given < state.added then stay state
       else do
@@ -402,8 +402,8 @@ show-editing: forall actor t. Resource actor t -> Action actor t -> Editing t ->
 show-editing about doing state =
   let back = maybe (everything-address about) (\seen -> row-address about.known.name (number-of seen.row.id)) state.seen
   in live!{
-    <nav class="trail" aria-label="Back"><a href={everything-address about}>#{about.many}</a>{part (maybe nothing (\seen -> if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={back}>#{seen.title}</a>}) state.seen)}</nav>
-    {part (if state.is-gone then left-over about doing state else form-node about doing back state)}
+    <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a>{maybe nothing (\seen -> if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}</nav>
+    {if state.is-gone then left-over about doing state else form-node about doing back state}
   }
 
 form-node: forall actor t. Resource actor t -> Action actor t -> (back: String) -> Editing t -> Live/LiveNode
@@ -413,26 +413,26 @@ form-node about doing back state =
     address = maybe (new-address about.known.name doing.name state.starts) (\seen -> action-address about.known.name (number-of seen.row.id) doing.name) state.seen
     label = if doing.does == Changes && not (is-empty form.entries) then "Save" else doing.label
   in live!{
-    <h1>#{heading-of about doing state}</h1>
+    <h1>{heading-of about doing state}</h1>
     {notice-part state.notice}
-    {part (if state.tries > 0 then problems about form else nothing)}
-    {if doing.asks == "" then nothing else live!{<p>#{doing.asks}</p>}}
-    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-submit="save" phx-hook="maratus-form" data-added={string/from-i64 state.added} data-tries={string/from-i64 state.tries} data-changed={if is-empty (changed form) || state.is-done then "no" else "yes"}>
-      <input type="hidden" name="form.version" value={string/from-i64 form.version}>
-      <input type="hidden" name="form.round" value={string/from-i64 form.round}>
-      <input type="hidden" name="form.added" value={string/from-i64 state.added}>
+    {if state.tries > 0 then problems about form else nothing}
+    @if {doing.asks /= ""} {<p>{doing.asks}</p>}
+    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-submit="save" phx-hook="maratus-form" data-added={state.added} data-tries={state.tries} data-changed={if is-empty (changed form) || state.is-done then "no" else "yes"}>
+      <input type="hidden" name="form.version" value={form.version}>
+      <input type="hidden" name="form.round" value={form.round}>
+      <input type="hidden" name="form.added" value={state.added}>
       <input type="hidden" name="form.base" value={state.bases} id="edit-bases" phx-update="ignore">
       {first-button}
       {map (\column -> maybe nothing (\input -> field-node input state) (input-for about column)) doing.accepts}
       {map (\name -> maybe nothing (\link -> link-node link state) (link-called about name)) doing.links}
-      {part (if state.is-allowed then save-buttons doing label back else live!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>})}
+      {if state.is-allowed then save-buttons doing label back else live!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>}}
     </form>}
 
 save-buttons: forall actor t. Action actor t -> (label: String) -> (back: String) -> Live/LiveNode
 save-buttons doing label back = live!{
   <p class="buttons">
-    <button class={if doing.does == Removes then "main danger" else "main"} name="form.do" value="save" phx-disable-with="Wait…">#{label}</button>
-    {if doing.does == Adds then live!{<button name="form.do" value="another" phx-disable-with="Wait…">#{label} and start another</button>} else nothing}
+    <button class={if doing.does == Removes then "main danger" else "main"} name="form.do" value="save" phx-disable-with="Wait…">{label}</button>
+    @if {doing.does == Adds} {<button name="form.do" value="another" phx-disable-with="Wait…">{label} and start another</button>}
     <a href={back}>Cancel</a>
   </p>}
 
@@ -444,7 +444,7 @@ field-node input state =
 link-node: forall actor t. Link actor t -> Editing t -> Live/LiveNode
 link-node link state =
   let more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup link.name seen.links) state.seen)
-  in if more > 0 then live!{<div class="field"><p class="name">#{link.label}</p><p class="value quiet">These are too many to change here.</p></div>}
+  in if more > 0 then live!{<div class="field"><p class="name">{link.label}</p><p class="value quiet">These are too many to change here.</p></div>}
     else maybe nothing (\entry -> picks-part link entry (maybe no-offer identity (lookup link.name state.offers))) (entry-called link.name state.form)
 
 -- | The errors of the form in the order of its fields, with links to them.
@@ -454,7 +454,7 @@ problems about form =
     (if is-some (theirs-in entry) then [(entry.name, "Choose which text to keep.")] else [])
     (if entry.problem == "" then [] else [(entry.name, entry.problem)])) form.entries
   in if is-empty wrong then nothing
-    else live!{<ul class="problems">{map (\(name, why) -> live!{<li><a href={"#" <> field-id name}>#{label-of about name}</a>: #{why}</li>}) wrong}</ul>}
+    else live!{<ul class="problems">{map (\(name, why) -> live!{<li><a href={"#" <> field-id name}>{label-of about name}</a>: {why}</li>}) wrong}</ul>}
 
 label-of: forall actor t. Resource actor t -> (name: String) -> String
 label-of about name = maybe (maybe name (\link -> link.label) (link-called about name)) (\input -> input.label) (input-called about name)
@@ -465,8 +465,8 @@ left-over about doing state =
   let mine = filter (\entry -> not entry.is-picked) (changed state.form)
   in live!{
     <h1>This isn't here any more</h1>
-    <p role="status">Somebody has just deleted this #{about.known.one}, or you can't see it any more.</p>
-    {if is-empty mine then nothing else live!{
+    <p role="status">Somebody has just deleted this {about.known.one}, or you can't see it any more.</p>
+    @if {not (is-empty mine)} {
       <p>This is what you had typed:</p>
-      {map (\entry -> live!{<div class="field"><label class="name" for={field-id entry.name}>#{label-of about entry.name}</label><div class="value"><textarea id={field-id entry.name} rows="4" readonly>#{entry.typed}</textarea></div></div>}) mine}}}
+      {map (\entry -> live!{<div class="field"><label class="name" for={field-id entry.name}>{label-of about entry.name}</label><div class="value"><textarea id={field-id entry.name} rows="4" readonly>{entry.typed}</textarea></div></div>}) mine}}
   }

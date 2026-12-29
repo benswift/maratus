@@ -14,7 +14,6 @@
 -- and requests that are too long.
 import algebra/semigroup
 import data/bytes as bytes
-import data/json
 import data/list (concat, length-nat)
 import data/string as string
 import effect/stm (STM)
@@ -23,7 +22,6 @@ import text/html/document (Node)
 import text/http as http
 import text/http (WireRequest, WireResponse)
 import text/hex as hex
-import text/json as json
 import text/sha256 as sha256
 import text/show (nat-to-string)
 import text/url (query-escape-text)
@@ -39,7 +37,7 @@ import maratus/serve (Answer, FromFile, Live, News, Reply, Telling, refusal-in)
 import maratus/testing (Test)
 import maratus/testing/page (
   Element, answered, boxes, called, default-button, described, elements, focused, form-answered,
-  form-data, form-fields, form-of, given, has, is-off, is-same-choice, is-ticked, joined-words,
+  field-data, form-data, form-fields, form-of, given, has, is-off, is-same-choice, joined-words,
   labelled, matching, missing, name-of, nearest, options, patched, picked, rejoined, text-of,
   ticked, together, typed, unfocused, unsent, usable
 )
@@ -310,7 +308,7 @@ look-each now people = case people of
         fresh <- renewed now one open
         string/join (concat
           [ [one.name, open.address, if is-connected open then "connected" else "", seen/exact open.tree]
-          , maybe [] (\live -> map (\(_, event) -> event.name <> maybe "" identity (string/from-bytes (json/ordered-bytes event.value))) live.waiting) open.live
+          , maybe [] (\live -> map (\(_, event) -> event.name <> "?" <> url-encoded event.fields) live.waiting) open.live
           , either (\why -> [why]) (\other -> [other.address, seen/exact other.tree]) fresh ]) "\n")
     others <- look-each now rest
     here : others
@@ -475,10 +473,9 @@ told-each news people = case people of
 told-page: Message -> Open -> [IO, STM] Open
 told-page news open = case open.live of
   Some live | live.is-on && any (\topic -> elem topic (news.topic : news.also)) (live/topics live.session) -> do
-    (session, change) <- live/hear live.session [news]
-    case change of
-      None -> Open { ..open, live = Some (Connected { ..live, session }) }
-      Some _ -> shown-again False open live session
+    (session, update) <- live/hear live.session [news]
+    if live/is-nothing update then Open { ..open, live = Some (Connected { ..live, session }) }
+      else shown-again False open live session
   _ -> open
 
 -- What people do
@@ -523,7 +520,7 @@ alike found = case found of
 press: World -> Person -> Open -> List Element -> Element -> [IO, STM] Outcome
 press now one open all button = case (in-live open (nearest (has "phx-click") button), nearest (\each -> each.name == "a" && has "href" each) button, form-of all button) of
   (Some bound, _, _) -> send now one open (Event
-    { name = maybe "" identity (given "phx-click" bound), kind = "click", value = object (phx-values bound) })
+    { name = maybe "" identity (given "phx-click" bound), fields = phx-values bound })
   (_, Some link, _) -> go-to now one open (maybe "" identity (given "href" link))
   (_, _, Some form) | is-submit button -> submitted now one open all form (Some button)
   _ | has "commandfor" button || has "popovertarget" button || button.name == "summary" -> Done now
@@ -536,8 +533,8 @@ is-submit one = maybe "submit" identity (given "type" one) == "submit" || given 
 in-live: Open -> Option Element -> Option Element
 in-live open found = if is-some open.live then found else None
 
-phx-values: Element -> List (String, Json)
-phx-values one = filter-map (\(name, value) -> map (\short -> (short, JStr value)) (without-start "phx-value-" name)) one.attributes
+phx-values: Element -> List (String, String)
+phx-values one = filter-map (\(name, value) -> map (\short -> (short, value)) (without-start "phx-value-" name)) one.attributes
 
 submitted: World -> Person -> Open -> List Element -> (form: Element) -> (button: Option Element) -> [IO, STM] Outcome
 submitted now one open all form button =
@@ -550,8 +547,7 @@ submitted now one open all form button =
   in case (empty, in-live open (nearest (has "phx-submit") form)) of
     (_ : _, _) -> Impossible ("the browser doesn't send the form without " <> string/join (map quoted empty) " and ")
     (_, Some bound) -> send now one ({ ..open, tree = form-answered (form-fields all form) open.tree }) (Event
-      { name = maybe "" identity (given "phx-submit" bound), kind = "submit"
-      , value = object (append (phx-values bound) (as-json data-given)) })
+      { name = maybe "" identity (given "phx-submit" bound), fields = append (phx-values bound) data-given })
     _ -> case (led-to open.address (maybe open.address identity (setting "action")), setting "method") of
       (_, Some "dialog") -> Done now
       (None, _) -> Impossible "the form goes to another site"
@@ -562,39 +558,6 @@ submitted now one open all form button =
 
 url-encoded: List (String, String) -> String
 url-encoded pairs = string/join (map (\(name, value) -> query-escape-text name <> "=" <> query-escape-text value) pairs) "&"
-
--- | What the browser's client makes of the fields of a form: one text for each name, and a
--- list for a name that ends in `[]`.
-as-json: List (String, String) -> List (String, Json)
-as-json pairs = foldl (\found (name, value) -> case seen-list name of
-  Some short -> put short (as-list (append (list-in short found) [JStr value])) found
-  None -> put name (JStr value) found) [] pairs
-
-seen-list: String -> Option String
-seen-list name = case split "[]" name of
-  [short, ""] -> Some short
-  _ -> None
-
-list-in: String -> List (String, Json) -> List Json
-list-in name found = case lookup name found of
-  Some list -> items list
-  None -> []
-
-items: Json -> List Json
-items list = case list of
-  JArr first rest -> first : items rest
-  _ -> []
-
-as-list: List Json -> Json
-as-list all = foldr (\one rest -> JArr one rest) JArrEnd all
-
-put: String -> Json -> List (String, Json) -> List (String, Json)
-put name value found =
-  if is-some (lookup name found) then map (\(other, old) -> if other == name then (other, value) else (other, old)) found
-    else append found [(name, value)]
-
-object: List (String, Json) -> Json
-object found = foldr (\(name, value) rest -> JObj name value rest) JObjEnd (foldl (\all (name, value) -> put name value all) [] found)
 
 -- | Type into the field with this label, in place of what's there.
 fill: (label: String) -> (text: String) -> Step
@@ -656,9 +619,7 @@ change now one open before field tree = do
     Some bound -> do
       let
         name = maybe "" identity (given "name" now-field)
-        found = case form-of all now-field of
-          Some form -> append (as-json (form-data all form None)) [("_target", as-list [JStr name])]
-          None -> [("value", if boxes "checkbox" now-field then JBool (is-ticked now-field) else JStr (seen/value now-field))]
+        found = append (maybe (field-data now-field) (\form -> form-data all form None) (form-of all now-field)) [("_target", name)]
         sent = if bound.name == "form" then form-fields all bound else together all now-field
         event = changing bound (maybe "" identity (given "phx-change" bound)) found
       case open.live of
@@ -666,8 +627,8 @@ change now one open before field tree = do
           { ..after, live = Some (Connected { ..live, waiting = append live.waiting [(bound.at, event)] }) }) }) now)
         _ -> send now one ({ ..after, tree = answered sent tree }) event
 
-changing: (bound: Element) -> (name: String) -> List (String, Json) -> Event
-changing bound name found = Event { name, kind = "change", value = object (append (phx-values bound) found) }
+changing: (bound: Element) -> (name: String) -> List (String, String) -> Event
+changing bound name found = Event { name, fields = append (phx-values bound) found }
 
 -- | Press Enter in the field that was filled in last.
 enter: Step
@@ -712,8 +673,7 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
               tree = rejoined open.tree (drawn around session)
               again = filter-map (\(form, there, values) ->
                 if any (\(at, _) -> at == form.at) live.waiting then None
-                  else Some (changing there (maybe (maybe "" identity (given "phx-change" there)) identity (given "phx-auto-recover" there))
-                    (as-json values))) (unsent open.tree tree)
+                  else Some (changing there (maybe "" identity (given "phx-change" there)) values)) (unsent open.tree tree)
               next = Open { ..open, tree, live = Some (Connected { session, around, is-on = True, waiting = [] }) }
             sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address (append again (map (\(_, event) -> event) live.waiting))
           Err Later -> Impossible "the page can't be shown now"

@@ -395,7 +395,7 @@ const parts = {
         deleted.status === 303 && count() === before && (await get("Edda", row)).status === 404,
         deleted.status,
       );
-      const news = () => JSON.stringify(list.pushes),
+      const news = () => JSON.stringify(list.news),
         says = "The list has changed since you opened it.";
       await until(() => news().includes(says));
       expect(
@@ -550,12 +550,10 @@ const parts = {
       const before = everything(server),
         page = await people[person].open(path),
         wrong = [];
-      if (!page.joined.response?.rendered)
-        wrong.push(`no page: ${JSON.stringify(page.joined).slice(0, 200)}`);
-      for (const [event, value, type] of tries) {
-        const answer = await page.event(event, value, type);
-        if (answer.status !== "ok")
-          wrong.push(`${event} ${JSON.stringify(value)}: ${JSON.stringify(answer).slice(0, 200)}`);
+      for (const [event, texts] of tries) {
+        const answer = await page.event(event, texts);
+        if (!answer.answer)
+          wrong.push(`${event} ${JSON.stringify(texts)}: ${JSON.stringify(answer).slice(0, 200)}`);
       }
       if (everything(server) !== before) wrong.push("something changed");
       page.close();
@@ -578,7 +576,11 @@ const parts = {
       "/people",
       bulk.map((action) => [
         "act",
-        { "form.do": action, rows: [`2:${version(2)}`, `1:${version(1)}`] },
+        [
+          ["form.do", action],
+          ["rows[]", `2:${version(2)}`],
+          ["rows[]", `1:${version(1)}`],
+        ],
       ]),
     );
     await unchanged(
@@ -593,7 +595,11 @@ const parts = {
       "/people",
       bulk.map((action) => [
         "act",
-        { "form.do": action, rows: [`2:${version(2)}`, `1:${version(1)}`] },
+        [
+          ["form.do", action],
+          ["rows[]", `2:${version(2)}`],
+          ["rows[]", `1:${version(1)}`],
+        ],
       ]),
     );
     await unchanged(
@@ -602,41 +608,34 @@ const parts = {
       "/people/2",
       bulk.map((action) => ["act", { "form.action": action, "form.version": version(2) }]),
     );
-    await unchanged("events with other names and other shapes do nothing", "Ada", "/people", [
-      ["delete", { rows: [`2:${version(2)}`] }],
+    const second = `2:${version(2)}`,
+      odd = ["2", "2:", ":1", "2:x", "-2:1", "2:1:1", "99999999999999999999:1", ""];
+    await unchanged("events with other names and other fields do nothing", "Ada", "/people", [
+      ["delete", { "rows[]": second }],
       ["", {}],
-      ["act", null],
-      ["act", "form.do=sure:delete"],
-      ["act", 7],
-      ["act", [["form.do", "sure:delete"]]],
-      ["act", { "form.do": { "sure:delete": 1 }, rows: { 0: `2:${version(2)}` } }],
-      [
-        "act",
-        {
-          "form.do": "unpublish",
-          rows: [
-            "2",
-            "2:",
-            ":1",
-            "2:x",
-            "-2:1",
-            "2:1:1",
-            "99999999999999999999:1",
-            null,
-            7,
-            ["2:1"],
-          ],
-        },
-      ],
-      ["tick", { "form.all": [], rows: "x" }],
-      ["act", { "form.do": "unpublish", rows: [] }],
+      ["act", {}],
+      ["act?form.do=sure:delete", { "rows[]": second }],
+      ["act", { "form.do": "sure:delete" }],
+      ["act", { "form.do[]": "sure:delete", "rows[]": second }],
+      ["act", { "form.do": "sure:delete", rows: second, "rows[0]": second, "rows[][]": second }],
+      ["act", [["form.do", "unpublish"], ...odd.map((row) => ["rows[]", row])]],
+      ["tick", { "form.all": "", "rows[]": "x" }],
+      ["act", { "form.do": "unpublish" }],
     ]);
     await unchanged("nor do they in a form", "Ada", "/people/2/edit", [
-      ["typed", null],
-      ["typed", { name: ["a", "b"], "form.base": 7, "form.round": "x" }],
+      ["typed", {}],
+      [
+        "typed",
+        [
+          ["name", "a"],
+          ["name", "b"],
+          ["form.base", "7"],
+          ["form.round", "x"],
+        ],
+      ],
       ["typed", { "form.press": "take:nothing", "form.version": "-1" }],
       ["typed", { "form.round": "99999999999999999999" }],
-      ["save", null],
+      ["save", {}],
       ["save", { "form.version": "0", name: "" }],
       ["save", { "form.version": "77", name: "From the future" }],
       ["save", { "form.do": "drop:speakers:1" }],
@@ -646,14 +645,14 @@ const parts = {
     const page = await people.Vera.open("/people/10"),
       form = { "form.version": version(10), "form.do": "save" };
     const taken = await people.Edda.request("POST", "/people/10/unpublish", { form });
-    await until(() => JSON.stringify(page.pushes).includes("Not here any more"));
+    await until(() => JSON.stringify(page.news).includes("Not here any more"));
     const again = await people.Vera.request("GET", "/people/10");
     check(
       `${name}: a page that's open doesn't keep a row that's hidden now`,
       taken.status === 303 &&
-        JSON.stringify(page.pushes).includes("Not here any more") &&
+        JSON.stringify(page.news).includes("Not here any more") &&
         again.status === 404,
-      `${taken.status} ${JSON.stringify(page.pushes).slice(0, 300)}`,
+      `${taken.status} ${JSON.stringify(page.news).slice(0, 300)}`,
     );
     page.close();
     await people.Edda.request("POST", "/people/10/publish", {
@@ -731,7 +730,7 @@ const parts = {
     await change("/publications/4/edit", { "authors[]": person });
     await change(`/people/${person}/edit`, { name: `${secret} again` });
     await change(`/events/${event}/edit`, { place: `${secret} elsewhere` });
-    const adas = () => JSON.stringify(pages.Ada.map((page) => page.pushes));
+    const adas = () => JSON.stringify(pages.Ada.map((page) => page.news));
     await until(() => adas().includes(`${secret} elsewhere`));
     await pause(100);
     for (const path of paths)
@@ -755,13 +754,10 @@ const parts = {
       `${name}: an admin's open pages show it`,
       adas().includes(secret),
     );
-    const news = pages.Vera.concat(pages.Eno).flatMap((page) => page.pushes);
+    const news = pages.Vera.concat(pages.Eno).flatMap((page) => page.news);
     check(
       `${name}: the news for a page is a change of what it shows, and nothing else`,
-      news.every(
-        ({ event, payload }) =>
-          event === "diff" && !/"(ids|action|topic)"/.test(JSON.stringify(payload)),
-      ),
+      news.every((one) => Object.keys(one).every((key) => key === "news" || key === "title")),
       JSON.stringify(news.slice(0, 3)),
     );
 
@@ -833,9 +829,9 @@ const parts = {
     check(
       `${name}: an event that arrives three times adds one row`,
       count() === before + 1 &&
-        answers.every(({ status }) => status === "ok") &&
-        form.pushes.filter(({ event }) => event === "live_redirect").length === 1,
-      `${count() - before} ${JSON.stringify(form.pushes)}`,
+        answers.every(({ answer }) => answer) &&
+        answers.filter(({ go }) => go).length === 1,
+      `${count() - before} ${JSON.stringify(answers)}`,
     );
     form.close();
 
@@ -845,7 +841,7 @@ const parts = {
     );
     const list = await people.Vera.open("/publications"),
       own = await people.Ada.open(`/publications/${lonely}`),
-      quiet = [list.pushes.length, own.pushes.length];
+      quiet = [list.news.length, own.news.length];
     const failed = await people.Ada.request("POST", "/publications", {
       form: [
         ["form.do", "publish"],
@@ -860,9 +856,9 @@ const parts = {
       failed.status === 200 &&
         failed.text.includes("Without an author") &&
         states.join() === "draft,draft" &&
-        list.pushes.length === quiet[0] &&
-        own.pushes.length === quiet[1],
-      `${failed.status} ${states} ${JSON.stringify(own.pushes)}`,
+        list.news.length === quiet[0] &&
+        own.news.length === quiet[1],
+      `${failed.status} ${states} ${JSON.stringify(own.news)}`,
     );
     list.close();
     own.close();
@@ -927,13 +923,13 @@ const parts = {
     const off = await ada.request("POST", "/accounts/3/edit", {
       form: { ...form, "active[]": "" },
     });
-    await until(() => JSON.stringify(open.pushes).includes("signed out"));
+    await until(() => JSON.stringify(open.news).includes("signed out"));
     check(
       `${name}: an account that isn't active any more loses its open pages`,
       off.status === 303 &&
-        JSON.stringify(open.pushes).includes("signed out") &&
+        JSON.stringify(open.news).includes("signed out") &&
         (await again.request("GET", "/people")).status === 303,
-      `${off.status} ${JSON.stringify(open.pushes).slice(0, 300)}`,
+      `${off.status} ${JSON.stringify(open.news).slice(0, 300)}`,
     );
     const back = await ada.request("POST", "/accounts/3/edit", {
       form: { ...form, "form.version": Number(form["form.version"]) + 1, active: "yes" },
@@ -1189,7 +1185,7 @@ const parts = {
     check(`${name}: odd addresses get a page or a 404`, wrong.length === 0, wrong.join("\n"));
     const page = await ada.open("/people?q=%00"),
       { status } = await ada.request("GET", "/people");
-    check(`${name}: and the server still answers`, page.joined.status === "ok" && status === 200);
+    check(`${name}: and the server still answers`, page.page.page.includes("<table") && status === 200);
     page.close();
     for (const method of ["PUT", "DELETE", "PATCH", "OPTIONS"]) {
       const got = await ada.request(method, "/people/2", {

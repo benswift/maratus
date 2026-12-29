@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { withMore } from "./page.mjs";
+import { tap, withMore } from "./page.mjs";
 
 /** The Firefox in FIREFOX, or the system's. */
 export const whichFirefox = () => [
@@ -165,6 +165,7 @@ export async function firefox() {
           if (!pages.size) idle.push(context.process);
         },
       });
+      await page.before(tap);
       if (url) await page.go(url);
       return page;
     },

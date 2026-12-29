@@ -3,73 +3,34 @@
 -- and `STM` for the databases of `maratus/data`. The server runs them one at a time.
 --
 -- `maratus/live/template` has the markup, and compares two versions of a page.
-import algebra/semigroup
 import data/json
 import data/nat as nat
 import effect/stm (STM)
-import maratus/live/template (
-  LiveNode, LiveTree, compute-live-diff, live-diff-to-json, live-tree-to-json,
-  render-live-initial-tree, render-live-tree-html
-)
 import text/strconv as strconv
 import web/types (SafeHtml)
 
-export Event (..), field, number-field, fields, submission
+import maratus/live/template (Change, LiveNode, changes, live-html)
+
+export Event (..), field, number-field
 export Message (..), message, soon
 export Refusal (..)
 export Step (..), Next (..), stay, tell, go
 export View (..)
 export Page, page, refused
-export Session, begin, html, title, rendered, topics, Reaction (..), react, hear
+export Session, begin, html, title, topics, Reaction (..), Update (..), is-nothing, react, hear
 
 -- Events
 
 -- | Something that a person did. `name` is what the markup calls it, as in
--- `phx-click="delete"`, `kind` is the browser's event, such as `click`, and `value` has the
--- fields of the form, or the `phx-value-` attributes.
-data Event = { name: String, kind: String, value: Json }
+-- `phx-click="delete"`. The fields are those of the form in their order, or the attributes that
+-- begin with `phx-value-`, each with its text. The same name can come more than once. After a
+-- change, `_target` has the name of the field that has changed. After a new connection, a page
+-- sends its forms again without that.
+data Event = { name: String, fields: List (String, String) }
 
--- | A field of the form, or the attribute `phx-value-NAME`, if it's a text.
+-- | The text of the field with this name, or of the last one if there are several.
 field: (name: String) -> Event -> Option String
-field name event = in-object name event.value
-
-in-object: String -> Json -> Option String
-in-object name value = case value of
-  JObj key found rest ->
-    if key == name then case found of
-        JStr text -> Some text
-        _ -> None
-      else in-object name rest
-  _ -> None
-
--- | All fields with their texts, in order. A name that ends in `[]` can come more than once.
--- `_target` is the name of the field that has just changed. After a new connection, a page
--- sends forms again without it.
-fields: Event -> List (String, String)
-fields event = pairs event.value
-
-pairs: Json -> List (String, String)
-pairs value = case value of
-  JObj name found rest -> append (texts-of name found) (pairs rest)
-  _ -> []
-
--- | The browser sends `tags[]` as a list called `tags`.
-texts-of: String -> Json -> List (String, String)
-texts-of name found = case found of
-  JStr text -> [(name, text)]
-  JArr _ _ -> if name == "_target" then take 1 (items name found) else items (name <> "[]") found
-  _ -> []
-
-items: String -> Json -> List (String, String)
-items name list = case list of
-  JArr (JStr text) rest -> (name, text) : items name rest
-  JArr _ rest -> items name rest
-  _ -> []
-
--- | A form as an event, with these names and texts. `fields` gives them back.
-submission: (name: String) -> List (String, String) -> Event
-submission name given = Event
-  { name, kind = "submit", value = foldr (\(field, text) rest -> JObj field (JStr text) rest) JObjEnd given }
+field name event = lookup name (reverse event.fields)
 
 -- | A field with a whole number that isn't negative.
 number-field: (name: String) -> Event -> Option Nat
@@ -165,7 +126,7 @@ refused refusal = Page (\_ -> Err refusal)
 
 -- | A page that's open, as it was last shown.
 data Session = {
-  tree: LiveTree,
+  shown: LiveNode,
   title: String,
   follows: List String,
   on-event: Event -> [IO, STM] Reaction,
@@ -178,7 +139,7 @@ data Reaction = { session: Session, messages: List Message, next: Next }
 #[diverges]
 session: forall s. View s -> s -> Session
 session view state = Session
-  { tree = render-live-initial-tree (view.show state)
+  { shown = view.show state
   , title = view.title state
   , follows = view.topics state
   , on-event = \event -> do
@@ -195,43 +156,38 @@ begin (Page start) = start ()
 
 -- | The markup of a page, without the layout around it.
 html: Session -> SafeHtml
-html now = render-live-tree-html now.tree
+html now = live-html now.shown
 
 -- | What the page is called at the moment.
 title: Session -> String
 title now = now.title
 
--- | The whole page, for a browser that has just connected.
-rendered: Session -> Json
-rendered now = entitled now.title (live-tree-to-json now.tree)
-
--- | The browser's client takes the title from the tree, or from a change to it.
-entitled: String -> Json -> Json
-entitled words tree = case tree of
-  JObj _ _ _ -> JObj "title" (JStr words) tree
-  JObjEnd -> JObj "title" (JStr words) tree
-  _ -> tree
-
--- | What the browser has to change to get from one version of a page to the next.
-changes: Session -> Session -> Json
-changes before after =
-  let diff = live-diff-to-json (compute-live-diff before.tree after.tree)
-  in if after.title == before.title then diff else entitled after.title diff
-
 -- | The topics whose news the page gets.
 topics: Session -> List String
 topics now = now.follows
 
--- | Pass on an event, and give what the browser has to change.
-react: Session -> Event -> [IO, STM] (Reaction, Json)
+-- | What a browser has to do to get from one version of a page to the next: the changes of its
+-- HTML, and the title if that's another one.
+data Update = { changes: List Change, title: Option String }
+
+-- | Whether the page is still the same.
+is-nothing: Update -> Bool
+is-nothing found = is-empty found.changes && found.title == None
+
+update: (before: Session) -> (after: Session) -> Update
+update before after = Update
+  { changes = changes before.shown after.shown
+  , title = if after.title == before.title then None else Some after.title
+  }
+
+-- | Pass on an event.
+react: Session -> Event -> [IO, STM] (Reaction, Update)
 react before event = do
   reaction <- before.on-event event
-  (reaction, changes before reaction.session)
+  (reaction, update before reaction.session)
 
--- | Pass on messages, oldest first, and give what the browser has to change, if anything.
-hear: Session -> List Message -> [IO, STM] (Session, Option Json)
+-- | Pass on messages, oldest first.
+hear: Session -> List Message -> [IO, STM] (Session, Update)
 hear before news = do
   after <- before.on-news news
-  (after, case changes before after of
-    JObjEnd -> None
-    some -> Some some)
+  (after, update before after)

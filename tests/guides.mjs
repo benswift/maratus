@@ -329,8 +329,7 @@ const checks = {
     await vera.until(connected);
     await vera.run(() => {
       globalThis.heard = [];
-      const { conn } = maratusSocket, hear = conn.onmessage;
-      conn.onmessage = (event) => (globalThis.heard.push(event.data), hear(event));
+      line.hear = (data, pass) => (globalThis.heard.push(data), pass());
     });
     await vera.click("li button");
     await edda.until(shows, { given: ["output", "1|0|0"] });

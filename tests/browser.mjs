@@ -1,9 +1,10 @@
 // The framework in a real Chrome, and in a Firefox if there's one: pages that load again while
 // somebody works on them, and live pages that two people have open.
 //
-//     node tests/browser.mjs COMMAND COUNTER
+//     node tests/browser.mjs COMMAND COUNTER [PART]...
 //
-// COMMAND is maratus, and COUNTER is tests/programs/counter.cinch, built.
+// COMMAND is maratus, and COUNTER is tests/programs/counter.cinch, built. The parts are dev,
+// live and notes.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
 import { firefox, whichFirefox } from "./tools/firefox.mjs";
 
-const [command, counter] = process.argv.slice(2).map((file) => resolve(file));
+const [command, counter] = process.argv.slice(2, 4).map((file) => resolve(file)), words = process.argv.slice(4);
 if (!whichChrome()) {
   console.log("There's no Chrome here. Set CHROME to one");
   process.exit(77);
@@ -23,10 +24,13 @@ const check = (name, passed, more = "") => {
 };
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
+const servers = [];
+process.once("exit", () => servers.forEach((one) => one.kill()));
+
 /** Starts a server, and waits until it says where it is. */
 async function start(program, words, options = {}) {
   const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"], ...options });
-  process.once("exit", () => child.kill());
+  servers.push(child);
   const gone = new Promise((done) => child.once("exit", done));
   const address = await new Promise((done, stop) => {
     let said = "";
@@ -39,9 +43,10 @@ async function start(program, words, options = {}) {
     child.stderr.on("data", hear);
     child.once("exit", () => stop(new Error(`${program} ended: ${said}`)));
   });
-  return { address, stop: () => (child.kill(), gone) };
+  return { address, pid: child.pid, stop: () => (child.kill(), gone) };
 }
 
+const connected = () => document.documentElement.dataset.live === "connected";
 const text = (selector, wanted) => document.querySelector(selector)?.textContent.includes(wanted);
 const complaint = (wanted) => document.querySelector("maratus-problems")?.shadowRoot.textContent.includes(wanted);
 
@@ -95,7 +100,6 @@ async function living(browser) {
   const server = await start(counter, ["0"]);
   const url = server.address + "/";
   const ada = await browser.open(url), ben = await browser.open(url);
-  const connected = () => document.documentElement.dataset.live === "connected" && document.querySelector("[data-phx-main], [data-phx-session]") !== null;
   await Promise.all([ada.until(connected), ben.until(connected)]);
   await pause(200);
 
@@ -148,27 +152,182 @@ async function living(browser) {
   check("live: news arrive again", true);
   await agree(", also after a restart");
 
-  // tests/programs/connection.cinch is a model of these two.
-  const before = await ada.run(() => Number(document.querySelector("#count").textContent));
+  // tests/programs/connection.cinch is a model of this.
   await ada.run(() => {
-    const socket = window.maratusSocket, hear = socket.conn.onmessage;
-    for (const one of socket.channels) one.timeout = 50;
-    socket.conn.onmessage = (event) => setTimeout(() => hear(event), 400);
+    line.hear = (_, pass) => {
+      window.late = pass;
+      line.hear = (_, pass) => pass();
+    };
   });
   await ada.click("#more");
-  await ada.until(() => document.querySelector("#heard").textContent === "2");
-  check("live: an answer that comes too late still counts", await ada.run((count) => document.querySelector("#count").textContent === String(count + 2), before),
-    await ada.run(() => document.querySelector("#count").textContent));
-  const heard = await ada.run(() => {
-    const change = (join) => window.maratusSocket._onMessage(JSON.stringify([join, null, "lv:live", "diff", { 1: "99" }]));
-    const now = () => document.querySelector("#heard").textContent;
-    change("0");
-    const old = now();
-    change(window.maratusSocket.channels[0].joinRef());
-    return [old, now()];
-  });
-  check("live: news for an earlier connection doesn't", heard.join() === "2,99", heard.join());
+  await ada.until(() => Boolean(window.late));
+  await ada.run(() => line.cut());
+  await ada.until(() => document.documentElement.dataset.live === "disconnected");
+  await ada.run(() => line.mend());
+  await ada.until(connected);
+  const now = () => document.querySelector("#live").innerHTML;
+  const shown = await ada.run(now);
+  await ada.run(() => window.late());
+  check("live: an answer over an earlier connection doesn't count", (await ada.run(now)) === shown && (await ada.run(() => document.querySelector("#count").textContent)) === "0");
   await second.stop();
+}
+
+/** Everything else that `live.js` does, on a page that writes down each event. */
+async function noting(browser) {
+  const server = await start(counter, ["0"]), url = server.address + "/notes";
+  const answered = () => document.documentElement.dataset.live === "connected" && !line.asked.length;
+  const notes = () => document.querySelector("#notes").textContent;
+  /** Opens the page, and does something in it before its script runs. */
+  const open = async (first = () => {}) => {
+    const page = await browser.open();
+    await page.before(() => {
+      const calls = (window.calls = []), good = {};
+      for (const name of ["mounted", "beforeUpdate", "updated", "destroyed", "disconnected", "reconnected"])
+        good[name] = function () { calls.push(`${this.el.id} ${name}${name.endsWith("ed") && this.el.dataset.count ? ` ${this.el.dataset.count}` : ""}`); };
+      window.maratusHooks = { good, bad: { mounted() { window.push = this.pushEvent; throw new Error("not mounted"); }, updated() { throw new Error("not updated"); } } };
+      // The page asks every 30 seconds whether the server is still there, and waits as long.
+      for (const name of ["setTimeout", "setInterval"]) {
+        const real = window[name];
+        window[name] = (what, time, ...given) => real(what, time === 30_000 ? 300 : time, ...given);
+      }
+    });
+    await page.before(`() => document.addEventListener("readystatechange", () => document.readyState === "interactive" && (${first})())`);
+    await page.go(url);
+    await page.until(answered);
+    return page;
+  };
+  const agree = async (page, when) => {
+    const wrong = await page.differences();
+    check(`notes: the page is what the server has sent ${when}`, !wrong.length, wrong.join("\n"));
+  };
+
+  const page = await open(() => {
+    document.querySelector("#about").open = true;
+  });
+  const about = () => {
+    const { open, className, dataset, textContent } = document.querySelector("#about");
+    return [open, className, dataset.mine, textContent].join();
+  };
+  await page.run(() => {
+    document.querySelector("#about").classList.add("mine");
+    document.querySelector("#about").dataset.mine = "yes";
+    push("one");
+  });
+  await page.until(answered);
+  check("notes: what somebody has opened stays open, and an attribute of a script stays", (await page.run(about)) === "true,used,yes,About1", await page.run(about));
+  await page.run(() => {
+    document.querySelector("#about").classList.add("mine");
+    document.querySelector("#about").open = false;
+    push("two");
+  });
+  await page.until(answered);
+  check("notes: also one that the server has as well, until that changes it", (await page.run(about)) === "false,used mine,yes,About2", await page.run(about));
+  await page.run(() => {
+    document.querySelector("#about").classList.remove("mine");
+    delete document.querySelector("#about").dataset.mine;
+  });
+
+  const calls = await page.run(() => window.calls.splice(0));
+  check("notes: a hook hears of its element", calls.join() === ["good mounted 0", "gone mounted", "good beforeUpdate", "gone beforeUpdate", "good updated 0", "gone updated", "good reconnected 0", "gone reconnected",
+    "good beforeUpdate", "gone beforeUpdate", "good updated 1", "gone destroyed", "good beforeUpdate", "good updated 2"].join(), calls.join());
+  check("notes: a mistake in another one is reported, and stops nothing", page.problems.splice(0).filter((one) => /not (mounted|updated)/.test(one)).length === 4, page.problems.join("\n"));
+
+  await page.run(() => {
+    const form = new FormData();
+    form.append("a", "1&2=3%");
+    form.append("a", "é?+ ");
+    form.append("b", new File(["x"], "x"));
+    push("form", form);
+    push("pairs", [["c", 1], ["c", 2]]);
+    push("name?&", { d: "" });
+  });
+  await page.until(answered);
+  check("notes: what a script sends arrives as it is", (await page.run(notes)) === "one; two; form a=1&2=3% a=é?+ ; pairs c=1 c=2; name?& d=", await page.run(notes));
+
+  // A button that waits
+  const slow = () => {
+    const button = document.querySelector("#slow");
+    return [button.innerHTML, button.getAttribute("aria-disabled"), document.activeElement === button, line.asked.join()].join();
+  };
+  await page.run(() => line.hold(true));
+  await page.click("#slow");
+  await page.click("#slow");
+  check("notes: a button that waits says so, keeps the focus and does nothing", (await page.run(slow)) === "Wait,true,true,slow?by=2", await page.run(slow));
+  await agree(page, "while a button waits");
+  await page.run(() => line.hold(false));
+  await page.until(answered);
+  check("notes: and then it's as before", (await page.run(slow)) === "<b>Go</b> on 6,,true,", await page.run(slow));
+  await page.run(() => line.hold(true));
+  await page.click("#slow");
+  await page.run(() => line.cut());
+  await page.until(() => document.documentElement.dataset.live === "disconnected");
+  check("notes: also when the connection breaks before the answer", (await page.run(slow)) === "<b>Go</b> on 6,,true,", await page.run(slow));
+  await page.click("#slow");
+  const waits = await page.run(slow);
+  await page.run(() => (line.hold(false), line.mend()));
+  await page.until(answered);
+  check("notes: one that's pressed meanwhile waits for the next one", waits === "Wait,true,true," && (await page.run(slow)) === "<b>Go</b> on 1,,true,", `${waits} ${await page.run(slow)}`);
+  check("notes: which starts the page again", (await page.run(notes)) === "slow by=2", await page.run(notes));
+
+  // Keys and focus
+  await page.run(() => document.querySelector("#watched").focus());
+  await page.press("x");
+  await page.run(() => document.querySelector("#watched").blur());
+  await page.until(answered);
+  check("notes: a field says when somebody comes, goes and presses a key", (await page.run(notes)) === "slow by=2; focus from=field watched=w; key from=field watched=w key=x; window from=window key=x; blur from=field watched=xw", await page.run(notes));
+
+  // Fields whose names a form has properties for
+  await page.click("#id");
+  await page.type("4");
+  await page.until(answered);
+  await page.click("#send");
+  await page.until(answered);
+  const odd = (await page.run(notes)).split("; ").slice(-2).join("; ");
+  check("notes: a form has all of its fields, and the button", /^odd children=1 attributes=2 id=4 _target=id; send children=1 attributes=2 id=4 elements=\d+$/.test(odd), odd);
+
+  await page.run(() => {
+    window.field = document.querySelector('[name="row-c"]');
+    field.focus();
+    field.value = "typed";
+    field.setSelectionRange(1, 3, "backward");
+    document.querySelector("#turn").click();
+  });
+  await page.until(answered);
+  const row = await page.run(() => [document.querySelector("li input") === field, document.activeElement === field, field.value, field.selectionStart, field.selectionEnd].join());
+  check("notes: a field that moves keeps the focus and what's in it", row === "true,true,typed,1,3", row);
+  await agree(page, "at the end");
+
+  // Connections that end
+  await page.run(() => {
+    window.mark = "still here";
+    calls.length = 0;
+  });
+  process.kill(server.pid, "SIGSTOP");
+  const silent = await page.until(() => document.documentElement.dataset.live === "disconnected");
+  process.kill(server.pid, "SIGCONT");
+  await page.until(answered);
+  check("notes: a server that doesn't answer any more counts as gone", silent < 3000 && (await page.run(() => window.mark)) === "still here", `after ${silent} ms`);
+  const told = (await page.run(() => calls)).join();
+  const back = "good beforeUpdate,good updated 0,gone mounted,good reconnected 0,gone reconnected", sent = "good beforeUpdate,gone beforeUpdate,good updated 1,gone destroyed";
+  check("notes: a hook hears of that too", new RegExp(`^good disconnected \\d+,${back},${sent}$`).test(told), told);
+  check("notes: the server gets what's still in the form", (await page.run(notes)) === "odd children=1 attributes=2 id=4", await page.run(notes));
+  const states = await page.run(async () => {
+    const seen = [], pause = (time) => new Promise((done) => setTimeout(done, time));
+    line.end(1013);
+    seen.push(document.documentElement.dataset.live);
+    await pause(1500);
+    seen.push(document.documentElement.dataset.live);
+    return seen.join();
+  });
+  const later = await page.until(answered);
+  check("notes: a page that can't be shown now comes back after some seconds", states === "waiting,waiting" && later > 400 && later < 4500 && (await page.run(() => window.mark)) === "still here", `${states} ${later + 1500} ms`);
+  await page.run(() => { document.cookie = "session=somebody"; line.end(1006); });
+  await page.until(() => window.mark === undefined && document.documentElement.dataset.live === "connected");
+  check("notes: a page loads again if somebody else has signed in", true);
+  await page.run(() => { window.mark = "still here"; line.end(4000); });
+  await pause(500);
+  check("notes: but not twice in a few seconds", (await page.run(() => [window.mark, document.documentElement.dataset.live].join())) === "still here,refused");
+  await server.stop();
 }
 
 const folder = mkdtempSync(join(tmpdir(), "maratus-"));
@@ -180,9 +339,9 @@ try {
     where = name;
     const browser = await open(), own = join(folder, name);
     mkdirSync(own);
-    for (const part of [() => developing(browser, own), () => living(browser)]) {
-      await part().catch((error) => check(error.message, false, error.stack));
-    }
+    const parts = { dev: developing, live: living, notes: noting };
+    for (const [part, run] of Object.entries(parts))
+      if (!words.length || words.includes(part)) await run(browser, own).catch((error) => check(error.message, false, error.stack));
     await browser.close();
   }
 } finally {

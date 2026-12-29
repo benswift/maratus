@@ -8,7 +8,6 @@
 -- What comes in many at a time waits for its turn: messages from one browser, and pages that
 -- have to read again because of a change. The server does some of that after each request, so
 -- others don't wait for all of it. A page gets the news that came in the meantime in one go.
-import crypto/hmac as hmac
 import data/bytes as bytes
 import data/bytes/build as build
 import data/bytes/view as view
@@ -26,22 +25,15 @@ import effect/fs as fs
 import effect/stm (STM)
 import effect/stream/section (End)
 import net/http/web-socket/frame as frame
-import text/base64 as base64
 import text/cookie as cookie
+import text/hex as hex
 import text/html as html
 import text/http (WireRequest, WireResponse)
 import text/http as http
 import text/json as json
-import text/parse (Failed, Parsed)
-import text/strconv as strconv
-import web/channel/runtime (
-  PhoenixFrame, phoenix-decode-frame, phoenix-encode-frame, phoenix-push-frame, phoenix-reply-error,
-  phoenix-reply-ok
-)
-import web/types (
-  MkSignedToken, SafeHtml, safe-html-raw, sign-token, signed-token-raw, unsafe-raw-html,
-  verify-token
-)
+import text/sha256 as sha256
+import text/url (query-unescape)
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 
 import maratus/addresses (encoded)
 import maratus/files as files
@@ -49,6 +41,7 @@ import maratus/live (
   Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay, message, soon
 )
 import maratus/live as live
+import maratus/live/template (Change)
 import maratus/made/client as made
 import maratus/serve/arriving (Arriving, Partly, Whole, Wrong, nothing-yet, with-part)
 import maratus/serve/arriving as arriving
@@ -58,7 +51,7 @@ import maratus/serve/queue (Queue, and-last, next-of, none-waiting)
 import maratus/serve/range (in-range)
 import maratus/serve/web-socket as web-socket
 import maratus/terminal (log)
-import maratus/words (after, replace)
+import maratus/words (after, before, replace, split)
 
 export App (..), Answer (..), Limits (..), Program, usual-limits, app, app-with, run
 export Around, html-response, refusal-response, refusal-in, redirect
@@ -72,17 +65,16 @@ data App s = {
   port: I64,
   -- | Whether other computers can connect.
   everywhere: Bool,
-  -- | Signs what the server gives to browsers and gets back. If it changes, open pages reload.
-  secret: Bytes,
-  -- | The cookie that says who somebody is. A live page only connects with the same one.
+  -- | The cookie that says who somebody is. If it changes, a live page reloads as soon as it
+  -- connects again.
   cookie: String,
   -- | Addresses such as `https://example.org` whose pages may connect and send forms, besides
   -- the server's own.
   origins: List String,
   limits: Limits,
   state: s,
-  -- | What to do with a request. The server also asks this when a live page connects, with the
-  -- address of the page and the cookies that came with the connection.
+  -- | What to do with a request. A live page connects to its own address, so the server asks
+  -- this again then.
   answer: s -> WireRequest -> [IO, STM] Answer,
   -- | How often to call `every`, in milliseconds.
   pace: I64,
@@ -133,35 +125,31 @@ data Limits = {
   -- | Seconds without a request, or in which the browser takes nothing of an answer, before the
   -- server hangs up.
   idle: U64,
-  -- | Seconds until a page has to be loaded again before it can connect.
-  age: U64,
 }
 
--- | 16 kB of headers, 10 MB in a body, 256 kB in a message, and 400 messages in ten seconds.
+-- | 16 kB of headers, 10 MB in a body, 1 MB in a message, and 400 messages in ten seconds.
 usual-limits: Limits
 usual-limits = Limits
   { headers = 16384
   , body = 10485760
-  , message = 262144
+  , message = 1048576
   , waiting = 4194304
   , waiting-for-all = 67108864
   , events = 400
   , news = 1000
   , fields = 1000
   , idle = 60
-  , age = 604800
   }
 
 -- | A program for this computer only, on any free port, that keeps no state.
-app: (secret: Bytes) -> (answer: WireRequest -> [IO, STM] Answer) -> App Unit
-app secret answer = app-with secret () (\_ request -> answer request)
+app: (answer: WireRequest -> [IO, STM] Answer) -> App Unit
+app answer = app-with () (\_ request -> answer request)
 
 -- | The same with something that it keeps between requests, and that `every` can change.
-app-with: (secret: Bytes) -> s -> (answer: s -> WireRequest -> [IO, STM] Answer) -> App s
-app-with secret state answer = App
+app-with: s -> (answer: s -> WireRequest -> [IO, STM] Answer) -> App s
+app-with state answer = App
   { port = 0
   , everywhere = False
-  , secret
   , cookie = "session"
   , origins = []
   , limits = usual-limits
@@ -192,9 +180,7 @@ data Peer
 data Follower = {
   connection: Connection,
   reader: web-socket/Reader,
-  -- | The request that opened the connection.
-  opened-by: WireRequest,
-  page: Option Open,
+  page: live/Session,
   -- | Messages from the browser that wait.
   asked: Queue Bytes,
   -- | News that waits, with the newest first, and how many there are.
@@ -211,9 +197,6 @@ data Follower = {
   events: Nat,
   counted-from: U64,
 }
-
--- | The page that a browser shows, under its own name for it, and the join that it came from.
-data Open = { topic: String, join: Option String, session: live/Session }
 
 -- | Answer requests until the system stops the program. `ready` gets the port. It's False if
 -- the server can't listen.
@@ -332,33 +315,28 @@ next-message: App s -> U64 -> (key: Nat) -> Room -> [IO, STM] Room
 next-message app now key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> case next-of follower.asked of
     None -> room
-    Some (payload, asked) -> case phoenix-decode-frame payload of
-      Err _ -> hang-up follower.connection frame/close-unsupported-data room
-      Ok message ->
-        if message.pf-event == "event" && has-more app.limits.fields (value-in message.pf-payload) then do
-            log (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
-            hang-up follower.connection frame/close-policy-violation room
-          else do
-            (after, news) <- obey app (Follower { ..follower, asked }) message
-            let kept = with-peer follower.connection (Some (Following after)) room
-            rest <- (case (next-of asked, after.ends) of
-              (Some _, _) -> Room { ..kept, asking = and-last kept.asking key }
-              (None, Some code) -> hang-up follower.connection code kept
-              _ -> kept)
-            spread app now news rest
+    Some (asks, asked) ->
+      if has-more app.limits.fields asks then do
+          log (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
+          hang-up follower.connection frame/close-policy-violation room
+        else do
+          (after, news) <- obey (Follower { ..follower, asked }) asks
+          let kept = with-peer follower.connection (Some (Following after)) room
+          rest <- (case (next-of after.asked, after.ends) of
+            (Some _, _) -> Room { ..kept, asking = and-last kept.asking key }
+            (None, Some code) -> hang-up follower.connection code kept
+            _ -> kept)
+          spread app now news rest
   _ -> room
 
 -- | Tell a page all the news that waits for it, and the browser what that changes.
 next-news: (key: Nat) -> Room -> [IO, STM] Room
 next-news key room = case table/lookup-nat key room.peers of
-  Some (Following follower) -> case (follower.page, reverse follower.news) of
-    (Some open, first : rest) -> do
-      (session, change) <- live/hear open.session (first : rest)
-      case change of
-        None -> ()
-        Some diff -> say follower.connection (phoenix-push-frame open.join open.topic "diff" diff)
-      with-peer follower.connection (Some (Following (Follower { ..without-news follower, page = Some (Open { ..open, session }) }))) room
-    _ -> with-peer follower.connection (Some (Following (without-news follower))) room
+  Some (Following follower) -> do
+    (page, update) <- live/hear follower.page (reverse follower.news)
+    if live/is-nothing update then ()
+      else say follower.connection (update-message "news" update [])
+    with-peer follower.connection (Some (Following (Follower { ..without-news follower, page }))) room
   _ -> room
 
 without-news: Follower -> Follower
@@ -370,12 +348,12 @@ without-news follower = Follower { ..follower, news = [], news-count = 0 }
 -- connection ends. The news that the answer leads to comes with it. `more` says that something
 -- has come after the request.
 answered: App s -> U64 -> Connection -> WireRequest -> (more: Bool) -> [IO, STM] (Option Peer, List Message)
-answered app now connection request more =
-  if http/req-path request == socket-path then do
-      peer <- connected app now connection request
-      (peer, [])
-    else if is-forged app request then refuse connection 403
-    else if is-crowded app.limits.fields request then refuse connection 413
+answered app now connection request more = case web-socket/accept request of
+  Some greeting -> do
+    peer <- connected app now connection request greeting
+    (peer, [])
+  None -> if is-forged app request then refuse connection 403
+    else if is-form request && has-more app.limits.fields (http/req-body request) then refuse connection 413
     else do
       reply <- respond app (as-get request)
       case reply of
@@ -471,9 +449,6 @@ turned-away connection status = do
   loop/close connection
   None
 
-socket-path: String
-socket-path = "/_maratus/live"
-
 -- | What starts a stream of events. It ends when either side hangs up.
 listening-head: String
 listening-head = string/concat-all
@@ -499,9 +474,7 @@ respond app request = case own-file (http/req-path request) of
         opened <- live/begin page
         case opened of
           Err refusal -> Reply (refusal-in around refusal)
-          Ok session -> do
-            token <- ticket app request
-            Reply (html-response 200 (around (live/title session) (container token session)))
+          Ok session -> Reply (html-response 200 (around (live/title session) (container (note app request) session)))
       _ -> answer
 
 -- | The answer if there's no page, with this around it.
@@ -535,19 +508,16 @@ html-response status content = foldl (\response header -> case header of
   , ("Content-Security-Policy", "frame-ancestors 'self'")
   ]
 
--- | What the client connects. It has the title of the page, so that live.js can find out what
--- the layout adds to that.
-container: (token: String) -> live/Session -> SafeHtml
-container token session = unsafe-raw-html (string/concat-all [
-  "<div id=\"live\" data-phx-main data-cinch-topic=\"lv:live\" data-title=\"", html/escape (live/title session),
-  "\" data-phx-session=\"", html/escape token, "\">",
-  safe-html-raw (live/html session),
-  "</div>"])
+-- | What live.js keeps up to date. It has the title of the page, so that the script can find
+-- out what the layout adds to that.
+container: (note: String) -> live/Session -> SafeHtml
+container note session = unsafe-raw-html (string/concat-all
+  ["<div id=\"live\" data-title=\"", html/escape (live/title session), "\" data-note=\"", note, "\">", safe-html-raw (live/html session), "</div>"])
 
 -- | The files for browsers that every program has, and their types.
 own-file: (path: String) -> Option (String, String)
 own-file path = case path of
-  "/_maratus/live.js" -> Some (string/concat-all [made/cinch-live-js, "\n", made/live-js], "text/javascript; charset=utf-8")
+  "/_maratus/live.js" -> Some (made/live-js, "text/javascript; charset=utf-8")
   "/_maratus/resources.js" -> Some (made/resources-js, "text/javascript; charset=utf-8")
   "/_maratus/resources.css" -> Some (made/resources-css, "text/css; charset=utf-8")
   "/_maratus/theme.css" -> Some (made/theme-css, "text/css; charset=utf-8")
@@ -561,58 +531,6 @@ file-response text kind request =
     marked = \response -> http/resp-with-header (http/resp-with-header response "ETag" tag) "Cache-Control" "no-cache"
   in if http/req-header request "If-None-Match" == Some tag then marked (http/response-bytes 304 kind (bytes/new 0))
     else marked (http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "X-Content-Type-Options" "nosniff")
-
--- What lets a page connect
-
--- | A signed note of the page's address, the reader's cookie and the time. The cookie is
--- there as a digest, because scripts on the page can read the note.
-ticket: App s -> WireRequest -> [IO] String
-ticket app request = do
-  now <- wall-seconds
-  signed-token-raw (sign-token app.secret (json/ordered-bytes
-    (JObj "address" (JStr (http/req-request-uri request))
-      (JObj "reader" (JStr (reader-digest app request))
-        (JObj "time" (JStr (string/from-u64 now)) JObjEnd)))))
-
-reader-digest: App s -> WireRequest -> String
-reader-digest app request =
-  let who = maybe "" cookie/value (http/req-cookie request app.cookie)
-  in base64/url-encode (hmac/tag (hmac/key hmac/Sha256 app.secret) (string/to-bytes (string/concat "reader:" who)))
-
-wall-seconds: [IO] U64
-wall-seconds = do
-  now <- clock/wall-ns
-  div-u64 now 1000000000
-
--- | The address of the page in a note, if the signature is right, the reader still has the
--- same cookie, and the note isn't too old.
-admitted: App s -> (opened-by: WireRequest) -> (now: U64) -> Json -> Option String
-admitted app opened-by now payload = do
-  note <-? text-in "session" payload
-  content <-? verify-token app.secret (MkSignedToken note)
-  parsed <-? parsed-json content
-  address <-? text-in "address" parsed
-  reader <-? text-in "reader" parsed
-  time <-? text-in "time" parsed
-  made <-? to-option (strconv/parse-uint time 10 64)
-  if reader == reader-digest app opened-by && le-u64 now (wrapping-add-u64 made app.limits.age)
-    then Some address
-    else None
-
-parsed-json: Bytes -> Option Json
-parsed-json content = case json/parse-json "note" content of
-  Parsed value _ -> Some value
-  Failed _ -> None
-
-inside: String -> Json -> Option Json
-inside name value = case value of
-  JObj key found rest -> if key == name then Some found else inside name rest
-  _ -> None
-
-text-in: String -> Json -> Option String
-text-in name value = case inside name value of
-  Some (JStr text) -> Some text
-  _ -> None
 
 -- Other sites
 
@@ -634,15 +552,17 @@ is-forged app request =
     (Some _, None) -> True
     (None, Some _) -> not may
 
--- | Whether a posted form has more fields than this. That's one more than there are `&` between
--- them, which are quicker to count than to read the form.
-is-crowded: (limit: Nat) -> WireRequest -> Bool
-is-crowded limit request =
+-- | Whether a request brings a form without files.
+is-form: WireRequest -> Bool
+is-form request =
   let kind = string/pack (map unicode/to-lower (string/unpack (maybe "" identity (http/req-header request "Content-Type"))))
-  in case after "urlencoded" kind of
-    Some _ -> maybe True (\between -> between >= limit)
-      (nat/checked-from-i64 (wrapping-u64-to-i64 (view/byte-count (view/view (http/req-body request)) (string/to-bytes "&"))))
-    None -> False
+  in is-some (after "urlencoded" kind)
+
+-- | Whether a form or an event has more fields than this. That's one more than there are `&`
+-- between them, which are quicker to count than to read it.
+has-more: (limit: Nat) -> Bytes -> Bool
+has-more limit form = maybe True (\between -> between >= limit)
+  (nat/checked-from-i64 (wrapping-u64-to-i64 (view/byte-count (view/view form) (string/to-bytes "&"))))
 
 -- | Whether a page of ours sent this, going by `Origin`, which scripts can't change. It's also
 -- the only thing that keeps other sites from opening a WebSocket with the reader's cookie.
@@ -655,27 +575,56 @@ from-our-site app request = case http/req-header request "Origin" of
 
 -- Live connections
 
-connected: App s -> U64 -> Connection -> WireRequest -> [IO, STM] Option Peer
-connected app now connection request =
+-- | Connect a page. The program answers its request as it did the first one, so that the page
+-- gets what its reader may see now.
+connected: App s -> U64 -> Connection -> WireRequest -> (greeting: Bytes) -> [IO, STM] Option Peer
+connected app now connection request greeting =
   if not (from-our-site app request) then turned-away connection 403
-  else case web-socket/accept request of
-    None -> turned-away connection 400
-    Some response -> do
-      _ <- loop/send connection response
-      Some (Following (Follower
-        { connection
-        , reader = web-socket/reader app.limits.message
-        , opened-by = request
-        , page = None
-        , asked = none-waiting
-        , news = []
-        , news-count = 0
-        , ends = None
-        , heard = now
-        , begun = now
-        , events = 0
-        , counted-from = now
-        }))
+  else do
+    answer <- app.answer app.state request
+    opened <- (case answer of
+      Live page _ -> live/begin page
+      _ -> Err NotFound)
+    case opened of
+      Err refusal -> do
+        let code = (case refusal of
+          Later -> close-later
+          _ -> close-reload)
+        _ <- loop/send connection (build/concat [greeting, web-socket/close code])
+        loop/close connection
+        None
+      Ok page -> do
+        _ <- loop/send connection (build/concat [greeting, web-socket/text (page-message (note app request) page)])
+        Some (Following (Follower
+          { connection
+          , reader = web-socket/reader app.limits.message
+          , page
+          , asked = none-waiting
+          , news = []
+          , news-count = 0
+          , ends = None
+          , heard = now
+          , begun = now
+          , events = 0
+          , counted-from = now
+          }))
+
+-- | The page can't be shown at the moment. The browser tries again after a few seconds.
+close-later: U16
+close-later = 1013
+
+-- | There's no live page at this address any more. The browser reloads, and gets what there is
+-- instead.
+close-reload: U16
+close-reload = 4000
+
+-- | This changes if somebody else has signed in, or if the scripts have changed. A page has the
+-- note from when it was loaded, and reloads if it gets another one when it connects. Scripts
+-- can read it, so the cookie is in it as a digest.
+note: App s -> WireRequest -> String
+note app request =
+  let who = maybe "" cookie/value (http/req-cookie request app.cookie)
+  in hex/encode (sha256/sum (string/to-bytes (string/concat-all [made/stamp, " ", who])))
 
 -- | Take in what a live connection has sent. Its messages wait for their turn.
 take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, MVar, STM] Room
@@ -719,104 +668,67 @@ hang-up connection code room = do
   loop/close connection
   with-peer connection None room
 
-say: Connection -> PhoenixFrame -> [IO, STM] Unit
-say connection message = do
-  _ <- loop/send connection (web-socket/text (phoenix-encode-frame message))
+say: Connection -> Bytes -> [IO, STM] Unit
+say connection words = do
+  _ <- loop/send connection (web-socket/text words)
   ()
 
--- | Do what one message asks, and give the news that it leads to.
-obey: App s -> Follower -> PhoenixFrame -> [IO, STM] (Follower, List Message)
-obey app follower message = case message.pf-event of
-  "heartbeat" -> do
-    say follower.connection (accepted message JObjEnd)
-    (follower, [])
-  "phx_join" -> do
-    after <- join app follower message
-    (after, [])
-  "phx_leave" -> do
-    say follower.connection (accepted message JObjEnd)
-    (Follower { ..without-news follower, page = None }, [])
-  "event" -> case (follower.page, event-in message.pf-payload) of
-    (Some open, Some event) | open.topic == message.pf-topic -> do
-      (reaction, change) <- live/react open.session event
-      say follower.connection (accepted message (JObj "diff" change JObjEnd))
-      case reaction.next of
-        Stay -> ()
-        Go address -> say follower.connection
-          (phoenix-push-frame open.join open.topic "live_redirect" (JObj "to" (JStr address) JObjEnd))
-      (Follower { ..follower, page = Some (Open { ..open, session = reaction.session }) }, reaction.messages)
-    (Some open, None) | open.topic == message.pf-topic -> do
-      say follower.connection (rejected message "missing_event")
+-- | Do what one message asks, and give the news that it leads to. An empty message asks whether
+-- the server is still there. If one makes no sense, the connection ends.
+obey: Follower -> Bytes -> [IO, STM] (Follower, List Message)
+obey follower asks =
+  if bytes/len asks == 0 then do
+      say follower.connection (bytes/new 0)
       (follower, [])
-    _ -> do
-      say follower.connection (rejected message "not_joined")
-      (follower, [])
-  _ -> do
-    say follower.connection (rejected message "unknown_event")
-    (follower, [])
+    else case event-in asks of
+      None -> (Follower { ..follower, asked = none-waiting, ends = Some frame/close-unsupported-data }, [])
+      Some event -> do
+        (reaction, update) <- live/react follower.page event
+        say follower.connection (update-message "answer" update (case reaction.next of
+          Stay -> []
+          Go address -> [("go", JStr address)]))
+        (Follower { ..follower, page = reaction.session }, reaction.messages)
 
-accepted: PhoenixFrame -> Json -> PhoenixFrame
-accepted message body = phoenix-reply-ok message.pf-join-ref message.pf-ref message.pf-topic body
+-- | An event as the browser sends it. It looks like the end of an address, as in
+-- `vote?name=Soup`: the name, and after `?` the fields as in a form.
+event-in: Bytes -> Option Event
+event-in asks = do
+  words <-? string/from-bytes asks
+  form <-? after "?" words
+  name <-? unescaped (before "?" words)
+  fields <-? fields-in (split "&" form)
+  Some (Event { name, fields })
 
-rejected: PhoenixFrame -> (reason: String) -> PhoenixFrame
-rejected message reason =
-  phoenix-reply-error message.pf-join-ref message.pf-ref message.pf-topic (JObj "reason" (JStr reason) JObjEnd)
+fields-in: List String -> Option (List (String, String))
+fields-in pairs = case pairs of
+  [] -> Some []
+  "" : rest -> fields-in rest
+  pair : rest -> do
+    name <-? unescaped (before "=" pair)
+    text <-? unescaped (maybe "" identity (after "=" pair))
+    others <-? fields-in rest
+    Some ((name, text) : others)
 
-event-in: Json -> Option Event
-event-in payload = do
-  name <-? text-in "event" payload
-  let
-    kind = maybe "" identity (text-in "type" payload)
-  Some (Event { name, kind, value = value-in payload })
+unescaped: String -> Option String
+unescaped text = do
+  plain <-? to-option (query-unescape (string/to-bytes text))
+  string/from-bytes plain
 
-value-in: (payload: Json) -> Json
-value-in payload = maybe JNull identity (inside "value" payload)
+-- | The whole page, for a browser that has just connected.
+page-message: (note: String) -> live/Session -> Bytes
+page-message note page = message-with
+  [("page", JStr (safe-html-raw (live/html page))), ("title", JStr (live/title page)), ("note", JStr note)]
 
--- | Whether the fields and the entries of their lists are more than this.
-has-more: (limit: Nat) -> Json -> Bool
-has-more limit value = case value of
-  JObj _ found rest -> maybe True (\left -> has-more left rest) (without-field limit found)
-  _ -> False
+-- | What changes on a page after an event (`answer`) or because of others (`news`).
+update-message: (kind: String) -> live/Update -> (more: List (String, Json)) -> Bytes
+update-message kind update more = message-with (concat-map identity
+  [[(kind, foldr (\change rest -> JArr (as-json change) rest) JArrEnd update.changes)], maybe [] (\title -> [("title", JStr title)]) update.title, more])
 
--- | What a field leaves of a limit, or None if it needs more.
-without-field: (limit: Nat) -> Json -> Option Nat
-without-field limit found = if limit == 0 then None
-  else case found of
-    JArr _ rest -> without-field (limit - 1) rest
-    _ -> Some (limit - 1)
+as-json: Change -> Json
+as-json change = JArr (JNum (nat/to-int change.at)) (JArr (JNum (nat/to-int change.gone)) (JArr (JStr change.come) JArrEnd))
 
--- | Open the page that a browser shows, as if it had asked for it again with its cookies. If
--- that doesn't give a live page now, the browser reloads, and gets what there is instead. The
--- page takes the place of the one that the connection had, and of the news for that.
-join: App s -> Follower -> PhoenixFrame -> [IO, STM] Follower
-join app follower message = do
-  now <- wall-seconds
-  opened <- (case admitted app follower.opened-by now message.pf-payload of
-    None -> Err "reload"
-    Some address -> open-page app follower.opened-by address)
-  case opened of
-    Err reason -> do
-      say follower.connection (rejected message reason)
-      follower
-    Ok session -> do
-      say follower.connection (accepted message (JObj "rendered" (live/rendered session) JObjEnd))
-      Follower { ..without-news follower, page = Some (Open { topic = message.pf-topic, join = message.pf-join-ref, session }) }
-
--- | The page at this address, or what the browser's script has to do instead.
-open-page: App s -> WireRequest -> (address: String) -> [IO, STM] Result String live/Session
-open-page app opened-by address = do
-  let request = http/req-with-host
-        (http/req-with-headers (http/new-request "GET" address (bytes/new 0)) (http/req-headers opened-by))
-        (http/req-host opened-by)
-  answer <- app.answer app.state request
-  case answer of
-    Live page _ -> do
-      opened <- live/begin page
-      case opened of
-        Ok session -> Ok session
-        Err Later -> Err "later"
-        Err _ -> Err "reload"
-    _ -> Err "reload"
+message-with: List (String, Json) -> Bytes
+message-with parts = json/ordered-bytes (foldr (\(name, value) rest -> JObj name value rest) JObjEnd parts)
 
 -- News
 
@@ -842,7 +754,7 @@ shared named topics = find (\topic -> is-some (table/lookup-str topic named)) to
 to-each: App s -> U64 -> Message -> Topics -> List (Nat, Peer) -> Room -> [IO, STM] Room
 to-each app now news named listed room = case listed of
   [] -> room
-  (key, Following follower) : rest | maybe False (follows named) follower.page -> do
+  (key, Following follower) : rest | is-some (shared named (live/topics follower.page)) -> do
     after <- (if follower.news-count >= app.limits.news then hang-up follower.connection frame/close-going-away room
       else post key follower news room)
     to-each app now news named rest after
@@ -871,9 +783,6 @@ sent-event topic news = build/concat
 one-line: String -> String
 one-line words = replace "\r" " " (replace "\n" " " words)
 
-follows: Topics -> Open -> Bool
-follows named open = is-some (shared named (live/topics open.session))
-
 -- Time
 
 -- | How long the rest of a request may take to begin, in seconds.
@@ -890,8 +799,8 @@ patience-with size = wrapping-add-u64 pause (maybe 0 wrapping-i64-to-u64 (nat/ch
 many: Nat
 many = 3000
 
--- | How long a live connection may be silent, in seconds. The client sends a heartbeat every
--- thirty.
+-- | How long a live connection may be silent, in seconds. The browser sends an empty message
+-- every thirty, or every sixty from a page that's in the background.
 live-patience: U64
 live-patience = 75
 

@@ -1,136 +1,347 @@
-// Runs tests/programs/counter.cinch, and talks to it without a browser: the size of patches,
-// then clients that misbehave.
+// Runs tests/programs/counter.cinch, and talks to it without a browser: what it sends for a
+// change, then clients that misbehave.
 //
 //     node tests/live.mjs PROGRAM
 import net from "node:net";
-import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { connect } from "./tools/socket.mjs";
 import "./tools/stopped.mjs";
 
 const server = spawn(process.argv[2], ["0"], { stdio: ["ignore", "pipe", "inherit"] });
 process.on("exit", () => server.kill());
-const port = Number((await new Promise((ready) => server.stdout.once("data", (d) => ready(String(d))))).trim().split(":").pop());
-const origin = `http://127.0.0.1:${port}`;
-const page = async (path = "/") => (await (await fetch(origin + path)).text()).match(/data-phx-session="([^"]+)"/)[1];
-const connect = (headers = { Origin: origin }, path = "/_maratus/live") => new Promise((done) => {
-  const s = net.connect(port, "127.0.0.1"); let held = Buffer.alloc(0), open = false; const frames = []; const waits = []; let status = null, code = null;
-  const wake = () => { while (waits.length && (frames.length || s.closedByPeer)) waits.shift()(frames.shift() ?? null); };
-  s.on("error", () => {}); s.on("close", () => { s.closedByPeer = true; wake(); if (!open) done({ status, closed: true }); });
-  s.on("data", (d) => { held = Buffer.concat([held, d]);
-    if (!open) { const i = held.indexOf("\r\n\r\n"); if (i < 0) return; status = Number(held.subarray(9, 12)); if (status !== 101) { s.destroy(); return done({ status }); }
-      open = true; held = held.subarray(i + 4); done({ status, send, raw: (b) => s.write(b), next: () => new Promise((r) => { waits.push(r); wake(); }), /** What has come and wasn't read. */ take: () => frames.splice(0), end: () => s.destroy(), code: () => code, socket: s }); }
-    for (;;) { if (held.length < 2) return; let n = held[1] & 127, o = 2; if (n === 126) { n = held.readUInt16BE(2); o = 4; } else if (n === 127) { n = Number(held.readBigUInt64BE(2)); o = 10; }
-      if (held.length < o + n) return; const op = held[0] & 15, body = held.subarray(o, o + n); held = held.subarray(o + n); if (op === 8) code = body.readUInt16BE(0); frames.push({ op, text: body.toString(), size: o + n }); wake(); } });
-  const send = (text, { op = 1, fin = true, mask = true } = {}) => { const b = Buffer.from(text), m = crypto.randomBytes(4); let h = b.length < 126 ? Buffer.from([0, b.length]) : b.length < 65536 ? Buffer.from([0, 126, b.length >> 8, b.length & 255]) : (() => { const x = Buffer.alloc(10); x[1] = 127; x.writeBigUInt64BE(BigInt(b.length), 2); return x; })();
-    h[0] = (fin ? 128 : 0) | op; if (mask) { h[1] |= 128; s.write(Buffer.concat([h, m, Buffer.from(b.map((c, i) => c ^ m[i & 3]))])); } else s.write(Buffer.concat([h, b])); };
-  s.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("")}\r\n`);
-});
-const join = async (c, session) => { c.send(JSON.stringify(["1", "1", "lv:live", "phx_join", { url: origin, session, params: {} }])); return c.next(); };
-const event = (ref, name, value = {}) => JSON.stringify(["1", String(ref), "lv:live", "event", { type: "click", event: name, value }]);
+const origin = String(await new Promise((ready) => server.stdout.once("data", ready))).trim(), port = Number(new URL(origin).port);
+
+let failed = 0;
+const check = (name, isFine, more = "") => {
+  if (!isFine) failed++;
+  console.log(isFine ? "ok  " : "FAIL", name, more);
+};
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-const add = (count) => fetch(`${origin}/add-many?count=${count}`, { method: "POST", redirect: "manual" });
-/** Reads changes until the page has heard this many messages, or nothing comes for a second. */
-const count = async (c, wanted) => { let now = 0; while (now < wanted) { const f = await Promise.race([c.next(), pause(1000)]); if (!f) break; now = Number(/"1":"(\d+)"/.exec(f.text)?.[1] ?? now); } return now; };
-const raw = (text) => new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = ""; s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("\r\n")[0])); s.on("error", () => done("reset")); s.write(text); setTimeout(() => s.destroy(), 1500); });
-let failed = 0; const check = (name, ok, more = "") => { if (!ok) failed++; console.log(ok ? "ok  " : "FAIL", name, more); };
+const get = (path, options) => fetch(origin + path, { redirect: "manual", ...options });
+const post = (path, options) => get(path, { method: "POST", ...options });
+const repeat = (count, make) => Array.from({ length: count }, (_, at) => make(at));
 
-// Two that send slowly, while everything else goes on
-const slow = Promise.all([
-  new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = "", sent = 0; s.on("error", () => {}); s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("\r\n")[0] || "nothing"));
-    s.write("POST /both HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 918000\r\n\r\n"); const each = setInterval(() => { s.write(Buffer.alloc(5400, "a")); if (++sent === 170) clearInterval(each); }, 100); }),
-  ...[[1000, 2], [5_000_000, 4_000_000]].map(([whole, part]) => new Promise((done) => { const s = net.connect(port, "127.0.0.1"), t = Date.now(); s.on("error", () => {}); s.on("close", () => done((Date.now() - t) / 1000)); s.resume(); s.write(`POST /both HTTP/1.1\r\nHost: x\r\nContent-Length: ${whole}\r\n\r\n`); s.write(Buffer.alloc(part, "a")); })),
-  // A message that stops halfway, with pings after it
-  (async () => { const c = await connect(), t = Date.now(); c.send("[1,", { fin: false }); const ping = setInterval(() => c.send("", { op: 9 }), 1000); while (!c.socket.closedByPeer && Date.now() - t < 25_000) await pause(50); clearInterval(ping); c.end(); return (Date.now() - t) / 1000; })(),
-]).then(([steady, ...stopped]) => ({ steady, stopped }));
+/** Opens a page, and reads the first message, which has all of it. */
+const open = async (path, headers) => {
+  const one = await connect(origin, path, headers), first = await one.next();
+  return Object.assign(one, { first, page: first?.op === 1 ? JSON.parse(first.text) : null });
+};
+/** The next message of a connection. */
+const heard = async (one) => {
+  const { op, text, size } = (await one.next()) ?? {};
+  return { ...(op === 1 && text ? JSON.parse(text) : {}), op, text, size };
+};
+/** Waits until the server ends a connection, for five seconds at most, and gives its code. */
+const ended = async (one) => {
+  const late = pause(5000);
+  while (await Promise.race([one.next(), late]));
+  return one.code;
+};
+/** What's in the elements with an `id`, after some changes to the HTML of a page. */
+const after = (html, ...all) => {
+  for (const [at, gone, come] of all.flat()) html = html.slice(0, at) + come + html.slice(at + gone);
+  return Object.fromEntries([...html.matchAll(/id="(\w+)"[^>]*>([^<]*)</g)].map(([, id, text]) => [id, text]));
+};
+/** Sends these bytes over a connection of its own, and gives the first line of the answer. */
+const raw = (text) =>
+  new Promise((done) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let got = "";
+    socket.on("data", (data) => (got += data));
+    socket.on("close", () => done(got.split("\r\n")[0]));
+    socket.on("error", () => done("reset"));
+    socket.write(text);
+    setTimeout(() => socket.destroy(), 1500);
+  });
 
-// A page that's called again every few seconds, until it doesn't want to be
-const patient = (async () => { const c = await connect(), note = await page("/patient"); c.send(JSON.stringify(["1", "1", "lv:live", "phx_join", { url: origin + "/patient", session: note, params: {} }])); await c.next();
-  const from = Date.now(), one = await c.next(), two = await c.next(), took = Date.now() - from; await pause(4000); const more = c.take().length; c.end(); return { texts: [one.text, two.text], took, more }; })();
+// These take a while, so everything else goes on meanwhile.
 
-const note = await page(), a = await connect();
-const joined = await join(a, note); check("join", joined.text.includes('"rendered"'), `${joined.size} bytes`);
-a.send(event(2, "more")); const more = await a.next(), news = await a.next();
-check("one click", more.text.includes('"diff"'), `${more.size} bytes: ${more.text}`); check("the news of it", news.text.includes('"diff"'), `${news.size} bytes: ${news.text}`);
-a.send(event(3, "rename", { name: "x".repeat(10) })); const named = await a.next(); check("one field", true, `${named.size} bytes: ${named.text}`);
-a.send(event(4, "nothing")); const none = await a.next(); check("no change", true, `${none.size} bytes: ${none.text}`);
-a.send(event(5, "entitle", { name: "Ada", tags: ["a", "b"], _target: ["tags[]"] })); const entitled = await a.next();
-check("the title at first", (await (await fetch(origin + "/")).text()).includes("<title>Counter</title>") && joined.text.includes('"title":"Counter"'));
-check("a new title, with all the fields", entitled.text.includes('"diff":{"title":"name=Ada tags[]=a tags[]=b _target=tags[]"}'), entitled.text);
-check("no title if it's the same", ![more, news, named, none].some((one) => one.text.includes('"title"')));
-{ const same = (a, b) => ["content-type", "cache-control", "content-security-policy"].every((name) => a.headers.get(name) === b.headers.get(name));
-  const [got, head, none] = await Promise.all([fetch(origin + "/"), fetch(origin + "/", { method: "HEAD" }), fetch(origin + "/none", { method: "HEAD" })]);
-  check("HEAD gives what GET does, without the body", head.status === 200 && same(got, head) && Number(head.headers.get("content-length")) > 100 && await head.text() === "" && none.status === 404, `${head.status} ${head.headers.get("content-length")} ${none.status}`); }
-{ const calls = async () => Number(await (await fetch(origin + "/calls")).text()), first = await calls(), t = Date.now();
-  const abort = new AbortController(), r = await fetch(origin + "/news", { signal: abort.signal }); let got = "";
-  setTimeout(() => a.send(event(9, "more")), 250); setTimeout(() => fetch(origin + "/both", { method: "POST", redirect: "manual" }), 350);
-  try { for await (const d of r.body) { got += Buffer.from(d); if (got.split("event: counter\n").length > 2 && got.split("event: calls").length > 6) break; } } catch {}
-  abort.abort(); const passed = Date.now() - t, more = await calls() - first;
-  check("a stream of events", r.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
-  check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`); await a.next(); await a.next();
-  const heard = await a.next(); a.send(event(10, "nothing")); const after = await a.next();
-  check("a message on two topics comes once", heard.text.includes('"diff"') && after.text.includes("phx_reply"), after.text); }
-{ const post = (headers, path = "/add") => raw(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\nConnection: close\r\n${headers.map((h) => h + "\r\n").join("")}\r\n`);
-  check("news from a request", (await post([])).includes("303") && (await a.next()).text.includes('"diff"'));
+/** Sends a body of 918,000 bytes in 17 seconds. */
+const steady = new Promise((done) => {
+  const socket = net.connect(port, "127.0.0.1");
+  let got = "", sent = 0;
+  socket.on("error", () => {});
+  socket.on("data", (data) => (got += data));
+  socket.on("close", () => done(got.split("\r\n")[0] || "nothing"));
+  socket.write("POST /both HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 918000\r\n\r\n");
+  const each = setInterval(() => {
+    socket.write(Buffer.alloc(5400, "a"));
+    if (++sent === 170) clearInterval(each);
+  }, 100);
+});
+/** Announces a body, sends a part of it, and gives the seconds until the server ends that. */
+const halfway = (whole, part) =>
+  new Promise((done) => {
+    const socket = net.connect(port, "127.0.0.1"), from = Date.now();
+    socket.on("error", () => {});
+    socket.on("close", () => done((Date.now() - from) / 1000));
+    socket.resume();
+    socket.write(`POST /both HTTP/1.1\r\nHost: x\r\nContent-Length: ${whole}\r\n\r\n`);
+    socket.write(Buffer.alloc(part, "a"));
+  });
+/** The same for a message, with pings after its first part. */
+const halfMessage = async () => {
+  const one = await open("/patient"), from = Date.now();
+  one.send("mo", { isLast: false });
+  const ping = setInterval(() => one.send("", { op: 9 }), 1000);
+  while (!one.isClosed && Date.now() - from < 25_000) await pause(50);
+  clearInterval(ping);
+  one.socket.destroy();
+  return (Date.now() - from) / 1000;
+};
+const stopped = Promise.all([halfway(1000, 2), halfway(5_000_000, 4_000_000), halfMessage()]);
+
+/** A page that's called again every few seconds, until it has been twice. */
+const patient = (async () => {
+  const one = await open("/patient"), from = Date.now(), texts = [await heard(one), await heard(one)].map(({ news }) => news);
+  const took = Date.now() - from;
+  await pause(4000);
+  const more = one.take().length;
+  one.socket.destroy();
+  return { texts, took, more };
+})();
+
+// What a page and its reader say to each other
+
+const html = await (await get("/")).text(), note = /data-note="(\w+)"/.exec(html)[1];
+const ada = await open("/");
+check("the whole page comes first", html.includes(ada.page.page) && ada.page.title === "Counter" && ada.page.note === note, `${ada.first.size} bytes for ${ada.page.page.length} characters`);
+{
+  ada.send("more?by=2");
+  const answer = await heard(ada), news = await heard(ada);
+  check("a click", after(ada.page.page, answer.answer).count === "2", `${answer.size} bytes: ${answer.text}`);
+  check("the news of it", after(ada.page.page, answer.answer, news.news).heard === "1", `${news.size} bytes: ${news.text}`);
+  ada.send("rename?name=Grace %26 Søren");
+  const named = await heard(ada);
+  check("one field", after(ada.page.page, answer.answer, news.news, named.answer).shown === "Grace &amp; Søren", `${named.size} bytes: ${named.text}`);
+  ada.send("nothing?");
+  const none = await heard(ada);
+  check("no change", none.text === '{"answer":[]}', `${none.size} bytes`);
+  ada.send("entitle?name=Ada+L&tags[]=a%26b&tags[]=c%3Dd&&empty&_target=tags[]");
+  const entitled = await heard(ada);
+  check("a new title, with all the fields", entitled.text === '{"answer":[],"title":"name=Ada L tags[]=a&b tags[]=c=d empty= _target=tags[]"}', entitled.text);
+  check("no title if it's the same", html.includes("<title>Counter</title>") && ![answer, news, named, none].some(({ title }) => title));
+  ada.send("");
+  check("an empty message gets one back", (await ada.next()).size === 2);
+}
+{
+  const same = (one, other) => ["content-type", "cache-control", "content-security-policy"].every((name) => one.headers.get(name) === other.headers.get(name));
+  const [got, head, none] = await Promise.all([get("/"), get("/", { method: "HEAD" }), get("/none", { method: "HEAD" })]);
+  check("HEAD gives what GET does, without the body", head.status === 200 && same(got, head) && Number(head.headers.get("content-length")) > 100 && (await head.text()) === "" && none.status === 404, `${head.status} ${head.headers.get("content-length")} ${none.status}`);
+}
+{
+  const calls = async () => Number(await (await get("/calls")).text()), first = await calls(), from = Date.now();
+  const abort = new AbortController(), stream = await get("/news", { signal: abort.signal });
+  let got = "";
+  setTimeout(() => ada.send("more?"), 250);
+  setTimeout(() => post("/both"), 350);
+  for await (const data of stream.body) {
+    got += Buffer.from(data);
+    if (got.split("event: counter\n").length > 2 && got.split("event: calls").length > 6) break;
+  }
+  abort.abort();
+  const passed = Date.now() - from, more = (await calls()) - first;
+  check("a stream of events", stream.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
+  check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`);
+  await heard(ada);
+  await heard(ada);
+  const both = await heard(ada);
+  ada.send("nothing?");
+  const next = await heard(ada);
+  check("a message on two topics comes once", both.news?.length && next.answer, next.text);
+}
+{
+  check("news from a request", (await post("/add")).status === 303 && (await heard(ada)).news.length);
   // The page shows how many messages it heard, and how often it was told some.
-  { const b = await connect(); await join(b, note); await add(900); const many = await b.next(); await a.next();
-    check("900 messages at once reach a page in one call", many.text.includes('"1":"900","4":"1"'), many.text); b.end(); }
-  for (const [name, leave] of [["says goodbye", (c) => c.send("", { op: 8 })], ["hangs up", (c) => c.socket.end()]]) {
-    const b = await connect(), c = await connect(); await join(b, note); await join(c, note);
-    for (let i = 2; i < 7; i++) c.send(event(i, "more")); leave(c); const heard = await count(b, 5);
-    check(`what somebody sent before their browser ${name} is still done`, heard === 5, heard); b.end(); await pause(50); a.take(); }
-  const passes = async (name, headers) => { const said = await post(headers); check("a change " + name, said.includes("303") && (await a.next()).text.includes('"diff"'), said); };
-  const fails = async (name, headers) => { const said = await post(headers); check("no change " + name, said.includes("403"), said); };
-  await passes("from our own page", ["Sec-Fetch-Site: same-origin", `Origin: ${origin}`]); await passes("from a bookmark", ["Sec-Fetch-Site: none"]); await passes("from our page in an old browser", [`Origin: ${origin}`]);
-  await fails("from another site", ["Sec-Fetch-Site: cross-site", "Origin: http://evil.example"]); await fails("from another host of the same site", ["Sec-Fetch-Site: same-site", "Origin: http://other.example"]); await fails("from another site without an Origin", ["Sec-Fetch-Site: cross-site"]);
-  await fails("from another site in an old browser", ["Origin: http://evil.example"]); await fails("from Origin: null in an old browser", ["Origin: null"]); await fails("from an origin that only starts like ours", [`Origin: ${origin}.evil.example`]);
-  const seen = await fetch(origin + "/", { headers: { "Sec-Fetch-Site": "cross-site" } }); check("another site can link to us", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'"); }
-check("another site's page", (await connect({ Origin: "http://evil.example" })).status === 403);
-check("no origin", (await connect({})).status === 403);
-check("origin that only starts like ours", (await connect({ Origin: origin + ".evil.example" })).status === 403);
-{ const c = await connect(), dot = note.indexOf("."), signature = Buffer.from(note.slice(dot + 1), "base64url"); let kept = 0;
-  for (let bit = 0; bit < 256; bit++) { const other = Buffer.from(signature); other[bit >> 3] ^= 1 << (bit & 7); kept += (await join(c, note.slice(0, dot + 1) + other.toString("base64url") + "=")).text.includes("reload"); }
-  check("a note with any bit of its signature changed", signature.length === 32 && kept === 256, `${kept} of 256`); const again = await join(c, note); check("a good note after a bad one", again.text.includes("rendered")); c.end(); }
-{ const c = await connect({ Origin: origin, Cookie: "session=somebody-else" }); check("another reader's note", (await join(c, note)).text.includes("reload")); c.end(); }
-{ const seen = new Set(); let mine, away;
-  for (let i = 0; i < 40 && !(mine && away); i++, await pause(50)) { const r = await fetch(origin + "/flicker"); if (r.status === 200) mine = (await r.text()).match(/data-phx-session="([^"]+)"/)[1]; else away = r; }
-  const words = await away?.text(); check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available</title>") && words.includes("live.js"), words);
-  const none = await fetch(origin + "/none"), text = await none.text(); check("a page that isn't there has the layout of the others", none.status === 404 && text.includes("<title>Not found</title>") && text.includes("live.js"), text);
-  const c = await connect(); for (let i = 0; i < 40; i++, await pause(30)) { const said = (await join(c, mine)).text; seen.add(said.includes('"later"') ? "later" : said.includes('"rendered"') ? "rendered" : said); }
-  check("an open page is asked to wait, and gets in later", seen.size === 2 && seen.has("later") && seen.has("rendered"), [...seen].join(" ")); c.end(); }
-{ const get = (path) => fetch(origin + path, { redirect: "manual" }), broken = await get("/said?it=a%0d%0aX-Other:%20b"), alone = await get("/said?it=a%0ab"), whole = await get("/said?it=a%09b");
+  const one = await open("/");
+  await post("/add-many?count=900");
+  const { news, text } = await heard(one), { heard: count, told } = after(one.page.page, news);
+  check("900 messages at once reach a page in one call", count === "900" && told === "1", text);
+  one.socket.destroy();
+  await heard(ada);
+}
+for (const [name, leave] of [["says goodbye", (one) => one.send("", { op: 8 })], ["hangs up", (one) => one.socket.end()]]) {
+  const one = await open("/"), other = await open("/"), changes = [];
+  for (let i = 0; i < 5; i++) other.send("more?");
+  leave(other);
+  let count = "0";
+  while (count !== "5") {
+    const said = await Promise.race([heard(one), pause(1000)]);
+    if (!said) break;
+    changes.push(...said.news);
+    count = after(one.page.page, changes).heard;
+  }
+  check(`what somebody sent before their browser ${name} is still done`, count === "5", count);
+  one.socket.destroy();
+  await pause(50);
+  ada.take();
+}
+
+// Other sites, and other readers
+
+{
+  const add = (headers) => raw(`POST /add HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\nConnection: close\r\n${headers.map((one) => `${one}\r\n`).join("")}\r\n`);
+  for (const [name, ...headers] of [
+    ["from our own page", "Sec-Fetch-Site: same-origin", `Origin: ${origin}`],
+    ["from a bookmark", "Sec-Fetch-Site: none"],
+    ["from our page in an old browser", `Origin: ${origin}`],
+  ]) {
+    const said = await add(headers);
+    check(`a change ${name}`, said.includes("303") && (await heard(ada)).news.length, said);
+  }
+  for (const [name, ...headers] of [
+    ["from another site", "Sec-Fetch-Site: cross-site", "Origin: http://evil.example"],
+    ["from another host of the same site", "Sec-Fetch-Site: same-site", "Origin: http://other.example"],
+    ["from another site without an Origin", "Sec-Fetch-Site: cross-site"],
+    ["from another site in an old browser", "Origin: http://evil.example"],
+    ["from Origin: null in an old browser", "Origin: null"],
+    ["from an origin that only starts like ours", `Origin: ${origin}.evil.example`],
+  ]) {
+    const said = await add(headers);
+    check(`no change ${name}`, said.includes("403"), said);
+  }
+  const seen = await get("/", { headers: { "Sec-Fetch-Site": "cross-site" } });
+  check("another site can link to us", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'");
+}
+for (const [name, headers] of [
+  ["another site's page", { Origin: "http://evil.example" }],
+  ["a page without an origin", {}],
+  ["an origin that only starts like ours", { Origin: `${origin}.evil.example` }],
+]) check(`${name} can't connect`, (await connect(origin, "/", headers)).status === 403);
+{
+  const cookie = { Cookie: "session=somebody" };
+  const [other, same] = await Promise.all([open("/", { Origin: origin, ...cookie }), open("/")]);
+  const theirs = /data-note="(\w+)"/.exec(await (await get("/", { headers: cookie })).text())[1];
+  check("a page has another note if somebody else has signed in", other.page.note !== note && other.page.note === theirs && same.page.note === note);
+  for (const one of [other, same]) one.socket.destroy();
+}
+
+// Pages that can't be shown
+
+{
+  let away;
+  const seen = new Set(), from = Date.now();
+  for (; Date.now() - from < 3000 && !(away && seen.size > 1); await pause(30)) {
+    const answer = await get("/flicker");
+    if (answer.status !== 200) away = answer;
+    const one = await open("/flicker");
+    seen.add(one.page ? "shown" : one.code);
+    one.socket.destroy();
+  }
+  const words = await away?.text();
+  check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available</title>") && words.includes("live.js"), words);
+  check("a browser that connects is asked to wait, and gets it later", seen.size === 2 && seen.has(1013) && seen.has("shown"), [...seen].join(" "));
+  const none = await get("/none"), text = await none.text();
+  check("a page that isn't there has the layout of the others", none.status === 404 && text.includes("<title>Not found</title>") && text.includes("live.js"), text);
+  const codes = await Promise.all(["/none", "/calls", "/nowhere"].map(async (path) => (await open(path)).code));
+  check("a browser that connects to one loads it again", codes.join() === "4000,4000,4000", codes.join());
+}
+{
+  const broken = await get("/said?it=a%0d%0aX-Other:%20b"), alone = await get("/said?it=a%0ab"), whole = await get("/said?it=a%09b");
   check("a line break can't add a header", broken.status === 500 && !broken.headers.has("x-other") && !broken.headers.has("x-said") && alone.status === 500 && whole.status === 200 && whole.headers.get("x-said") === "a\tb", `${broken.status} ${[...broken.headers.keys()]}`);
-  const sent = await get("/to?it=/%09/evil.example"), split = await get("/to?it=/a%0d%0aX-Other:%20b"); check("a redirect escapes its address", sent.status === 303 && sent.headers.get("location") === "/%09/evil.example" && split.status === 303 && !split.headers.has("x-other") && split.headers.get("location").startsWith("/a%0D%0AX-Other:"), sent.headers.get("location") + " " + split.headers.get("location")); }
-{ const get = (headers) => fetch(origin + "/_maratus/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
-  const again = await get({ "If-None-Match": tag }), other = await get({ "If-None-Match": '"1"' });
-  check("a script that hasn't changed isn't sent again", first.status === 200 && text.length > 50000 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
-  const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8"), wanted = { "live.js": file("client/cinch-live.js") + "\n" + file("client/live.js") };
-  for (const name of ["resources.js", "resources.css", "theme.css"]) wanted[name] = file(`client/${name}`);
-  const given = await Promise.all(Object.entries(wanted).map(async ([name, text]) => [name, (await (await fetch(`${origin}/_maratus/${name}`)).text()) === text]));
-  check("the server has its files as they are", given.every(([, same]) => same) && (await fetch(origin + "/_maratus/none.css")).status === 404, given.filter(([, same]) => !same).join()); }
-{ const c = await connect(); c.send(event(1, "more")); check("event before joining", (await c.next()).text.includes("not_joined")); c.end(); }
-{ const c = await connect(); c.send("hello", { mask: false }); const f = await c.next(); check("unmasked frame", f?.op === 8, `close ${c.code()}`); }
-{ const c = await connect(); c.send("not json"); const f = await c.next(); check("not JSON", f?.op === 8, `close ${c.code()}`); }
-{ const c = await connect(); c.send(Buffer.from([0xff, 0xfe])); const f = await c.next(); check("not UTF-8", f?.op === 8, `close ${c.code()}`); }
-{ const c = await connect(); c.send("[".repeat(100000)); const f = await c.next(); check("deeply nested JSON", f?.op === 8, `close ${c.code()}`); }
-{ const c = await connect(); c.raw(Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 1, 2, 3, 4])); const f = await c.next(); check("huge frame announced", f?.op === 8, `close ${c.code()}`); }
-{ const c = await connect(); const text = JSON.stringify(["1", "1", "lv:live", "phx_join", { session: note }]); c.send(text.slice(0, 20), { fin: false }); c.send("p", { op: 9 }); c.send(text.slice(20), { op: 0 }); const pong = await c.next(), r = await c.next(); check("fragments with a ping between", pong.op === 10 && pong.text === "p" && r.text.includes("rendered")); c.end(); }
-{ const c = await connect(); await join(c, note); for (let i = 0; i < 450; i++) c.send(event(i + 5, "nothing")); let f; do f = await c.next(); while (f && f.op !== 8); check("too many events", f?.op === 8, `close ${c.code()}`); }
-for (const [name, value, passes] of [["900 fields", Object.fromEntries(Array.from({ length: 900 }, (_, i) => ["x" + i, "1"])), true], ["1,100 fields", Object.fromEntries(Array.from({ length: 1100 }, (_, i) => ["x" + i, "1"])), false], ["a list of 50,000", { a: Array(50000).fill("1") }, false]]) {
-  const c = await connect(), t = Date.now(); await join(c, note); c.send(event(2, "nothing", value)); const f = await c.next(); check("an event with " + name, passes ? f?.text.includes('"ok"') : f?.op === 8 && c.code() === 1008, `${passes ? "answered" : "close " + c.code()} after ${Date.now() - t} ms`); c.end(); }
-{ const c = await connect(); await join(c, note); c.send("", { op: 8 }); const f = await c.next(); check("close is answered", f?.op === 8, `close ${c.code()}`); }
-check("not HTTP", (await raw("hello\r\n\r\n")).includes("400")); check("headers too long", /4(13|31|00)/.test(await raw("GET / HTTP/1.1\r\nHost: x\r\nA: " + "b".repeat(40000) + "\r\n\r\n")));
+  const sent = await get("/to?it=/%09/evil.example"), split = await get("/to?it=/a%0d%0aX-Other:%20b"), to = [sent, split].map((one) => one.headers.get("location"));
+  check("a redirect escapes its address", sent.status === 303 && to[0] === "/%09/evil.example" && split.status === 303 && !split.headers.has("x-other") && to[1].startsWith("/a%0D%0AX-Other:"), to.join(" "));
+}
+{
+  const script = (headers) => get("/_maratus/live.js", { headers }), first = await script({}), text = await first.text();
+  const again = await script({ "If-None-Match": first.headers.get("etag") }), other = await script({ "If-None-Match": '"1"' });
+  check("a script that hasn't changed isn't sent again", first.status === 200 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
+  const names = ["live.js", "resources.js", "resources.css", "theme.css"];
+  const same = await Promise.all(names.map(async (name) => (await (await get(`/_maratus/${name}`)).text()) === readFileSync(new URL(`../client/${name}`, import.meta.url), "utf8")));
+  check("the server has its files as they are", same.every(Boolean) && (await get("/_maratus/none.css")).status === 404, names.filter((_, at) => !same[at]).join());
+}
+
+// Messages that no browser sends
+
+for (const [name, code, ...frames] of [
+  ["a frame without a mask", 1002, ["more?", { isMasked: false }]],
+  ["a message that isn't UTF-8", 1007, [Buffer.from([0x61, 0x3f, 0xff, 0xfe])]],
+  ["an event with a wrong escape", 1003, ["more?by=%zz"]],
+  ["one that hides bytes that aren't UTF-8", 1003, ["more?by=%ff"]],
+  ["one without its fields", 1003, ["more"]],
+  ["JSON", 1003, ['{"more":1}']],
+]) {
+  const one = await open("/");
+  for (const given of frames) one.send(...given);
+  const got = await ended(one);
+  check(name, got === code, `close ${got}`);
+}
+{
+  const one = await open("/");
+  one.socket.write(Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 1, 2, 3, 4]));
+  const code = await ended(one);
+  check("a frame that says it's huge", code === 1009, `close ${code}`);
+}
+{
+  const one = await open("/");
+  one.send("rename?name=E", { isLast: false });
+  one.send("p", { op: 9 });
+  one.send("ve", { op: 0 });
+  const pong = await one.next(), { answer } = await heard(one);
+  check("a message in parts, with a ping between", pong.op === 10 && pong.text === "p" && after(one.page.page, answer).shown === "Eve");
+  one.send("", { op: 8 });
+  check("a goodbye gets one back", (await ended(one)) === 1000);
+}
+{
+  const one = await open("/");
+  for (let i = 0; i < 450; i++) one.send("nothing?");
+  const code = await ended(one);
+  check("too many events", code === 1008, `close ${code}`);
+}
+for (const [name, fields, code] of [["900 fields", 900, null], ["1,100 fields", 1100, 1008], ["50,000 fields", 50_000, 1008]]) {
+  const one = await open("/"), from = Date.now();
+  one.send(`nothing?${repeat(fields, () => "a=1").join("&")}`);
+  const said = await heard(one);
+  check(`an event with ${name}`, code ? one.code === code : said.answer, `${code ? `close ${one.code}` : "answered"} after ${Date.now() - from} ms`);
+  one.socket.destroy();
+}
+{
+  const one = await open("/");
+  await post("/add-many?count=1001");
+  const code = await ended(one), again = await open("/");
+  check("a page that's too far behind has to connect again, and can", code === 1001 && again.page, `close ${code}`);
+  again.socket.destroy();
+}
+{
+  const one = await open("/"), first = Buffer.from([0x01, 0x81, 0, 0, 0, 0, 0x61]), more = Buffer.from([0x00, 0x81, 0, 0, 0, 0, 0x62]), from = Date.now();
+  one.socket.write(Buffer.concat([first, ...repeat(100_000, () => more)]));
+  const code = await ended(one), took = Date.now() - from;
+  check("a message in 100,000 frames", code === 1009 && took < 500, `close ${code} after ${took} ms`);
+}
+
+// Requests that no browser sends
+
+check("not HTTP", (await raw("hello\r\n\r\n")).includes("400"));
+check("headers too long", /4(13|31|00)/.test(await raw(`GET / HTTP/1.1\r\nHost: x\r\nA: ${"b".repeat(40_000)}\r\n\r\n`)));
 check("body too long", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999\r\n\r\n")).includes("413"));
-for (const [name, body, kind, passes] of [["1,000 fields", "a=1&".repeat(999) + "a=1", "application/x-www-form-urlencoded", true], ["one more", "a=1&".repeat(1000) + "a=1", "Application/X-WWW-Form-URLencoded; charset=utf-8", false], ["2 million", "&".repeat(2e6), "application/x-www-form-urlencoded", false], ["another kind", "&".repeat(5000), "text/plain", true]]) {
-  const t = Date.now(), { status } = await fetch(origin + "/both", { method: "POST", redirect: "manual", headers: { "content-type": kind }, body }).catch(() => ({ status: "reset" })); check("a form with " + name, passes ? status === 303 : status === 413 || status === "reset", `${status} after ${Date.now() - t} ms`); }
+for (const [name, body, kind, passes] of [
+  ["1,000 fields", `${"a=1&".repeat(999)}a=1`, "application/x-www-form-urlencoded", true],
+  ["one more", `${"a=1&".repeat(1000)}a=1`, "Application/X-WWW-Form-URLencoded; charset=utf-8", false],
+  ["2 million", "&".repeat(2e6), "application/x-www-form-urlencoded", false],
+  ["another kind", "&".repeat(5000), "text/plain", true],
+]) {
+  const from = Date.now(), { status } = await post("/both", { headers: { "content-type": kind }, body }).catch(() => ({ status: "reset" }));
+  check(`a form with ${name}`, passes ? status === 303 : status === 413 || status === "reset", `${status} after ${Date.now() - from} ms`);
+}
 check("two lengths", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello")).includes("400"));
 check("length and chunks", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")).includes("400"));
-check("a second request before the first is answered ends the connection", await new Promise((done) => { const s = net.connect(port, "127.0.0.1"); let got = ""; s.on("data", (d) => (got += d)); s.on("close", () => done(got.split("HTTP/1.1 404").length === 2 && /connection: close/i.test(got))); s.write("GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n"); }));
+check("a second request before the first is answered ends the connection", await new Promise((done) => {
+  const socket = net.connect(port, "127.0.0.1");
+  let got = "";
+  socket.on("data", (data) => (got += data));
+  socket.on("close", () => done(got.split("HTTP/1.1 404").length === 2 && /connection: close/i.test(got)));
+  socket.write("GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n");
+}));
 check("a body in chunks", (await raw("POST /both HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n")).includes("411"));
-{ const c = await connect(); await join(c, note); await add(1001); const f = await c.next(); check("a page that's too far behind has to connect again", f?.op === 8 && c.code() === 1001, `close ${c.code()}`);
-  const d = await connect(); check("and can", (await join(d, note)).text.includes('"rendered"')); d.end(); }
-{ const c = await connect(); await join(c, note); const first = Buffer.from([0x01, 0x81, 0, 0, 0, 0, 0x5b]), more = Buffer.from([0x00, 0x81, 0, 0, 0, 0, 0x31]), t = Date.now();
-  c.raw(Buffer.concat([first, ...Array(100_000).fill(more)])); const f = await c.next(), took = Date.now() - t; check("a message in 100,000 frames", f?.op === 8 && took < 500, `close ${c.code()} after ${took} ms`); }
-{ const got = await slow; check("a body of 900 kB that takes 17 seconds arrives", got.steady.includes("303"), got.steady); check("bodies and a message that stop are given up after 15", got.stopped.every((one) => one > 14 && one < 18), `${got.stopped.map((one) => one.toFixed(1))} s`); }
-{ const got = await patient; check("a page can be called again every few seconds", got.texts[0].includes('"0":"1"') && got.texts[1].includes('"0":"2"') && got.took < 7000 && got.more === 0, `${got.took} ms, ${got.more} more, ${got.texts}`); }
-check("still serving", (await fetch(origin + "/")).status === 200); a.end(); console.log(failed ? `${failed} FAILED` : "all passed"); process.exit(failed ? 1 : 0);
+
+check("a body of 900 kB that takes 17 seconds arrives", (await steady).includes("303"), await steady);
+{
+  const all = await stopped;
+  check("bodies and a message that stop are given up after 15", all.every((one) => one > 14 && one < 18), `${all.map((one) => one.toFixed(1))} s`);
+  const { texts, took, more } = await patient;
+  check("a page can be called again every few seconds", JSON.stringify(texts) === '[[[3,1,"1"]],[[3,1,"2"]]]' && took < 7000 && more === 0, `${took} ms, ${more} more, ${JSON.stringify(texts)}`);
+}
+check("still serving", (await get("/")).status === 200);
+console.log(failed ? `${failed} FAILED` : "all passed");
+process.exit(failed ? 1 : 0);

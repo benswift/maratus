@@ -47,17 +47,17 @@ async function pages(ada) {
 async function sizes(server, vera, edda) {
   const list = await vera.open("/people"), form = await edda.open("/people/2/edit");
   say("the list of people as HTML", size(list.html), "bytes");
-  say("what it needs to connect", size(list.joined), "bytes");
+  say("the page that it gets when it connects", size(list.page), "bytes");
   say("a form as HTML", size(form.html), "bytes");
-  say("what it needs to connect", size(form.joined), "bytes");
-  const version = versionIn(form.html), typed = (round, fields) => form.event("typed", { "form.version": version, "form.round": String(round), ...fields }, "change");
+  say("the page that it gets when it connects", size(form.page), "bytes");
+  const version = versionIn(form.html), typed = (round, fields) => form.event("typed", { "form.version": version, "form.round": String(round), ...fields });
   say("the answer to a typed text", size(await typed(1, { job: "Reader in Loops" })), "bytes", 1000);
   say("the answer to one that's too long", size(await typed(2, { job: "x".repeat(300), left: "job" })), "bytes", 1000);
   say("the answer to the same again", size(await typed(3, {})), "bytes", 200);
   await edda.request("POST", "/people/2/edit", { form: { "form.version": version, "form.do": "save", job: "Reader in Loops" } });
-  await until(() => list.pushes.length && form.pushes.length);
-  say("a changed row, for a list", size(list.pushes[0]), "bytes", 1000);
-  say("the same, for the form that somebody has open", size(form.pushes[0]), "bytes", 3000);
+  await until(() => list.news.length && form.news.length);
+  say("a changed row, for a list", size(list.news[0]), "bytes", 1000);
+  say("the same, for the form that somebody has open", size(form.news[0]), "bytes", 3000);
   list.close();
   form.close();
 }
@@ -66,7 +66,7 @@ async function many(server, vera, ada) {
   const before = server.memory(), open = await crowd(1000, () => vera.open("/people"));
   say("each of 1,000 open lists", (server.memory() - before) * 1024 / 1000, "kB", 200);
   for (const [name, times] of [["a change", 1], ["ten changes", 10]]) {
-    const waits = [], seen = open.map((page) => page.pushes.length);
+    const waits = [], seen = open.map((page) => page.news.length);
     let on = true;
     const others = (async () => {
       while (on) {
@@ -79,7 +79,7 @@ async function many(server, vera, ada) {
     const from = performance.now();
     for (let i = 0; i < times; i++) await change(ada, 2 + i, `${name}, number ${i}`);
     const last = `${name}, number ${times - 1}`;
-    await until(() => open.every((page, i) => page.pushes.length > seen[i] && JSON.stringify(page.pushes.slice(seen[i])).includes(last)));
+    await until(() => open.every((page, i) => page.news.length > seen[i] && JSON.stringify(page.news.slice(seen[i])).includes(last)));
     say(`until all of them have ${name}`, performance.now() - from, "ms");
     on = false;
     await others;

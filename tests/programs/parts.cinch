@@ -5,6 +5,7 @@ import category/functor ((<$>))
 import data/string as string
 import effect/test (Check, assert-eq)
 import text/scan as scan
+import text/show (nat-to-string)
 import web/html as Html
 import web/types (SafeHtml, safe-html-raw)
 import syntax web/html as html
@@ -12,6 +13,7 @@ import syntax web/html as html
 import maratus/addresses (absolute, attributes, ids, in-html, is-local, relative)
 import maratus/decode (only, or-else, required, text)
 import maratus/live/template as Live
+import maratus/live/template (Change)
 import syntax maratus/live/template as live
 import maratus/markdown as markdown
 import maratus/markdown/components (place, usual)
@@ -40,7 +42,9 @@ tests =
   , ("a number as people write it", map (\(decimals, number, text) -> assert-eq text text (shown-number decimals number)) numbers)
   , ("addresses and ids in HTML", in-page)
   , ("spaces in markup", spaces "A" "B")
-  , ("names in markup", concat-map (\(name, html) -> [assert-eq name html (element name), assert-eq (name <> ", live") html (live-element name)]) names)
+  , ("names in markup", concat-map (\(name, html, live) -> [assert-eq name html (element name), assert-eq (name <> ", live") live (live-element name)]) names)
+  , ("values in live markup", values "A<b\"" True 3)
+  , ("changes of a page", map (\(before, after, wanted) -> assert-eq wanted wanted (shown-changes (Live/changes (rows before) (rows after)))) versions)
   ]
 
 ways: List (String, String, String)
@@ -82,9 +86,9 @@ spaces a b =
     [ assert-eq "html!" wanted (Html/render-html html!{<ul>
         <li>{a} {b}{" "}<b>{a}</b>{" "}<i>{b}</i> and <b>x</b>{" "}<i>y</i></li>
         <li>{a}</li></ul>})
-    , assert-eq "live!" wanted (Live/render-live-html-string live!{<ul>
-        <li>#{a} #{b} <b>#{a}</b> <i>#{b}</i> and <b>x</b> <i>y</i></li>
-        <li>#{a}</li></ul>}) ]
+    , assert-eq "live!" wanted (written live!{<ul>
+        <li>{a} {b} <b>{a}</b> <i>{b}</i> and <b>x</b> <i>y</i></li>
+        <li>{a}</li></ul>}) ]
 
 in-page: List Check
 in-page =
@@ -120,18 +124,63 @@ with-components source = do
     Fine document -> scan/string-rstrip (safe-html-raw (markdown-html/document document))
     Wrong problems -> string/join (map describe problems) "\n"
 
--- | A name for an element and an attribute, and what's left of it. It could end a tag otherwise.
-names: List (String, String)
+-- | A name for an element and an attribute, and what it becomes in a site and in a live page. It
+-- could end a tag otherwise. In a site, some of it is left.
+names: List (String, String, String)
 names =
-  [ ("x-a:b_1", "<x-a:b_1 x-a:b_1=\"1\"></x-a:b_1>")
-  , ("a><b", "<ab ab=\"1\"></ab>")
-  , ("a \"é", "<a a=\"1\"></a>")
-  , ("a.b", "<ab a.b=\"1\"></ab>")
-  , ("", "<div></div>")
-  , ("=", "<div></div>") ]
+  [ ("x-a:b_1", "<x-a:b_1 x-a:b_1=\"1\"></x-a:b_1>", "<x-a:b_1 x-a:b_1=\"1\"></x-a:b_1>")
+  , ("a><b", "<ab ab=\"1\"></ab>", "<div></div>")
+  , ("a \"é", "<a a=\"1\"></a>", "<div></div>")
+  , ("a.b", "<ab a.b=\"1\"></ab>", "<a.b a.b=\"1\"></a.b>")
+  , ("", "<div></div>", "<div></div>")
+  , ("=", "<div></div>", "<div></div>") ]
 
 element: String -> String
 element name = Html/render-html (Html/HtmlEl name [Html/HtmlAttrKV name "1"] [])
 
 live-element: String -> String
-live-element name = Live/render-live-html-string (Live/live-el name [Live/LiveAttrKV name "1"] [])
+live-element name = written (Live/live-el name [Live/live-attr name "1"] [])
+
+written: Live/LiveNode -> String
+written node = safe-html-raw (Live/live-html node)
+
+values: String -> Bool -> Nat -> List Check
+values words yes number =
+  let nobody: Option String
+      nobody = None
+  in [ assert-eq "in the text" "A&lt;b&#34; 3 -4 @ $5 #1 { } &lt; <b>bold</b> <i>1</i><i>2</i>"
+        (written live!{{words} {number} {-4} @ $5 #1 &#123; &#125; &lt; {live!{<b>bold</b>}} {[live!{<i>1</i>}, live!{<i>2</i>}]}})
+     , assert-eq "in attributes" "<p title=\"A&lt;b&#34;\" data-a=\"3\" hidden aria-busy=\"true\" aria-live=\"false\" lang=\"en\">x</p>"
+        (written live!{<p title={words} data-a={number} hidden={yes} draggable={not yes} aria-busy={yes} aria-live={not yes} id={nobody} lang={Some "en"}>x</p>})
+     , assert-eq "a list of attributes" "<p class=\"a\" b=\"A&lt;b&#34;\">x</p>"
+        (written live!{<p class="a" {[Live/live-attr "b" words, Live/live-attr "c d" words]}>x</p>})
+     , assert-eq "a condition" "<i>1</i>" (written live!{@if {yes} {<i>1</i>} @else {<i>2</i>}})
+     , assert-eq "and without an else" "" (written live!{@if {not yes} {<i>1</i>}})
+     , assert-eq "and with a space inside" "<b>1</b> <i>2</i>" (written live!{<b>1</b>@if {yes} { <i>2</i>}})
+     , assert-eq "a loop" "<i id=\"a\">1</i><i id=\"b\">2</i>" (written live!{@for (id, text) in {[("a", "1"), ("b", "2")]} {<i id={id}>{text}</i>}})
+     , assert-eq "elements without content" "<br><input name=\"a\"><hr>" (written live!{<br><input name="a"/><hr/>})
+     , assert-eq "a comment" "ab" (written live!{a<!-- not - this -->b})
+     ]
+
+rows: List String -> Live/LiveNode
+rows items = live!{<ul>@for one in {items} {<li id={one}>{one}</li>}</ul>}
+
+-- | A list before and after, and what has changed in the page. The first row is `<li id="a">` from
+-- 4 on, with 11 characters, then its text, and `</li>`, so the second row begins at 21.
+versions: List (List String, List String, String)
+versions =
+  [ (["a", "b"], ["a", "b"], "")
+  , (["a", "b"], ["a", "c", "b"], "21,0,<li id=\"c\">c</li>")
+  , (["a", "b", "c"], ["a", "c"], "21,17,")
+  , (["a", "a", "a"], ["a", "a"], "38,17,")
+  , (["a", "b"], ["b", "a", "c"], "4,34,<li id=\"b\">b</li><li id=\"a\">a</li><li id=\"c\">c</li>")
+  , (["a", "b"], ["a", "x"], "21,11,<li id=\"x\"> 32,1,x")
+  , ([], ["a"], "4,0,<li id=\"a\">a</li>")
+  , (["a"], [], "4,17,")
+  -- JavaScript counts this one as two.
+  , (["\u{1F600}", "b"], ["\u{1F600}", "c"], "23,11,<li id=\"c\"> 34,1,c")
+  , (["\u{1F600}"], ["b"], "4,12,<li id=\"b\"> 15,2,b")
+  ]
+
+shown-changes: List Change -> String
+shown-changes all = string/join (map (\one -> string/concat-all [nat-to-string one.at, ",", nat-to-string one.gone, ",", one.come]) all) " "

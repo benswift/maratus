@@ -667,7 +667,7 @@ def code(home: Path) -> None:
 
     server = Server(home / "lunch", "serve")
     page = server.get("/")[2]
-    check("a live application: its page", "data-phx-session" in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
+    check("a live application: its page", '<div id="live"' in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
     style = home / "lunch/public/app.css"
     check("a live application: its own files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
     server.stop()

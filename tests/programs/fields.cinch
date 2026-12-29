@@ -58,7 +58,7 @@ rows turn = case turn of
   _ -> ["a", "b"]
 
 -- | `turn` is the same for all pages of a story, and `count` says how many events this page had.
--- After a new connection, an event `again` counts for a hundred.
+-- A form that's sent again after a new connection counts for a hundred.
 data State = {
   heard: Fields,
   reason: String,
@@ -80,20 +80,19 @@ fields turns name = page (View
       Ok (after-others turn (State { heard = Fields { ..nothing, way = "b" }, reason = "", lines = ["first"], marks = 0, place = ("one", "one 1"), kept = [], filter = "", solo = "", alone = False, turn, count = 0 }))
   , event = \event before -> do
       let
-        now = State { ..before, count = before.count + (if event.name == "again" then 100 else 1) }
+        now = State { ..before, count = before.count + (if event.name == "typing" && field "_target" event == None then 100 else 1) }
         text = \name -> maybe "" identity (field name event)
       case event.name of
         "typing" -> stay (State { ..now, heard = heard-in event, reason = text "reason" })
-        "again" -> stay (State { ..now, heard = heard-in event, reason = text "reason" })
         "send" -> stay (State { ..now, heard = nothing, reason = "" })
-        "lining" -> stay (State { ..now, lines = texts-in "lines" event.value, marks = string/length (text "marks") })
+        "lining" -> stay (State { ..now, lines = texts-in "lines[]" event, marks = string/length (text "marks") })
         "add" -> stay (State { ..now, lines = take 3 (append now.lines [""]) })
         "mark" -> stay (State { ..now, marks = now.marks + 1 })
         "placing" -> stay (State { ..now, place = placed (text "land") (text "town") })
-        "keeping" -> stay (State { ..now, kept = texts-in "kept" event.value })
+        "keeping" -> stay (State { ..now, kept = texts-in "kept[]" event })
         "filter" -> stay (State { ..now, filter = text "filter" })
         "solo" -> stay (State { ..now, solo = maybe "" identity (field "solo" event) })
-        "alone" -> stay (State { ..now, alone = is-yes event.value })
+        "alone" -> stay (State { ..now, alone = field "alone" event == Some "yes" })
         "give" -> do
           give turns name
           turn <- turn-of turns name
@@ -123,28 +122,14 @@ placed land town = (land, if string/has-prefix land town then town else land <> 
 towns: (land: String) -> List String
 towns land = [land <> " 1", land <> " 2"]
 
-texts-in: (name: String) -> Json -> List String
-texts-in name value = case value of
-  JObj other list rest -> if other == name then all-texts list else texts-in name rest
-  _ -> []
-
-all-texts: Json -> List String
-all-texts list = case list of
-  JArr (JStr text) rest -> text : all-texts rest
-  JArr _ rest -> all-texts rest
-  _ -> []
+texts-in: (name: String) -> Event -> List String
+texts-in name event = filter-map (\(other, text) -> if other == name then Some text else None) event.fields
 
 -- | The server removes spaces around a text, and has A for a C.
 heard-in: Event -> Fields
 heard-in event =
   let text = \name -> maybe "" identity (field name event)
   in Fields { text = scan/string-strip (text "text"), long = text "long", box = text "box" == "yes", way = if text "way" == "c" then "a" else text "way", pick = text "pick" }
-
-is-yes: Json -> Bool
-is-yes value = case value of
-  JObj "value" (JBool state) _ -> state
-  JObj _ _ rest -> is-yes rest
-  _ -> False
 
 turn-of: TVar (List (String, Nat)) -> String -> [IO, STM] Nat
 turn-of turns name = do
@@ -160,7 +145,7 @@ next turn = if turn == 3 then 0 else turn + 1
 
 show-fields: State -> Live/LiveNode
 show-fields now = live!{
-  <form phx-change="typing" phx-submit="send" phx-auto-recover="again">
+  <form phx-change="typing" phx-submit="send">
     {kinds "" now.heard}
     @if {now.heard.pick == "three"} {<p><label>Reason <input name="reason" value={now.reason}></label></p>} @else {}
     <button>Send</button>
@@ -175,21 +160,21 @@ show-fields now = live!{
   <form phx-change="keeping">
     @for one in {rows now.turn} {<p id={"kept-" <> one}>{box ("Kept " <> one) "kept[]" one (elem one now.kept) []}</p>}
   </form>
-  <form phx-change="filter" phx-submit="filter" phx-auto-recover="ignore">
+  <form phx-change="filter" phx-submit="filter">
     <p><label>Filter <input name="filter" value={now.filter}></label></p>
   </form>
   <form phx-change="lining" phx-submit="lining">
-    {map (\(number, line) -> live!{<p><label>#{"Line " <> number} <input name="lines[]" value={line}></label></p>}) (zip ["1", "2", "3"] now.lines)}
+    @for (number, line) in {zip ["1", "2", "3"] now.lines} {<p><label>Line {number} <input name="lines[]" value={line}></label></p>}
     <input type="hidden" name="marks" value={string/concat-all (replicate now.marks "x")}>
     <button type="button" phx-click="add">Add</button> <button type="button" phx-click="mark">Mark</button>
   </form>
   <form phx-change="placing">
     <p><label>Land <select name="land">{option "one" (land-of now)}{option "two" (land-of now)}</select></label></p>
-    <p><label>Town <select name="town">{map (\town -> option town (town-of now)) (towns (land-of now))}</select></label></p>
+    <p><label>Town <select name="town">@for town in {towns (land-of now)} {{option town (town-of now)}}</select></label></p>
   </form>
   <p>{box "Alone" "alone" "yes" now.alone [Live/live-attr "phx-change" "alone"]}</p>
   <button phx-click="give">Give</button> <button phx-click="nothing">Nothing</button>
-  <output>#{nat-to-string now.count} events, #{nat-to-string now.marks} marks</output>
+  <output>{now.count} events, {now.marks} marks</output>
 }
 
 land-of: State -> String
@@ -203,27 +188,23 @@ town-of now = case now.place of
 -- | One of each kind. The labels start with these words.
 kinds: (start: String) -> Fields -> Live/LiveNode
 kinds start now = live!{<div>
-  <p><label>#{start <> "Text"} <input name="text" value={now.text}></label></p>
-  <p><label>#{start <> "Long"} <textarea name="long">#{now.long}</textarea></label></p>
+  <p><label>{start <> "Text"} <input name="text" value={now.text}></label></p>
+  <p><label>{start <> "Long"} <textarea name="long">{now.long}</textarea></label></p>
   <p>{box (start <> "Box") "box" "yes" now.box []}</p>
   <p>{way start "a" now.way}</p>
   <p>{way start "b" now.way}</p>
   <p>{way start "c" now.way}</p>
-  <p><label>#{start <> "Pick"} <select name="pick">{option "one" now.pick}{option "two" now.pick}{option "three" now.pick}</select></label></p>
+  <p><label>{start <> "Pick"} <select name="pick">{option "one" now.pick}{option "two" now.pick}{option "three" now.pick}</select></label></p>
 </div>}
 
 way: (start: String) -> String -> (chosen: String) -> Live/LiveNode
-way start value chosen =
-  Live/live-el "label" [] [Live/live-el "input" (append [Live/live-attr "type" "radio", Live/live-attr "name" "way", Live/live-attr "value" value] (if value == chosen then [Live/live-bool-attr "checked"] else [])) []
-    , Live/live-text (string/concat-all [" ", start, "Way ", value])]
+way start value chosen = live!{<label><input type="radio" name="way" value={value} checked={value == chosen}> {start}Way {value}</label>}
 
 box: (label: String) -> (name: String) -> String -> Bool -> List Live/LiveAttr -> Live/LiveNode
-box label name value is-ticked more =
-  Live/live-el "label" [] [Live/live-el "input" (concat-map identity [[Live/live-attr "type" "checkbox", Live/live-attr "name" name, Live/live-attr "value" value], if is-ticked then [Live/live-bool-attr "checked"] else [], more]) []
-    , Live/live-text (" " <> label)]
+box label name value is-ticked more = live!{<label><input type="checkbox" name={name} value={value} checked={is-ticked} {more}> {label}</label>}
 
 option: String -> (chosen: String) -> Live/LiveNode
-option value chosen = if value == chosen then live!{<option selected>#{value}</option>} else live!{<option>#{value}</option>}
+option value chosen = live!{<option selected={value == chosen}>{value}</option>}
 
 -- The site
 
@@ -292,7 +273,7 @@ main = do
     Ok ["serve"] -> do
       turns <- tvar-new-io []
       let app = App
-            { port = 0, everywhere = False, secret = string/to-bytes "not a secret", cookie = "session"
+            { port = 0, everywhere = False, cookie = "session"
             , origins = [], limits = usual-limits, state = (), answer = \_ request -> site turns request
             , pace = 1000, every = \_ -> ((), []) }
       ok <- run app (\port -> say (string/concat-all ["http://127.0.0.1:", string/from-i64 port]))

@@ -1,18 +1,11 @@
 // Scripts for the pages of resources: forms that keep what was typed when the connection
 // breaks, an editor for Markdown, and times in the reader's time zone. The pages also work
-// without this script. It runs before the script of live pages.
+// without this script.
 (function () {
   const hooks = (globalThis.maratusHooks ||= {});
 
-  const fields = (form) => {
-    const texts = {};
-    for (const [name, text] of new FormData(form)) {
-      if (typeof text !== "string") continue;
-      if (name.endsWith("[]")) (texts[name.slice(0, -2)] ||= []).push(text);
-      else texts[name] = text;
-    }
-    return texts;
-  };
+  // An entry can have several fields with a name such as `authors[]`.
+  const plain = (name) => name.replace(/\[\]$/, "");
 
   // The same as `checksum` in maratus/resource/form: 32 bits of FNV-1a.
   const checksum = (text) => {
@@ -52,7 +45,6 @@
     mounted() {
       this.isCut = true;
       this.isTyped = false;
-      this.held = null;
       this.shown = [];
       this.due = new Set();
       this.fieldsLeft = new Set();
@@ -64,7 +56,7 @@
       }, { signal });
       this.el.addEventListener("input", ({ target }) => {
         this.isTyped = true;
-        this.report(target.name);
+        this.report(plain(target.name));
       });
       // This event has all fields.
       this.el.addEventListener("submit", () => this.due.clear());
@@ -72,8 +64,8 @@
       // mouse, and then there's no click. So the hook sends nothing until the release.
       this.el.addEventListener("focusout", ({ target }) => {
         if (!target.name || target.name.startsWith("form.")) return;
-        this.fieldsLeft.add(target.name);
-        this.due.add(target.name);
+        this.fieldsLeft.add(plain(target.name));
+        this.due.add(plain(target.name));
         this.send();
       });
       addEventListener("pointerdown", () => (this.isPressed = true), { signal, capture: true });
@@ -83,10 +75,10 @@
       }, { signal, capture: true });
     },
     beforeUpdate() {
-      if (this.isCut && !this.held) {
-        this.held = fields(this.el);
+      if (this.isCut) {
+        this.held = new FormData(this.el);
         this.isMine = this.isTyped || this.el.dataset.changed === "yes";
-        if (this.el.dataset.tries !== "0") this.held["form.tried"] = "yes";
+        if (this.el.dataset.tries !== "0") this.held.set("form.tried", "yes");
       }
       this.shown = typedFields(this.el).map((field) => [field, textIn(field), turnOf(field)]);
     },
@@ -100,7 +92,7 @@
         this.report(field.name);
       }
       const tries = Number(this.el.dataset.tries), added = Number(this.el.dataset.added);
-      // The client restores the focus after an update, so these run after that.
+      // The focus comes back after an update, so these run after that.
       if (!this.isCut && added > this.added) queueMicrotask(() => this.startAgain());
       if (!this.isCut && tries > this.tries) queueMicrotask(() => this.showProblem());
       this.tries = tries;
@@ -108,14 +100,11 @@
     },
     disconnected() {
       this.isCut = true;
-      this.held = null;
     },
     reconnected() {
-      const held = this.held;
       this.isCut = false;
-      this.held = null;
       this.due.clear();
-      if (held && (this.isMine || held["form.version"] !== this.el.elements["form.version"].value)) this.pushEvent("typed", held);
+      if (this.isMine || this.held.get("form.version") !== this.el.elements["form.version"].value) this.pushEvent("typed", this.held);
     },
     destroyed() {
       clearTimeout(this.timer);
@@ -130,12 +119,10 @@
     },
     send() {
       if (this.isCut || this.isPressed || !this.due.size) return;
-      const texts = fields(this.el);
-      const report = { "form.base": texts["form.base"], "form.left": [...this.fieldsLeft].join(" ") };
-      for (const name of this.due) report[name] = texts[name];
+      const texts = [...new FormData(this.el)].filter(([name]) => name === "form.base" || this.due.has(plain(name)));
+      this.pushEvent("typed", [...texts, ["form.left", [...this.fieldsLeft].join(" ")]]);
       this.due.clear();
       this.fieldsLeft.clear();
-      this.pushEvent("typed", report);
     },
     // `form.base` has the checksum for each field, as in `name:3254 job:9917`.
     baseOf(name) {

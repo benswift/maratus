@@ -4,33 +4,119 @@ import "./stopped.mjs";
 
 export const wait = (time) => new Promise((done) => setTimeout(done, time));
 
+/** Stands between a live page and the server, as `line` in the page. So a test knows what the
+ *  server has said, and can make the connection slow or cut it. Runs before the page's scripts. */
+export function tap() {
+  const Real = globalThis.WebSocket;
+  let now = null, isCut = false, isHeld = false;
+
+  const line = globalThis.line = {
+    /** The page as the server has it, by all that has got here. */
+    html: null,
+    /** The events that the server hasn't answered, as in `add?name=Soup`. */
+    get asked() { return now?.asked ?? []; },
+    /** Messages come up to this much later, in ms, and in their order. */
+    late: 0,
+    /** Gets each message, and a function that passes it on to the page. */
+    hear: (_data, pass) => pass(),
+    /** None gets here until this is over. */
+    hold(state) {
+      isHeld = state;
+      now?.flush();
+    },
+    /** Breaks the connection. There's no other one until `mend`. */
+    cut() {
+      isCut = true;
+      now?.close();
+    },
+    mend() {
+      isCut = false;
+      now?.end(1006);
+    },
+    /** Ends the connection as the server does, with this code. */
+    end: (code) => now?.end(code),
+  };
+
+  globalThis.WebSocket = class {
+    asked = [];
+    #real;
+    #queue = [];
+    #due = 0;
+    #isOver = false;
+
+    constructor(address) {
+      now = this;
+      if (isCut) return;
+      this.#real = new Real(address);
+      this.#real.onmessage = ({ data }) => {
+        this.#queue.push(data);
+        const arrive = () => {
+          this.#due++;
+          this.flush();
+        };
+        if (line.late) setTimeout(arrive, line.late * Math.random());
+        else arrive();
+      };
+      this.#real.onclose = ({ code }) => this.end(code);
+    }
+
+    flush() {
+      while (this.#due > 0 && !isHeld && !this.#isOver) {
+        this.#due--;
+        const data = this.#queue.shift(), { page, answer, news } = data ? JSON.parse(data) : {};
+        if (answer) this.asked.shift();
+        line.hear(data, () => {
+          if (page !== undefined) line.html = page;
+          for (const [at, gone, come] of answer ?? news ?? []) line.html = line.html.slice(0, at) + come + line.html.slice(at + gone);
+          this.onmessage({ data });
+        });
+      }
+    }
+
+    send(words) {
+      if (words) this.asked.push(words);
+      this.#real.send(words);
+    }
+
+    close() {
+      this.#real?.close();
+    }
+
+    end(code) {
+      if (this.#isOver) return;
+      this.#isOver = true;
+      this.asked = [];
+      this.onclose({ code });
+    }
+  };
+}
+
 /** Where a live page isn't what the server has last sent, such as a button that has kept the
- *  value of an earlier one. What people have typed doesn't count. Runs in the page. */
+ *  value of an earlier one. What people have typed or opened doesn't count. Runs in the page. */
 function differences() {
   const found = [];
   const compare = (is, wanted, path) => {
     const at = `${path} ${wanted.nodeName.toLowerCase()}`.trim();
     if (is.nodeName !== wanted.nodeName) return found.push(`${at}: there's a ${is.nodeName.toLowerCase()}`);
     if (is.nodeType !== Node.ELEMENT_NODE) return is.nodeValue === wanted.nodeValue || found.push(`${path}: “${is.nodeValue.trim()}”, not “${wanted.nodeValue.trim()}”`);
-    const isWaiting = is.hasAttribute("data-phx-disabled");
     if (wanted.getAttribute("phx-update") === "ignore") return;
+    const isWaiting = is.hasAttribute("phx-disable-with") && is.hasAttribute("aria-disabled") && !wanted.hasAttribute("aria-disabled");
     for (const name of new Set([...is.getAttributeNames(), ...wanted.getAttributeNames()])) {
-      if (["data-cinch-dirty", "data-phx-disabled", "data-phx-orig-text"].includes(name) || (isWaiting && name === "disabled")) continue;
       const [one, other] = [is.getAttribute(name), wanted.getAttribute(name)];
-      if (one !== other && !(is.name === "form.base" && name === "value")) found.push(`${at}: ${name} is ${one}, not ${other}`);
+      if (one !== other && name !== "open" && !(isWaiting && name === "aria-disabled")) found.push(`${at}: ${name} is ${one}, not ${other}`);
     }
-    if (is.nodeName !== "TEXTAREA" && !isWaiting) inside(is, wanted, at);
+    if (!isWaiting) inside(is, wanted, at);
   };
   const inside = (is, wanted, path) => {
     const [some, others] = [is, wanted].map((one) => [...one.childNodes]);
     if (some.length !== others.length) found.push(`${path}: ${some.length} nodes, not ${others.length}`);
     else some.forEach((one, at) => compare(one, others[at], path));
   };
-  for (const view of globalThis.maratusSocket?.views.values() ?? []) {
-    if (!view.tree) continue;
+  const root = document.querySelector("#live");
+  if (root && line.html !== null) {
     const template = document.createElement("template");
-    template.innerHTML = CinchLive.renderTree(view.tree, view.components);
-    inside(view.el, template.content, "");
+    template.innerHTML = line.html;
+    inside(root, template.content, "");
   }
   return found;
 }

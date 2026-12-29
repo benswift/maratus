@@ -22,7 +22,7 @@ export async function admin(database, folder, { seeded = true, uploads = `${fold
   if (seeded && await once("seed", "--database", database)) throw new Error("the invented people can't be added");
   let child, said = "", port = "0", address;
   const start = async () => {
-    child = spawn(program, ["serve", "--database", database, "--port", port, "--secret", `${folder}/secret`, "--uploads", uploads], { stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(program, ["serve", "--database", database, "--port", port, "--uploads", uploads], { stdio: ["ignore", "pipe", "pipe"] });
     const mine = child;
     process.once("exit", () => mine.kill());
     address = await new Promise((done, failed) => {

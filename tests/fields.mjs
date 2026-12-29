@@ -86,10 +86,8 @@ const contentOf = (selector) => {
 const optionsOf = (selector) =>
   Array.from(document.querySelector(selector).options, (option) => option.value);
 
-/** Gives the page four functions. `described` says what's in it, in the words of
- *  `maratus/testing/page` without the buttons. `waiting` says how many events have no answer,
- *  `forget` drops those that were sent before the connection broke, and `isSettled` says that the
- *  page is connected and no form is on its way. */
+/** Gives the page a function that says what's in it, in the words of `maratus/testing/page`
+ *  without the buttons. */
 const prepare = () => {
   globalThis.described = () =>
     [...document.querySelectorAll("p")]
@@ -104,25 +102,15 @@ const prepare = () => {
         return content.replace(/\s+/g, " ").trim();
       })
       .concat(document.querySelector("output").textContent);
-
-  const [view] = maratusSocket.views.values(),
-    { pushEvent } = view,
-    pushes = new Set();
-  view.pushEvent = function (...given) {
-    const push = pushEvent.apply(this, given);
-    push.type = given[0];
-    pushes.add(push);
-    for (const status of ["ok", "error"]) push.receive(status, () => pushes.delete(push));
-    return push;
-  };
-  globalThis.waiting = () => pushes.size;
-  globalThis.forget = () => {
-    for (const push of pushes) if (push.sent) pushes.delete(push);
-  };
-  globalThis.isSettled = () =>
-    document.documentElement.dataset.live === "connected" &&
-    ![...pushes].some((push) => push.type === "submit");
 };
+
+const isAnswered = () => document.documentElement.dataset.live === "connected" && !line.asked.length;
+/** The page is connected, and no form is on its way. */
+const isSettled = () =>
+  document.documentElement.dataset.live === "connected" &&
+  !line.asked.some(
+    (words) => /^(send|keep|filter|lining)\?/.test(words) && !words.includes("_target="),
+  );
 
 /** Opens a window that's taller than the page. In a smaller one, Firefox can scroll between
  *  pressing the mouse and releasing it, when rows further up have gone and come back. */
@@ -138,21 +126,12 @@ const visit = async (page, address) => {
 };
 
 const cut = async (page) => {
-  await page.run(() => {
-    maratusSocket.manualClose = true;
-    maratusSocket.conn.close();
-  });
+  await page.run(() => line.cut());
   await page.until(() => document.documentElement.dataset.live === "disconnected");
-  await page.run(() => forget());
 };
 /** Connects the page again. If the server's messages are late, the answer to this is too. */
 const connect = async (page) => {
-  const isLate = await page.run(() => {
-    maratusSocket.manualClose = false;
-    maratusSocket.connect();
-    globalThis.slow?.();
-    return Boolean(globalThis.slow);
-  });
+  const isLate = await page.run(() => (line.mend(), line.late > 0));
   if (!isLate) await page.until(() => document.documentElement.dataset.live === "connected");
 };
 
@@ -223,7 +202,7 @@ const compared = async (page, address, name, random) => {
     if (step[0].endsWith("connect")) isOn = step[0] === "reconnect";
     if (isOn)
       await page.until(
-        (turn) => waiting() === 0 && document.querySelector("[data-turn]").dataset.turn === turn,
+        (turn) => !line.asked.length && document.querySelector("[data-turn]").dataset.turn === turn,
         { given: [String(turn)] },
       );
     story.push({ step, shown: await page.run(() => described()) });
@@ -234,43 +213,19 @@ const compared = async (page, address, name, random) => {
 // Late answers
 
 /** Lets the server's messages arrive up to a tenth of a second late, in their order, and notes
- *  what they change in the fields. None arrive while the page is held. `slow` does it for a new
- *  connection. */
+ *  what they change in the fields. */
 const delay = () => {
-  let isHeld = false,
-    catchUp;
   globalThis.changes = [];
   // Each line of the page by its label
   const lines = () =>
     new Map(described().map((line) => [line.replace(/^.{3} | ".*"$/g, ""), line]));
-  globalThis.slow = () => {
-    const { conn } = maratusSocket,
-      { onmessage } = conn,
-      queue = [];
-    let due = 0;
-    const arrive = () => {
-      const before = lines(),
-        event = queue.shift();
-      onmessage.call(conn, event);
-      for (const [label, after] of lines())
-        if (before.has(label) && after !== before.get(label))
-          changes.push([before.get(label), after, event.data.includes('"rendered"')]);
-    };
-    catchUp = () => {
-      for (; due > 0 && !isHeld; due--) if (conn === maratusSocket.conn) arrive();
-    };
-    conn.onmessage = (event) => {
-      queue.push(event);
-      setTimeout(() => {
-        due++;
-        if (conn === maratusSocket.conn) catchUp();
-      }, 100 * Math.random());
-    };
-  };
-  slow();
-  globalThis.hold = (state) => {
-    isHeld = state;
-    catchUp();
+  line.late = 100;
+  line.hear = (data, pass) => {
+    const before = lines();
+    pass();
+    for (const [label, after] of lines())
+      if (before.has(label) && after !== before.get(label))
+        changes.push([before.get(label), after, data.startsWith('{"page"')]);
   };
 };
 
@@ -315,7 +270,7 @@ const late = async (page, address, name, number, random) => {
   let isOn = true;
   while (story.length < steps || !isOn) {
     // Nothing arrives while a step is chosen and taken, because that could change what it's for.
-    await page.run(() => hold(true));
+    await page.run(() => line.hold(true));
     const step = (isOn ? random.below(8) : random.below(4) && story.length < steps)
       ? await nextStep(page, story.at(-1), labels, random)
       : [isOn ? "disconnect" : "reconnect"];
@@ -326,7 +281,7 @@ const late = async (page, address, name, number, random) => {
       step &&
       (isOn || !(step[0] === "enter" || isButton(step[1]))) &&
       // A story has the answer to a form, or to a new connection, before the connection breaks.
-      (step[0] !== "disconnect" || (await page.run(() => isSettled()))) &&
+      (step[0] !== "disconnect" || (await page.run(isSettled))) &&
       !(step[0] === "enter" && number % 2 === 0) &&
       !(step[1] === "Way a" && last("Way")?.[1] === "Way c") &&
       !(step[1] === "Reason" && last("Pick")?.[2] !== "three");
@@ -335,14 +290,14 @@ const late = async (page, address, name, number, random) => {
       story.push(step);
       if (step[0].endsWith("connect")) isOn = step[0] === "reconnect";
     }
-    await page.run(() => hold(false));
+    await page.run(() => line.hold(false));
     if (!isFit) continue;
     // A change comes with the whole form. So one right after Send would have what was just sent.
     if (step[1] === "Send" || (step[0] === "enter" && story.at(-2)[1] === "Text"))
-      await page.until(() => waiting() === 0);
+      await page.until(isAnswered);
     await pause(random.below(60));
   }
-  await page.until(() => waiting() === 0 && document.documentElement.dataset.live === "connected");
+  await page.until(isAnswered);
   return {
     story,
     shown: await page.run(() => described()),
@@ -355,11 +310,11 @@ const late = async (page, address, name, number, random) => {
 const typedOn = async (page, address, name) => {
   await visit(page, `${address}/?${name}`);
   await page.run(delay);
-  await page.run(() => hold(true));
+  await page.run(() => line.hold(true));
   for (const step of [["fill", "Text", "one"], ["enter"], ["fill", "Text", " two "]])
     await take(page, step);
-  await page.run(() => hold(false));
-  await page.until(() => waiting() === 0);
+  await page.run(() => line.hold(false));
+  await page.until(isAnswered);
   const during = await page.run(contentOf, selectors.Text);
   await page.run(() => document.activeElement.blur());
   return [during, await page.run(contentOf, selectors.Text)];
@@ -381,11 +336,10 @@ const takeEarly = (steps, selectors, put) => {
 };
 
 const nothing = ["click", "Nothing"];
-/** What's in a page after all answers. `waiting` doesn't count events from before `prepare`, so
- *  this clicks Nothing, which is answered after them. */
+/** What's in a page after all answers, with one more event. */
 const settled = async (page) => {
   await take(page, nothing);
-  await page.until(() => waiting() === 0);
+  await page.until(isAnswered);
   return page.run(() => described());
 };
 

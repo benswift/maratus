@@ -1,5 +1,5 @@
--- A live page with a counter that everybody shares, for tests/live.mjs. It takes the port as
--- its argument, and says when it's ready.
+-- Live pages for tests/live.mjs, tests/floods.mjs and tests/browser.mjs, such as one with a
+-- counter that everybody shares. It takes the port as its argument, and says when it's ready.
 import algebra/semigroup
 import data/json
 import data/list as list
@@ -16,7 +16,7 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import maratus/live (
-  Event, Later, Message, NotFound, View, Page, stay, tell, message, field, fields, page, refused, soon
+  Event, Later, Message, NotFound, View, Page, stay, tell, message, field, page, refused, soon
 )
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -29,15 +29,15 @@ show-counter: Counter -> Live/LiveNode
 show-counter now = live!{
   <section>
     <h1>Counter</h1>
-    <p>Count: <output id="count">#{nat-to-string now.count}</output></p>
-    <p>News: <output id="heard">#{nat-to-string now.heard}</output></p>
+    <p>Count: <output id="count">{now.count}</output></p>
+    <p>News: <output id="heard">{now.heard}</output></p>
     <button id="more" phx-click="more" phx-value-by="2">More</button>
     <form phx-submit="rename" phx-change="typing">
       <input id="name" name="name" value={now.name}>
       <button id="save">Save</button>
     </form>
-    <p id="shown">#{now.name}</p>
-    <p>Told: <output id="told">#{nat-to-string now.told}</output></p>
+    <p id="shown">{now.name}</p>
+    <p>Told: <output id="told">{now.told}</output></p>
     <div id="own" phx-update="ignore"><input id="mine"></div>
   </section>
 }
@@ -46,7 +46,7 @@ on-event: Event -> Counter -> Counter
 on-event event now = case event.name of
   "more" -> { ..now, count = now.count + 2 }
   "rename" -> { ..now, name = maybe "" identity (field "name" event) }
-  "entitle" -> { ..now, title = string/join (map (\(name, text) -> name <> "=" <> text) (fields event)) " " }
+  "entitle" -> { ..now, title = string/join (map (\(name, text) -> name <> "=" <> text) event.fields) " " }
   _ -> now
 
 counter: Page
@@ -61,6 +61,41 @@ counter = page (View
   , show = show-counter
   })
 
+data Notes = { all: List String, rows: List String }
+
+-- | It writes down every event, and the names and texts that came with it.
+notes: Page
+notes = page (View
+  { start = \_ -> Ok (Notes { all = [], rows = ["a", "b", "c"] })
+  , event = \event now -> stay (if event.name == "turn" then { ..now, rows = reverse now.rows }
+      else { ..now, all = append now.all [string/join (event.name : map (\(name, text) -> name <> "=" <> text) event.fields) " "] })
+  , news = \_ now -> now
+  , topics = \_ -> []
+  , title = \_ -> "Notes"
+  , show = show-notes
+  })
+
+show-notes: Notes -> Live/LiveNode
+show-notes now =
+  let count = list/length-nat now.all
+  in live!{
+    <p id="notes">{string/join now.all "; "}</p>
+    <details id="about" class={if count == 0 then "new" else "used"}><summary>About</summary>{count}</details>
+    <button id="slow" phx-click="slow" phx-value-by="2" phx-disable-with="Wait"><b>Go</b> on {count}</button>
+    <input id="watched" name="watched" value="w" phx-focus="focus" phx-blur="blur" phx-keydown="key" phx-value-from="field">
+    <p phx-window-keydown="window" phx-value-from="window">Any key</p>
+    <form id="odd" phx-change="odd" phx-submit="send">
+      <input name="children" value="1"><input name="attributes" value="2"><input id="id" name="id">
+      <input type="file" name="file">
+      <button id="send" name="elements" value={count}>Send {count}</button>
+    </form>
+    <button id="turn" phx-click="turn">Turn</button>
+    <ol>@for row in {now.rows} {<li phx-key={row}><input name={"row-" <> row}></li>}</ol>
+    <div id="good" phx-hook="good" data-count={count}></div>
+    <div id="bad" phx-hook="bad"></div>
+    @if {count == 0} {<div id="gone" phx-hook="good"></div>}
+  }
+
 -- | It's called again every few seconds until it has been twice.
 patient: Page
 patient = page (View
@@ -69,7 +104,7 @@ patient = page (View
   , news = \_ calls -> calls + 1
   , topics = \calls -> if calls < 2 then [soon] else []
   , title = \_ -> "Patient"
-  , show = \calls -> live!{<p>#{nat-to-string calls}</p>}
+  , show = \calls -> live!{<p>{calls}</p>}
   })
 
 layout: (title: String) -> SafeHtml -> SafeHtml
@@ -86,6 +121,7 @@ answer calls request = case http/req-path request of
   "/" -> LivePage counter layout
   -- For half a second it's there, and for the next it isn't.
   "/flicker" -> LivePage (if maybe 0 identity (checked-rem calls 10) < 5 then counter else refused Later) layout
+  "/notes" -> LivePage notes layout
   "/patient" -> LivePage patient layout
   "/none" -> LivePage (refused NotFound) layout
   "/news" -> News ["calls", "counter"]
@@ -109,7 +145,7 @@ main = do
       Ok (first : _) -> either (\_ -> 0) identity (strconv/atoi first)
       _ -> 0
     app = App
-      { port, everywhere = False, secret = string/to-bytes "not a secret", cookie = "session"
+      { port, everywhere = False, cookie = "session"
       , origins = [], limits = usual-limits, state = 0, answer, pace = 100, every }
   ok <- run app (\port -> do
     _ <- ioWrite (string/to-bytes ("http://127.0.0.1:" <> string/from-i64 port <> "\n"))

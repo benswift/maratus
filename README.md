@@ -124,7 +124,6 @@ a Firefox too, if there's one. `CHROME` and `FIREFOX` can name them.
 
 ## Licence
 
-[Apache License 2.0 with LLVM exceptions](LICENSE), like Cinch itself. The live
-pages began as copies of two files from Cinch's `packages/web`. The licences of
-other people's code are beside it, in [vendor](vendor/README.md),
+[Apache License 2.0 with LLVM exceptions](LICENSE), like Cinch itself. The
+licences of other people's code are beside it, in [vendor](vendor/README.md),
 [client/decks](client/decks/README.md) and `packages/docs/vendor`.

@@ -36,7 +36,7 @@ async function soak(name, database, folder) {
     ada = people[2];
   const done = {
       pages: 0,
-      joined: 0,
+      opened: 0,
       saved: 0,
       pictures: 0,
       "too late": 0,
@@ -94,7 +94,7 @@ async function soak(name, database, folder) {
   const come = async () => {
     const who = one(people),
       page = await who.open(anywhere(who));
-    done.joined++;
+    done.opened++;
     pages.push(page);
   };
   while (pages.length < open) await Promise.all(Array.from({ length: 20 }, come));
@@ -120,8 +120,8 @@ async function soak(name, database, folder) {
     always(100, async () => {
       const page = one(pages);
       if (page.html.includes('name="form.version"'))
-        await page.event("typed", { "form.round": "1", job: "Reader" }, "change");
-      page.pushes.length = 0;
+        await page.event("typed", { "form.round": "1", job: "Reader" });
+      page.news.length = 0;
     }),
     always(100, async () => {
       const stop = new AbortController();

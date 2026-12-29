@@ -108,13 +108,13 @@ const parts = {
     ]);
     check(`${name}: pages ${canRead ? "can still be read" : "say so with a 503, and when to try again"}`, canRead ? page.status === 200 : page.status === 503 && page.headers.get("retry-after") === "5" && says(page.text, "<h1>Not available at the moment</h1>") && says(page.text, "/admin.css"), `${page.status} ${page.text.slice(0, 300)}`);
     check(`${name}: so do posted forms, and signing in`, posted.status === (canRead ? 422 : 503) && signed.status === 503, `${posted.status} ${signed.status}`);
-    const joined = canRead ? null : await vera.open("/people/3").catch((error) => error.message);
-    if (!canRead) check(`${name}: nobody can open a live page meanwhile`, says(joined, "503"), JSON.stringify(joined));
+    const opened = canRead ? null : await vera.open("/people/3").catch((error) => error.message);
+    if (!canRead) check(`${name}: nobody can open a live page meanwhile`, says(opened, "503"), JSON.stringify(opened));
     await repair();
     check(`${name}: nothing has changed`, person(server, 3) === before, person(server, 3));
     const again = await save(form, { name: "After the breakdown" });
     check(`${name}: the same form can be saved at once when the database is back`, person(server, 3).startsWith("After the breakdown"), JSON.stringify(again).slice(0, 300));
-    check(`${name}: and pages that were open the whole time show it`, await until(() => says(list.pushes, "After the breakdown") && says(record.pushes, "After the breakdown")), JSON.stringify([list.pushes, record.pushes]).slice(0, 600));
+    check(`${name}: and pages that were open the whole time show it`, await until(() => says(list.news, "After the breakdown") && says(record.news, "After the breakdown")), JSON.stringify([list.news, record.news]).slice(0, 600));
     for (const one of [form, list, record]) one.close();
   },
 
@@ -126,15 +126,15 @@ const parts = {
     // The page shows the authors too, and a change to a tag doesn't read them.
     server.sql("ALTER TABLE authorship RENAME TO hidden");
     const renamed = await ada.request("POST", `/tags/${tag}/edit`, { form: { "form.version": version(), "form.do": "save", name: "Renamed meanwhile" } });
-    check(`${name}: a page that can't read its news says so`, renamed.status === 303 && await until(() => says(record.pushes, "this page may be out of date")), `${renamed.status} ${JSON.stringify(record.pushes).slice(0, 300)}`);
+    check(`${name}: a page that can't read its news says so`, renamed.status === 303 && await until(() => says(record.news, "this page may be out of date")), `${renamed.status} ${JSON.stringify(record.news).slice(0, 300)}`);
     await pause(3500);
-    check(`${name}: and says it once`, record.pushes.length === 1, JSON.stringify(record.pushes).slice(0, 600));
+    check(`${name}: and says it once`, record.news.length === 1, JSON.stringify(record.news).slice(0, 600));
     server.sql("ALTER TABLE hidden RENAME TO authorship");
-    const [caught, took] = await timed(until(() => says(record.pushes, "Renamed meanwhile")));
-    check(`${name}: it catches up by itself afterwards`, caught && took < 4000, caught ? took : JSON.stringify(record.pushes).slice(0, 600));
-    const quiet = record.pushes.length;
+    const [caught, took] = await timed(until(() => says(record.news, "Renamed meanwhile")));
+    check(`${name}: it catches up by itself afterwards`, caught && took < 4000, caught ? took : JSON.stringify(record.news).slice(0, 600));
+    const quiet = record.news.length;
     await pause(3500);
-    check(`${name}: and then stops trying`, record.pushes.length === quiet && !says(record.pushes.at(-1), "may be out of date"), JSON.stringify(record.pushes.slice(quiet)));
+    check(`${name}: and then stops trying`, record.news.length === quiet && !says(record.news.at(-1), "may be out of date"), JSON.stringify(record.news.slice(quiet)));
     record.close();
   },
 

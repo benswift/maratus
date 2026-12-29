@@ -32,39 +32,40 @@ export async function visitor(server, account) {
     /** Opens a live page, as the script in a browser does. */
     async open(path) {
       const { status, text } = await me.request("GET", path);
-      const session = /data-phx-session="([^"]+)"/.exec(text)?.[1];
-      if (!session) throw new Error(`${path} isn't a live page: ${status} ${text.slice(0, 200)}`);
-      const socket = new WebSocket(server.address.replace("http", "ws") + "/_maratus/live", { headers: { cookie, origin: server.address } });
-      const answers = new Map(), pushes = [];
-      let last = 0, closed = null;
-      socket.addEventListener("message", ({ data }) => {
-        received.push(data);
-        const [, ref, , event, payload] = JSON.parse(data);
-        if (event !== "phx_reply") return pushes.push({ event, payload });
-        answers.get(ref)?.(payload);
-        answers.delete(ref);
-      });
+      if (!text.includes('<div id="live"')) throw new Error(`${path} isn't a live page: ${status} ${text.slice(0, 200)}`);
+      const socket = new WebSocket(server.address + path, { headers: { cookie, origin: server.address } });
+      const waiting = [], news = [];
+      let closed = null;
       const gone = new Promise((done) => socket.addEventListener("close", ({ code }) => {
-        closed = code;
-        for (const done of answers.values()) done({ closed: code });
+        closed = { closed: code };
+        for (const give of waiting) give(closed);
         done(code);
       }));
-      const send = (event, payload) => new Promise((done) => {
-        if (closed !== null) return done({ closed });
-        const ref = String(++last);
-        answers.set(ref, done);
-        socket.send(JSON.stringify(["1", ref, "lv:live", event, payload]));
+      const page = await new Promise((done, failed) => {
+        gone.then((code) => failed(new Error(`${path}: closed with ${code}`)));
+        socket.addEventListener("message", ({ data }) => {
+          received.push(data);
+          const said = JSON.parse(data);
+          if (said.answer) waiting.shift()(said);
+          else if (said.news) news.push(said);
+          else done(said);
+        });
       });
-      await new Promise((done, failed) => { socket.addEventListener("open", done); socket.addEventListener("error", () => failed(new Error(`${path}: no socket`))); });
-      const joined = await send("phx_join", { url: server.address + path, session, params: {} });
       return {
         html: text,
-        joined,
-        /** What came without being asked for: news, and where to go. */
-        pushes,
+        /** The first message, which has the whole page. */
+        page,
+        /** The messages that came without being asked for. */
+        news,
         gone,
-        /** Sends an event, and gives the answer. */
-        event: (name, value = {}, type = "submit") => send("event", { type, event: name, value }),
+        /** Sends an event with these texts, and gives the answer. */
+        event: (name, texts = {}) => new Promise((done) => {
+          if (closed) return done(closed);
+          waiting.push(done);
+          socket.send(`${encodeURIComponent(name)}?${new URLSearchParams(texts)}`);
+        }),
+        /** Sends any text at all. */
+        send: (words) => socket.send(words),
         close: () => socket.close(),
       };
     },

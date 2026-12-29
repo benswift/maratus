@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { existsSync, globSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { withMore } from "./page.mjs";
+import { tap, withMore } from "./page.mjs";
 
 /** The Chrome in CHROME, one that a tool installed, or the system's. */
 export function whichChrome() {
@@ -150,6 +150,7 @@ export async function chrome({ flags = [] } = {}) {
         },
         close: () => call("Target.closeTarget", { targetId }),
       });
+      await page.before(tap);
       if (url) await page.go(url);
       return page;
     },

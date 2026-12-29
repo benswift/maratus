@@ -1,43 +1,38 @@
 -- What a live page and the server say to each other, as a model that the compiler checks in
 -- full whenever it builds this program: every order of events for one page, a person who clicks
--- twice, somebody else who changes the data twice, one broken connection and one slow answer to
--- a join. If a rule doesn't hold, the build ends with the shortest way there.
+-- twice, somebody else who changes the data twice, and one broken connection. If a rule doesn't
+-- hold, the build ends with the shortest way there.
 --
--- The rules of the browser's side are in client/live.js, on top of cinch-live.js, and those of
--- the server's side in `maratus/serve`.
+-- The rules of the browser's side are in client/live.js, and those of the server's side in
+-- `maratus/serve`.
 
--- | On the way to the server. Each message has a number of its own.
-data Up
-  | Join Nat
-  | Click Nat
+import data/list as list
 
--- | On the way to the browser: the answer to a join with this number, which has the whole page
--- as of a version, the answer to a click, and what others have changed.
+-- | On the way to the browser: first the whole page as of a version, then the answers to clicks
+-- and what others have changed.
 data Down
-  | Whole Nat Nat
-  | Answer Change
+  | Whole Nat
+  | Answer Nat Change
   | News Change
 
--- | It's for the page with this join. The real one doesn't say which versions it leads from and
--- to. Put on another version, it would make a page that never was.
-data Change = { join: Nat, from: Nat, to: Nat }
-
-data Status
-  | Apart
-  | Joining Nat
-  | Joined Nat
+-- | The real one doesn't say which versions it leads from and to. Put on another version, it
+-- would make a page that never was. An answer doesn't say which click it's for either.
+data Change = { from: Nat, to: Nat }
 
 data Browser = {
-  status: Status,
+  -- | Whether the page has come over this connection.
+  is-there: Bool,
   -- | The version that people see.
   shows: Nat,
   -- | Clicks that wait until the page is connected again.
-  held: Nat,
+  held: List Nat,
+  -- | Clicks that the server hasn't answered.
+  sent: List Nat,
 }
 
--- | What the server knows of the page: its join, the version it was last given, and whether
--- there's news for it.
-data Open = { join: Nat, has: Nat, is-behind: Bool }
+-- | What the server knows of the page: the version it was last given, and whether there's news
+-- for it.
+data Open = { has: Nat, is-behind: Bool }
 
 data Server = {
   -- | The last version that was saved.
@@ -47,78 +42,71 @@ data Server = {
 
 data Line = {
   is-up: Bool,
-  up: List Up,
+  -- | Clicks on the way to the server, by their number.
+  up: List Nat,
   down: List Down,
   -- | Clicks that were on their way when the connection broke. They can still get there.
   late: Nat,
   browser: Browser,
   server: Server,
-  -- | The number for the next message
-  next: Nat,
   -- What has happened, to limit it and for the rules
   clicks: Nat,
   counted: Nat,
   writes: Nat,
   losses: Nat,
-  retries: Nat,
-  -- | A change was put on a version that it wasn't made from, or a page went back to an older
-  -- version.
+  -- | A change was put on a version that it wasn't made from, a page went back to an older
+  -- version, or an answer was taken for the one to another click.
   is-wrong: Bool,
 }
 
 start: Line
 start = Line
   { is-up = False, up = [], down = [], late = 0
-  , browser = Browser { status = Apart, shows = 0, held = 0 }
+  , browser = Browser { is-there = False, shows = 0, held = [], sent = [] }
   , server = Server { version = 0, open = None }
-  , next = 1, clicks = 0, counted = 0, writes = 0, losses = 0, retries = 0, is-wrong = False }
+  , clicks = 0, counted = 0, writes = 0, losses = 0, is-wrong = False }
+
+-- | The server starts the page for each connection, and sends all of it.
+connect: Line -> Option Line
+connect now = if now.is-up then None
+  else
+    let version = now.server.version
+    in Some (Line { ..now, is-up = True, down = [Whole version]
+      , server = Server { version, open = Some (Open { has = version, is-behind = False }) } })
 
 -- The browser
 
-join: Line -> Line
-join now = Line { ..now, next = now.next + 1, up = append now.up [Join now.next]
-  , browser = Browser { ..now.browser, status = Joining now.next } }
-
-connect: Line -> Option Line
-connect now = if now.is-up then None else Some (join (Line { ..now, is-up = True }))
-
--- | An answer to a join that takes longer than ten seconds. The browser asks once more, on the
--- same connection.
-join-again: Line -> Option Line
-join-again now = case now.browser.status of
-  Joining _ | now.is-up && now.retries < 1 -> Some (join (Line { ..now, retries = now.retries + 1 }))
-  _ -> None
-
 click: Line -> Option Line
-click now = if now.clicks >= 2 then None else
-  let after = Line { ..now, clicks = now.clicks + 1 }
-  in case now.browser.status of
-    Joined _ -> Some (sent 1 after)
-    _ -> Some (Line { ..after, browser = Browser { ..now.browser, held = now.browser.held + 1 } })
+click now = if now.clicks >= 2 then None
+  else
+    let
+      number = now.clicks + 1
+      after = Line { ..now, clicks = number }
+    in Some (if now.browser.is-there then send [number] after
+      else Line { ..after, browser = Browser { ..now.browser, held = append now.browser.held [number] } })
 
-sent: Nat -> Line -> Line
-sent clicks now = if clicks == 0 then now
-  else sent (clicks - 1) (Line { ..now, next = now.next + 1, up = append now.up [Click now.next] })
+send: List Nat -> Line -> Line
+send clicks now = Line { ..now, up = append now.up clicks
+  , browser = Browser { ..now.browser, sent = append now.browser.sent clicks } }
 
 -- | A click that waits longer than ten seconds isn't sent.
 forget: Line -> Option Line
-forget now =
-  let held = now.browser.held
-  in if held == 0 then None else Some (Line { ..now, browser = Browser { ..now.browser, held = held - 1 } })
+forget now = case now.browser.held of
+  [] -> None
+  _ : rest -> Some (Line { ..now, browser = Browser { ..now.browser, held = rest } })
 
--- | Only what's about the last join counts. An answer to a click counts however late it is,
--- because the server goes on from there.
+-- | An answer is for the first click that hasn't had one.
 receive: Line -> Option Line
 receive now = case now.down of
   [] -> None
-  first : rest ->
-    let after = Line { ..now, down = rest }
-    in Some (case (first, now.browser.status) of
-      (Whole number version, Joining mine) | mine == number ->
-        sent now.browser.held (shown version (Line { ..after, browser = Browser { ..now.browser, status = Joined number, held = 0 } }))
-      (Answer change, Joined mine) | mine == change.join -> changed change after
-      (News change, Joined mine) | mine == change.join -> changed change after
-      _ -> after)
+  Whole version : rest ->
+    let there = Line { ..now, down = rest, browser = Browser { ..now.browser, is-there = True, held = [] } }
+    in Some (send now.browser.held (shown version there))
+  Answer number change : rest ->
+    let after = Line { ..now, down = rest, browser = Browser { ..now.browser, sent = drop 1 now.browser.sent }
+          , is-wrong = now.is-wrong || take 1 now.browser.sent /= [number] }
+    in Some (changed change after)
+  News change : rest -> Some (changed change (Line { ..now, down = rest }))
 
 changed: Change -> Line -> Line
 changed change now = shown change.to (Line { ..now, is-wrong = now.is-wrong || now.browser.shows /= change.from })
@@ -132,18 +120,14 @@ shown version now = Line { ..now, browser = Browser { ..now.browser, shows = ver
 serve: Line -> Option Line
 serve now = case now.up of
   [] -> None
-  Join number : rest ->
-    let open = Open { join = number, has = now.server.version, is-behind = False }
-    in Some (Line { ..now, up = rest, server = Server { ..now.server, open = Some open }
-      , down = append now.down [Whole number now.server.version] })
-  Click _ : rest ->
+  number : rest ->
     let after = saved (Line { ..now, up = rest, counted = now.counted + 1 })
     in case after.server.open of
       None -> Some after
       Some open ->
         let to = after.server.version
         in Some (Line { ..after, server = Server { ..after.server, open = Some (Open { ..open, has = to }) }
-          , down = append now.down [Answer (Change { join = open.join, from = open.has, to })] })
+          , down = append now.down [Answer number (Change { from = open.has, to })] })
 
 -- | Something is saved, and the open page will hear about it, also if it was the page's own
 -- click.
@@ -161,25 +145,20 @@ tell now = case now.server.open of
   Some open | open.is-behind ->
     let
       to = now.server.version
-      after = Line { ..now, server = Server { ..now.server, open = Some (Open { ..open, has = to, is-behind = False }) } }
+      after = Line { ..now, server = Server { ..now.server, open = Some (Open { has = to, is-behind = False }) } }
     in if open.has == to then Some after
-      else Some (Line { ..after, down = append now.down [News (Change { join = open.join, from = open.has, to })] })
+      else Some (Line { ..after, down = append now.down [News (Change { from = open.has, to })] })
   _ -> None
 
 -- The connection
 
--- | What was on its way is gone, apart from clicks that the server may still read.
+-- | What was on its way is gone, apart from clicks that the server may still read. Nobody can
+-- tell which, so the browser doesn't send them again.
 lose: Line -> Option Line
 lose now = if not now.is-up || now.losses >= 1 then None
-  else Some (Line { ..now, is-up = False, up = [], down = [], losses = now.losses + 1
-    , late = foldl (\count one -> if is-click one then count + 1 else count) 0 now.up
-    , browser = Browser { ..now.browser, status = Apart }
+  else Some (Line { ..now, is-up = False, up = [], down = [], losses = now.losses + 1, late = list/length-nat now.up
+    , browser = Browser { ..now.browser, is-there = False, sent = [] }
     , server = Server { ..now.server, open = None } })
-
-is-click: Up -> Bool
-is-click one = case one of
-  Click _ -> True
-  _ -> False
 
 arrive-late: Line -> Option Line
 arrive-late now =
@@ -193,25 +172,27 @@ is-quiet now = is-empty now.up && is-empty now.down && now.late == 0
   && (maybe False (\open -> not open.is-behind) now.server.open)
 
 is-current: Line -> Bool
-is-current now = now.is-up && is-quiet now && now.browser.shows == now.server.version && now.browser.held == 0
+is-current now = is-quiet now && now.browser.shows == now.server.version
+  && is-empty now.browser.held && is-empty now.browser.sent
 
 -- `critical` makes it an error if the search ends before it has seen every state.
 #[critical]
 machine Page
   state = Line
   init = start
-  actions = [connect, join-again, click, forget, receive, serve, write, tell, lose, arrive-late]
+  actions = [connect, click, forget, receive, serve, write, tell, lose, arrive-late]
   max_states = 10000
 
-  -- | A change is only put on the version that it was made from, and a page never goes back.
+  -- | A change is only put on the version that it was made from, an answer goes with its click,
+  -- and a page never goes back.
   #[invariant]
   fits: Line -> Bool
   fits now = not now.is-wrong
 
-  -- | Once nothing is on its way, the page shows what was saved last.
+  -- | Once nothing is on its way, the page shows what was saved last, and no click waits.
   #[invariant]
   settled: Line -> Bool
-  settled now = not (is-quiet now) || now.browser.shows == now.server.version
+  settled now = not (is-quiet now) || is-current now
 
   -- | No click counts twice, whatever happens to the connection.
   #[invariant]

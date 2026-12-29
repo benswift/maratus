@@ -24,7 +24,6 @@ This version of the page also has a form:
 import data/json
 import effect/stm (STM, atomically, tvar-modify, tvar-read-io)
 import text/scan as scan
-import text/show (nat-to-string)
 
 import maratus/live (Event, Page, Step, View, field, message, page, stay, tell)
 import maratus/live/template as Live
@@ -94,15 +93,15 @@ show-poll now = live!{
     <ul role="list">
       @for one in {now.choices} {
         <li phx-key={one.name}>
-          <button phx-click="vote" phx-value-name={one.name}>#{one.name}</button>
-          <output phx-hook="count">#{nat-to-string one.votes}</output>
+          <button phx-click="vote" phx-value-name={one.name}>{one.name}</button>
+          <output phx-hook="count">{one.votes}</output>
         </li>
       }
     </ul>
     <form phx-submit="add">
       <label>Something else <input name="name" value={now.typed} aria-describedby="problem"
-        aria-invalid={if now.problem == "" then "false" else "true"}></label>
-      <p id="problem" role="status">#{now.problem}</p>
+        aria-invalid={now.problem /= ""}></label>
+      <p id="problem" role="status">{now.problem}</p>
       <button>Add</button>
     </form>
   </main>
@@ -146,30 +145,29 @@ that everybody waits for a slow function.
 
 ## Markup
 
-`live!` is like `html!`, but it knows which parts can change:
+Between the braces of `live!` is Cinch:
 
 | Write | For |
 | --- | --- |
-| `#{text}` | a text that can change |
-| `name={text}` | an attribute that can change |
-| `{part}` | other markup, such as what a function with `live!` gives |
-| `@{html}` | a `SafeHtml`, such as rendered Markdown |
+| `{part}` | a text, a number, a `SafeHtml` such as rendered Markdown, or other markup with `live!`, also a list of it |
+| `name={value}` | an attribute with a text or a number. `True` gives one without a value, and `False` or `None` leaves it out |
 | `@if {test} { … } @else { … }` | one or the other |
 | `@for one in {list} { … }` | something for each entry of a list |
 
-The browser gets the markup once, and after that only the texts and attributes
-that are different. This is all that the server sends if somebody adds a choice
-that's there already:
+The browser gets the whole page when it connects, and after that only what's
+different. This is all that the server sends if somebody adds a choice that's
+there already:
 
 ```json
-["1","4","lv:live","phx_reply",{"status":"ok","response":{"diff":{"1":"Pizza","2":"true","3":"This is there already."}}}]
+{"answer":[[665,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[783,0,"This is there already."]]}
 ```
 
-- in a list, `phx-key` says which row is which. Without it, a text that somebody
-  has typed in the first row ends up in a row that's added above it, and ticks
-  are lost. When one row changes, the server sends the texts of all of them
-- a text in braces without the `#` belongs to the markup. If it changes, the
-  server sends everything around it again
+Each part says at which character something changes, how many characters go, and
+what comes there instead.
+
+In a list, `phx-key` says which row is which. Without it, a text that somebody
+has typed in the first row ends up in a row that's added above it, and ticks are
+lost.
 
 ## Events
 
@@ -184,9 +182,14 @@ An attribute names what the server should hear about:
 | `phx-keydown`, `phx-window-keydown` | when somebody presses a key in the element, or anywhere |
 
 `event.name` is what the attribute says. `field "name" event` is the field of the
-form with this name, or the attribute `phx-value-name`, and `fields event` has
-all of them. A browser can send any event, whether or not the page has a button
-for it, so `event` checks what somebody may do.
+form with this name, or the attribute `phx-value-name`, and `event.fields` has
+all of them. For a `phx-change` there's also `_target` with the name of the field
+that has changed, and for the two about keys, `key`. A browser can send any
+event, whether or not the page has a button for it, so `event` checks what
+somebody may do.
+
+A button with `phx-disable-with="Adding…"` shows this text until the server has
+answered, and does nothing meanwhile if somebody presses it again.
 
 The name of an event is a text, so the compiler doesn't notice a wrong one.
 [maratus/live/action](../src/maratus/live/action.cinch) makes events from a
@@ -215,11 +218,6 @@ If the connection breaks, the server drops the state of the page, and `start`
 makes a new one when the browser connects again. The page then sends each form
 with a `phx-change` in which somebody has changed something, and `event` gets
 that like any other change. Fields that nobody has changed show the new state.
-
-| On the form | After a new connection |
-| --- | --- |
-| `phx-auto-recover="again"` | the event for this is called `again` |
-| `phx-auto-recover="ignore"` | the form isn't sent, and shows the new state |
 
 What isn't in a field starts from the beginning, such as which part of a page is
 open. If it should last, put it in the address or in a database.
@@ -251,7 +249,7 @@ answer votes request = case http/req-path request of
   "/" -> Live (poll votes) layout
   _ -> from-folder "public" request
 
--- | The last script connects the page.
+-- | The first script connects the page. Any others go after it.
 layout: (title: String) -> SafeHtml -> SafeHtml
 layout title content = Html/render-html-document (html!{
   <html lang="en">
@@ -262,8 +260,8 @@ layout title content = Html/render-html-document (html!{
       <link rel="icon" href="data:,">
       <link rel="stylesheet" href="/_maratus/theme.css">
       <link rel="stylesheet" href="/app.css">
-      <script defer src="/app.js"></script>
       <script defer src="/_maratus/live.js"></script>
+      <script defer src="/app.js"></script>
     </head>
     <body>{content}</body>
   </html>
@@ -307,14 +305,15 @@ globalThis.maratusHooks = {
 };
 ```
 
-`mounted` runs when the element appears, `updated` after each change on the page,
-and `destroyed` when the element goes. `disconnected` and `reconnected` are about
-the connection. In all of them, `this.el` is the element, and
-`this.pushEvent("vote", { name: "Soup" })` sends an event.
+`mounted` runs when the element appears, `beforeUpdate` and `updated` around each
+change on the page, and `destroyed` when the element goes. `disconnected` and
+`reconnected` are about the connection. In all of them, `this.el` is the element,
+and `this.pushEvent("vote", { name: "Soup" })` sends an event.
 
-A map, an editor or a player makes elements of its own, and the server would
-remove them with its next change. It leaves out what's in an element with
-`phx-update="ignore"`:
+An attribute that a script has set stays until the server changes that one, and
+so does a `<details>` that somebody has opened. But a map, an editor or a player
+makes elements of its own, and those would go with the next change. The page
+leaves an element with `phx-update="ignore"` as it is:
 
 ```html
     <div id="own" phx-update="ignore"><input id="mine"></div>
@@ -332,8 +331,9 @@ cookies. So `answer` can look up who somebody is and give that to the page.
 | `Err (Elsewhere "/sign-in")` | the browser goes there |
 | `Err Later` | the browser tries again after a while, for example when a database doesn't answer |
 
-A live page only connects with the cookie `session` that it was opened with, if
-there was one. Maratus has no accounts or passwords. The example `admin` keeps
+If somebody else has signed in with the same browser since the page was opened,
+it loads again when it connects. Maratus has no accounts or passwords. The
+example `admin` keeps
 [sessions in a database](../examples/admin/src/admin/session.cinch).
 
 ## Put it on a server
@@ -359,14 +359,11 @@ with `Restart=always`.
 `app` in `src/main.cinch` makes an `App`, and these fields of it matter on a
 server:
 
-- `secret` signs what the browser gets and sends back. This program makes a new
-  one each time it starts, and then open pages load again. With `secret-in FILE`
-  it stays the same, and open pages just connect again
 - `limits` says how much a browser may send. `usual-limits` allows 10 MB in a
-  request and 400 events in ten seconds, and drops a browser that takes nothing
-  of an answer for a minute
+  request, 1 MB in an event and 400 events in ten seconds, and drops a browser
+  that takes nothing of an answer for a minute
 - `origins` names other sites whose pages may send forms or connect
-- `cookie` is the name of the cookie that says who somebody is
+- `cookie` is the name of the cookie that says who somebody is, usually `session`
 
 This poll has its votes in memory, so they're gone when the program ends. With a
 [database](databases.md) they stay.

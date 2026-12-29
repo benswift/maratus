@@ -361,8 +361,7 @@ const parts = {
   async "a slow connection"(browser, server, name) {
     const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
     const slowly = (page) => page.run(() => {
-      const { conn } = maratusSocket, hear = conn.onmessage;
-      conn.onmessage = (event) => setTimeout(() => hear.call(conn, event), 300);
+      line.hear = (_, pass) => setTimeout(pass, 300);
     });
     await edda.visit("/people");
     await slowly(edda);
@@ -673,10 +672,7 @@ const parts = {
     await tick(ada, 1);
     await tick(ada, 2);
     await ada.says("main", "2 chosen");
-    await ada.run(() => {
-      maratusSocket.manualClose = true;
-      maratusSocket.conn.close();
-    });
+    await ada.run(() => line.cut());
     await ada.until(() => document.documentElement.dataset.live === "disconnected");
     const other = await ada.another("/tags");
     await tick(other, 2);
@@ -685,10 +681,7 @@ const parts = {
     await other.push("Delete");
     await other.says(".notices", "Deleted: 1.");
     await other.close();
-    await ada.run(() => {
-      maratusSocket.manualClose = false;
-      maratusSocket.connect();
-    });
+    await ada.run(() => line.mend());
     await ada.until(() => document.documentElement.dataset.live === "connected" && !document.querySelector("#row-2"));
     await pause(100);
     const left = await ada.run(() => [document.querySelector(".bar .count").textContent, ...[...document.querySelectorAll("tbody input:checked")].map((one) => one.closest("tr").id)].join());

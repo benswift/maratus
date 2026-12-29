@@ -3,9 +3,9 @@
 //
 // PROGRAM is tests/programs/counter.cinch. Each attack gets a server of its own. It fails if the
 // others wait for long, or if the server keeps much memory during an attack or after it.
-import crypto from "node:crypto";
 import net from "node:net";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { connect, frame } from "./tools/socket.mjs";
 import "./tools/stopped.mjs";
 
 const [program, ...words] = process.argv.slice(2);
@@ -33,7 +33,7 @@ async function start() {
   };
 }
 
-/** A connection that this side writes to as it likes. */
+/** A connection for requests, which this side writes as it likes. */
 const open = (server) =>
   new Promise((done, failed) => {
     const socket = net.connect(server.port, "127.0.0.1", () => done(socket));
@@ -42,37 +42,13 @@ const open = (server) =>
     socket.once("error", failed);
   });
 
-/** A frame of a WebSocket, with a mask of zeros. */
-function frame(text) {
-  const body = Buffer.from(text), head = Buffer.alloc(14);
-  head[0] = 0x81;
-  head[1] = 0xff;
-  head.writeBigUInt64BE(BigInt(body.length), 2);
-  return Buffer.concat([head, body]);
-}
-
-/** A live page. */
+/** A live page that's all there. */
 async function live(server) {
-  const html = await (await fetch(server.address)).text();
-  const session = /data-phx-session="([^"]+)"/.exec(html)[1];
-  const socket = await open(server);
-  let wake = () => {};
-  const page = { socket, bytes: 0, closed: false, next: () => new Promise((done) => { wake = done; }) };
-  socket.on("data", (data) => { page.bytes += data.length; wake(); });
-  socket.on("close", () => { page.closed = true; wake(); });
-  const opened = page.next();
-  socket.write(`GET /_maratus/live HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${server.address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n\r\n`);
-  await opened;
-  page.join = async () => {
-    const joined = page.next();
-    socket.write(frame(JSON.stringify(["1", "1", "lv:live", "phx_join", { url: "/", session, params: {} }])));
-    await joined;
-  };
-  await page.join();
+  const page = await connect(server.address);
+  await page.next();
   return page;
 }
 
-const event = (value) => JSON.stringify(["1", "2", "lv:live", "event", { type: "click", event: "nothing", value }]);
 const until = async (done) => { while (!done()) await pause(2); };
 /** Does something many times, 50 at once. */
 const crowd = async (count, make) => {
@@ -106,43 +82,38 @@ const attacks = {
 
   async "long messages"(server) {
     const kinds = {
-      text: event({ a: "b".repeat(250_000) }),
-      escapes: event({ a: "\u0001".repeat(40_000) }),
-      list: `[${"1,".repeat(125_000)}1]`,
-      objects: `[${'{"a":1},'.repeat(27_500)}1]`,
-      names: event(Object.fromEntries(repeat(20_000, (i) => [`n${i}`, "1"]))),
+      "one text": `nothing?a=${"b".repeat(1_000_000)}`,
+      escapes: `nothing?a=${"%26".repeat(330_000)}`,
+      "1,000 fields": `nothing?${repeat(1000, (i) => `n${i}=${"b".repeat(990)}`).join("&")}`,
+      "a long name": `${"b".repeat(1_000_000)}?`,
     };
     const times = [];
     for (const [name, text] of Object.entries(kinds)) {
-      const page = await live(server), from = performance.now(), answer = page.next();
-      page.socket.write(frame(text));
-      await answer;
+      const page = await live(server), from = performance.now();
+      page.send(text);
+      if ((await page.next())?.text !== '{"answer":[]}') throw new Error(`${name} has no answer`);
       times.push(`${name} ${Math.round(performance.now() - from)} ms`);
       page.socket.destroy();
     }
-    return `250 kB each: ${times.join(", ")}`;
+    return `1 MB each: ${times.join(", ")}`;
   },
 
   async "a message in many frames"(server) {
-    const page = await live(server), closed = page.next();
-    const first = Buffer.from([0x01, 0x81, 0, 0, 0, 0, 0x5b]), more = Buffer.from([0x00, 0x81, 0, 0, 0, 0, 0x31]);
-    page.socket.write(Buffer.concat([first, ...repeat(100_000, () => more)]));
-    await closed;
-    await until(() => page.closed);
+    const page = await live(server), more = Buffer.from([0x00, 0x81, 0, 0, 0, 0, 0x62]);
+    page.socket.write(Buffer.concat([frame("a", { isLast: false }), ...repeat(100_000, () => more)]));
+    await until(() => page.isClosed);
     return "100,000 frames";
   },
 
-  async "a connection that joins again and again"(server) {
-    const page = await live(server);
-    for (let i = 0; i < 390; i++) await page.join();
-    page.socket.destroy();
-    return "391 times";
+  async "a browser that connects again and again"(server) {
+    for (let i = 0; i < 2000; i++) (await live(server)).socket.destroy();
+    return "2,000 times";
   },
 
   async "more events than one person sends"(server) {
     const page = await live(server);
-    page.socket.write(Buffer.concat(repeat(1000, () => frame(event({})))));
-    await until(() => page.closed);
+    page.socket.write(Buffer.concat(repeat(1000, () => frame("nothing?"))));
+    await until(() => page.isClosed);
     return "1,000 at once";
   },
 
