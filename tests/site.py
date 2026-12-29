@@ -727,6 +727,7 @@ def lunch(project: Path) -> None:
 
     # Two commands build the same program. It doesn't matter which of them is first.
     poll = project / "src/poll.cinch"
+    main = project / "src/main.cinch"
     before = poll.read_text()
     assert "What's for lunch?" in before
     write(poll, before.replace("What's for lunch?", "What's for dinner?"))
@@ -735,6 +736,13 @@ def lunch(project: Path) -> None:
     while not shows("dinner") and time.monotonic() < until:
         time.sleep(0.2)
     check("a live application: a check beside dev", status == 0 and shows("dinner") and not (project / "build/data.db").exists(), (said, server.said))
+    # Another program answers now, so listen to that one.
+    server.listen()
+    at = time.monotonic()
+    write(main, main.read_text().replace("main = do\n", "main = do\n  report [\"nobody can vote\"]\n").replace("(asked, start)", "(asked, report, start)"))
+    found = server.next("problems", at, 60)
+    status, said = run(project, "check")
+    check("a live application: a mistake that only it knows", found and found[0] == "nobody can vote" and shows("dinner") and status == 1 and "nobody can vote" in said, (found, status, said))
     server.stop()
 
 

@@ -176,6 +176,49 @@ one of the others fails, the action changes none of them.
 The pages also work without scripts, as ordinary links and forms. The texts on
 them that don't come from the declaration, such as "Search", are in English.
 
+## Mistakes
+
+There are mistakes in a declaration that the compiler can't find, such as a new
+row without a column that it needs. `gaps` lists them, and `report` passes them
+on to `maratus check` and `maratus dev`:
+
+```diff title="src/main.cinch"
+ import maratus/data/sqlite (with-database)
+-import maratus/program (asked, finished, start)
++import maratus/program (asked, finished, report, start)
++import maratus/resource/pages (gaps)
+ import maratus/serve (app)
+ import maratus/terminal (option)
+ 
++import books (books)
+ import schema (migrations)
+ import site (answer)
+ 
+ main: [IO, STM] Int
+ main = do
++  report (gaps () books)
+   words <- asked [("database", "FILE")]
+```
+
+```sh fails
+perl -pi -e 's/ \|> explained "book_title/ |> explained "books_title/' src/books.cinch
+maratus check
+```
+
+```text
+books: title explains books_title_author_key, which isn't there. The table has book_pkey, …
+```
+
+```sh
+perl -pi -e 's/ \|> explained "books_title/ |> explained "book_title/' src/books.cinch
+maratus check
+```
+
+`maratus dev` shows the same words in the browser, over the pages of the last
+version that had no mistakes. With several resources, `report` takes the lists
+together, as in `append (gaps () books) (gaps () shelves)`. Without `report`, a
+page with a mistake in its declaration only shows an error, and the log says why.
+
 ## Who may do what
 
 The first parameter of a resource's functions is whoever asks. Here it's `Unit`,
@@ -341,23 +384,17 @@ them with `Telling`, or from a live page as the `messages` of its `Step`.
 
 ## Testing
 
-There are mistakes that the compiler can't find, such as a new row without a
-column that it needs. The pages then only show an error, and the log says what's
-missing. `gaps` gives the same list to a test. Stories use the pages like people
-do:
+Stories use the pages like people do:
 
 ```cinch title="tests/books.cinch"
 import effect/stm (STM)
-import effect/test (assert)
 
-import maratus/resource/pages (gaps)
 import maratus/testing (suite)
 import maratus/testing/sqlite (on-sqlite)
 import maratus/testing/story (
   Step, choose, click, fill, person, sees, sees-no, story, visit, within
 )
 
-import books (books)
 import schema (migrations)
 import site (answer)
 
@@ -377,7 +414,7 @@ main = do
       , person "Vera" [within ".buttons" [sees "Take back", sees-no "Lend"]]
       ]
     [twice, lent])
-  suite (("the declaration has no gaps", map (\one -> assert one False) (gaps () books)) : stories)
+  suite stories
 
 added: (title: String) -> List Step
 added title = [visit "/books/new", fill "Title" title, fill "Author" "George Eliot", choose "State" "Here", click "Add"]
@@ -388,8 +425,7 @@ maratus test
 ```
 
 ```text
-ok      the declaration has no gaps
 ok      a book is only there once
 ok      only a book that's here can be lent
-3 passed
+2 passed
 ```

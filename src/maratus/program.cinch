@@ -1,6 +1,6 @@
--- The program around a live application, for `maratus dev` and `maratus serve`. An
--- application's `main` looks at its own words and options, opens what it needs, and then
--- calls `start`.
+-- The program around a live application, for the commands `maratus dev`, `serve`, `check` and
+-- `build`. An application's `main` looks at its own words and options, opens what it needs, and
+-- then calls `start`.
 import algebra/semigroup
 import data/string as string
 import effect/env as env
@@ -8,19 +8,30 @@ import effect/stm (STM)
 
 import maratus/develop (develop)
 import maratus/failure (Failure, explain)
+import maratus/process (leave)
 import maratus/serve (App, run)
 import maratus/terminal (Known, Words, arguments, complain, has, misused, option, say, understood)
 import maratus/words (whole-number)
 
-export asked, finished, problems-setting, serving, start, start-with
+export asked, finished, problems-setting, report, serving, start, start-with
 
--- | What the program was asked to do. It ends here if somebody asked for `--help`, or for an
--- option that there isn't. `more` has the program's own options, as in
--- `[("database", "FILE"), ("quiet", "")]`, where the second one takes no value.
+-- | Say what's wrong with the program, and end it, unless nothing is. This is for mistakes that
+-- the compiler can't see, such as the `gaps` of a resource. Call it first in `main`, so that
+-- `maratus check` and `maratus dev` find them too.
+report: (mistakes: List String) -> [IO] Unit
+report mistakes = if is-empty mistakes then () else do
+  complain (string/join mistakes "\n")
+  leave 1
+
+-- | What the program was asked to do. It ends here for `--help`, for an option that there isn't,
+-- and for `check` and `build`, which ask for nothing else. `more` has the program's own options,
+-- as in `[("database", "FILE"), ("quiet", "")]`, where the second one takes no value.
 asked: (more: Known) -> [IO] Words
 asked more = do
-  words <- arguments
-  understood (append serving more) words
+  given <- arguments
+  words <- understood (append serving more) given
+  if elem (head words.plain) [Some "check", Some "build"] then leave 0 else ()
+  words
 
 -- | The options of every program that serves pages.
 serving: Known
@@ -28,8 +39,7 @@ serving = [("port", "NUMBER"), ("everywhere", "")]
 
 -- | Serve until the system stops the program: on port 4000 or the one after `--port`, for
 -- this computer only or also for others with `--everywhere`. As `dev`, pages reload when the
--- program has changed, and show what's wrong with it. For `build` and `check` there's nothing
--- to do, unless `main` looks for them first.
+-- program has changed, and show what's wrong with it.
 start: Words -> App s -> [IO, STM] Int
 start words app = start-with ["public"] words app
 
@@ -40,8 +50,6 @@ start-with: (public: List String) -> Words -> App s -> [IO, STM] Int
 start-with public words app = do
   let everywhere = has "everywhere" words
   case (words.plain, port-of words) of
-    ("build" : _, _) -> 0
-    ("check" : _, _) -> 0
     (_, None) -> do
       complain "--port takes a number up to 65535, or 0 for any free one"
       misused

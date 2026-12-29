@@ -653,7 +653,7 @@ watch running now =
       made <- (case (found, typed) of
         (Err problems, _) -> Some (Err problems)
         (_, Err problems) -> Some (Err problems)
-        (Ok changed, Ok _) -> compiled-unless (\_ -> has-changed marks new changed) (order changed "dev"))
+        (Ok changed, Ok _) -> sound (\_ -> has-changed marks new changed) changed)
       here <- absolute "."
       let started = Running { ..ready, stamp = new }
       case made of
@@ -664,11 +664,26 @@ watch running now =
           noted <- files/write running.problems-file (string/to-bytes (scan/join "\n\n" (map describe shown)))
           ignore noted
           again started
-        Some (Ok done) -> do
+        Some (Ok _) -> do
           files/remove running.problems-file
-          shown <- files/marks [done.output]
+          shown <- files/marks [(order project "dev").output]
           next <- (if is-some ready.child && shown == ready.shown then started else showing (Running { ..started, shown }))
           again next
+
+-- | Compile the program. An application then looks for mistakes itself, as for `maratus check`. A
+-- site does that whenever it makes its pages.
+sound: (give-up: Unit -> [IO] Bool) -> Project -> [IO] Option (Checked Unit)
+sound give-up project = do
+  let wanted = order project "dev"
+  made <- compiled-unless give-up wanted
+  case made of
+    None -> None
+    Some (Err problems) -> Some (Err problems)
+    Some (Ok _) | is-some project.site -> Some (Ok ())
+    Some (Ok _) -> do
+      (status, said) <- process/output-of [wanted.output, "check"]
+      let why = scan/string-strip said
+      Some (if status == 0 then Ok () else Err [problem "" 0 (if why == "" then "The program ended with " <> nat-to-string status else why)])
 
 #[diverges]
 again: Running -> [IO] Int
