@@ -7,54 +7,40 @@
 import algebra/semigroup
 import data/hash-map as table
 import data/json
-import data/list (nub)
+import data/list (find-map, nub)
 import data/string as string
-import data/time/timestamp (Timestamp, epoch, from-unix-micros)
+import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-micros)
 import effect/clock as clock
 import effect/stm (STM)
 import text/strconv as strconv
 
-import maratus/data (Busy, Dangling, Db, Failure, Id, NotFound, Taken, Unfit, explain)
+import maratus/data (Busy, Dangling, Db, Failure, Fault, Id, NotFound, Taken, Unfit, explain)
 import maratus/data/sql (
-  Cell, Empty, Flag, Flags, Kind, Piece, Put, Say, Sql, Texts, Whole, Wholes, Words, change, joined,
-  listed, rows, transaction-or
+  Cell, Empty, Flag, Flags, Kind, Moment, Piece, Put, Say, Sql, Texts, Whole, Wholes, Words, change,
+  joined, listed, rows, transaction-or
 )
 import maratus/data/table (
   Column, Condition, Given, Nothing, add-row, all-of, any-of, both, change-rows, count-rows, equals,
-  has-words, is, place, remove-rows, scoped, written
+  give, has-words, is, place, remove-rows, scoped, written
 )
 import maratus/live (Message)
 import maratus/resource (
-  Action, Adds, Changes, Failed, Input, Invalid, Link, Missing, Outcome, Problem, Refers, Refused,
-  Removes, Resource, Row, Stale, Target, Unaccepted, input-called, link-called, parsed, prepared,
-  shown-text
+  Action, Adds, Changes, Failed, In, Input, Invalid, Link, Linked, Links, Listed, Meant, Missing,
+  Outcome, Problem, Refers, Refused, Removes, Resource, Row, Searched, Seen, Stale, Stamped,
+  Tallied, Target, Through, Unaccepted, Value, action-called, can-narrow, can-sort, columns-in,
+  input-called, links-in, parsed, prepared, references, row-id, row-version, shown-text, used-as,
+  usual-order
 )
 import maratus/terminal (log)
 import maratus/words (split, without-start)
 
-export Seen (..), Linked (..), one, cell-of, Search (..), everything, Found (..), find-rows,
-  numbers, page-size, again
+export one, cell-of, Search (..), everything, order-of, Found (..), find-rows, numbers, page-size,
+  again
 export choices, titles, now
-export Chosen (..), chosen-text, chosen-in, Asked (..), asked, Trouble (..), Done (..), act
+export Chosen (..), chosen-text, chosen-in, asked, Trouble (..), Done (..), act, perform
 export topic-of, news-ids, changed-rows
 
 -- Rows
-
--- | A row, and what goes with it for one person.
-data Seen r = {
-  row: Row r,
-  title: String,
-  -- | The titles of the rows that it refers to, by column. There's none for a row that this
-  -- person may not see.
-  names: List (String, String),
-  -- | The actions that this person may do with it.
-  may: List String,
-  -- | The rows of each link, of those that this person may see.
-  links: List (String, Linked),
-}
-
--- | The first rows of a link, by id and title, and how many more there are.
-data Linked = { rows: List (I64, String), more: I64 }
 
 -- | How many rows of a link each row of a list has.
 few-links: I64
@@ -79,22 +65,18 @@ parts about actor columns acts =
     table = about.known.table.name
     plain = \column -> Part { kind = column.kind, sql = [Say (place table column)] }
   in concat-map identity
-    [[plain about.id.column, plain about.version.column, plain about.known.title]
+    [[plain (row-id about.known.table).column, plain (row-version about.known.table).column, plain about.known.title]
     , map plain columns
-    , map (\(column, to) -> Part { kind = Texts, sql = title-of actor to (place table column) }) (references about columns)
+    , map (\(column, to) -> Part { kind = Texts, sql = title-of actor to (place table column) }) (referring about columns)
     , map (\act -> Part { kind = Flags, sql = written (scoped (act.allows actor)) table }) acts
     ]
 
 -- In a statement, `other row` is a row that another one refers to or is linked with, and
 -- `link row` is one of the table between them. With the space, no table has the same name.
 
--- | The columns that refer to other rows.
-references: Resource actor r -> List (Column r) -> List (Column r, Target actor)
-references about columns = filter-map (\column -> (case input-called about column.name of
-  Some one -> (case one.shape of
-    Refers to -> Some (column, to)
-    _ -> None)
-  None -> None)) columns
+-- | Those of some columns that refer to other rows.
+referring: Resource actor r -> List (Column r) -> List (Column r, Target actor)
+referring about columns = filter (\(column, _) -> any (\one -> one.name == column.name) columns) (references about.inputs)
 
 -- | The title of the row with this id, or NULL if somebody may not see it.
 title-of: actor -> Target actor -> (id: String) -> Sql
@@ -114,11 +96,11 @@ read-seen about columns acts cells = case cells of
     let
       values = zip (map (\column -> column.name) columns) rest
       after = drop (count-of columns) rest
-      referring = map (\(column, _) -> column.name) (references about columns)
+      others = map (\(column, _) -> column.name) (referring about columns)
       names = filter-map (\(name, cell) -> (case cell of
         Words words -> Some (name, words)
-        _ -> None)) (zip referring after)
-      flags = zip (map (\act -> act.name) acts) (drop (count-of referring) after)
+        _ -> None)) (zip others after)
+      flags = zip (map (\act -> act.name) acts) (drop (count-of others) after)
       may = filter-map (\(name, cell) -> (case cell of
         Flag True -> Some name
         _ -> None)) flags
@@ -134,14 +116,14 @@ on-rows about = filter (\act -> act.does /= Adds) about.actions
 
 -- | The row with this id, if this person may see it.
 visible: Resource actor r -> actor -> Id r -> Condition r
-visible about actor id = both (is about.id id) (scoped (about.known.seen actor))
+visible about actor id = both (is (row-id about.known.table) id) (scoped (about.known.seen actor))
 
 -- | One row with all its columns, and up to 200 rows of each link, or `NotFound` if this person
 -- can't see it.
 one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Seen t)
 one db about actor id = do
   found <-? meeting db about actor about.known.table.columns (on-rows about) (visible about actor id) []
-  whole <-? with-links db about.links actor most-links found
+  whole <-? with-links db (links-in about.inputs) actor most-links found
   maybe (Err NotFound) (\seen -> Ok seen) (head whole)
 
 -- | What one row has in a column, if this person may see it.
@@ -162,18 +144,18 @@ meeting db about actor columns acts condition ending = do
 -- Links
 
 -- | Give rows the other rows that belong to them, up to this many of each link.
-with-links: Db r -> List (Link actor t) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
+with-links: Db r -> List (String, Link actor) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
 with-links db links actor limit seen = case (links, seen) of
   ([], _) -> Ok seen
   (_, []) -> Ok []
-  (link : rest, _) -> do
+  ((name, link) : rest, _) -> do
     all <-? link-rows db link actor limit (map (\each -> number-of each.row.id) seen)
     with-links db rest actor limit (map (\each ->
       let
         mine = filter (\one -> one.owner == number-of each.row.id) all
         total = maybe 0 (\one -> one.total) (head mine)
         linked = Linked { rows = map (\one -> (one.id, one.title)) mine, more = if total > limit then wrapping-sub-i64 total limit else 0 }
-      in Seen { ..each, links = append each.links [(link.name, linked)] }) seen)
+      in Seen { ..each, links = append each.links [(name, linked)] }) seen)
 
 number-of: Id r -> I64
 number-of (Id number) = number
@@ -182,7 +164,7 @@ number-of (Id number) = number
 data Belonging = { owner: I64, id: I64, title: String, total: I64 }
 
 -- | For each of these rows, the first of those that belong to it and that somebody may see.
-link-rows: Db r -> Link actor t -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
+link-rows: Db r -> Link actor -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
 link-rows db link actor limit owners = do
   let
     owner = string/concat "\"link row\"." (quoted link.mine)
@@ -210,10 +192,10 @@ link-rows db link actor limit owners = do
 -- | What somebody looks for in a list, and which page of it they want.
 data Search = {
   words: String,
-  -- | Values for some of the columns that the resource can be narrowed by, and ids for some of
-  -- the links.
+  -- | Values for some of the inputs that the list can be narrowed by, or ids for a link.
   only: List (String, String),
-  -- | The column to sort by. An empty name, or one that isn't for sorting, is the usual one.
+  -- | The column to sort by, and whether the last comes first. With an empty name, or one that
+  -- isn't for sorting, the list has its usual order.
   by: String,
   falling: Bool,
   -- | From 1.
@@ -246,57 +228,47 @@ find-rows db about actor search = do
     skipped = wrapping-mul-i64 page-size (wrapping-sub-i64 (if search.page > 1 then search.page else 1) 1)
     ending = append (sorting about actor search) [Say " LIMIT ", Put (Whole page-size), Say " OFFSET ", Put (Whole skipped)]
   (total, tally) <-? numbers db about actor search
-  found <-? meeting db about actor about.listed (on-rows about) (searched about actor search) ending
-  whole <-? with-links db (shown-links about) actor few-links found
+  let shown = used-as Listed about
+  found <-? meeting db about actor (columns-in shown) (on-rows about) (searched about actor search) ending
+  whole <-? with-links db (links-in shown) actor few-links found
   Ok (Found { rows = whole, total, tally })
 
 -- | How many rows a search finds, and how many there are for each option.
 numbers: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
 numbers db about actor search = do
   total <-? count-rows db about.known.table (searched about actor search)
-  tally <-? counted db about (searched about actor ({ ..search, only = filter (\(name, _) -> not (is-tallied about name)) search.only }))
+  tally <-? (case columns-in (used-as Tallied about) of
+    [] -> Ok []
+    column : _ -> counted db about column (searched about actor ({ ..search, only = filter (\(name, _) -> name /= column.name) search.only })))
   Ok (total, tally)
 
 -- | The rows that this person may see and that meet a search.
 searched: Resource actor r -> actor -> Search -> Condition r
 searched about actor search = all-of
   [scoped (about.known.seen actor)
-  , has-words about.searched search.words
+  , has-words (about.known.title : filter (\column -> column.name /= about.known.title.name) (columns-in (used-as Searched about))) search.words
   , all-of (map (\(name, text) -> with-value about actor name text) search.only)
   ]
 
-shown-links: Resource actor r -> List (Link actor r)
-shown-links about = filter-map (\name -> link-called about name) about.listed-links
-
-is-tallied: Resource actor r -> String -> Bool
-is-tallied about name = maybe False (is-called name) about.tallied
-
-is-called: String -> Column r -> Bool
-is-called name column = column.name == name
-
 -- | The rows where a column has this value, or that are linked with the row that has this id. A
--- name that the resource can't be narrowed by is ignored. A value that the column can't have
--- finds nothing, and neither does the id of a row that this person can't see.
+-- name that the list can't be narrowed by is ignored. A value that the column can't have finds
+-- nothing, and neither does the id of a row that this person can't see.
 with-value: Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
-with-value about actor name text =
-  if text == "" then all-of []
-    else if elem name about.narrowed-links then maybe (all-of []) (\link -> links-to about actor link text) (link-called about name)
-    else if not (any (\column -> column.name == name) about.narrowed) then all-of []
-    else case input-called about name of
-      None -> all-of []
-      Some input -> case parsed input text of
-        Err _ -> any-of []
-        Ok cell -> case input.shape of
-          Refers to -> both (equals input.column cell) (refers-to-seen actor to input.column)
-          _ -> equals input.column cell
+with-value about actor name text = case input-called about name of
+  Some input | text /= "" && can-narrow input -> case (input.source, parsed input text) of
+    (Through link, _) -> links-to about actor link text
+    (In _ (Refers to), Ok (Value given)) -> both (equals given.column given.cell) (refers-to-seen actor to given.column)
+    (_, Ok (Value given)) -> equals given.column given.cell
+    _ -> any-of []
+  _ -> all-of []
 
-links-to: Resource actor r -> actor -> Link actor r -> (id: String) -> Condition r
+links-to: Resource actor r -> actor -> Link actor -> (id: String) -> Condition r
 links-to about actor link text = case strconv/atoi text of
   Err _ -> any-of []
   Ok id -> Condition (\row -> joined
     [[Say (string/concat-all
         ["(EXISTS (SELECT 1 FROM ", quoted link.through, " AS \"link row\" JOIN ", quoted link.to.table, " AS \"other row\" ON \"other row\".\"id\" = \"link row\".", quoted link.theirs
-        , " WHERE \"link row\".", quoted link.mine, " = ", place row about.id.column, " AND \"other row\".\"id\" = "])
+        , " WHERE \"link row\".", quoted link.mine, " = ", place row (row-id about.known.table).column, " AND \"other row\".\"id\" = "])
       , Put (Whole id), Say " AND "]
     , link.to.seen actor "other row"
     , [Say "))"]
@@ -306,48 +278,49 @@ refers-to-seen: actor -> Target actor -> Column r -> Condition r
 refers-to-seen actor to column = Condition (\row -> joined
   [[Say "("], title-of actor to (place row column), [Say " IS NOT NULL)"]])
 
--- | Only columns that the resource names can sort. The id makes the order the same each time.
+-- | The column that a search sorts by, and whether the last comes first.
+order-of: Resource actor r -> Search -> (String, Bool)
+order-of about search = if can-sort about search.by then (search.by, search.falling) else usual-order about
+
+-- | The id makes the order the same each time.
 sorting: Resource actor r -> actor -> Search -> Sql
 sorting about actor search =
   let
     table = about.known.table.name
-    column = case find (\one -> one.name == search.by) about.sorted of
-      Some known -> Some known
-      None -> head about.sorted
-    direction = if search.falling then " DESC NULLS LAST" else " ASC NULLS LAST"
+    (name, is-falling) = order-of about search
+    direction = if is-falling then " DESC NULLS LAST" else " ASC NULLS LAST"
     key = \sql -> append sql [Say direction, Say ", "]
-    keys = case column of
-      None -> []
-      Some known -> case references about [known] of
-        [(_, to)] -> append (Say "lower(" : title-of actor to (place table known)) [Say (string/concat-all [")", direction, ", "])]
-        _ -> case known.kind of
-          Texts -> append (key [Say (string/concat-all ["lower(", place table known, ")"])]) (key [Say (place table known)])
-          _ -> key [Say (place table known)]
-  in Say " ORDER BY " : append keys [Say (place table about.id.column)]
+    keys = concat-map (\column -> case referring about [column] of
+      [(_, to)] -> append (Say "lower(" : title-of actor to (place table column)) [Say (string/concat-all [")", direction, ", "])]
+      _ -> case column.kind of
+        Texts -> append (key [Say (string/concat-all ["lower(", place table column, ")"])]) (key [Say (place table column)])
+        _ -> key [Say (place table column)]) (columns-in (maybe [] (\input -> [input]) (input-called about name)))
+  in Say " ORDER BY " : append keys [Say (place table (row-id about.known.table).column)]
 
-counted: Db r -> Resource actor t -> Condition t -> [IO, STM] Result Failure (List (String, I64))
-counted db about condition = case about.tallied of
-  None -> Ok []
-  Some column -> do
-    let
-      table = about.known.table.name
-      name = place table column
-    found <-? rows db [Texts, Wholes] (joined
-      [[Say (string/concat-all ["SELECT ", name, ", count(*) FROM ", quoted table, " WHERE "])]
-      , written condition table
-      , [Say (string/concat-all [" GROUP BY ", name, " ORDER BY ", name])]
-      ])
-    Ok (filter-map (\cells -> (case cells of
-      [Words option, Whole count] -> Some (option, count)
-      _ -> None)) found)
+counted: Db r -> Resource actor t -> Column t -> Condition t -> [IO, STM] Result Failure (List (String, I64))
+counted db about column condition = do
+  let
+    table = about.known.table.name
+    name = place table column
+  found <-? rows db [Texts, Wholes] (joined
+    [[Say (string/concat-all ["SELECT ", name, ", count(*) FROM ", quoted table, " WHERE "])]
+    , written condition table
+    , [Say (string/concat-all [" GROUP BY ", name, " ORDER BY ", name])]
+    ])
+  Ok (filter-map (\cells -> (case cells of
+    [Words option, Whole count] -> Some (option, count)
+    _ -> None)) found)
 
 -- | Some rows of a list as they are now, without those that this person can't see any more.
 again: Db r -> Resource actor t -> actor -> List (Id t) -> [IO, STM] Result Failure (List (Seen t))
 again db about actor ids = case ids of
   [] -> Ok []
   _ -> do
-    found <-? meeting db about actor about.listed (on-rows about) (both (any-of (map (\id -> is about.id id) ids)) (scoped (about.known.seen actor))) []
-    with-links db (shown-links about) actor few-links found
+    let
+      shown = used-as Listed about
+      any-one = any-of (map (\id -> is (row-id about.known.table) id) ids)
+    found <-? meeting db about actor (columns-in shown) (on-rows about) (both any-one (scoped (about.known.seen actor))) []
+    with-links db (links-in shown) actor few-links found
 
 -- | The rows that somebody can choose from for a column or a link, by title. A search
 -- narrows them down.
@@ -393,13 +366,9 @@ chosen-in name given = filter-map (\(field, text) -> if field /= name then None
       _ -> None)
     _ -> None) given
 
--- | What somebody gives an action: texts by the names of columns, and ids by the names of links,
--- in their order.
-data Asked = { values: List (String, String), links: List (String, List I64) }
-
--- | The same from a program, which has values with types.
-asked: List (Given r) -> Asked
-asked given = Asked { values = map (\one -> (one.column.name, shown-text one.cell)) given, links = [] }
+-- | Values for an action from a program, which have types.
+asked: List (Given r) -> List (String, String)
+asked given = map (\one -> (one.column.name, shown-text one.cell)) given
 
 -- | Why it didn't happen, and with which row if there was one.
 data Trouble r = { with-row: Option (Id r, String), why: Problem r }
@@ -412,19 +381,32 @@ data Done r = {
   news: List Message,
 }
 
--- | Do an action with these rows, all or none. One that adds a row takes no others.
-act: Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> Asked -> [IO, STM] Result (Trouble t) (Done t)
-act db about doing actor chosen given = case (doing.allows actor, prepared about doing given.values, not-taken doing given) of
-  (Nothing, _, _) -> Err (general Refused)
-  (_, Err problem, _) -> Err (general problem)
-  (_, _, name : more) -> Err (general (Unaccepted (name : more)))
-  (_, Ok values, []) -> do
+-- | Do the action with this name with these rows, all or none. One that adds a row takes no
+-- others. `given` has the values for what the action asks for, by the names of the inputs, as
+-- texts. Those for a link are ids in their order, such as `12,5`.
+act: Db r -> Resource actor t -> (name: String) -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
+act db about name actor chosen given = case action-called about name of
+  Some doing -> perform db about doing actor chosen given
+  None -> Err (general (Failed (Fault (string/concat-all ["the resource ", about.known.name, " has no action called ", name]))))
+
+-- | The same with an action that the resource needn't have.
+perform: Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
+perform db about doing actor chosen given = case (doing.allows actor, prepared about doing given) of
+  (Nothing, _) -> Err (general Refused)
+  (_, Err problem) -> Err (general problem)
+  (_, Ok values) -> do
     time <- now
     let
-      automatic = append (doing.sets time actor) (case doing.does of
-        Removes -> []
-        _ -> about.stamps time actor)
-      job = Job { about, doing, actor, values = append values automatic, links = given.links }
+      stamps = map (\column -> Given { column, cell = Moment (to-unix-micros time) }) (columns-in (used-as Stamped about))
+      job = Job
+        { about, doing, actor
+        , given = filter-map (\(_, one) -> case one of
+            Value value -> Some value
+            _ -> None) values
+        , links = filter-map (\(name, one) -> case one of
+            Links link ids -> Some (name, link, ids)
+            _ -> None) values
+        , sets = append (doing.sets time actor) (if doing.does == Removes then [] else stamps) }
     outcome <- transaction-or (\why -> general (from-failure about doing why)) db (\_ -> (case doing.does of
       Adds -> add db job
       _ -> with-each db job chosen [] []))
@@ -450,16 +432,15 @@ lifted outcome = map-err (\why -> general (Failed why)) outcome
 kept: Job actor r -> Result Failure a -> Result (Trouble r) a
 kept job outcome = map-err (\why -> general (from-failure job.about job.doing why)) outcome
 
-not-taken: Action actor r -> Asked -> List String
-not-taken doing given = filter (\name -> not (elem name doing.links)) (map (\(name, _) -> name) given.links)
-
 -- | All that a transaction needs to know.
 data Job actor r = {
   about: Resource actor r,
   doing: Action actor r,
   actor: actor,
-  values: List (Given r),
-  links: List (String, List I64),
+  -- | What somebody gives it, and what it sets by itself.
+  given: List (Given r),
+  links: List (String, Link actor, List I64),
+  sets: List (Given r),
 }
 
 -- In what follows, a transaction is under way.
@@ -468,9 +449,9 @@ add: Db r -> Job actor t -> [IO, STM] Result (Trouble t) (Done t)
 add db job = do
   let table = job.about.known.table
   _ <-? only-seen db job None
-  id <-? add-row db table job.values |> kept job
+  id <-? add-row db table (append job.given job.sets) |> kept job
   touched <-? link-all db job id job.links []
-  allowed <-? count-rows db table (both (is job.about.id id) (scoped (job.doing.allows job.actor))) |> lifted
+  allowed <-? count-rows db table (both (is (row-id table) id) (scoped (job.doing.allows job.actor))) |> lifted
   if allowed == 0 then Err (general Refused) else do
     others <-? check-outcome db job.about id
     Ok (Done { ids = [id], news = news-of job [id] (append touched others) })
@@ -503,8 +484,8 @@ with-one db job chosen = do
 -- | The row that a statement may touch: this version of it, if the policies still allow it.
 target-row: Job actor t -> Row t -> Condition t
 target-row job before = all-of
-  [is job.about.id before.id
-  , is job.about.version before.version
+  [is (row-id job.about.known.table) before.id
+  , is (row-version job.about.known.table) before.version
   , scoped (job.about.known.seen job.actor)
   , scoped (job.doing.allows job.actor)
   ]
@@ -513,9 +494,9 @@ alter: Db r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (Strin
 alter db job before = do
   let
     about = job.about
-    next = Given { column = about.version.column, cell = Whole (wrapping-add-i64 before.version 1) }
+    next = give (row-version about.known.table) (wrapping-add-i64 before.version 1)
   _ <-? only-seen db job (Some before)
-  changed <-? change-rows db about.known.table (append job.values [next]) (target-row job before) |> kept job
+  changed <-? change-rows db about.known.table (concat-map identity [job.given, job.sets, [next]]) (target-row job before) |> kept job
   _ <-? was-there changed
   touched <-? link-all db job before.id job.links []
   others <-? check-outcome db about before.id
@@ -530,7 +511,7 @@ was-there count = if count == 1 then Ok () else Err (general (Failed (Busy "the 
 remove: Db r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (String, I64))
 remove db job before = do
   let about = job.about
-  links <-? all-links db about.links before.id [] |> lifted
+  links <-? all-links db (links-in about.inputs) before.id [] |> lifted
   removed <-? remove-rows db about.known.table (target-row job before) |> kept job
   _ <-? was-there removed
   Ok (linked-with about links)
@@ -543,12 +524,12 @@ plain-row db about id = do
     [[Say "SELECT "]
     , listed (map (\column -> [Say (place about.known.table.name column)]) columns)
     , [Say (string/concat-all [" FROM ", quoted about.known.table.name, " WHERE "])]
-    , written (is about.id id) about.known.table.name
+    , written (is (row-id about.known.table) id) about.known.table.name
     ])
   Ok (map (\cells ->
     let
       named = zip (map (\column -> column.name) columns) cells
-      version = case lookup about.version.column.name named of
+      version = case lookup "version" named of
         Some (Whole number) -> number
         _ -> 0
     in Row { id, version, cells = named }) (head found))
@@ -559,7 +540,7 @@ plain-row db about id = do
 check-outcome: Db r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
 check-outcome db about id = do
   after <-? plain-row db about id |> lifted
-  links <-? all-links db about.links id [] |> lifted
+  links <-? all-links db (links-in about.inputs) id [] |> lifted
   case after of
     None -> Err (general Missing)
     Some row -> case filter-map (\check -> check (Outcome { row, links })) about.checks of
@@ -567,27 +548,25 @@ check-outcome db about id = do
       wrong -> Err (general (Invalid wrong))
 
 -- | The ids of the rows of each link, whoever asks.
-all-links: Db r -> List (Link actor t) -> Id t -> List (String, List I64) -> [IO, STM] Result Failure (List (String, List I64))
+all-links: Db r -> List (String, Link actor) -> Id t -> List (String, List I64) -> [IO, STM] Result Failure (List (String, List I64))
 all-links db links id found = case links of
   [] -> Ok found
-  link : rest -> do
+  (name, link) : rest -> do
     ids <-? linked-ids db link id
-    all-links db rest id (append found [(link.name, ids)])
+    all-links db rest id (append found [(name, ids)])
 
 -- | The rows of these links, each with the name of its resource.
 linked-with: Resource actor r -> List (String, List I64) -> List (String, I64)
-linked-with about links = concat-map (\link -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup link.name links))) about.links
+linked-with about links = concat-map (\(name, link) -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup name links))) (links-in about.inputs)
 
 -- | Whoever changes a column to refer to another row has to see that one. It can keep what it
 -- had.
 only-seen: Db r -> Job actor t -> (before: Option (Row t)) -> [IO, STM] Result (Trouble t) Unit
 only-seen db job before = do
   let
-    chosen = filter-map (\given -> (case references job.about [given.column] of
-      [(column, to)] -> (case given.cell of
-        Whole id -> if any (\accepted -> accepted.name == column.name) job.doing.accepts && not (had before column given.cell) then Some (column.name, to, id) else None
-        _ -> None)
-      _ -> None)) job.values
+    chosen = filter-map (\given -> (case (referring job.about [given.column], given.cell) of
+      ([(column, to)], Whole id) | not (had before column given.cell) -> Some (column.name, to, id)
+      _ -> None)) job.given
   wrong <-? unseen db job.actor chosen [] |> lifted
   if is-empty wrong then Ok () else Err (general (Invalid wrong))
 
@@ -607,29 +586,27 @@ unseen db actor chosen wrong = case chosen of
 referred: Resource actor r -> Row r -> List (String, I64)
 referred about row = filter-map (\(column, to) -> (case lookup column.name row.cells of
   Some (Whole id) -> Some (to.name, id)
-  _ -> None)) (references about about.known.table.columns)
+  _ -> None)) (references about.inputs)
 
 -- | Give a row these links in place of those that it has. Links to rows that this person can't
 -- see stay, and keep their place in the list. To name such a row is an error, whether it's
 -- linked or not, so that nobody finds out by trying. It gives the rows whose links changed.
-link-all: Db r -> Job actor t -> Id t -> List (String, List I64) -> List (String, I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
+link-all: Db r -> Job actor t -> Id t -> List (String, Link actor, List I64) -> List (String, I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
 link-all db job id wanted touched = case wanted of
   [] -> Ok touched
-  (name, chosen) : rest -> case link-called job.about name of
-    None -> link-all db job id rest touched
-    Some link -> do
-      ids <-? relink db job link id (nub chosen)
-      link-all db job id rest (append touched (map (\one -> (link.to.name, one)) ids))
+  (name, link, chosen) : rest -> do
+    ids <-? relink db job name link id (nub chosen)
+    link-all db job id rest (append touched (map (\one -> (link.to.name, one)) ids))
 
-relink: Db r -> Job actor t -> Link actor t -> Id t -> List I64 -> [IO, STM] Result (Trouble t) (List I64)
-relink db job link id chosen = do
+relink: Db r -> Job actor t -> (name: String) -> Link actor -> Id t -> List I64 -> [IO, STM] Result (Trouble t) (List I64)
+relink db job name link id chosen = do
   old <-? linked-ids db link id |> lifted
   known <-? titles db link.to job.actor (append chosen old) |> lifted
   let
     visible-ids = map (\(one, _) -> one) known
     after = with-hidden 0 old (\one -> elem one visible-ids) chosen
     is-long = \ids -> not (is-empty (drop 200 ids))
-    wrong = \words -> Err (general (Invalid [(link.name, words)]))
+    wrong = \words -> Err (general (Invalid [(name, words)]))
   if any (\one -> not (elem one visible-ids)) chosen then wrong "Choose from the list."
     else if is-long after then wrong (string/concat-all ["This can only have ", string/from-i64 most-links, "."])
     else if is-long (filter (\one -> elem one visible-ids) old) then wrong "These are too many to change here."
@@ -645,7 +622,7 @@ with-hidden at old shown list = case old of
   [] -> list
   id : rest -> with-hidden (at + 1) rest shown (if shown id then list else concat-map identity [take at list, [id], drop at list])
 
-linked-ids: Db r -> Link actor t -> Id t -> [IO, STM] Result Failure (List I64)
+linked-ids: Db r -> Link actor -> Id t -> [IO, STM] Result Failure (List I64)
 linked-ids db link id = do
   let order = maybe (quoted link.theirs) quoted link.place
   found <-? rows db [Wholes]
@@ -655,7 +632,7 @@ linked-ids db link id = do
     [Whole one] -> Some one
     _ -> None)) found)
 
-link-insert: Link actor t -> Id t -> List I64 -> Sql
+link-insert: Link actor -> Id t -> List I64 -> Sql
 link-insert link id after =
   let
     columns = string/join (append [quoted link.mine, quoted link.theirs] (maybe [] (\name -> [quoted name]) link.place)) ", "
@@ -674,18 +651,20 @@ numbered-from at make all = case all of
 -- | A failure of the database in terms of the resource.
 from-failure: Resource actor r -> Action actor r -> Failure -> Problem r
 from-failure about doing failure = case failure of
-  Taken rule -> Invalid [(column-of about rule, maybe "Another one has this already." identity (lookup rule about.explained))]
-  Unfit rule -> Invalid [(column-of about rule, maybe "This isn't allowed here." identity (lookup rule about.explained))]
+  Taken rule -> Invalid [blamed about rule "Another one has this already."]
+  Unfit rule -> Invalid [blamed about rule "This isn't allowed here."]
   Dangling _ -> Invalid [("", if doing.does == Removes then "Other entries still refer to this, so it can't be deleted." else "It refers to something that isn't there any more.")]
   _ -> Failed failure
 
--- | The column that a constraint is about. For one that can't be empty, the databases name the
+-- | The input that a constraint is about, and what to say: what one explains, or the usual words
+-- for the column that the table names. For a column that can't be empty, the databases name the
 -- column itself.
-column-of: Resource actor r -> (rule: String) -> String
-column-of about rule = case (lookup rule about.known.table.rules, without-start (about.known.table.name <> ".") rule) of
-  (Some column, _) -> column
-  (_, Some column) -> column
-  _ -> ""
+blamed: Resource actor r -> (rule: String) -> (usual: String) -> (String, String)
+blamed about rule usual =
+  let
+    column = maybe (maybe "" identity (without-start (about.known.table.name <> ".") rule)) identity (lookup rule about.known.table.rules)
+    explaining = \input -> map (\words -> (input.name, words)) (lookup rule input.explains)
+  in maybe (column, usual) identity (find-map explaining about.inputs)
 
 -- News
 

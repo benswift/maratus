@@ -7,16 +7,17 @@ import data/time/timestamp (Timestamp)
 
 import maratus/data (Id)
 import maratus/data/table (
-  Choice, Column, Everything, Field, Given, Nothing, Only, Reach, either-of, give, is, narrowed
+  Choice, Everything, Field, Nothing, Only, Reach, either-of, give, is, narrowed
 )
 import maratus/resource (
-  Action, Input, Subject, adding, changing, input, refers, removing
+  Action, Input, Subject, add, changing, delete, edit, filtered, input, listed, only-in, only-shown,
+  refers, setting, stamped, tallied
 )
 
 import admin/schema (Account, AccountRole, account-role)
 
 export Role (..), role-of, Actor (..)
-export Ownership (..), seen, changed-by, only-admins, stamps, inputs, actions
+export Ownership (..), seen, changed-by, only-admins, inputs, actions
 
 data Role
   | Viewer
@@ -60,34 +61,25 @@ only-admins actor = case actor.role of
   Admin -> Everything
   _ -> Nothing
 
--- | What every change sets.
-stamps: Ownership r s -> Timestamp -> Actor -> List (Given r)
-stamps about time _ = [give about.changed-at time]
-
--- | The inputs of these columns.
+-- | The inputs of these columns. A form asks for none of them, except that for a new owner.
 inputs: Ownership r s -> Subject Actor Account -> List (Input Actor r)
 inputs about accounts =
-  [input "State" about.state
-  , refers "Owner" about.owner accounts
-  , input "Changed" about.changed-at
+  [input "State" about.state |> only-shown |> listed |> tallied
+  , refers "Owner" about.owner accounts |> only-in ["hand-over"] |> listed |> filtered
+  , stamped "Changed" about.changed-at
   ]
 
--- | Add, edit, publish, take back, hand over and delete. The first two accept these columns
--- and links. Whoever adds something owns it. `others` are what else its owner can do with a
--- row, and come after Edit.
-actions: Ownership r s -> (accepts: List (Column r)) -> (links: List String) -> (others: List (Action Actor r)) -> List (Action Actor r)
-actions about accepts links others =
-  let
-    owner = \actor -> changed-by about actor
-    in-state = \state actor -> narrowed (changed-by about actor) (Only (is about.state state))
+-- | Add, edit, publish, take back, hand over and delete. Whoever adds something owns it.
+-- `others` are what else people can do with a row, and come after Edit.
+actions: Ownership r s -> (others: List (Action Actor r)) -> List (Action Actor r)
+actions about others =
+  let in-state = \state actor -> narrowed (changed-by about actor) (Only (is about.state state))
   in concat-map identity
-    [[Action { ..adding "new" "Add" "Added.", accepts, links, sets = \_ actor -> [give about.owner actor.id], allows = owner }
-      , Action { ..changing "edit" "Edit" "Saved.", accepts, links, allows = owner }
-      ]
-    , map (\one -> Action { ..one, allows = owner }) others
-    , [Action { ..changing "publish" "Publish" "Published.", sets = \_ _ -> [give about.state about.published], allows = in-state about.draft }
-      , Action { ..changing "unpublish" "Back to draft" "It's a draft again.", sets = \_ _ -> [give about.state about.draft], allows = in-state about.published }
-      , Action { ..changing "hand-over" "Change owner" "It has a new owner.", accepts = [about.owner.column], allows = only-admins }
-      , Action { ..removing "delete" "Delete" "Deleted.", asks = "This can't be undone.", allows = in-state about.draft }
+    [[Action { ..add (changed-by about), sets = \_ actor -> [give about.owner actor.id] }, edit (changed-by about)]
+    , others
+    , [changing "publish" "Publish" "Published." (in-state about.draft) |> setting about.state about.published
+      , changing "unpublish" "Back to draft" "It's a draft again." (in-state about.published) |> setting about.state about.draft
+      , changing "hand-over" "Change owner" "It has a new owner." only-admins
+      , delete (in-state about.draft)
       ]
     ]

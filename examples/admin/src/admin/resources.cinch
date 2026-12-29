@@ -1,77 +1,51 @@
--- The resources of the admin. Each names the columns of its table that people see, and
--- declares what isn't in the migrations: labels, checks, links and who may do what.
+-- The resources of the admin. Each has an input for all that people see of a row, and declares
+-- what isn't in the migrations: labels, checks, links, what a list does, and who may do what.
 import maratus/data/table (Everything, Nothing, Only, is, narrowed, not-null, not-so)
 import maratus/resource (
-  Action, Markdown, Outcome, Picture, Resource, adding, changing, email, found-by, holds, input,
-  linked, may-refer, needed, removing, resource, shaped, up-to, with-help
+  Action, Input, Markdown, Outcome, Picture, Resource, Subject, add, asking, changing, delete, edit,
+  email, explained, filtered, found-by, holds, in-order, input, linked, listed, may-refer, needed,
+  only-in, resource, rising, searched, shaped, tallied, up-to, with-help
 )
 
-import admin/rights (Actor, Admin, Editor, Viewer)
+import admin/rights (Actor, Ownership, Viewer)
 import admin/rights as rights
 import admin/schema
 import admin/subjects as subjects
 
 export people, publications, events, talks, projects, tags, accounts
 
+-- | A resource whose rows have an owner, and that somebody publishes. Its list and its pages
+-- have the state, the owner and the last change after these inputs, and the actions for them.
+owned: Subject Actor r -> Ownership r s -> List (Input Actor r) -> (others: List (Action Actor r)) -> Resource Actor r
+owned known rules inputs others = resource known (append inputs (rights/inputs rules subjects/accounts)) (rights/actions rules others)
+
 people: Resource Actor Person
-people = Resource
-  { ..resource subjects/people "People" person.id person.version
-  , inputs = append
-      [input "Name" person.name |> needed |> up-to 200
-      , input "Portrait" person.portrait |> shaped Picture
-      , input "Position" person.job |> up-to 200
-      , input "Email" person.email |> email
-      , input "Joined" person.joined-on
-      , input "Biography" person.biography |> shaped Markdown
-      ] (rights/inputs subjects/person-owned subjects/accounts)
-  , listed = [person.job.column, person.state.column, person.owner-id.column, person.changed-at.column]
-  , searched = [person.name.column, person.job.column, person.email.column]
-  , sorted = [person.name.column, person.job.column, person.joined-on.column, person.owner-id.column, person.changed-at.column]
-  , narrowed = [person.state.column, person.owner-id.column]
-  , tallied = Some person.state.column
-  , links =
-      [linked "publications" "Publications" authorship-table authorship.person-id authorship.publication-id None subjects/publications |> found-by "authors"
-      , linked "talks" "Talks" speaker-table speaker.person-id speaker.talk-id None subjects/talks |> found-by "speakers"
-      , linked "projects" "Projects" member-table member.person-id member.project-id None subjects/projects |> found-by "members"
-      ]
-  , explained = [("person_email_key", "Somebody else has this address.")]
-  , stamps = \time actor -> rights/stamps subjects/person-owned time actor
-  , actions = rights/actions subjects/person-owned
-      [person.name.column, person.job.column, person.email.column, person.joined-on.column, person.biography.column] []
-      [Action { ..changing "portrait" "Portrait" "Saved.", accepts = [person.portrait.column] }]
-  }
+people = owned subjects/people subjects/person-owned
+  [input "Name" person.name |> needed |> up-to 200
+  , input "Portrait" person.portrait |> shaped Picture |> only-in ["portrait"]
+  , input "Position" person.job |> up-to 200 |> listed |> searched
+  , input "Email" person.email |> email |> searched |> explained "person_email_key" "Somebody else has this address."
+  , input "Joined" person.joined-on |> listed
+  , input "Biography" person.biography |> shaped Markdown
+  , linked "publications" "Publications" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors"
+  , linked "talks" "Talks" speaker.person-id speaker.talk-id subjects/talks |> found-by "speakers"
+  , linked "projects" "Projects" member.person-id member.project-id subjects/projects |> found-by "members"
+  ]
+  [changing "portrait" "Portrait" "Saved." (rights/changed-by subjects/person-owned)]
 
 publications: Resource Actor Publication
 publications = Resource
-  { ..resource subjects/publications "Publications" publication.id publication.version
-  , inputs = append
+  { ..owned subjects/publications subjects/publication-owned
       [input "Title" publication.title |> needed |> up-to 500
-      , input "Kind" publication.kind
-      , input "Year" publication.year
-      , input "Venue" publication.venue |> with-help "The journal, publisher or conference." |> up-to 300
-      , input "DOI" publication.doi |> with-help "For example 10.1000/182, without https://doi.org/."
+      , input "Kind" publication.kind |> listed |> filtered
+      , input "Year" publication.year |> listed |> explained "publication_year_check" "Choose a year from 1500 to 2200."
+      , linked "authors" "Authors" authorship.publication-id authorship.person-id subjects/people |> in-order authorship.position |> listed |> filtered
+      , input "Venue" publication.venue |> with-help "The journal, publisher or conference." |> up-to 300 |> searched
+      , input "DOI" publication.doi |> with-help "For example 10.1000/182, without https://doi.org/." |> searched |> explained "publication_doi_key" "Another publication has this DOI."
       , input "Abstract" publication.abstract |> shaped Markdown
-      ] (rights/inputs subjects/publication-owned subjects/accounts)
-  , listed = [publication.year.column, publication.kind.column, publication.state.column, publication.owner-id.column]
-  , searched = [publication.title.column, publication.venue.column, publication.doi.column]
-  , sorted = [publication.title.column, publication.year.column, publication.kind.column, publication.owner-id.column]
-  , narrowed = [publication.state.column, publication.kind.column, publication.owner-id.column]
-  , tallied = Some publication.state.column
-  , links =
-      [linked "authors" "Authors" authorship-table authorship.publication-id authorship.person-id (Some authorship.position) subjects/people
-      , linked "tags" "Tags" publication-tag-table publication-tag.publication-id publication-tag.tag-id None subjects/tags
-      ]
-  , listed-links = ["authors"]
-  , narrowed-links = ["authors", "tags"]
-  , explained =
-      [("publication_doi_key", "Another publication has this DOI.")
-      , ("publication_year_check", "Choose a year from 1500 to 2200.")
-      ]
+      , linked "tags" "Tags" publication-tag.publication-id publication-tag.tag-id subjects/tags |> filtered
+      ] []
   , checks = [needs-author]
-  , stamps = \time actor -> rights/stamps subjects/publication-owned time actor
-  , actions = rights/actions subjects/publication-owned
-      [publication.title.column, publication.kind.column, publication.year.column, publication.venue.column, publication.doi.column, publication.abstract.column]
-      ["authors", "tags"] []
   }
 
 needs-author: Outcome Publication -> Option (String, String)
@@ -81,114 +55,56 @@ needs-author after =
     else None
 
 events: Resource Actor Event
-events = Resource
-  { ..resource subjects/events "Events" event.id event.version
-  , inputs = append
-      [input "Title" event.title |> needed |> up-to 300
-      , input "Place" event.place |> up-to 300
-      , input "First day" event.starts-on
-      , input "Last day" event.ends-on |> with-help "Only if it goes on for longer than a day."
-      , input "Description" event.description |> shaped Markdown
-      ] (rights/inputs subjects/event-owned subjects/accounts)
-  , listed = [event.starts-on.column, event.place.column, event.state.column, event.owner-id.column]
-  , searched = [event.title.column, event.place.column]
-  , sorted = [event.starts-on.column, event.title.column, event.place.column]
-  , narrowed = [event.state.column, event.owner-id.column]
-  , tallied = Some event.state.column
-  , links = [linked "talks" "Talks" talk-table (not-null talk.event-id) talk.id None subjects/talks |> found-by "event_id"]
-  , explained = [("event_ends_on_check", "The last day is before the first.")]
-  , stamps = \time actor -> rights/stamps subjects/event-owned time actor
-  , actions = rights/actions subjects/event-owned
-      [event.title.column, event.place.column, event.starts-on.column, event.ends-on.column, event.description.column] [] []
-  }
+events = owned subjects/events subjects/event-owned
+  [input "Title" event.title |> needed |> up-to 300
+  , input "First day" event.starts-on |> listed |> rising
+  , input "Last day" event.ends-on |> with-help "Only if it goes on for longer than a day." |> explained "event_ends_on_check" "The last day is before the first."
+  , input "Place" event.place |> up-to 300 |> listed |> searched
+  , input "Description" event.description |> shaped Markdown
+  , linked "talks" "Talks" (not-null talk.event-id) talk.id subjects/talks |> found-by "event_id"
+  ] []
 
 talks: Resource Actor Talk
-talks = Resource
-  { ..resource subjects/talks "Talks" talk.id talk.version
-  , inputs = append
-      [input "Title" talk.title |> needed |> up-to 300
-      , may-refer "Event" talk.event-id subjects/events
-      , input "Day" talk.given-on
-      , input "Abstract" talk.abstract |> shaped Markdown
-      ] (rights/inputs subjects/talk-owned subjects/accounts)
-  , listed = [talk.event-id.column, talk.given-on.column, talk.state.column, talk.owner-id.column]
-  , searched = [talk.title.column]
-  , sorted = [talk.title.column, talk.given-on.column, talk.event-id.column]
-  , narrowed = [talk.state.column, talk.event-id.column, talk.owner-id.column]
-  , tallied = Some talk.state.column
-  , links =
-      [linked "speakers" "Speakers" speaker-table speaker.talk-id speaker.person-id (Some speaker.position) subjects/people
-      , linked "tags" "Tags" talk-tag-table talk-tag.talk-id talk-tag.tag-id None subjects/tags
-      ]
-  , listed-links = ["speakers"]
-  , narrowed-links = ["speakers", "tags"]
-  , stamps = \time actor -> rights/stamps subjects/talk-owned time actor
-  , actions = rights/actions subjects/talk-owned
-      [talk.title.column, talk.event-id.column, talk.given-on.column, talk.abstract.column] ["speakers", "tags"] []
-  }
+talks = owned subjects/talks subjects/talk-owned
+  [input "Title" talk.title |> needed |> up-to 300
+  , linked "speakers" "Speakers" speaker.talk-id speaker.person-id subjects/people |> in-order speaker.position |> listed |> filtered
+  , may-refer "Event" talk.event-id subjects/events |> listed |> filtered
+  , input "Day" talk.given-on |> listed
+  , input "Abstract" talk.abstract |> shaped Markdown
+  , linked "tags" "Tags" talk-tag.talk-id talk-tag.tag-id subjects/tags |> filtered
+  ] []
 
 projects: Resource Actor Project
-projects = Resource
-  { ..resource subjects/projects "Projects" project.id project.version
-  , inputs = append
-      [input "Title" project.title |> needed |> up-to 300
-      , input "First day" project.starts-on
-      , input "Last day" project.ends-on |> with-help "Leave this empty while it goes on."
-      , input "Summary" project.summary |> shaped Markdown
-      ] (rights/inputs subjects/project-owned subjects/accounts)
-  , listed = [project.starts-on.column, project.ends-on.column, project.state.column, project.owner-id.column]
-  , searched = [project.title.column, project.summary.column]
-  , sorted = [project.starts-on.column, project.title.column]
-  , narrowed = [project.state.column, project.owner-id.column]
-  , tallied = Some project.state.column
-  , links = [linked "members" "Members" member-table member.project-id member.person-id (Some member.position) subjects/people]
-  , listed-links = ["members"]
-  , narrowed-links = ["members"]
-  , explained = [("project_ends_on_check", "The last day is before the first.")]
-  , stamps = \time actor -> rights/stamps subjects/project-owned time actor
-  , actions = rights/actions subjects/project-owned
-      [project.title.column, project.starts-on.column, project.ends-on.column, project.summary.column] ["members"] []
-  }
+projects = owned subjects/projects subjects/project-owned
+  [input "Title" project.title |> needed |> up-to 300
+  , linked "members" "Members" member.project-id member.person-id subjects/people |> in-order member.position |> listed |> filtered
+  , input "First day" project.starts-on |> listed |> rising
+  , input "Last day" project.ends-on |> with-help "Leave this empty while it goes on." |> listed |> explained "project_ends_on_check" "The last day is before the first."
+  , input "Summary" project.summary |> shaped Markdown |> searched
+  ] []
 
 -- | Everybody sees the tags, and editors can add one. Only admins change those that others use.
 tags: Resource Actor Tag
-tags = Resource
-  { ..resource subjects/tags "Tags" tag.id tag.version
-  , inputs = [input "Name" tag.name |> needed |> up-to 60]
-  , links =
-      [linked "publications" "Publications" publication-tag-table publication-tag.tag-id publication-tag.publication-id None subjects/publications |> found-by "tags"
-      , linked "talks" "Talks" talk-tag-table talk-tag.tag-id talk-tag.talk-id None subjects/talks |> found-by "tags"
-      ]
-  , listed-links = ["publications", "talks"]
-  , explained = [("tag_name_key", "There's a tag with this name already.")]
-  , actions =
-      [Action { ..adding "new" "Add" "Added.", accepts = [tag.name.column], allows = \actor -> (case actor.role of
-          Viewer -> Nothing
-          _ -> Everything) }
-      , Action { ..changing "edit" "Edit" "Saved.", accepts = [tag.name.column], allows = rights/only-admins }
-      , Action { ..removing "delete" "Delete" "Deleted.", asks = "It's also removed from everything that has this tag.", allows = rights/only-admins }
-      ]
-  }
+tags = resource subjects/tags
+  [input "Name" tag.name |> needed |> up-to 60 |> explained "tag_name_key" "There's a tag with this name already."
+  , linked "publications" "Publications" publication-tag.tag-id publication-tag.publication-id subjects/publications |> found-by "tags" |> listed
+  , linked "talks" "Talks" talk-tag.tag-id talk-tag.talk-id subjects/talks |> found-by "tags" |> listed
+  ]
+  [add (\actor -> case actor.role of
+      Viewer -> Nothing
+      _ -> Everything)
+  , edit rights/only-admins
+  , delete rights/only-admins |> asking "It's also removed from everything that has this tag."
+  ]
 
 -- | Only admins change these. Nobody can take their own rights away, so there's always one
 -- who has them.
 accounts: Resource Actor Account
-accounts = Resource
-  { ..resource subjects/accounts "Accounts" account.id account.version
-  , inputs =
-      [input "Name" account.name |> needed |> up-to 100
-      , input "Role" account.role
-      , input "Active" account.active |> with-help "Nobody can sign in with an inactive account, and whoever is signed in with it is signed out."
-      ]
-  , listed = [account.role.column, account.active.column]
-  , searched = [account.name.column]
-  , sorted = [account.name.column, account.role.column]
-  , narrowed = [account.role.column, account.active.column]
-  , tallied = Some account.role.column
-  , explained = [("account_name_key", "There's an account with this name already.")]
-  , actions =
-      [Action { ..adding "new" "Add" "Added.", accepts = [account.name.column, account.role.column], allows = rights/only-admins }
-      , Action { ..changing "edit" "Edit" "Saved.", accepts = [account.name.column, account.role.column, account.active.column]
-          , allows = \actor -> narrowed (rights/only-admins actor) (Only (not-so (is account.id actor.id))) }
-      ]
-  }
+accounts = resource subjects/accounts
+  [input "Name" account.name |> needed |> up-to 100 |> explained "account_name_key" "There's an account with this name already."
+  , input "Role" account.role |> listed |> tallied
+  , input "Active" account.active |> with-help "Nobody can sign in with an inactive account, and whoever is signed in with it is signed out." |> only-in ["edit"] |> listed |> filtered
+  ]
+  [add rights/only-admins
+  , edit (\actor -> narrowed (rights/only-admins actor) (Only (not-so (is account.id actor.id))))
+  ]

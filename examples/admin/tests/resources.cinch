@@ -9,13 +9,15 @@ import text/scan as scan
 
 import maratus/data (Db, Failure, Id, explain, query, transaction)
 import maratus/data/sql (Put, Say, Sql, Whole, change)
-import maratus/data/table (add-row, give)
+import maratus/data/table (Table, add-row, give)
 import maratus/resource (
-  Action, Failed, Invalid, Link, Missing, Problem, Refused, Resource, Stale, Unaccepted,
-  action-called, as-target, gaps, shown-text
+  Action, Failed, Input, Invalid, Missing, Problem, Refused, Resource, Seen, Stale, Subject,
+  Unaccepted, as-target, falling, filtered, found-by, gaps, ids-text, in-order, input, linked,
+  only-in, row-version, shaped, shown-text, tallied, up-to
 )
+import maratus/resource (Markdown)
 import maratus/resource/store (
-  Asked, Chosen, Done, Found, Search, Seen, Trouble, act, asked, choices, everything, find-rows, one
+  Chosen, Done, Found, Search, Trouble, act, asked, choices, everything, find-rows, one
 )
 import maratus/testing (Test, suite)
 import maratus/testing/postgres (on-postgres)
@@ -24,7 +26,8 @@ import maratus/testing/sqlite (on-sqlite)
 import admin/resources (events, people, publications, tags, talks)
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
-  Event, Person, Tag, account, account-role, account-table, migrations, person, programme
+  Event, Person, Tag, account, account-role, account-table, authorship, migrations, person,
+  person-table, programme
 )
 import admin/subjects (sees)
 import admin/subjects as subjects
@@ -77,49 +80,42 @@ declarations =
   let
     anybody = Actor { id = Id 0, name = "", role = Admin }
     found = \about -> string/join (gaps anybody about) "; "
-    new-only = \change -> { ..people, actions = map (\one -> change one) (take 1 people.actions) }
-    without = \name columns -> filter (\one -> one.name /= name) columns
+    changed = \name change -> found (Resource { ..people, inputs = map (\one -> if one.name == name then change one else one) people.inputs })
+    more = \one -> found (Resource { ..people, inputs = append people.inputs [one] })
   in
     [assert-eq "the real ones have none" "" (string/join [found people, string/join (gaps anybody publications) "; ", string/join (gaps anybody tags) "; "] "")
-    , assert-eq "a column without an input"
-        "people: listed names the column job, which has no input; people: searched names the column job, which has no input; people: sorted names the column job, which has no input; people: the action new: it accepts job, which has no input; people: the action edit: it accepts job, which has no input"
-        (found (Resource { ..people, inputs = filter (\one -> one.column.name /= "job") people.inputs }))
-    , assert-eq "a new row without all that it needs" "people: the action new: a new row needs name, and nothing gives it one"
-        (found (new-only (\one -> Action { ..one, accepts = without "name" one.accepts })))
+    , assert-eq "a title without an input" "people: the title name has no input; people: the action new: a new row needs name, and nothing gives it one"
+        (found (Resource { ..people, inputs = filter (\one -> one.name /= "name") people.inputs }))
+    , assert-eq "a table without a version" "people: the table person has no column version"
+        (found (Resource { ..people, known = Subject { ..people.known, table = Table { ..people.known.table, columns = filter (\one -> one.name /= "version") people.known.table.columns } } }))
     , assert-eq "a new row without an owner" "people: the action new: a new row needs owner_id, and nothing gives it one"
-        (found (new-only (\one -> Action { ..one, sets = \_ _ -> [] })))
-    , assert-eq "a column that only the database sets" "people: the action new: it accepts version, which has no input; people: the action new: it accepts version, which only the database sets"
-        (found (new-only (\one -> Action { ..one, accepts = person.version.column : one.accepts })))
-    , assert-eq "a column that's given twice" "people: the action new: it accepts owner_id and also sets it"
-        (found (new-only (\one -> Action { ..one, accepts = person.owner-id.column : one.accepts })))
-    , assert-eq "a time that nobody can type" "people: the action new: it accepts changed_at, and forms can't ask for a time; people: the action new: it accepts changed_at and also sets it"
-        (found (new-only (\one -> Action { ..one, accepts = person.changed-at.column : one.accepts })))
-    , assert-eq "a link that isn't there" "people: listed-links names a link that isn't there: friends; people: the action new: it takes a link that isn't there: friends"
-        (found (Resource { ..new-only (\one -> Action { ..one, links = ["friends"] }), listed-links = ["friends"] }))
-    , assert-eq "a link without a table in between" "events: the action new: it takes the link talks, which can only be shown, because there's no table in between"
-        (string/join (gaps anybody (Resource { ..events, actions = map (\one -> Action { ..one, links = ["talks"] }) (take 1 events.actions) })) "; ")
-    , assert-eq "what a list can't be narrowed by" "people: a list can't be narrowed by page, because its address uses the name for something else; people: a list can't be narrowed by job, because it has no values to choose from; people: narrowed-links names a link that isn't there: page"
-        (found (Resource { ..people, narrowed = person.job.column : people.narrowed, narrowed-links = ["publications", "page"] }))
-    , assert-eq "a link with the name of a column" "people: there are two columns or links called job"
-        (found (Resource { ..people, links = map (\link -> Link { ..link, name = if link.name == "talks" then "job" else link.name }) people.links }))
-    , assert-eq "a constraint that isn't there" "people: explained names a constraint that isn't there: person_mail_key"
-        (found (Resource { ..people, explained = [("person_mail_key", "")] }))
-    , assert-eq "a picture with something else" "people: the action new: it accepts the picture portrait, so it has to be a change that accepts nothing else"
-        (found (new-only (\one -> Action { ..one, accepts = person.portrait.column : one.accepts })))
-    , assert-eq "two actions with one name" "people: there are two actions called new"
-        (found (Resource { ..people, actions = append (take 1 people.actions) (take 1 people.actions) }))
+        (found (Resource { ..people, actions = map (\one -> if one.name == "new" then Action { ..one, sets = \_ _ -> [] } else one) people.actions }))
+    , assert-eq "a column that only the database sets" "people: the action new: it asks for version, which only the database sets"
+        (more (input "Version" (row-version person-table) |> only-in ["new"]))
+    , assert-eq "a column that's given twice" "people: the action new: it asks for owner_id and also sets it" (changed "owner_id" (\one -> only-in ["new"] one))
+    , assert-eq "a time that nobody can type" "people: the action new: it asks for changed_at and also sets it; people: the action new: it asks for changed_at, and forms can't ask for a time"
+        (changed "changed_at" (\one -> only-in ["new"] one))
+    , assert-eq "a link without a table in between" "events: the action new: it asks for talks, which can only be shown, because there's no table in between"
+        (string/join (gaps anybody (Resource { ..events, inputs = map (\one -> if one.name == "talks" then only-in ["new"] one else one) events.inputs })) "; ")
+    , assert-eq "a picture with something else" "people: the action new: it asks for portrait, so it has to be a change that asks for nothing else" (changed "portrait" (\one -> only-in ["new"] one))
+    , assert-eq "an action that isn't there" "people: portrait is in the form of an action that isn't there: portray" (changed "portrait" (\one -> only-in ["portray"] one))
+    , assert-eq "a column without values to choose from" "people: job can't narrow a list, because it has no values to choose from" (changed "job" (\one -> filtered one))
+    , assert-eq "a name that addresses use" "people: page can't narrow a list, because its address uses the name for something else"
+        (more (linked "page" "Pages" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors" |> filtered))
+    , assert-eq "a tally without options" "people: owner_id can't be tallied, because it has no options" (changed "owner_id" (\one -> tallied one))
+    , assert-eq "words for a column on a link" "people: talks can't have this kind of field; people: talks is a link, so a list can't have its order; people: talks is a link, so there's no text to check"
+        (changed "talks" (\one -> one |> shaped Markdown |> falling |> up-to 3))
+    , assert-eq "words for a link on a column" "people: job can't be in the order of authorship.position; people: job isn't a link, so it has no other side"
+        (changed "job" (\one -> one |> in-order authorship.position |> found-by "authors"))
+    , assert-eq "an order from another table" "people: talks can't be in the order of authorship.position" (changed "talks" (\one -> in-order authorship.position one))
+    , assert-eq "a kind of field that doesn't suit the column" "people: joined_on can't have this kind of field" (changed "joined_on" (\one -> shaped Markdown one))
+    , assert-eq "a constraint that isn't there" "people: email explains a constraint that isn't there: person_mail_key"
+        (changed "email" (\one -> Input { ..one, explains = [("person_mail_key", "")] }))
+    , assert-eq "two inputs with one name" "people: there are two inputs called job" (more (input "Job" person.job |> only-in []))
+    , assert-eq "two actions with one name" "people: there are two actions called new" (found (Resource { ..people, actions = append people.actions (take 1 people.actions) }))
     ]
 
 -- Helpers
-
-plain: List (String, String) -> Asked
-plain values = Asked { values, links = [] }
-
--- | Do an action by its name.
-doing: Db r -> Resource Actor t -> String -> Actor -> List (Chosen t) -> Asked -> [IO, STM] Result (Trouble t) (Done t)
-doing db about name actor chosen given = case action-called about name of
-  None -> Err (Trouble { with-row = None, why = Invalid [("", "there's no action called " <> name)] })
-  Some action -> act db about action actor chosen given
 
 -- | What came of it, in one line.
 told: Result (Trouble t) (Done t) -> String
@@ -174,7 +170,7 @@ seen-by db about actor id = do
 
 new-person: Db r -> Actor -> List (String, String) -> [IO, STM] Id Person
 new-person db actor values = do
-  outcome <- doing db people "new" actor [] (plain values)
+  outcome <- act db people "new" actor [] values
   first-id outcome
 
 person-called: Db r -> Actor -> String -> [IO, STM] Id Person
@@ -184,19 +180,19 @@ person-called db actor name = new-person db actor [("name", name)]
 
 adding-people: Db r -> Cast -> [IO, STM] List (String, List Check)
 adding-people db cast = do
-  done <- doing db people "new" cast.edda [] (plain [("name", "  Greta Lindqvist "), ("job", "Professor"), ("email", "greta@example.org"), ("joined_on", "2024-02-29"), ("biography", "One\r\n\r\nTwo  ")])
+  done <- act db people "new" cast.edda [] [("name", "  Greta Lindqvist "), ("job", "Professor"), ("email", "greta@example.org"), ("joined_on", "2024-02-29"), ("biography", "One\r\n\r\nTwo  ")]
   seen <- seen-by db people cast.edda (first-id done)
-  typed <- doing db people "new" cast.edda [] (asked [give person.name "Typed", give person.joined-on (date 2020 1 31), give person.email None])
-  refused <- doing db people "new" cast.vera [] (plain [("name", "Nobody")])
-  empty <- doing db people "new" cast.edda [] (plain [("name", "  "), ("email", "greta"), ("joined_on", "2023-02-29")])
-  undeclared <- doing db people "new" cast.edda [] (plain [("name", "Eve"), ("owner_id", "1"), ("state", "published"), ("version", "9")])
-  strange-link <- doing db people "new" cast.edda [] (Asked { values = [("name", "Eve")], links = [("publications", [1])] })
-  taken <- doing db people "new" cast.eno [] (plain [("name", "Another"), ("email", "GRETA@example.org")])
-  zero <- doing db people "new" cast.edda [] (plain [("name", string/pack ['a', '\u{0}', 'b'])])
-  long <- doing db people "new" cast.edda [] (plain [("name", string/concat-all (replicate 201 "x"))])
-  quoted <- doing db people "new" cast.edda [] (plain [("name", "Robert'); DROP TABLE person; --")])
+  typed <- act db people "new" cast.edda [] (asked [give person.name "Typed", give person.joined-on (date 2020 1 31), give person.email None])
+  refused <- act db people "new" cast.vera [] [("name", "Nobody")]
+  empty <- act db people "new" cast.edda [] [("name", "  "), ("email", "greta"), ("joined_on", "2023-02-29")]
+  undeclared <- act db people "new" cast.edda [] [("name", "Eve"), ("owner_id", "1"), ("state", "published"), ("version", "9")]
+  strange-link <- act db people "new" cast.edda [] [("name", "Eve"), ("publications", "1")]
+  taken <- act db people "new" cast.eno [] [("name", "Another"), ("email", "GRETA@example.org")]
+  zero <- act db people "new" cast.edda [] [("name", string/pack ['a', '\u{0}', 'b'])]
+  long <- act db people "new" cast.edda [] [("name", string/concat-all (replicate 201 "x"))]
+  quoted <- act db people "new" cast.edda [] [("name", "Robert'); DROP TABLE person; --")]
   again <- seen-by db people cast.edda (first-id quoted)
-  dated <- doing db events "new" cast.edda [] (plain [("title", "Backwards"), ("starts_on", "2026-05-02"), ("ends_on", "2026-05-01")])
+  dated <- act db events "new" cast.edda [] [("title", "Backwards"), ("starts_on", "2026-05-02"), ("ends_on", "2026-05-01")]
   [("an editor adds a person, who is theirs and a draft",
       [assert-eq "done" "done" (told done)
       , assert-eq "text is tidied" "Greta Lindqvist" (title-in seen)
@@ -253,22 +249,22 @@ tally-in outcome = case outcome of
 changing-people: Db r -> Cast -> [IO, STM] List (String, List Check)
 changing-people db cast = do
   id <- person-called db cast.edda "Omar Haddad"
-  changed <- doing db people "edit" cast.edda [at id 1] (plain [("job", "Lecturer")])
+  changed <- act db people "edit" cast.edda [at id 1] [("job", "Lecturer")]
   after <- seen-by db people cast.edda id
-  stale <- doing db people "edit" cast.edda [at id 1] (plain [("job", "Late")])
-  hidden <- doing db people "edit" cast.eno [at id 2] (plain [("job", "Hacker")])
-  absent <- doing db people "edit" cast.eno [at (Id 999999) 1] (plain [("job", "Hacker")])
-  published <- doing db people "publish" cast.edda [at id 2] (plain [])
-  twice <- doing db people "publish" cast.edda [at id 3] (plain [])
-  not-theirs <- doing db people "edit" cast.eno [at id 3] (plain [("job", "Hacker")])
-  by-viewer <- doing db people "edit" cast.vera [at id 3] (plain [("job", "Hacker")])
-  by-admin <- doing db people "edit" cast.ada [at id 3] (plain [("job", "Senior Lecturer")])
-  given-away <- doing db people "hand-over" cast.edda [at id 4] (plain [("owner_id", string/from-i64 (number cast.eno.id))])
-  to-nobody <- doing db people "hand-over" cast.ada [at id 4] (plain [("owner_id", "999999")])
-  handed-over <- doing db people "hand-over" cast.ada [at id 4] (plain [("owner_id", string/from-i64 (number cast.eno.id))])
-  too-late <- doing db people "edit" cast.edda [at id 5] (plain [("job", "Mine")])
-  theirs <- doing db people "edit" cast.eno [at id 5] (plain [("name", "")])
-  typed <- doing db people "portrait" cast.eno [at id 5] (plain [("portrait", "../../secret")])
+  stale <- act db people "edit" cast.edda [at id 1] [("job", "Late")]
+  hidden <- act db people "edit" cast.eno [at id 2] [("job", "Hacker")]
+  absent <- act db people "edit" cast.eno [at (Id 999999) 1] [("job", "Hacker")]
+  published <- act db people "publish" cast.edda [at id 2] []
+  twice <- act db people "publish" cast.edda [at id 3] []
+  not-theirs <- act db people "edit" cast.eno [at id 3] [("job", "Hacker")]
+  by-viewer <- act db people "edit" cast.vera [at id 3] [("job", "Hacker")]
+  by-admin <- act db people "edit" cast.ada [at id 3] [("job", "Senior Lecturer")]
+  given-away <- act db people "hand-over" cast.edda [at id 4] [("owner_id", string/from-i64 (number cast.eno.id))]
+  to-nobody <- act db people "hand-over" cast.ada [at id 4] [("owner_id", "999999")]
+  handed-over <- act db people "hand-over" cast.ada [at id 4] [("owner_id", string/from-i64 (number cast.eno.id))]
+  too-late <- act db people "edit" cast.edda [at id 5] [("job", "Mine")]
+  theirs <- act db people "edit" cast.eno [at id 5] [("name", "")]
+  typed <- act db people "portrait" cast.eno [at id 5] [("portrait", "../../secret")]
   end <- seen-by db people cast.eno id
   [("the owner changes a person",
       [assert-eq "done" "done" (told changed)
@@ -351,7 +347,7 @@ titles-in outcome = case outcome of
 
 doing-quietly: Db r -> Resource Actor t -> String -> Actor -> Id t -> [IO, STM] String
 doing-quietly db about name actor id = do
-  outcome <- doing db about name actor [at id 1] (plain [])
+  outcome <- act db about name actor [at id 1] []
   told outcome
 
 searching: Db r -> Cast -> [IO, STM] List (String, List Check)
@@ -374,7 +370,7 @@ searching db cast = do
   thousand <- listed db people cast.eno ({ ..everything, words = string/concat-all (replicate 1000 "sort ") })
   long <- listed db people cast.eno ({ ..everything, words = string/concat-all (replicate 20000 "sort-sort-") })
   by-name <- listed db people cast.eno sorted
-  falling <- listed db people cast.eno ({ ..sorted, falling = True })
+  falling <- listed db people cast.eno ({ ..sorted, by = "name", falling = True })
   by-day <- listed db people cast.eno ({ ..sorted, by = "joined_on" })
   by-day-falling <- listed db people cast.eno ({ ..sorted, by = "joined_on", falling = True })
   by-owner <- listed db people cast.eno ({ ..sorted, by = "owner_id" })
@@ -439,31 +435,31 @@ linking db cast = do
   hidden <- person-called db cast.eno "Author Hidden"
   let
     paper = [("title", "On loops"), ("kind", "article"), ("year", "2026")]
-    ids = \all -> [("authors", all)]
+    authors = \all -> [("authors", ids-text all)]
     names = \seen -> links-in "authors" seen
-  made <- doing db publications "new" cast.edda [] (Asked { values = paper, links = ids [number b, number a, number b] })
+  made <- act db publications "new" cast.edda [] (append paper (authors [number b, number a, number b]))
   let id = first-id made
   first <- seen-by db publications cast.edda id
   by-person <- seen-by db people cast.edda a
-  strange <- doing db publications "edit" cast.edda [at id 1] (Asked { values = [], links = ids [number a, number hidden] })
-  nobody <- doing db publications "edit" cast.edda [at id 1] (Asked { values = [], links = ids [999999] })
-  by-admin <- doing db publications "edit" cast.ada [at id 1] (Asked { values = [], links = ids [number hidden, number b, number a] })
+  strange <- act db publications "edit" cast.edda [at id 1] (authors [number a, number hidden])
+  nobody <- act db publications "edit" cast.edda [at id 1] (authors [999999])
+  by-admin <- act db publications "edit" cast.ada [at id 1] (authors [number hidden, number b, number a])
   for-edda <- seen-by db publications cast.edda id
-  guessed <- doing db publications "edit" cast.edda [at id 2] (Asked { values = [], links = ids [number b, number a, number hidden] })
-  swapped <- doing db publications "edit" cast.edda [at id 2] (Asked { values = [], links = ids [number a, number b] })
+  guessed <- act db publications "edit" cast.edda [at id 2] (authors [number b, number a, number hidden])
+  swapped <- act db publications "edit" cast.edda [at id 2] (authors [number a, number b])
   for-ada <- seen-by db publications cast.ada id
-  same <- doing db publications "edit" cast.edda [at id 3] (Asked { values = [], links = ids [number a, number b] })
-  untouched <- doing db publications "edit" cast.edda [at id 4] (plain [("venue", "Somewhere")])
+  same <- act db publications "edit" cast.edda [at id 3] (authors [number a, number b])
+  untouched <- act db publications "edit" cast.edda [at id 4] [("venue", "Somewhere")]
   still <- seen-by db publications cast.ada id
-  lonely <- doing db publications "new" cast.edda [] (plain (("title", "Without authors") : drop 1 paper))
-  unpublished <- doing db publications "publish" cast.edda [at (first-id lonely) 1] (plain [])
+  lonely <- act db publications "new" cast.edda [] (("title", "Without authors") : drop 1 paper)
+  unpublished <- act db publications "publish" cast.edda [at (first-id lonely) 1] []
   after <- seen-by db publications cast.edda (first-id lonely)
-  published <- doing db publications "publish" cast.edda [at id 5] (plain [])
-  emptied <- doing db publications "edit" cast.edda [at id 6] (Asked { values = [], links = ids [] })
+  published <- act db publications "publish" cast.edda [at id 5] []
+  emptied <- act db publications "edit" cast.edda [at id 6] (authors [])
   by-viewer <- seen-by db publications cast.vera id
-  secret <- doing db events "new" cast.eno [] (plain [("title", "Secret"), ("starts_on", "2026-01-01")])
-  gatecrash <- doing db talks "new" cast.edda [] (plain [("title", "Guess"), ("event_id", string/from-i64 (number (first-id secret)))])
-  own-talk <- doing db talks "new" cast.eno [] (plain [("title", "Keynote"), ("event_id", string/from-i64 (number (first-id secret)))])
+  secret <- act db events "new" cast.eno [] [("title", "Secret"), ("starts_on", "2026-01-01")]
+  gatecrash <- act db talks "new" cast.edda [] [("title", "Guess"), ("event_id", string/from-i64 (number (first-id secret)))]
+  own-talk <- act db talks "new" cast.eno [] [("title", "Keynote"), ("event_id", string/from-i64 (number (first-id secret)))]
   with-talks <- seen-by db events cast.eno (first-id secret)
   [("a publication has its authors in their order",
       [assert-eq "done" "done" (told made)
@@ -508,11 +504,11 @@ narrowed-by-links db cast = do
   b <- person-called db cast.edda "Writer B"
   hidden <- person-called db cast.eno "Writer Hidden"
   let
-    by = \title authors -> Asked { values = [("title", title), ("kind", "article"), ("year", "2026")], links = [("authors", map number authors)] }
+    by = \title authors -> [("title", title), ("kind", "article"), ("year", "2026"), ("authors", ids-text (map number authors))]
     only = \names -> Search { ..everything, words = "joint", only = map (\(name, id) -> (name, string/from-i64 (number id))) names }
-  one-of-a <- doing db publications "new" cast.edda [] (by "Joint 1" [a])
-  of-both <- doing db publications "new" cast.edda [] (by "Joint 2" [b, a])
-  of-hidden <- doing db publications "new" cast.ada [] (by "Joint 3" [hidden, b])
+  one-of-a <- act db publications "new" cast.edda [] (by "Joint 1" [a])
+  of-both <- act db publications "new" cast.edda [] (by "Joint 2" [b, a])
+  of-hidden <- act db publications "new" cast.ada [] (by "Joint 3" [hidden, b])
   _ <- doing-quietly db publications "publish" cast.edda (first-id of-both)
   _ <- doing-quietly db publications "publish" cast.ada (first-id of-hidden)
   by-a <- listed db publications cast.edda (only [("authors", a)])
@@ -547,13 +543,13 @@ many-at-once db cast = do
   c <- person-called db cast.edda "Many C"
   theirs <- person-called db cast.eno "Many D"
   _ <- doing-quietly db people "publish" cast.eno theirs
-  one-stale <- doing db people "publish" cast.edda [at a 1, at b 7, at c 1] (plain [])
-  one-refused <- doing db people "delete" cast.edda [at a 1, at theirs 2] (plain [])
+  one-stale <- act db people "publish" cast.edda [at a 1, at b 7, at c 1] []
+  one-refused <- act db people "delete" cast.edda [at a 1, at theirs 2] []
   between <- listed db people cast.vera ({ ..everything, words = "many" })
-  done <- doing db people "publish" cast.edda [at a 1, at b 1, at c 1] (plain [])
-  twice <- doing db people "unpublish" cast.edda [at a 2, at a 2] (plain [])
+  done <- act db people "publish" cast.edda [at a 1, at b 1, at c 1] []
+  twice <- act db people "unpublish" cast.edda [at a 2, at a 2] []
   after <- listed db people cast.vera ({ ..everything, words = "many" })
-  none <- doing db people "publish" cast.edda [] (plain [])
+  none <- act db people "publish" cast.edda [] []
   [("an action on many rows does all or none",
       [assert-eq "one has changed" "Many B: stale, now 1" (told one-stale)
       , assert-eq "one isn't theirs" "Many D: refused" (told one-refused)
@@ -570,17 +566,17 @@ many-at-once db cast = do
 removing-people: Db r -> Cast -> [IO, STM] List (String, List Check)
 removing-people db cast = do
   id <- person-called db cast.edda "Short Lived"
-  gone <- doing db people "delete" cast.edda [at id 1] (plain [])
+  gone <- act db people "delete" cast.edda [at id 1] []
   after <- seen-by db people cast.ada id
   next <- person-called db cast.edda "Next"
   author <- person-called db cast.edda "Kept Author"
-  made <- doing db publications "new" cast.edda [] (Asked { values = [("title", "Tagged"), ("kind", "book"), ("year", "2020")], links = [("authors", [number author])] })
-  kept <- doing db people "delete" cast.edda [at author 1] (plain [])
-  added <- doing db tags "new" cast.edda [] (plain [("name", "Sound")])
-  again <- doing db tags "new" cast.eno [] (plain [("name", "sound")])
-  by-editor <- doing db tags "delete" cast.edda [at (first-id added) 1] (plain [])
-  tagged <- doing db publications "edit" cast.edda [at (first-id made) 1] (Asked { values = [], links = [("tags", [number (first-id added)])] })
-  untagged <- doing db tags "delete" cast.ada [at (first-id added) 1] (plain [])
+  made <- act db publications "new" cast.edda [] [("title", "Tagged"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number author])]
+  kept <- act db people "delete" cast.edda [at author 1] []
+  added <- act db tags "new" cast.edda [] [("name", "Sound")]
+  again <- act db tags "new" cast.eno [] [("name", "sound")]
+  by-editor <- act db tags "delete" cast.edda [at (first-id added) 1] []
+  tagged <- act db publications "edit" cast.edda [at (first-id made) 1] [("tags", ids-text [number (first-id added)])]
+  untagged <- act db tags "delete" cast.ada [at (first-id added) 1] []
   left <- seen-by db publications cast.edda (first-id made)
   [("a draft can be deleted",
       [assert-eq "done" "done" (told gone)
@@ -603,17 +599,16 @@ own-statement db cast = do
   open <- person-called db cast.eno "Speaker Open"
   _ <- doing-quietly db people "publish" cast.eno open
   hidden <- person-called db cast.eno "Speaker Hidden"
-  made <- doing db events "new" cast.eno [] (plain [("title", "Fair"), ("starts_on", "2026-05-01")])
+  made <- act db events "new" cast.eno [] [("title", "Fair"), ("starts_on", "2026-05-01")]
   _ <- doing-quietly db events "publish" cast.eno (first-id made)
   let
     event = first-id made
-    talk = \title day -> [("title", title), ("given_on", day), ("event_id", string/from-i64 (number event))]
-    by = \ids -> [("speakers", map (\id -> number id) ids)]
-  undated <- doing db talks "new" cast.eno [] (plain (talk "Undated" ""))
-  second <- doing db talks "new" cast.eno [] (Asked { values = talk "Second" "2026-05-02", links = by [hidden, open] })
-  first <- doing db talks "new" cast.eno [] (Asked { values = talk "First" "2026-05-01", links = by [hidden] })
-  draft <- doing db talks "new" cast.eno [] (plain (talk "Draft" "2026-05-01"))
-  shown <- doing db talks "publish" cast.eno (map (\done -> at (first-id done) 1) [undated, second, first]) (plain [])
+    talk = \title day speakers -> [("title", title), ("given_on", day), ("event_id", string/from-i64 (number event)), ("speakers", ids-text (map (\id -> number id) speakers))]
+  undated <- act db talks "new" cast.eno [] (talk "Undated" "" [])
+  second <- act db talks "new" cast.eno [] (talk "Second" "2026-05-02" [hidden, open])
+  first <- act db talks "new" cast.eno [] (talk "First" "2026-05-01" [hidden])
+  draft <- act db talks "new" cast.eno [] (talk "Draft" "2026-05-01" [])
+  shown <- act db talks "publish" cast.eno (map (\done -> at (first-id done) 1) [undated, second, first]) []
   for-vera <- programme-for db cast.vera event
   for-eno <- programme-for db cast.eno event
   elsewhere <- programme-for db cast.ada (Id 999999)
@@ -636,10 +631,10 @@ programme-for db actor event = do
 -- | One tag with 230 publications, and a publication with 231 tags.
 many-links: Db r -> Cast -> [IO, STM] List (String, List Check)
 many-links db cast = do
-  few <- doing db tags "new" cast.ada [] (plain [("name", "Few")])
-  many <- doing db tags "new" cast.ada [] (plain [("name", "Many")])
+  few <- act db tags "new" cast.ada [] [("name", "Few")]
+  many <- act db tags "new" cast.ada [] [("name", "Many")]
   author <- person-called db cast.edda "Prolific"
-  made <- doing db publications "new" cast.edda [] (Asked { values = [("title", "Copy"), ("kind", "book"), ("year", "2020")], links = [("authors", [number author]), ("tags", [number (first-id few), number (first-id many)])] })
+  made <- act db publications "new" cast.edda [] [("title", "Copy"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number author]), ("tags", ids-text [number (first-id few), number (first-id many)])]
   let original = Put (Whole (number (first-id made)))
   copied <- transaction db (\_ -> each-written db
     [[Say "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 229) INSERT INTO publication (owner_id, state, title, kind, year, changed_at) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = ", original]
@@ -651,8 +646,8 @@ many-links db cast = do
   for-edda <- one db tags cast.edda (first-id many)
   for-vera <- one db tags cast.vera (first-id many)
   all-of-them <- find-rows db publications cast.vera ({ ..everything, only = [("tags", string/from-i64 (number (first-id many)))] })
-  replaced <- doing db publications "edit" cast.edda [at (first-id made) 1] (Asked { values = [], links = [("tags", [number (first-id few)])] })
-  renamed <- doing db publications "edit" cast.edda [at (first-id made) 1] (plain [("title", "Copy 0")])
+  replaced <- act db publications "edit" cast.edda [at (first-id made) 1] [("tags", ids-text [number (first-id few)])]
+  renamed <- act db publications "edit" cast.edda [at (first-id made) 1] [("title", "Copy 0")]
   [("links with many rows",
       [assert-eq "there are many" "" (either explain (\_ -> "") copied)
       , assert-eq "a list has 5 of them, and the number of the others" "5 and 225" (either explain (\found -> maybe "not found" linked-publications (nth 0 found.rows)) in-list)

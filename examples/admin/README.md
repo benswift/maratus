@@ -57,7 +57,7 @@ the application over TLS with `Secure` on the cookie.
   invented people
 
 Another resource needs a migration for each database, a declaration, and a line
-in `each-resource`. Projects came last, and took 32 lines of Cinch.
+in `each-resource`. Projects came last, and took 15 lines of Cinch.
 
 ## Tests
 

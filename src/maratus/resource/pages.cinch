@@ -5,67 +5,79 @@
 -- redirect or the same page with the errors. Events and posts call the same functions, so the
 -- checks are the same.
 import algebra/semigroup
+import data/string as string
 import effect/stm (STM)
 import text/http (WireRequest)
 import text/http as http
+import web/types (SafeHtml, unsafe-raw-html)
 
-import maratus/data (Db, id-from)
-import maratus/live (View)
-import maratus/resource (Action, Adds, Resource, action-called, picture-called, picture-of)
+import maratus/data (Db, Fault, id-from)
+import maratus/live (NotFound, View, refused)
+import maratus/resource (Action, Adds, Resource, action-called, gaps, input-called, inputs-of)
 import maratus/resource/addresses (search-in)
 import maratus/resource/editing (Again, Editing, Saved, editing)
 import maratus/resource/editing as editing
 import maratus/resource/form (bases-text, sent)
 import maratus/resource/listing (listing)
-import maratus/resource/picture (picture-answer, picture-form, picture-posted)
-import maratus/resource/record (More, showing)
+import maratus/resource/picture (picture-answer, picture-form, picture-in, picture-posted)
+import maratus/resource/record (showing)
 import maratus/resource/visit (Visit, drawn, visited, with-actor)
 import maratus/serve (Answer, Around, Live, Telling, posted, redirect, texts-in)
+import maratus/words (split)
 
-export pages
+export pages, head
 
--- | The answer for an address of this resource. `path` is what follows its name, such as
--- `["12", "edit"]`. None if there's no such page.
-pages: Db r -> Visit actor -> Resource actor t -> More actor t -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
-pages db visit about more around request path =
+-- | What a layout needs in its `<head>` for these pages: the framework's style sheets and
+-- scripts.
+head: SafeHtml
+head = unsafe-raw-html """
+  <link rel="stylesheet" href="/_maratus/theme.css">
+  <link rel="stylesheet" href="/_maratus/resources.css">
+  <script defer src="/_maratus/live.js"></script>
+  <script defer src="/_maratus/resources.js"></script>
+  """
+
+-- | The answer for any address that starts with the resource's name, such as `/people/12/edit`.
+pages: Db r -> Visit actor -> Resource actor t -> Around -> WireRequest -> [IO, STM] Answer
+pages db visit about around request =
   let
     asked = texts-in (http/req-query request)
-    said = maybe "" (\doing -> doing.done) (maybe None (\name -> action-called about name) (lookup "did" asked))
-    shown = \found -> Some (Live found around)
+    said = maybe "" (\doing -> doing.done) (maybe None (action-called about) (lookup "did" asked))
+    shown = \view-for -> Live (visited visit (\actor -> without-gaps actor about (view-for actor))) around
     list = listing db about (search-in about asked) said
     form = \doing id -> editing db about doing id asked said
+    missing = Live (refused NotFound) around
+    path = case split "/" (http/req-path request) of
+      "" : name : rest | name == about.known.name -> Some rest
+      _ -> None
   in case (http/req-method request, path) of
-    ("GET", []) -> shown (visited visit list)
-    ("POST", []) -> do
-      answered <- posted (visited visit list) "act" around request
-      Some answered
-    ("GET", [one]) -> case (id-from one, adding-called about one) of
-      (Some id, _) -> shown (visited visit (showing db about more id said))
-      (_, Some doing) -> shown (visited visit (form doing None))
-      _ -> None
-    ("POST", [one]) -> case adding-called about one of
-      Some doing -> do
-        answered <- saved db visit about doing (form doing None) around request
-        Some answered
-      None -> None
-    (method, [one, name]) -> case (id-from one, action-called about name) of
-      (Some id, Some doing) | doing.does /= Adds -> case (method, picture-of about doing) of
-        ("GET", Some column) -> shown (visited visit (picture-form db about doing column id))
-        ("GET", _) -> shown (visited visit (form doing (Some id)))
-        ("POST", Some column) -> do
-          answered <- picture-posted db visit about doing column id around request
-          Some answered
-        ("POST", _) -> do
-          answered <- saved db visit about doing (form doing (Some id)) around request
-          Some answered
-        _ -> None
-      _ -> None
-    ("GET", [one, name, file]) -> case (id-from one, picture-called about name) of
-      (Some id, Some column) -> do
-        answered <- picture-answer db visit about column id file around request
-        Some answered
-      _ -> None
-    _ -> None
+    ("GET", Some []) -> shown list
+    ("POST", Some []) -> posted (visited visit list) "act" around request
+    ("GET", Some [one]) -> case (id-from one, adding-called about one) of
+      (Some id, _) -> shown (showing db about id said)
+      (_, Some doing) -> shown (form doing None)
+      _ -> missing
+    ("POST", Some [one]) -> case adding-called about one of
+      Some doing -> saved db visit about doing (form doing None) around request
+      None -> missing
+    (method, Some [one, name]) -> case (id-from one, action-called about name) of
+      (Some id, Some doing) | doing.does /= Adds -> case (method, filter (\input -> is-some (picture-in input)) (inputs-of about doing)) of
+        ("GET", input : _) -> shown (picture-form db about doing input id)
+        ("GET", _) -> shown (form doing (Some id))
+        ("POST", input : _) -> picture-posted db visit about doing input id around request
+        ("POST", _) -> saved db visit about doing (form doing (Some id)) around request
+        _ -> missing
+      _ -> missing
+    ("GET", Some [one, name, file]) -> case (id-from one, maybe None picture-in (input-called about name)) of
+      (Some id, Some column) -> picture-answer db visit about column id file around request
+      _ -> missing
+    _ -> missing
+
+-- | A page, unless there are mistakes in the declaration. The log then says what they are.
+without-gaps: actor -> Resource actor t -> View s -> View s
+without-gaps actor about view = View { ..view, start = \_ -> case gaps actor about of
+  [] -> view.start ()
+  found -> Err (Fault (string/join found "\n")) }
 
 adding-called: Resource actor t -> String -> Option (Action actor t)
 adding-called about name = case action-called about name of

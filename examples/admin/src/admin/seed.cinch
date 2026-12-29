@@ -7,8 +7,8 @@ import effect/stm (STM)
 
 import maratus/data (Db, Id, explain, transaction)
 import maratus/data/table (add-row, all-of, count-rows, give)
-import maratus/resource (Failed, Invalid, Refused, Resource, Unaccepted, action-called)
-import maratus/resource/store (Asked, Chosen, Trouble, act)
+import maratus/resource (Failed, Invalid, Refused, Resource, Unaccepted, ids-text)
+import maratus/resource/store (Chosen, Trouble, act)
 
 import admin/resources (events, people, projects, publications, tags, talks)
 import admin/rights (Actor, Admin, Editor)
@@ -40,7 +40,7 @@ seed db = do
         as-edda = Actor { id = edda, name = "Edda Editor", role = Editor }
         as-eno = Actor { id = eno, name = "Eno Editor", role = Editor }
         as-ada = Actor { id = ada, name = "Ada Admin", role = Admin }
-      a <- add-all db tags as-ada (map (\name -> plain [("name", name)]) ["cybernetics", "live coding", "ecology", "history of computing", "sound", "design", "education", "robotics"]) []
+      a <- add-all db tags as-ada (map (\name -> [("name", name)]) ["cybernetics", "live coding", "ecology", "history of computing", "sound", "design", "education", "robotics"]) []
       b <- add-all db people as-edda (map somebody (take 12 names)) []
       c <- add-all db people as-eno (map somebody (drop 12 names)) []
       d <- add-all db events as-edda (map event-of meetings) []
@@ -76,37 +76,30 @@ first-wrong outcomes = case outcomes of
   Err why : _ -> Err why
   _ : rest -> first-wrong rest
 
-plain: List (String, String) -> Asked
-plain values = Asked { values, links = [] }
-
 numbered: Nat -> (Nat -> a -> b) -> List a -> List b
 numbered at make all = case all of
   [] -> []
   first : rest -> make at first : numbered (at + 1) make rest
 
 -- | Add these as somebody, and give their ids.
-add-all: Db r -> Resource Actor t -> Actor -> List Asked -> List I64 -> [IO, STM] Result String (List I64)
+add-all: Db r -> Resource Actor t -> Actor -> List (List (String, String)) -> List I64 -> [IO, STM] Result String (List I64)
 add-all db about actor given ids = case given of
   [] -> Ok (reverse ids)
-  first : rest -> case action-called about "new" of
-    None -> Err (about.many <> " can't be added")
-    Some new -> do
-      outcome <- act db about new actor [] first
-      case outcome of
-        Ok done -> add-all db about actor rest (append (map (\id -> number id) done.ids) ids)
-        Err trouble -> Err (about.many <> ": " <> in-words trouble)
+  first : rest -> do
+    outcome <- act db about "new" actor [] first
+    case outcome of
+      Ok done -> add-all db about actor rest (append (map (\id -> number id) done.ids) ids)
+      Err trouble -> Err (about.many <> ": " <> in-words trouble)
 
 number: Id t -> I64
 number (Id value) = value
 
 each-published: Db r -> Resource Actor t -> Actor -> List I64 -> [IO, STM] Result String Unit
-each-published db about actor ids = case action-called about "publish" of
-  None -> Err (about.many <> " can't be published")
-  Some publish -> do
-    outcome <- act db about publish actor (map (\id -> Chosen { id = Id id, version = 1 }) ids) (plain [])
-    case outcome of
-      Ok _ -> Ok ()
-      Err trouble -> Err (about.many <> ": " <> in-words trouble)
+each-published db about actor ids = do
+  outcome <- act db about "publish" actor (map (\id -> Chosen { id = Id id, version = 1 }) ids) []
+  case outcome of
+    Ok _ -> Ok ()
+    Err trouble -> Err (about.many <> ": " <> in-words trouble)
 
 in-words: Trouble t -> String
 in-words trouble = case trouble.why of
@@ -134,12 +127,12 @@ names =
   , ("Marcus Webb", "Research Officer", "2021-08-23"), ("Zoë Ångström", "Adjunct Professor", "2010-06-14")
   ]
 
-somebody: (String, String, String) -> Asked
+somebody: (String, String, String) -> List (String, String)
 somebody given =
   let
     (name, job, joined) = given
     first = maybe name identity (nth 0 (words-in name))
-  in plain
+  in
     [("name", name), ("job", job), ("joined_on", joined), ("email", address name)
     , ("biography", first <> " works on *feedback* in the widest sense.\n\n- teaches in the second semester\n- keeps the [reading list](https://example.org/reading)\n")
     ]
@@ -177,17 +170,15 @@ papers =
   , ("Small circuits, large consequences", "article", "2015", "Journal of Invented Results")
   ]
 
-paper-of: (people: List I64) -> (tags: List I64) -> Nat -> (String, String, String, String) -> Asked
+paper-of: (people: List I64) -> (tags: List I64) -> Nat -> (String, String, String, String) -> List (String, String)
 paper-of authors known at paper =
   let (title, kind, year, venue) = paper
-  in Asked
-    { values =
-        [("title", title), ("kind", kind), ("year", year), ("venue", venue)
-        , ("doi", "10.5555/invented." <> string/from-nat (at + 1))
-        , ("abstract", "We look at **" <> title <> "** and find that it depends.")
-        ]
-    , links = [("authors", chosen 3 at authors), ("tags", chosen 2 at known)]
-    }
+  in
+    [("title", title), ("kind", kind), ("year", year), ("venue", venue)
+    , ("doi", "10.5555/invented." <> string/from-nat (at + 1))
+    , ("abstract", "We look at **" <> title <> "** and find that it depends.")
+    , ("authors", ids-text (chosen 3 at authors)), ("tags", ids-text (chosen 2 at known))
+    ]
 
 -- | A few of them, others for each number.
 chosen: (count: Nat) -> (at: Nat) -> List I64 -> List I64
@@ -207,10 +198,10 @@ meetings =
   , ("Reading group on patience", "Canberra", "2027-03-01", "")
   ]
 
-event-of: (String, String, String, String) -> Asked
+event-of: (String, String, String, String) -> List (String, String)
 event-of meeting =
   let (title, place, starts, ends) = meeting
-  in plain [("title", title), ("place", place), ("starts_on", starts), ("ends_on", ends), ("description", "Everyone's welcome at **" <> title <> "**.")]
+  in [("title", title), ("place", place), ("starts_on", starts), ("ends_on", ends), ("description", "Everyone's welcome at **" <> title <> "**.")]
 
 -- | Title, day, and the place of the event in the list above.
 speeches: List (String, String, Nat)
@@ -221,13 +212,14 @@ speeches =
   , ("Compost and computation", "2025-09-23", 3), ("Weeds are data", "2025-09-24", 3)
   ]
 
-talk-of: (people: List I64) -> (tags: List I64) -> (events: List I64) -> Nat -> (String, String, Nat) -> Asked
+talk-of: (people: List I64) -> (tags: List I64) -> (events: List I64) -> Nat -> (String, String, Nat) -> List (String, String)
 talk-of speakers known at-events at speech =
   let (title, given, event) = speech
-  in Asked
-    { values = [("title", title), ("given_on", given), ("event_id", maybe "" string/from-i64 (nth event at-events)), ("abstract", "Notes for *" <> title <> "*.")]
-    , links = [("speakers", chosen 2 at speakers), ("tags", chosen 2 at known)]
-    }
+  in
+    [("title", title), ("given_on", given), ("event_id", maybe "" string/from-i64 (nth event at-events))
+    , ("abstract", "Notes for *" <> title <> "*.")
+    , ("speakers", ids-text (chosen 2 at speakers)), ("tags", ids-text (chosen 2 at known))
+    ]
 
 -- | Title, first day and last day.
 plans: List (String, String, String)
@@ -237,10 +229,11 @@ plans =
   , ("Clocks that wait", "2023-07-01", "2024-06-30")
   ]
 
-project-of: (people: List I64) -> Nat -> (String, String, String) -> Asked
+project-of: (people: List I64) -> Nat -> (String, String, String) -> List (String, String)
 project-of members at plan =
   let (title, starts, ends) = plan
-  in Asked
-    { values = [("title", title), ("starts_on", starts), ("ends_on", ends), ("summary", "**" <> title <> "** is a project that nobody has funded.")]
-    , links = [("members", chosen 3 (at + 4) members)]
-    }
+  in
+    [("title", title), ("starts_on", starts), ("ends_on", ends)
+    , ("summary", "**" <> title <> "** is a project that nobody has funded.")
+    , ("members", ids-text (chosen 3 (at + 4) members))
+    ]

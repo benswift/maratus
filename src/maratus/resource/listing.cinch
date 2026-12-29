@@ -12,21 +12,21 @@ import text/strconv as strconv
 
 import maratus/data (Db, Failure, Id)
 import maratus/data/sql (Whole)
-import maratus/data/table (Column)
 import maratus/live (Message, Stay, Step, View, stay)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 import maratus/resource (
-  Action, Adds, Changes, Input, Options, Refers, Removes, Resource, Target, Tick, action-called,
-  input-for, link-called, may-ever, shown-to
+  Action, Adds, Changes, In, Input, Listed, Options, Refers, Removes, Resource, Seen, Tallied, Target, Through,
+  Tick, action-called, can-narrow, input-called, inputs-of, links-in, may-ever, references, shown-to, target-of,
+  title-input, used-as
 )
-import maratus/resource/addresses (list-address, new-address, row-address, sorted-by)
+import maratus/resource/addresses (list-address, new-address, row-address)
 import maratus/resource/look (
-  Bad, Good, Notice, Quiet, nothing, notice-part, shown-cell, shown-references, titled
+  Bad, Good, Notice, Quiet, nothing, notice-part, shown-cell, titled
 )
 import maratus/resource/store (
-  Asked, Chosen, Search, Seen, act, again, choices, chosen-in, chosen-text, find-rows, news-ids,
-  numbers, page-size, titles, topic-of
+  Chosen, Search, act, again, choices, chosen-in, chosen-text, find-rows, news-ids, numbers, order-of,
+  page-size, titles, topic-of
 )
 import maratus/resource/visit (trouble-text)
 import maratus/words (with-article, without-end, without-start)
@@ -68,66 +68,34 @@ listing db about search said actor = View
 
 -- | The other resources whose rows are shown here. The page follows their news too.
 targets: Resource actor r -> List String
-targets about =
-  let
-    columns = filter-map (\column -> (case input-for about column of
-      Some input -> (case input.shape of
-        Refers to -> Some to.name
-        _ -> None)
-      None -> None)) about.listed
-    links = filter-map (\name -> (case link-called about name of
-      Some link -> Some link.to.name
-      None -> None)) about.listed-links
-  in filter (\name -> name /= about.known.name) (nub (append columns links))
+targets about = filter (_ /= about.known.name) (nub (filter-map (\one -> map (\to -> to.name) (target-of one)) (used-as Listed about)))
 
 opened: Db r -> Resource actor t -> Search -> String -> actor -> [IO, STM] Result Failure (Listing t)
 opened db about search said actor = do
   all <-? find-rows db about actor search
-  filters <-? filter-choices db actor search.only (filters-of about) []
+  options <-? filter-choices db actor search.only (filters about) []
   Ok (Listing
     { search, rows = all.rows, gone = [], total = all.total, found = all.total, tally = all.tally
-    , filters, ticked = [], notice = if said == "" then Quiet else Good said, asks = None })
+    , filters = options, ticked = [], notice = if said == "" then Quiet else Good said, asks = None })
 
--- | A column or a link that a list can be narrowed by.
-data Filter actor = { name: String, label: String, values: Values actor }
-
-data Values actor
-  | Fixed (List (String, String))
-  | IdsOf (Target actor)
-
--- | The filters of a list, without the column that has its own row of links.
-filters-of: Resource actor r -> List (Filter actor)
-filters-of about =
-  let
-    tallied = maybe "" (\column -> column.name) about.tallied
-    columns = filter-map (\column -> (case input-for about column of
-      Some input | column.name /= tallied -> maybe None (\values -> Some (Filter { name = column.name, label = input.label, values })) (values-of input)
-      _ -> None)) about.narrowed
-    links = filter-map (\name -> (case link-called about name of
-      Some link -> Some (Filter { name, label = link.label, values = IdsOf link.to })
-      None -> None)) about.narrowed-links
-  in append columns links
-
-values-of: Input actor r -> Option (Values actor)
-values-of input = case input.shape of
-  Options options -> Some (Fixed options)
-  Tick -> Some (Fixed [("yes", "Yes"), ("no", "No")])
-  Refers to -> Some (IdsOf to)
-  _ -> None
+-- | What a list can be narrowed by, without the column that has its own row of links.
+filters: Resource actor r -> List (Input actor r)
+filters about = filter (\one -> can-narrow one && not (elem Tallied one.uses)) about.inputs
 
 -- | How many rows a filter has to choose from. The address of a list can also name any other.
 most-choices: I64
 most-choices = 200
 
-filter-choices: Db r -> actor -> (chosen: List (String, String)) -> List (Filter actor) -> List (String, List (String, String)) -> [IO, STM] Result Failure (List (String, List (String, String)))
-filter-choices db actor chosen filters found = case filters of
+filter-choices: Db r -> actor -> (chosen: List (String, String)) -> List (Input actor t) -> List (String, List (String, String)) -> [IO, STM] Result Failure (List (String, List (String, String)))
+filter-choices db actor chosen inputs found = case inputs of
   [] -> Ok (reverse found)
   one : rest -> do
-    options <-? (case one.values of
-      Fixed options -> Ok options
-      IdsOf to -> do
+    options <-? (case (one.source, target-of one) of
+      (In _ (Options options), _) -> Ok options
+      (_, Some to) -> do
         rows <-? ids-to-choose db actor to (maybe None (\text -> to-option (strconv/atoi text)) (lookup one.name chosen))
-        Ok (map (\(id, title) -> (string/from-i64 id, title)) rows))
+        Ok (map (\(id, title) -> (string/from-i64 id, title)) rows)
+      _ -> Ok [("yes", "Yes"), ("no", "No")])
     filter-choices db actor chosen rest ((one.name, options) : found)
 
 -- | The first rows by title, and the one that the list is narrowed to now.
@@ -179,8 +147,8 @@ heard db about actor messages state =
   let here = map id-of state.rows
   in if is-empty messages then do
       fresh <-? refreshed db about actor True here state
-      filters <-? filter-choices db actor state.search.only (filters-of (shown-to actor about)) []
-      Ok (Listing { ..fresh, filters })
+      options <-? filter-choices db actor state.search.only (filters (shown-to actor about)) []
+      Ok (Listing { ..fresh, filters = options })
     else
       let
         is-touched = \seen -> any (\one -> elem (topic-of about.known.name (id-of seen)) one.topics || shows about one seen) messages
@@ -192,10 +160,10 @@ heard db about actor messages state =
 shows: Resource actor t -> Message -> Seen t -> Bool
 shows about news seen =
   let
-    linked = concat-map (\(name, rows) -> maybe [] (\link -> map (\(id, _) -> (link.to.name, id)) rows.rows) (link-called about name)) seen.links
-    referred = filter-map (\column -> (case (map (\input -> input.shape) (input-for about column), lookup column.name seen.row.cells) of
-      (Some (Refers to), Some (Whole id)) -> Some (to.name, id)
-      _ -> None)) about.listed
+    linked = concat-map (\(name, link) -> map (\(id, _) -> (link.to.name, id)) (maybe [] (\some -> some.rows) (lookup name seen.links))) (links-in about.inputs)
+    referred = filter-map (\(column, to) -> (case lookup column.name seen.row.cells of
+      Some (Whole id) -> Some (to.name, id)
+      _ -> None)) (references about.inputs)
   in any (\(name, id) -> elem id (news-ids name news)) (append linked referred)
 
 -- | Read some rows again, and count again if this person sees any of them, or `all-counts`.
@@ -224,7 +192,7 @@ unless-all-gone state =
 
 -- | The actions without fields, which can be done with several rows at once.
 for-many: Resource actor r -> List (Action actor r)
-for-many about = filter (\one -> one.does /= Adds && is-empty one.accepts && is-empty one.links) about.actions
+for-many about = filter (\one -> one.does /= Adds && is-empty (inputs-of about one)) about.actions
 
 -- | Do what a button above the rows asks for, with the rows that the form names, or ask
 -- first. Rows that don't allow it are left out, and the page says how many they were.
@@ -250,7 +218,7 @@ done-with db about doing actor chosen state = do
     left-out = wrapping-sub-i64 (count-of chosen) (count-of able)
   if is-empty able then stay ({ ..state, notice = Bad "This can't be done with any of them." })
     else do
-      outcome <- act db about doing actor able (Asked { values = [], links = [] })
+      outcome <- act db about doing.name actor able []
       case outcome of
         Ok done -> Ok (Step { state = Listing { ..state, ticked = [], notice = Good (done-text doing (count-of able) left-out) }, messages = done.news, next = Stay })
         Err trouble -> do
@@ -294,22 +262,21 @@ moved about state = live!{<p class="notice">The list has changed since you opene
 -- | How many there are of each option, as links that narrow the list to it. If all rows have
 -- the same option, there are no links.
 tabs: Resource actor t -> Listing t -> Live/LiveNode
-tabs about state = case about.tallied of
-  None -> nothing
-  Some column -> case input-for about column of
-    None -> nothing
-    Some input ->
-      let
-        chosen = maybe "" identity (lookup column.name state.search.only)
-        others = filter (\(name, _) -> name /= column.name) state.search.only
-        options = case input.shape of
-          Options all -> all
-          _ -> []
-        all = foldl (\sum (_, count) -> wrapping-add-i64 sum count) 0 state.tally
-        tab = \option label count -> live!{<li>{link-to-list about ({ ..state.search, only = append others (if option == "" then [] else [(column.name, option)]), page = 1 }) (option == chosen) label} <span class="count">{count}</span></li>}
-        used = filter (\(_, count) -> count > 0) state.tally
-      in if chosen == "" && is-empty (drop 1 used) then nothing
-        else live!{<nav class="tabs" aria-labelledby="tabs-name"><span class="name" id="tabs-name">{input.label}</span><ul role="list">{map (\(option, label) -> tab option label (maybe 0 identity (lookup option state.tally))) options |> append [tab "" "All" all]}</ul></nav>}
+tabs about state = case used-as Tallied about of
+  [] -> nothing
+  input : _ ->
+    let
+      name = input.name
+      chosen = maybe "" identity (lookup name state.search.only)
+      others = filter (\(other, _) -> other /= name) state.search.only
+      options = case input.source of
+        In _ (Options all) -> all
+        _ -> []
+      all = foldl (\sum (_, count) -> wrapping-add-i64 sum count) 0 state.tally
+      tab = \option label count -> live!{<li>{link-to-list about ({ ..state.search, only = append others (if option == "" then [] else [(name, option)]), page = 1 }) (option == chosen) label} <span class="count">{count}</span></li>}
+      used = filter (\(_, count) -> count > 0) state.tally
+    in if chosen == "" && is-empty (drop 1 used) then nothing
+      else live!{<nav class="tabs" aria-labelledby="tabs-name"><span class="name" id="tabs-name">{input.label}</span><ul role="list">{map (\(option, label) -> tab option label (maybe 0 identity (lookup option state.tally))) options |> append [tab "" "All" all]}</ul></nav>}
 
 link-to-list: Resource actor t -> Search -> (is-here: Bool) -> (label: String) -> Live/LiveNode
 link-to-list about search is-here label =
@@ -319,7 +286,7 @@ search-form: Resource actor t -> Listing t -> Live/LiveNode
 search-form about state =
   let
     search = state.search
-    tallied = maybe "" (\column -> column.name) about.tallied
+    tallied = maybe "" (\one -> one.name) (head (used-as Tallied about))
     kept = append (filter (\(name, _) -> name == tallied) search.only)
       (if search.by == "" then [] else [("sort", (if search.falling then "-" else "") <> search.by)])
     is-narrowed = search.words /= "" || any (\(name, _) -> name /= tallied) search.only
@@ -330,14 +297,14 @@ search-form about state =
         <label class="name" for="search-q">Search</label>
         <div class="value">
           <input type="search" id="search-q" name="q" value={search.words}>
-          {map (\one -> filter-field one state) (filters-of about)}
+          {map (\one -> filter-field one state) (filters about)}
           <button>Search</button>
           @if {is-narrowed} {<a href={list-address about ({ ..search, words = "", only = filter (\(name, _) -> name == tallied) search.only, page = 1 })}>Clear</a>}
         </div>
       </form>
     </search>}
 
-filter-field: Filter actor -> Listing t -> Live/LiveNode
+filter-field: Input actor t -> Listing t -> Live/LiveNode
 filter-field one state =
   let
     name = one.name
@@ -360,7 +327,7 @@ rows-form about state =
         {if can-tick then bar doable state else nothing}
         <div class="scroll" role="region" aria-label={about.many} tabindex="0">
           <table>
-            <thead><tr>@if {can-tick} {<td class="tick"></td>}{map (\column -> heading about column state.search) (about.known.title : about.listed)}{map (\link -> live!{<th scope="col">{link.label}</th>}) (filter-map (\name -> link-called about name) about.listed-links)}</tr></thead>
+            <thead><tr>@if {can-tick} {<td class="tick"></td>}{map (\one -> heading about one state.search) (append (maybe [] (\one -> [one]) (title-input about)) (columns about))}</tr></thead>
             <tbody>{map (\seen -> table-row about can-tick state seen) state.rows}</tbody>
           </table>
         </div>
@@ -380,18 +347,21 @@ bar doable state =
 tick-box: (name: String) -> (text: String) -> (label: String) -> (is-ticked: Bool) -> Live/LiveNode
 tick-box name text label is-ticked = live!{<input type="checkbox" name={name} value={text} aria-label={label} checked={is-ticked}>}
 
--- | The heading of a column is a link that sorts by it, if the resource says so.
-heading: Resource actor t -> Column t -> Search -> Live/LiveNode
-heading about column search =
-  let
-    label = maybe column.name (\input -> input.label) (input-for about column)
-    usual = maybe "" (\first -> first.name) (nth 0 about.sorted)
-    current = if search.by == "" then usual else search.by
-    direction = if current /= column.name then "none" else if search.falling then "descending" else "ascending"
-    next = sorted-by column.name ({ ..search, by = current })
-  in if any (\one -> one.name == column.name) about.sorted
-    then live!{<th scope="col" aria-sort={direction}><a href={list-address about next}>{label}</a></th>}
-    else live!{<th scope="col">{label}</th>}
+-- | What a list shows after the title.
+columns: Resource actor t -> List (Input actor t)
+columns about = filter (\one -> one.name /= about.known.title.name) (used-as Listed about)
+
+-- | The heading of a column is a link that sorts by it, or the other way round if the list has
+-- that order already.
+heading: Resource actor t -> Input actor t -> Search -> Live/LiveNode
+heading about one search = case one.source of
+  Through _ -> live!{<th scope="col">{one.label}</th>}
+  In column _ ->
+    let
+      (by, is-falling) = order-of about search
+      direction = if by /= column.name then "none" else if is-falling then "descending" else "ascending"
+      next = { ..search, by = column.name, falling = by == column.name && not is-falling, page = 1 }
+    in live!{<th scope="col" aria-sort={direction}><a href={list-address about next}>{one.label}</a></th>}
 
 table-row: Resource actor t -> (can-tick: Bool) -> Listing t -> Seen t -> Live/LiveNode
 table-row about can-tick state seen =
@@ -403,8 +373,7 @@ table-row about can-tick state seen =
       <tr id={key}>
         @if {can-tick} {<td class="tick">{if is-empty (filter (\one -> elem one.name seen.may) (for-many about)) then nothing else tick-box "rows[]" (as-chosen seen) seen.title (elem id state.ticked)}</td>}
         <th scope="row"><a href={row-address about.known.name id}>{seen.title}</a></th>
-        {map (\column -> maybe nothing (\input -> live!{<td data-label={input.label}>{shown-cell about.known.name input seen}</td>}) (input-for about column)) about.listed}
-        {map (\(name, rows) -> maybe nothing (\link -> live!{<td data-label={link.label}>{shown-references link.to.name (Some (row-address about.known.name id)) rows}</td>}) (link-called about name)) seen.links}
+        {map (\one -> live!{<td data-label={one.label}>{shown-cell about.known.name one seen}</td>}) (columns about)}
       </tr>}
 
 page-links: Resource actor t -> Listing t -> Live/LiveNode

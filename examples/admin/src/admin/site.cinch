@@ -19,8 +19,7 @@ import maratus/data (Db, Id, id-from, id-text)
 import maratus/data/table (Nothing)
 import maratus/live (NotFound, Rejected, message, refused)
 import maratus/resource (Resource)
-import maratus/resource/pages (pages)
-import maratus/resource/record (More, nothing-more)
+import maratus/resource/pages (head, pages)
 import maratus/resource/visit (Visit, visited)
 import maratus/serve (
   Answer, Around, Live, Reply, Telling, answered, html-response, posted, redirect
@@ -34,17 +33,16 @@ import admin/session as session
 
 export each-resource, answer
 
--- | Every resource that has pages, with what the admin adds to the page of a row. Another
--- resource needs one line here.
-each-resource: (forall t. Resource Actor t -> More Actor t -> a) -> List a
+-- | Every resource that has pages. Another one needs a line here.
+each-resource: (forall t. Resource Actor t -> a) -> List a
 each-resource use =
-  [ use resources/people nothing-more
-  , use resources/publications nothing-more
-  , use resources/events programme-link
-  , use resources/talks nothing-more
-  , use resources/projects nothing-more
-  , use resources/tags nothing-more
-  , use resources/accounts nothing-more
+  [ use resources/people
+  , use resources/publications
+  , use (Resource { ..resources/events, more = programme-link })
+  , use resources/talks
+  , use resources/projects
+  , use resources/tags
+  , use resources/accounts
   ]
 
 answer: Db r -> (uploads: String) -> WireRequest -> [IO, STM] Answer
@@ -75,9 +73,11 @@ page-for db uploads token actor request path =
   let visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [account-topic one], uploads }
   in case path of
     [""] -> Reply (redirect "/people")
-    name : rest -> do
-      found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about more ->
-        if about.known.name == name then \_ -> pages db visit about more (around actor name) request rest else \_ -> None))
+    name : _ -> do
+      found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about ->
+        if about.known.name /= name then \_ -> None else \_ -> do
+          answered <- pages db visit about (around actor name) request
+          Some answered))
       maybe (Live (refused NotFound) (around actor "")) identity found
     [] -> Live (refused NotFound) (around actor "")
 
@@ -170,7 +170,7 @@ around actor here title inner = document title (html!{
   <header class="page-head">
     <a class="site" href="/">Admin</a>
     <div class="menu">
-      <nav aria-label="Main"><ul>{concat-map identity (each-resource (\about _ -> menu-item actor here about))}</ul></nav>
+      <nav aria-label="Main"><ul>{concat-map identity (each-resource (\about -> menu-item actor here about))}</ul></nav>
       <form method="post" action="/sign-out" class="who"><span>{actor.name}</span>{" "}<button>Sign out</button></form>
     </div>
   </header>
@@ -195,11 +195,8 @@ document title body = Html/render-html-document (html!{
       <meta name="color-scheme" content="light dark">
       <title>{title <> " · Admin"}</title>
       <link rel="icon" href="/icon.svg">
-      <link rel="stylesheet" href="/_maratus/theme.css">
-      <link rel="stylesheet" href="/_maratus/resources.css">
+      {head}
       <link rel="stylesheet" href="/admin.css">
-      <script defer src="/_maratus/live.js"></script>
-      <script defer src="/_maratus/resources.js"></script>
     </head>
     <body>{body}</body>
   </html>

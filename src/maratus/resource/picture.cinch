@@ -11,22 +11,22 @@ import text/strconv as strconv
 
 import maratus/data (Db, Id)
 import maratus/data/sql (Empty, Texts, Words)
-import maratus/data/table (Given)
+import maratus/data/table (Column, Given)
 import maratus/live (Forbidden, Message, NotFound, View, view)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
-import maratus/resource (Action, Input, Resource)
+import maratus/resource (Action, In, Input, Picture, Resource, Seen)
 import maratus/resource/addresses (
   action-address, everything-address, picture-address, row-address, with-word
 )
 import maratus/resource/look (Bad, Notice, Quiet, notice-part, nothing, shown-cell, titled)
-import maratus/resource/store (Asked, Chosen, Seen, act, cell-of, one, topic-of)
+import maratus/resource/store (Chosen, cell-of, one, perform, topic-of)
 import maratus/resource/visit (Visit, drawn, trouble-text, with-actor)
 import maratus/serve (Answer, Around, Reply, Telling, redirect)
 import maratus/terminal (log)
 import maratus/uploads (Part, fields, file-called, keep, kept, megabytes, picture, sent-parts)
 
-export Framed (..), picture-form, picture-posted, picture-answer
+export Framed (..), picture-in, picture-form, picture-posted, picture-answer
 
 -- | Bytes in a picture.
 most-bytes: Nat
@@ -36,20 +36,26 @@ most-bytes = 2000000
 most-pixels: Nat
 most-pixels = 4000
 
+-- | The column that has the picture's name, if the input is for one.
+picture-in: Input actor t -> Option (Column t)
+picture-in one = case one.source of
+  In column Picture -> Some column
+  _ -> None
+
 -- | The page with the form for a picture, as the server keeps it.
 data Framed t = {
   seen: Seen t,
   notice: Notice,
 }
 
--- | The page with the form. `column` is the one that has the picture's name.
-picture-form: Db r -> Resource actor t -> Action actor t -> (column: Input actor t) -> Id t -> actor -> View (Framed t)
-picture-form db about doing column id actor =
+-- | The page with the form. `about-it` is the input for the picture.
+picture-form: Db r -> Resource actor t -> Action actor t -> (about-it: Input actor t) -> Id t -> actor -> View (Framed t)
+picture-form db about doing about-it id actor =
   let read = \_ -> (do
         seen <-? one db about actor id
         if elem doing.name seen.may then Ok (Framed { seen, notice = Quiet }) else Err Forbidden)
   in View
-    { ..view "" read (\state -> show-form about doing column state)
+    { ..view "" read (\state -> show-form about doing about-it state)
     , topics = \_ -> [topic-of about.known.name (number-of id)]
     , title = \state -> titled state.notice (string/concat-all [doing.label, " of ", state.seen.title])
     }
@@ -58,14 +64,14 @@ number-of: Id t -> I64
 number-of (Id number) = number
 
 -- | Answer the posted form, with the same page if the file can't be taken.
-picture-posted: Db r -> Visit actor -> Resource actor t -> Action actor t -> (column: Input actor t) -> Id t -> Around -> WireRequest -> [IO, STM] Answer
-picture-posted db visit about doing column id around request = with-actor visit around (\actor -> do
-  let form = picture-form db about doing column id actor
+picture-posted: Db r -> Visit actor -> Resource actor t -> Action actor t -> (about-it: Input actor t) -> Id t -> Around -> WireRequest -> [IO, STM] Answer
+picture-posted db visit about doing about-it id around request = with-actor visit around (\actor -> do
+  let form = picture-form db about doing about-it id actor
   state <-? form.start ()
   outcome <- (do
     all <-? sent-parts request
-    file <-? wanted visit.uploads column all
-    given db about doing column actor (Chosen { id, version = version-in all }) file)
+    file <-? wanted visit.uploads about-it.name all
+    given db about doing about-it actor (Chosen { id, version = version-in all }) file)
   case outcome of
     Ok news -> Ok (Telling news (redirect (with-word doing.name (row-address about.known.name (number-of id)))))
     Err why -> Ok (Reply (drawn 422 around form ({ ..state, notice = Bad why }))))
@@ -75,10 +81,10 @@ version-in all = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (loo
 
 -- | The name of the file that was sent, which is in the folder now. None if the picture is to
 -- be removed.
-wanted: (folder: String) -> Input actor t -> List Part -> [IO] Result String (Option String)
-wanted folder column all =
+wanted: (folder: String) -> (name: String) -> List Part -> [IO] Result String (Option String)
+wanted folder name all =
   if lookup "form.do" (fields all) == Some "remove" then Ok None
-    else case file-called column.column.name all of
+    else case file-called name all of
       None -> Err "Choose a file first."
       Some file -> case picture most-bytes most-pixels file.content of
         Err why -> Err why
@@ -92,17 +98,19 @@ wanted folder column all =
 
 -- | Do the action, with this file as the value of its column.
 given: Db r -> Resource actor t -> Action actor t -> Input actor t -> actor -> Chosen t -> Option String -> [IO, STM] Result String (List Message)
-given db about doing column actor chosen file = do
-  let cell = maybe (Empty Texts) (\name -> Words name) file
-  outcome <- act db about (Action { ..doing, accepts = [], sets = \time who -> Given { column = column.column, cell } : doing.sets time who }) actor [chosen] (Asked { values = [], links = [] })
+given db about doing about-it actor chosen file = do
+  let
+    cell = maybe (Empty Texts) (\name -> Words name) file
+    values = map (\column -> Given { column, cell }) (maybe [] (\column -> [column]) (picture-in about-it))
+  outcome <- perform db about (Action { ..doing, sets = \time who -> append values (doing.sets time who) }) actor [chosen] []
   case outcome of
     Ok done -> Ok done.news
     Err trouble -> Err (trouble-text about trouble)
 
 -- | Answer with the picture of a row, if this person may see the row and it has this picture.
-picture-answer: Db r -> Visit actor -> Resource actor t -> (column: Input actor t) -> Id t -> (file: String) -> Around -> WireRequest -> [IO, STM] Answer
+picture-answer: Db r -> Visit actor -> Resource actor t -> Column t -> Id t -> (file: String) -> Around -> WireRequest -> [IO, STM] Answer
 picture-answer db visit about column id file around request = with-actor visit around (\actor -> do
-  cell <-? cell-of db about actor id column.column
+  cell <-? cell-of db about actor id column
   if cell /= Some (Words file) then Err NotFound
     else do
       answer <- kept visit.uploads file request
@@ -111,11 +119,12 @@ picture-answer db visit about column id file around request = with-actor visit a
 -- Rendering
 
 show-form: Resource actor t -> Action actor t -> Input actor t -> Framed t -> Live/LiveNode
-show-form about doing column state =
+show-form about doing about-it state =
   let
     seen = state.seen
     id = number-of seen.row.id
-    name = column.column.name
+    name = about-it.name
+    is-optional = maybe False (\column -> column.is-optional) (picture-in about-it)
     back = row-address about.known.name id
     has-one = maybe False (\cell -> cell /= Empty Texts) (lookup name seen.row.cells)
     version = live!{<input type="hidden" name="form.version" value={seen.row.version}>}
@@ -126,8 +135,8 @@ show-form about doing column state =
       {notice-part state.notice}
       @if {has-one} {
         <div class="now">
-          {shown-cell about.known.name column seen}
-          @if {column.column.is-optional} {
+          {shown-cell about.known.name about-it seen}
+          @if {is-optional} {
             <form method="post" enctype="multipart/form-data" action={action-address about.known.name id doing.name}>
               {version}
               <button class="danger" name="form.do" value="remove">Remove the picture</button>

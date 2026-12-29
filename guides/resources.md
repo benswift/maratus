@@ -44,10 +44,10 @@ one.
 
 ```cinch title="src/books.cinch"
 -- The books: what the pages call their columns, and what people can do with them.
-import maratus/data/table (Everything, Only, give, is)
+import maratus/data/table (Everything, Only, is)
 import maratus/resource (
-  Action, Markdown, Resource, Subject, adding, changing, input, needed, removing, resource, shaped,
-  subject, up-to
+  Markdown, Resource, add, changing, delete, edit, explained, input, listed, needed, resource,
+  searched, setting, shaped, subject, tallied, up-to
 )
 
 import schema (Book, book, book-state, book-table)
@@ -55,70 +55,52 @@ import schema (Book, book, book-state, book-table)
 export books
 
 -- | Everybody may see every book.
-known: Subject Unit Book
-known = Subject { ..subject "books" "book" book-table book.title, seen = \_ -> Everything }
-
 books: Resource Unit Book
-books =
-  let typed = [book.title.column, book.author.column, book.year.column, book.state.column, book.notes.column]
-  in Resource
-    { ..resource known "Books" book.id book.version
-    , inputs =
-        [input "Title" book.title |> needed |> up-to 200
-        , input "Author" book.author |> needed |> up-to 200
-        , input "Year" book.year
-        , input "State" book.state
-        , input "Notes" book.notes |> shaped Markdown
-        ]
-    , listed = [book.author.column, book.year.column, book.state.column]
-    , searched = [book.title.column, book.author.column]
-    , sorted = [book.title.column, book.author.column, book.year.column]
-    , narrowed = [book.state.column]
-    , tallied = Some book.state.column
-    , explained =
-        [("book_title_author_key", "This book is there already.")
-        , ("book_year_check", "Choose a year from 1400 to 2200.")
-        ]
-    , actions =
-        [Action { ..adding "new" "Add" "Added.", accepts = typed, allows = \_ -> Everything }
-        , Action { ..changing "edit" "Edit" "Saved.", accepts = typed, allows = \_ -> Everything }
-        , Action
-            { ..changing "lend" "Lend" "It's lent now."
-            , sets = \_ _ -> [give book.state book-state.lent]
-            , allows = \_ -> Only (is book.state book-state.here)
-            }
-        , Action
-            { ..changing "take-back" "Take back" "It's here again."
-            , sets = \_ _ -> [give book.state book-state.here]
-            , allows = \_ -> Only (is book.state book-state.lent)
-            }
-        , Action { ..removing "delete" "Delete" "Deleted.", asks = "This can't be undone.", allows = \_ -> Everything }
-        ]
-    }
+books = resource (subject "books" "book" book-table book.title (\_ -> Everything))
+  [input "Title" book.title |> needed |> up-to 200 |> explained "book_title_author_key" "This book is there already."
+  , input "Author" book.author |> needed |> up-to 200 |> listed |> searched
+  , input "Year" book.year |> listed |> explained "book_year_check" "Choose a year from 1400 to 2200."
+  , input "State" book.state |> listed |> tallied
+  , input "Notes" book.notes |> shaped Markdown
+  ]
+  [add (\_ -> Everything)
+  , edit (\_ -> Everything)
+  , changing "lend" "Lend" "It's lent now." (\_ -> Only (is book.state book-state.here)) |> setting book.state book-state.lent
+  , changing "take-back" "Take back" "It's here again." (\_ -> Only (is book.state book-state.lent)) |> setting book.state book-state.here
+  , delete (\_ -> Everything)
+  ]
 ```
 
-- `inputs` has the name of each column that people see. The kind of field comes
-  from the column: a `CHECK` with texts becomes a list to choose from, a date a
-  calendar, and a yes or no a box to tick. `needed`, `up-to`, `email` and `that`
-  check what people type, `with-help` adds a line below the name, and `shaped`
-  makes a field for Markdown, several lines or a picture. `labelled` gives the
-  options of a list other names, and `starting` fills in the field of a new row.
-  Without `up-to`, a text can have 1,000 characters, or 100,000 in a field for
-  Markdown or several lines
-- `listed` has the columns of the list, after the title. People can search, sort
-  and narrow the list by those in the next three, and `tallied` counts the rows
-  of each option above it
-- `explained` says what to tell somebody when a constraint of the table stops
-  them
-- `actions` are what people can do. An action adds, changes or removes rows.
-  `accepts` has the columns that a form asks for, and `sets` those that the
-  action fills in by itself. `allows` says with which rows somebody may do it.
-  `stamps`, which these books don't have, is what every action sets that adds or
-  changes a row, such as the time
+`subject` has the table and the column that serves as a title. Its last
+parameter says who may see which rows.
 
-`Lend` accepts nothing, so it's a button and needs no form. It's only there for
-books that are here. Without a `seen` or an `allows`, nobody can see or do
-anything.
+The first list has an input for each column that people see, in the order of the
+pages. The kind of field comes from the column: a `CHECK` with texts becomes a
+list to choose from, a date a calendar, and a yes or no a box to tick. Words
+after `|>` say more about it:
+
+| Words | Effect |
+| --- | --- |
+| `needed`, `up-to`, `email`, `that` | check what people type. Without `up-to`, a text can have 1,000 characters, or 100,000 in a field for Markdown or several lines |
+| `explained` | says what to tell somebody when a constraint of the table stops them |
+| `shaped` | makes a field for Markdown, several lines or a picture |
+| `labelled`, `with-help`, `starting` | give the options other names, add a line below the label, and fill in the field of a new row |
+| `listed` | shows it in the list, after the title. People can sort by it |
+| `searched` | lets a search look there too, besides the title |
+| `filtered`, `tallied` | let people narrow the list to one value. `tallied` also counts the rows of each option above the list |
+| `rising`, `falling` | start the list in this order. Otherwise it starts in the order of the title |
+| `only-in ["lend"]`, `only-shown` | change which forms ask for it. Usually `add` and `edit` do |
+
+`stamped "Changed" book.changed-at` would be an input for a time, which each
+action sets that adds or changes a row.
+
+The second list has what people can do. `add`, `edit` and `delete` have the usual
+names and messages, and take a function that says who may do it with which rows.
+`adding`, `changing` and `removing` are for others. `setting` is what an action
+fills in by itself, and `asking` a question that comes first.
+
+No input is in a form for `Lend`, so it's a button. It's only there for books
+that are here.
 
 ## The pages
 
@@ -132,11 +114,9 @@ import web/types (SafeHtml)
 import syntax web/html as html
 
 import maratus/data (Db)
-import maratus/live (NotFound, refused)
-import maratus/resource/pages (pages)
-import maratus/resource/record (nothing-more)
+import maratus/resource/pages (head, pages)
 import maratus/resource/visit (anybody)
-import maratus/serve (Answer, Live, Reply, redirect)
+import maratus/serve (Answer, Reply, redirect)
 import maratus/serve/folder (from-folder)
 import maratus/words (split)
 
@@ -147,9 +127,7 @@ export answer
 answer: Db r -> WireRequest -> [IO, STM] Answer
 answer db request = case split "/" (http/req-path request) of
   ["", ""] -> Reply (redirect "/books")
-  "" : "books" : rest -> do
-    found <- pages db anybody books nothing-more layout request rest
-    maybe (Live (refused NotFound) layout) identity found
+  "" : "books" : _ -> pages db anybody books layout request
   _ -> from-folder "public" request
 
 layout: (title: String) -> SafeHtml -> SafeHtml
@@ -160,10 +138,7 @@ layout title content = Html/render-html-document (html!{
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>{title}</title>
       <link rel="icon" href="data:,">
-      <link rel="stylesheet" href="/_maratus/theme.css">
-      <link rel="stylesheet" href="/_maratus/resources.css">
-      <script defer src="/_maratus/live.js"></script>
-      <script defer src="/_maratus/resources.js"></script>
+      {head}
     </head>
     <body><main>{content}</main></body>
   </html>
@@ -171,7 +146,8 @@ layout title content = Html/render-html-document (html!{
 ```
 
 The links on these pages start with the first parameter of `subject`, so
-`answer` has to use the same word, `books`.
+`answer` has to use the same word, `books`. `head` has the framework's style
+sheets and scripts.
 
 ```sh
 maratus dev
@@ -210,8 +186,8 @@ because nobody signs in. In the example
 data Actor = { id: Id Account, name: String, role: Role }
 ```
 
-`seen` and `allows` give the rows for an actor, as `Everything`, `Nothing`, or
-`Only` those that meet a condition:
+The functions of a subject and of an action give the rows for an actor, as
+`Everything`, `Nothing`, or `Only` those that meet a condition:
 
 ```cinch
 seen about actor = case actor.role of
@@ -222,8 +198,8 @@ seen about actor = case actor.role of
 
 The condition becomes a part of the SQL for every list, count, choice and single
 row. An action checks it again in its transaction, for a form, an event of an
-open page and a call from the program alike. A form with a column that the
-action doesn't accept is an error.
+open page and a call from the program alike. A form with a value that the action
+doesn't ask for is an error.
 
 A `Visit` says how the pages find out who somebody is. They ask again at each
 event, because a session can end and a role can change while a page is open:
@@ -247,29 +223,27 @@ one for a column that can be `NULL`. They take the `Subject` of the other table,
 because that has the title of a row and says who may see it:
 
 ```cinch
-      , may-refer "Event" talk.event-id subjects/events
+  , may-refer "Event" talk.event-id subjects/events |> listed |> filtered
 ```
 
 `linked` is for a table between two others, such as the authors of publications.
-The last column gives them an order:
+It takes the column of that table for this row, and then the one for the other:
 
 ```cinch
-  , links =
-      [linked "authors" "Authors" authorship-table authorship.publication-id authorship.person-id (Some authorship.position) subjects/people
+      , linked "authors" "Authors" authorship.publication-id authorship.person-id subjects/people |> in-order authorship.position |> listed |> filtered
 ```
 
-An action that has `"authors"` in its `links` lets people choose them. When they
-change the authors, the action writes all rows for them in the table in between
-again, so any other column there gets its default.
+`in-order` names the column that keeps their order. When people change the
+authors, the action writes all rows for them in the table in between again, so
+any other column there gets its default. With `filtered`, the list can be
+narrowed to those of one person, as in `/publications?authors=12`.
 
-With `listed-links = ["authors"]` the list shows them, and with
-`narrowed-links = ["authors"]` it can be narrowed to those of one person, as in
-`/publications?authors=12`. On the page of a person, a link with
-`found-by "authors"` leads to that list if there are more publications than the
-page shows:
+People choose the authors in the form of a publication. The page of a person
+only shows their publications, which `found-by` says. If there are more than the
+page has room for, it links to the list of all:
 
 ```cinch
-      [linked "publications" "Publications" authorship-table authorship.person-id authorship.publication-id None subjects/publications |> found-by "authors"
+  , linked "publications" "Publications" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors"
 ```
 
 What deleting a row does with others that refer to it is up to the table. With
@@ -286,16 +260,15 @@ in a file of their own.
 
 ## Pictures
 
-A column can have the name of a picture's file. The action that changes it
-accepts no other column, because the browser sends the file with a form of its
-own:
+A column can have the name of a picture's file. The action that changes it asks
+for nothing else, because the browser sends the file with a form of its own:
 
 ```cinch
-      , input "Portrait" person.portrait |> shaped Picture
+  , input "Portrait" person.portrait |> shaped Picture |> only-in ["portrait"]
 ```
 
 ```cinch
-      [Action { ..changing "portrait" "Portrait" "Saved.", accepts = [person.portrait.column] }]
+  [changing "portrait" "Portrait" "Saved." (rights/changed-by subjects/person-owned)]
 ```
 
 The form takes a PNG or a JPEG with up to 2 MB and 4,000 pixels on each side, and
@@ -306,8 +279,9 @@ somebody replaces a picture, the old file stays in the folder.
 ## Rules between columns
 
 A `CHECK` or `UNIQUE` in the table holds for every program that uses the
-database. `checks` has the rules that also depend on what a row is linked with.
-Each gets the row as the action would leave it, with the ids of its links:
+database. `checks`, a field of the resource, has the rules that also depend on
+what a row is linked with. Each gets the row as the action would leave it, with
+the ids of its links:
 
 ```cinch
 needs-author: Outcome Publication -> Option (String, String)
@@ -320,12 +294,16 @@ needs-author after =
 ## Pages of your own
 
 `answer` decides what an address gets, so an address of your own before
-`"books"` replaces a page. The last parameter of `pages` before the layout,
-which is `nothing-more` above, adds something to the page of a row:
+`"books"` replaces a page. A resource's field `more` adds something to the page
+of a row:
 
 ```cinch
-programme-link: More Actor Event
-programme-link _ event = Ok (live!{<p><a class="button" href={address-of event}>Programme</a></p>})
+  , use (Resource { ..resources/events, more = programme-link })
+```
+
+```cinch
+programme-link: Actor -> Seen Event -> Live/LiveNode
+programme-link _ event = live!{<p><a class="button" href={address-of event}>Programme</a></p>}
 ```
 
 The admin's
@@ -346,19 +324,22 @@ action without any page, with the same checks. This is how the admin publishes
 its invented entries:
 
 ```cinch
-    outcome <- act db about publish actor (map (\id -> Chosen { id = Id id, version = 1 }) ids) (plain [])
+  outcome <- act db about "publish" actor (map (\id -> Chosen { id = Id id, version = 1 }) ids) []
 ```
 
-The last parameter has the values for the columns that the action accepts, and
-`asked` makes it from values with types, as in
-`asked [give book.title "Middlemarch", give book.author "George Eliot"]`. If it
-worked, the outcome has messages for open pages. Send them with `Telling`, or
-from a live page as the `messages` of its `Step`.
+The last parameter has a text for each input that the action asks for, by the
+name of its column or link, as in
+`[("title", "Middlemarch"), ("author", "George Eliot")]`. `asked` makes it from
+values with types, as in `asked [give book.title "Middlemarch"]`, and `ids-text`
+the text for a link. If it worked, the outcome has messages for open pages. Send
+them with `Telling`, or from a live page as the `messages` of its `Step`.
 
 ## Testing
 
-`gaps` finds mistakes that the compiler can't, such as an action that adds a row
-without a column that it needs. Stories use the pages like people do:
+There are mistakes that the compiler can't find, such as a new row without a
+column that it needs. The pages then only show an error, and the log says what's
+missing. `gaps` gives the same list to a test. Stories use the pages like people
+do:
 
 ```cinch title="tests/books.cinch"
 import effect/stm (STM)

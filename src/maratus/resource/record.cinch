@@ -14,41 +14,34 @@ import maratus/markdown as markdown
 import maratus/markdown/html as markdown-html
 import maratus/markdown/untrusted (untrusted)
 import maratus/resource (
-  Action, Adds, Input, Link, Markdown, Refers, Removes, Resource, action-called, link-called, shown-text, shown-to
+  Action, Adds, In, Input, Linked, Markdown, Removes, Resource, Seen, Through, action-called, inputs-of,
+  links-in, references, shown-to, text-in
 )
 import maratus/resource/addresses (action-address, everything-address, narrowed-address)
 import maratus/resource/form (sent)
 import maratus/resource/look (
   Bad, Good, Notice, Quiet, nothing, notice-part, shown-cell, shown-references, titled
 )
-import maratus/resource/store (Asked, Chosen, Linked, Seen, act, one, topic-of)
+import maratus/resource/store (Chosen, act, one, topic-of)
 import maratus/resource/visit (trouble-text)
 
-export Record (..), showing, More, nothing-more, pressed-on, rendered
-
--- | What an application adds to the page of a row. It's made again each time the row is read.
-type More actor t = actor -> Seen t -> [IO, STM] Result Failure Live/LiveNode
-
--- | For a page that only has what the resource says.
-nothing-more: More actor t
-nothing-more _ _ = Ok nothing
+export Record (..), showing, rendered
 
 -- | The page of one row, as the server keeps it.
 data Record t = {
   seen: Seen t,
   -- | Its Markdown as HTML, by column.
   texts: List (String, SafeHtml),
-  more: Live/LiveNode,
   notice: Notice,
 }
 
 -- | The page of one row, which follows what others change in it. `said` is the notice that it
 -- starts with, such as after a save.
-showing: Db r -> Resource actor t -> More actor t -> Id t -> (said: String) -> actor -> View (Record t)
-showing db about more id said actor = View
-  { start = \_ -> read db about more actor (if said == "" then Quiet else Good said) id
-  , event = \event state -> if event.name == "act" then pressed-on db about more actor event.fields state else stay state
-  , news = \_ state -> read db about more actor state.notice id
+showing: Db r -> Resource actor t -> Id t -> (said: String) -> actor -> View (Record t)
+showing db about id said actor = View
+  { start = \_ -> read db about actor (if said == "" then Quiet else Good said) id
+  , event = \event state -> if event.name == "act" then pressed-on db about actor event.fields state else stay state
+  , news = \_ state -> read db about actor state.notice id
   , topics = \state -> topics-of about state.seen
   , title = \state -> titled state.notice (state.seen.title <> " · " <> about.many)
   , show = \state -> show-record (shown-to actor about) actor state
@@ -61,20 +54,19 @@ number-of (Id number) = number
 topics-of: Resource actor t -> Seen t -> List String
 topics-of about seen =
   let
-    referred = filter-map (\input -> (case (input.shape, lookup input.column.name seen.row.cells) of
-      (Refers to, Some (Whole id)) -> Some (topic-of to.name id)
-      _ -> None)) about.inputs
-    linked = concat-map (\(name, some) -> maybe [] (\link -> map (\(id, _) -> topic-of link.to.name id) some.rows) (link-called about name)) seen.links
+    referred = filter-map (\(column, to) -> (case lookup column.name seen.row.cells of
+      Some (Whole id) -> Some (topic-of to.name id)
+      _ -> None)) (references about.inputs)
+    linked = concat-map (\(name, link) -> map (\(id, _) -> topic-of link.to.name id) (maybe [] (\some -> some.rows) (lookup name seen.links))) (links-in about.inputs)
   in nub (topic-of about.known.name (number-of seen.row.id) : append referred linked)
 
-read: Db r -> Resource actor t -> More actor t -> actor -> Notice -> Id t -> [IO, STM] Result Failure (Record t)
-read db about more actor notice id = do
+read: Db r -> Resource actor t -> actor -> Notice -> Id t -> [IO, STM] Result Failure (Record t)
+read db about actor notice id = do
   seen <-? one db about actor id
-  texts <- rendered-each (filter-map (\input -> (case (input.shape, lookup input.column.name seen.row.cells) of
-    (Markdown, Some (Words text)) -> if text == "" then None else Some (input.column.name, text)
+  texts <- rendered-each (filter-map (\input -> (case (input.source, lookup input.name seen.row.cells) of
+    (In _ Markdown, Some (Words text)) | text /= "" -> Some (input.name, text)
     _ -> None)) about.inputs) []
-  added <-? more actor seen
-  Ok (Record { seen, texts, more = added, notice })
+  Ok (Record { seen, texts, notice })
 
 rendered-each: List (String, String) -> List (String, SafeHtml) -> [IO] List (String, SafeHtml)
 rendered-each texts done = case texts of
@@ -92,23 +84,23 @@ rendered text = do
     Err _ -> Live/live-html (live!{<pre>{text}</pre>})
 
 -- | Do what a button on the page asks for.
-pressed-on: Db r -> Resource actor t -> More actor t -> actor -> List (String, String) -> Record t -> [IO, STM] Result Failure (Step (Record t))
-pressed-on db about more actor given state = do
+pressed-on: Db r -> Resource actor t -> actor -> List (String, String) -> Record t -> [IO, STM] Result Failure (Step (Record t))
+pressed-on db about actor given state = do
   let form = sent given
   case maybe None (\name -> action-called about name) (lookup "form.action" given) of
-    Some doing | is-direct doing -> do
-      outcome <- act db about doing actor [Chosen { id = state.seen.row.id, version = form.version }] (Asked { values = [], links = [] })
+    Some doing | is-direct about doing -> do
+      outcome <- act db about doing.name actor [Chosen { id = state.seen.row.id, version = form.version }] []
       case outcome of
         Ok done -> Ok (Step { state = Record { ..state, notice = Good doing.done }, messages = done.news, next = Stay })
         Err trouble -> do
           -- Another program can have changed the row, and that comes without news.
-          fresh <-? read db about more actor (Bad (trouble-text about trouble)) state.seen.row.id
+          fresh <-? read db about actor (Bad (trouble-text about trouble)) state.seen.row.id
           stay fresh
     _ -> stay state
 
 -- | Whether a button can do it at once, without a form or a confirmation.
-is-direct: Action actor r -> Bool
-is-direct doing = doing.does /= Adds && is-empty doing.accepts && is-empty doing.links && doing.asks == ""
+is-direct: Resource actor r -> Action actor r -> Bool
+is-direct about doing = doing.does /= Adds && is-empty (inputs-of about doing) && doing.asks == ""
 
 -- Rendering
 
@@ -116,10 +108,13 @@ show-record: Resource actor t -> actor -> Record t -> Live/LiveNode
 show-record about actor state =
   let
     seen = state.seen
-    is-long = \input -> (case input.shape of
-      Markdown -> True
-      _ -> False)
-    facts = filter (\input -> not (is-long input) && input.column.name /= about.known.title.name) about.inputs
+    facts = filter (\input -> input.name /= about.known.title.name && (case input.source of
+      In _ Markdown -> False
+      In _ _ -> True
+      Through _ -> False)) about.inputs
+    links = filter (\input -> (case input.source of
+      Through _ -> True
+      _ -> False)) about.inputs
   in live!{
     <div class="page">
       <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a></nav>
@@ -129,16 +124,15 @@ show-record about actor state =
       </header>
       {notice-part state.notice}
       <dl class="facts">{map (\input -> detail about.known.name input seen) facts}</dl>
-      <div class="texts">{map (\input -> maybe nothing (\text -> live!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.column.name state.texts)) (filter is-long about.inputs)}</div>
-      {state.more}
-      {map (\link -> linked-node actor link seen) about.links}
+      <div class="texts">{map (\input -> maybe nothing (\text -> live!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.name state.texts)) about.inputs}</div>
+      {about.more actor seen}
+      {map (\input -> linked-part input seen) links}
     </div>
   }
 
 detail: (name: String) -> Input actor t -> Seen t -> Live/LiveNode
 detail name input seen =
-  let is-blank = maybe True (\cell -> shown-text cell == "") (lookup input.column.name seen.row.cells)
-  in live!{<div><dt>{input.label}</dt><dd>{if is-blank then live!{<span class="quiet">none</span>} else shown-cell name input seen}</dd></div>}
+  live!{<div><dt>{input.label}</dt><dd>{if text-in input seen == "" then live!{<span class="quiet">none</span>} else shown-cell name input seen}</dd></div>}
 
 buttons: Resource actor t -> Seen t -> Live/LiveNode
 buttons about seen =
@@ -146,20 +140,22 @@ buttons about seen =
     id = number-of seen.row.id
     allowed = filter (\doing -> elem doing.name seen.may) about.actions
   in live!{<div class="buttons">{map (\doing ->
-      if is-direct doing then live!{
+      if is-direct about doing then live!{
         <form method="post" action={action-address about.known.name id doing.name} phx-submit="act">
           <input type="hidden" name="form.version" value={seen.row.version}>
           <button name="form.action" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>
         </form>}
       else live!{<a class={if doing.does == Removes then "button danger" else "button"} href={action-address about.known.name id doing.name}>{doing.label}</a>}) allowed}</div>}
 
-linked-node: actor -> Link actor t -> Seen t -> Live/LiveNode
-linked-node _ link seen =
-  let
-    linked = maybe (Linked { rows = [], more = 0 }) identity (lookup link.name seen.links)
-    all = maybe None (\by -> Some (narrowed-address link.to.name by (number-of seen.row.id))) link.by
-  in live!{
-    <section class="linked">
-      <h2>{link.label}</h2>
-      {if is-empty linked.rows then live!{<p class="quiet">None.</p>} else shown-references link.to.name all linked}
-    </section>}
+linked-part: Input actor t -> Seen t -> Live/LiveNode
+linked-part input seen = case input.source of
+  Through link ->
+    let
+      linked = maybe (Linked { rows = [], more = 0 }) identity (lookup input.name seen.links)
+      all = maybe None (\by -> Some (narrowed-address link.to.name by (number-of seen.row.id))) link.by
+    in live!{
+      <section class="linked">
+        <h2>{input.label}</h2>
+        {if is-empty linked.rows then live!{<p class="quiet">None.</p>} else shown-references link.to.name all linked}
+      </section>}
+  _ -> nothing

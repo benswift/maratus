@@ -13,17 +13,17 @@ import maratus/data/sql (Day, Empty, Flag, Moment, Whole, Words)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 import maratus/resource (
-  Calendar, Email, Input, Lines, Link, Markdown, Number, Options, Picture, Refers, Target, Tick
+  Calendar, Email, In, Input, Lines, Link, Linked, Markdown, Number, Options, Picture, Refers, Seen, Target,
+  Through, Tick, ids-in
 )
 import maratus/resource/addresses (picture-address, row-address)
 import maratus/resource/form (
-  Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, ids-in, press-text, theirs-in, turn-text
+  Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, press-text, theirs-in, turn-text
 )
-import maratus/resource/store (Linked, Seen)
 
 export nothing, Notice (..), notice-part, titled
 export shown-cell, shown-references, shown-count, shown-moment, reference
-export Offer (..), no-offer, field-part, picks-part, press-button, field-id, first-button
+export Offer (..), no-offer, field-part, press-button, field-id, first-button
 
 -- | No markup at all.
 nothing: Live/LiveNode
@@ -58,23 +58,22 @@ titled notice title = case notice of
 
 -- Values
 
--- | A column of a row, as people read it. `name` is the name of the resource. It's empty if the
--- row was read without the column.
+-- | What an input has in a row, as people read it. `name` is the name of the resource. It's empty
+-- if the row was read without the input.
 shown-cell: (name: String) -> Input actor r -> Seen r -> Live/LiveNode
-shown-cell name about seen = case lookup about.column.name seen.row.cells of
-  None -> nothing
-  Some cell -> case (about.shape, cell) of
-    (Refers to, Whole id) -> reference to.name id (lookup about.column.name seen.names)
-    (Options options, Words option) -> shown-option option (maybe option identity (lookup option options))
-    (Email, Words address) -> live!{<a href={"mailto:" <> address}>{address}</a>}
-    (Picture, Words file) -> if file == "" then nothing
-      else live!{<img class="picture" src={picture-address name (number-of seen.row.id) about.column.name file} alt={seen.title} loading="lazy">}
-    (_, Words text) -> live!{{text}}
-    (_, Whole number) -> live!{{number}}
-    (_, Flag yes) -> live!{{if yes then "Yes" else "No"}}
-    (_, Day date) -> shown-day date
-    (_, Moment micros) -> maybe nothing shown-moment (from-unix-micros micros)
-    (_, Empty _) -> nothing
+shown-cell name one seen = case (one.source, lookup one.name seen.row.cells) of
+  (Through link, _) -> maybe nothing (shown-references link.to.name (Some (row-address name (number-of seen.row.id)))) (lookup one.name seen.links)
+  (In _ (Refers to), Some (Whole id)) -> reference to.name id (lookup one.name seen.names)
+  (In _ (Options options), Some (Words option)) -> shown-option option (maybe option identity (lookup option options))
+  (In _ Email, Some (Words address)) -> live!{<a href={"mailto:" <> address}>{address}</a>}
+  (In _ Picture, Some (Words file)) -> if file == "" then nothing
+    else live!{<img class="picture" src={picture-address name (number-of seen.row.id) one.name file} alt={seen.title} loading="lazy">}
+  (_, Some (Words text)) -> live!{{text}}
+  (_, Some (Whole number)) -> live!{{number}}
+  (_, Some (Flag yes)) -> live!{{if yes then "Yes" else "No"}}
+  (_, Some (Day date)) -> shown-day date
+  (_, Some (Moment micros)) -> maybe nothing shown-moment (from-unix-micros micros)
+  _ -> nothing
 
 shown-option: (option: String) -> (label: String) -> Live/LiveNode
 shown-option option label = live!{<span class="option" data-option={option}>{label}</span>}
@@ -147,13 +146,15 @@ press-button press label about = live!{<button name="form.do" value={press-text 
 first-button: Live/LiveNode
 first-button = live!{<button class="unseen" name="form.do" value="save" tabindex="-1" aria-hidden="true">Save</button>}
 
--- | A field with its label, help and error. `preview` is the rendered Markdown while the
--- preview is open. `began` is the first text of an editor that keeps its text in the browser.
+-- | A field with its label, help and error, or the rows of a link. `preview` is the rendered
+-- Markdown while the preview is open. `began` is the first text of an editor that keeps its text
+-- in the browser.
 field-part: Input actor r -> Entry -> Offer -> (preview: Option SafeHtml) -> (began: String) -> Live/LiveNode
 field-part about entry offer preview began =
   let name = entry.name
-  in case about.shape of
-    Tick -> live!{
+  in case about.source of
+    Through link -> picks-part about link entry offer
+    In _ Tick -> live!{
       <div class="field tick">
         <div class="name">{label-of about}{help-of about}</div>
         <div class="value">
@@ -162,7 +163,7 @@ field-part about entry offer preview began =
           {around about entry offer}
         </div>
       </div>}
-    Markdown -> live!{
+    In _ Markdown -> live!{
       <div class="field wide">
         <div class="name">{label-of about}{help-of about}</div>
         <div class="value">
@@ -182,10 +183,10 @@ field-part about entry offer preview began =
       </div>}
 
 label-of: Input actor r -> Live/LiveNode
-label-of about = live!{<label for={field-id about.column.name}>{about.label}@if {about.is-needed} { <span class="needed">required</span>}</label>}
+label-of about = live!{<label for={field-id about.name}>{about.label}@if {about.is-needed} { <span class="needed">required</span>}</label>}
 
 help-of: Input actor r -> Live/LiveNode
-help-of about = live!{@if {about.help /= ""} {<p class="help" id={field-id about.column.name <> "-help"}>{about.help}</p>}}
+help-of about = live!{@if {about.help /= ""} {<p class="help" id={field-id about.name <> "-help"}>{about.help}</p>}}
 
 -- | What comes after a field: its error, and the text that others have saved.
 around: Input actor r -> Entry -> Offer -> Live/LiveNode
@@ -203,11 +204,12 @@ theirs-of label entry theirs = live!{
 
 -- | The text of a field as people read it, such as the title of a row for its id.
 read-out: Input actor r -> Offer -> String -> String
-read-out about offer text = case about.shape of
-  Options options -> maybe text identity (lookup text options)
-  Refers _ -> titles-of offer text
-  Tick -> if text == "yes" then "Yes" else "No"
-  _ -> text
+read-out about offer text = case about.source of
+  In _ (Options options) -> maybe text identity (lookup text options)
+  In _ (Refers _) -> titles-of offer text
+  In _ Tick -> if text == "yes" then "Yes" else "No"
+  In _ _ -> text
+  Through _ -> titles-of offer text
 
 titles-of: Offer -> (ids: String) -> String
 titles-of offer text = string/join (map (\id -> maybe "one that you can't see" identity (lookup id offer.names)) (ids-in text)) ", "
@@ -240,13 +242,13 @@ control: Input actor r -> Entry -> Offer -> Live/LiveNode
 control about entry offer =
   let
     line = \kind digits -> live!{<input type={kind} inputmode={if digits then Some "numeric" else None} value={entry.typed} data-turn={turn-text entry} {attributes about entry}>}
-  in case about.shape of
-    Lines -> live!{<textarea rows="5" data-turn={turn-text entry} {attributes about entry}>{"\n" <> entry.typed}</textarea>}
-    Email -> line "email" False
-    Number -> line "text" True
-    Calendar -> line "date" False
-    Options options -> choose about entry options
-    Refers to -> live!{{search-for entry.name to offer}{choose about entry (map (\(id, title) -> (string/from-i64 id, title)) (with-chosen entry offer))}}
+  in case about.source of
+    In _ Lines -> live!{<textarea rows="5" data-turn={turn-text entry} {attributes about entry}>{"\n" <> entry.typed}</textarea>}
+    In _ Email -> line "email" False
+    In _ Number -> line "text" True
+    In _ Calendar -> line "date" False
+    In _ (Options options) -> choose about entry options
+    In _ (Refers to) -> live!{{search-for entry.name to offer}{choose about entry (map (\(id, title) -> (string/from-i64 id, title)) (with-chosen entry offer))}}
     _ -> line "text" False
 
 -- | A list to choose from. An empty choice is there if a row can do without, or as long as
@@ -291,8 +293,8 @@ editor about entry began =
     </markdown-editor>}
 
 -- | The rows of a link: those that are chosen, in their order, and a way to add one.
-picks-part: Link actor r -> Entry -> Offer -> Live/LiveNode
-picks-part link entry offer =
+picks-part: Input actor r -> Link actor -> Entry -> Offer -> Live/LiveNode
+picks-part about link entry offer =
   let
     name = entry.name
     chosen = ids-in entry.typed
@@ -301,13 +303,13 @@ picks-part link entry offer =
     title = \id -> maybe "one that you can't see" identity (lookup id offer.names)
   in live!{
     <div class="field picks" id={field-id name} role="group" aria-labelledby={field-id name <> "-name"} tabindex="-1">
-      <div class="name" id={field-id name <> "-name"}>{link.label}</div>
+      <div class="name"><span id={field-id name <> "-name"}>{about.label}</span>{help-of about}</div>
       <div class="value">
         <input type="hidden" name={name <> "[]"} value="">
         <input type="hidden" name={"form.base." <> name} value={entry.base}>
         {picked name title is-ordered chosen}
         {problem-of entry}
-        {maybe nothing (\theirs -> theirs-of link.label entry (titles-of offer theirs)) (theirs-in entry)}
+        {maybe nothing (\theirs -> theirs-of about.label entry (titles-of offer theirs)) (theirs-in entry)}
         {search-for name link.to offer}
         <div class="add">
           <label for={field-id name <> "-add"}>Another {link.to.one}</label>

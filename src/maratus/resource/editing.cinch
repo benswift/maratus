@@ -17,23 +17,23 @@ import maratus/live (Event, Forbidden, Go, Message, NotFound, Stay, Step, View, 
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 import maratus/resource (
-  Action, Adds, Changes, Input, Invalid, Link, Markdown, Missing, Options, Refers, Removes, Resource, Stale,
-  Target, input-called, input-for, link-called, parsed, shown-text
+  Action, Adds, Changes, In, Input, Invalid, Markdown, Missing, Removes, Resource, Seen, Stale, Target,
+  Through, ids-in, input-called, inputs-of, is-left-out, label-of, links-in, mistake-in, target-of, text-in
 )
 import maratus/resource/addresses (
   action-address, everything-address, new-address, row-address, with-word
 )
 import maratus/resource/form (
   Another, Entry, Form, Press, Save, Sent, Show, as-picked, bases-text, blamed, changed, checked, conflicts,
-  entry-called, ids-in, ids-text, left, merged, mistakes, opened, other, press-of, pressed, same-row, sent, text-of, theirs-in,
+  entry-called, left, merged, mistakes, opened, other, press-of, pressed, same-row, sent, text-of, theirs-in,
   typed-into
 )
 import maratus/resource/look (
   Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer, nothing,
-  notice-part, picks-part, titled
+  notice-part, titled
 )
 import maratus/resource/record (rendered)
-import maratus/resource/store (Asked, Chosen, Seen, act, choices, one, titles, topic-of)
+import maratus/resource/store (Chosen, act, choices, one, titles, topic-of)
 import maratus/resource/visit (trouble-text)
 import maratus/terminal (log)
 import maratus/words (split, with-article)
@@ -47,7 +47,7 @@ data Editing t = {
   form: Form,
   -- | The texts for a new row that the address of the page has, by the names of the fields.
   starts: List (String, String),
-  -- | What there is to choose from, by the name of the column or the link.
+  -- | What there is to choose from, by the name of the input.
   offers: List (String, Offer),
   -- | The texts that the fields had when the page began, and their checksums.
   began: List (String, String),
@@ -67,7 +67,7 @@ data Editing t = {
   is-done: Bool,
 }
 
--- | `starts` has texts for the fields of a new row, by the names of columns.
+-- | `starts` has texts for the fields of a new row, by the names of the inputs.
 editing: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> (starts: List (String, String)) -> (said: String) -> actor -> View (Editing t)
 editing db about doing id starts said actor = View
   { start = \_ -> begun db about doing id starts said actor
@@ -84,33 +84,17 @@ row-topic about (Id number) = topic-of about.known.name number
 number-of: Id t -> I64
 number-of (Id number) = number
 
--- | The columns and links whose values are other rows, with what they refer to.
+-- | The inputs whose values are other rows, with what they refer to.
 offered: Resource actor r -> Action actor r -> List (String, Target actor)
-offered about doing =
-  let
-    columns = filter-map (\column -> (case input-for about column of
-      Some input -> (case input.shape of
-        Refers to -> Some (column.name, to)
-        _ -> None)
-      None -> None)) doing.accepts
-    links = filter-map (\name -> (case link-called about name of
-      Some link -> Some (name, link.to)
-      None -> None)) doing.links
-  in append columns links
+offered about doing = filter-map (\one -> map (\to -> (one.name, to)) (target-of one)) (inputs-of about doing)
 
 -- | What's wrong with the text of a field.
 check-for: Resource actor r -> Action actor r -> String -> String -> String
-check-for about doing name text = case input-called about name of
-  None -> ""
-  Some input ->
-    if text == "" && doing.does == Adds && input.column.has-default then ""
-      else either identity (\_ -> "") (parsed input text)
+check-for about doing name text = maybe "" (\one -> mistake-in doing one text) (input-called about name)
 
--- | The texts of a row that the action accepts.
-texts-of: Action actor t -> Seen t -> List (String, String)
-texts-of doing seen = append
-  (map (\column -> (column.name, maybe "" shown-text (lookup column.name seen.row.cells))) doing.accepts)
-  (map (\name -> (name, ids-text (map (\(id, _) -> id) (maybe [] (\linked -> linked.rows) (lookup name seen.links))))) doing.links)
+-- | The texts of a row that the action asks for.
+texts-of: Resource actor t -> Action actor t -> Seen t -> List (String, String)
+texts-of about doing seen = map (\one -> (one.name, text-in one seen)) (inputs-of about doing)
 
 begun: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> List (String, String) -> String -> actor -> [IO, STM] Result Failure (Editing t)
 begun db about doing id starts said actor = do
@@ -122,17 +106,17 @@ begun db about doing id starts said actor = do
       row <-? one db about actor known
       if elem doing.name row.may then Ok (Some row) else Err Forbidden)
   let
-    texts = case seen of
-      Some row -> texts-of doing row
-      None -> append
-        (map (\column -> (column.name, maybe (maybe "" (\input -> input.starts) (input-for about column)) identity (lookup column.name starts))) doing.accepts)
-        (map (\name -> (name, maybe "" identity (lookup name starts))) doing.links)
-    form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked doing.links
-    fields-taken = append (map (\column -> column.name) doing.accepts) doing.links
+    asked = inputs-of about doing
+    texts = maybe (map (\one -> (one.name, maybe one.starts identity (lookup one.name starts))) asked) (texts-of about doing) seen
+    form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked (links-of about doing)
     state = Editing
-      { seen, form, starts = filter (\(name, _) -> elem name fields-taken) starts, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
+      { seen, form, starts = filter (\(name, _) -> any (\one -> one.name == name) asked) starts, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
       , tries = 0, added = 0, is-gone = False, is-allowed = True, is-done = False }
   with-offers db actor (offered about doing) state
+
+-- | The names of the links that the action asks for.
+links-of: Resource actor t -> Action actor t -> List String
+links-of about doing = map (\(name, _) -> name) (links-in (inputs-of about doing))
 
 -- Choices
 
@@ -264,8 +248,8 @@ shown-or-not about name state = case (lookup name state.previews, maybe False (\
   _ -> state
 
 is-markdown: Input actor r -> Bool
-is-markdown input = case input.shape of
-  Markdown -> True
+is-markdown input = case input.source of
+  In _ Markdown -> True
   _ -> False
 
 failed: (why: String) -> Editing t -> After t
@@ -282,14 +266,14 @@ tried db about doing actor press is-older before =
   let
     form = checked (check-for about doing) before.form
     state = { ..before, form }
-    takes-something = not (is-empty doing.accepts) || not (is-empty doing.links)
+    takes-something = not (is-empty (inputs-of about doing))
   in case () of
     _ | not (is-empty (conflicts form)) -> failed "This isn't saved yet. Somebody else has changed a field that you changed too. Choose which text to keep." state
     _ | is-older -> failed somebody-else state
     _ | not (is-empty (mistakes form)) -> failed correct-this state
     _ | takes-something && doing.does == Changes && is-empty (changed form) -> Saved (maybe (everything-address about) (\seen -> row-address about.known.name (number-of seen.row.id)) state.seen) []
     _ -> do
-      outcome <- act db about doing actor (maybe [] (\seen -> [Chosen { id = seen.row.id, version = form.version }]) state.seen) (asked-for doing form)
+      outcome <- act db about doing.name actor (maybe [] (\seen -> [Chosen { id = seen.row.id, version = form.version }]) state.seen) (given-by about doing form)
       case outcome of
         Ok done -> after-that db about doing actor press done.ids done.news state
         Err trouble -> (case trouble.why of
@@ -304,18 +288,11 @@ tried db about doing actor press is-older before =
             failed (trouble-text about trouble) (either (\_ -> state) identity now)
           _ -> failed (trouble-text about trouble) state)
 
--- | The values and links for the action. A change only names the fields that are different.
-asked-for: Action actor t -> Form -> Asked
-asked-for doing form =
-  let
-    given = \entry -> doing.does == Adds || entry.typed /= entry.now
-    values = filter-map (\column -> (case entry-called column.name form of
-      Some entry -> if given entry && not (doing.does == Adds && column.has-default && entry.typed == "") then Some (column.name, entry.typed) else None
-      None -> None)) doing.accepts
-    links = filter-map (\name -> (case entry-called name form of
-      Some entry -> if given entry then Some (name, ids-in entry.typed) else None
-      None -> None)) doing.links
-  in Asked { values, links }
+-- | The texts for the action. A change only names the fields that are different.
+given-by: Resource actor t -> Action actor t -> Form -> List (String, String)
+given-by about doing form = filter-map (\one -> case entry-called one.name form of
+  Some entry | (doing.does == Adds || entry.typed /= entry.now) && not (is-left-out doing one entry.typed) -> Some (one.name, entry.typed)
+  _ -> None) (inputs-of about doing)
 
 -- | Go to the page of the row if this person can still see it, and otherwise to the list.
 after-that: Db r -> Resource actor t -> Action actor t -> actor -> Press -> List (Id t) -> List Message -> Editing t -> [IO, STM] After t
@@ -340,7 +317,7 @@ heard db about doing actor messages state = do
   let
     has = \topic -> is-empty messages || any (\one -> elem topic one.topics) messages
     theirs = filter (\(_, to) -> has to.name) (offered about doing)
-    is-linked = any (\(name, _) -> elem name doing.links) theirs
+    is-linked = any (\(name, _) -> elem name (links-of about doing)) theirs
   fresh <-? if is-linked || has (maybe "" (\seen -> row-topic about seen.row.id) state.seen) then reread db about doing actor state else Ok state
   with-offers db actor theirs fresh
 
@@ -357,7 +334,7 @@ reread db about doing actor state = case state.seen of
       Err why -> Err why
       Ok seen -> do
         let
-          form = merged (check-for about doing) seen.row.version (texts-of doing seen) state.form
+          form = merged (check-for about doing) seen.row.version (texts-of about doing seen) state.form
           fresh = { ..state, seen = Some seen, is-allowed = elem doing.name seen.may }
         if same-row form state.form then Ok fresh
           else do
@@ -401,8 +378,7 @@ form-node about doing back state =
       <input type="hidden" name="form.added" value={state.added}>
       <input type="hidden" name="form.base" value={state.bases} id="edit-bases" phx-update="ignore">
       {first-button}
-      {map (\column -> maybe nothing (\input -> field-node input state) (input-for about column)) doing.accepts}
-      {map (\name -> maybe nothing (\link -> link-node link state) (link-called about name)) doing.links}
+      {map (\one -> field-node one state) (inputs-of about doing)}
       {if state.is-allowed then save-buttons doing label back else live!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>}}
     </form>}
 
@@ -416,14 +392,11 @@ save-buttons doing label back = live!{
 
 field-node: Input actor t -> Editing t -> Live/LiveNode
 field-node input state =
-  let name = input.column.name
-  in maybe nothing (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (maybe "" identity (lookup name state.began))) (entry-called name state.form)
-
-link-node: Link actor t -> Editing t -> Live/LiveNode
-link-node link state =
-  let more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup link.name seen.links) state.seen)
-  in if more > 0 then live!{<div class="field"><p class="name">{link.label}</p><p class="value quiet">These are too many to change here.</p></div>}
-    else maybe nothing (\entry -> picks-part link entry (maybe no-offer identity (lookup link.name state.offers))) (entry-called link.name state.form)
+  let
+    name = input.name
+    more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup name seen.links) state.seen)
+  in if more > 0 then live!{<div class="field"><p class="name">{input.label}</p><p class="value quiet">These are too many to change here.</p></div>}
+    else maybe nothing (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (maybe "" identity (lookup name state.began))) (entry-called name state.form)
 
 -- | The errors of the form in the order of its fields, with links to them.
 problems: Resource actor t -> Form -> Live/LiveNode
@@ -433,9 +406,6 @@ problems about form =
     (if entry.problem == "" then [] else [(entry.name, entry.problem)])) form.entries
   in if is-empty wrong then nothing
     else live!{<ul class="problems">{map (\(name, why) -> live!{<li><a href={"#" <> field-id name}>{label-of about name}</a>: {why}</li>}) wrong}</ul>}
-
-label-of: Resource actor t -> (name: String) -> String
-label-of about name = maybe (maybe name (\link -> link.label) (link-called about name)) (\input -> input.label) (input-called about name)
 
 -- | What somebody has typed for a row that isn't there any more, so that they can copy it.
 left-over: Resource actor t -> Action actor t -> Editing t -> Live/LiveNode
