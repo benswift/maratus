@@ -104,7 +104,7 @@ check("origin that only starts like ours", (await connect({ Origin: origin + ".e
 { const get = (headers) => fetch(origin + "/_maratus/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
   const again = await get({ "If-None-Match": tag }), other = await get({ "If-None-Match": '"1"' });
   check("a script that hasn't changed isn't sent again", first.status === 200 && text.length > 50000 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
-  const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8"), wanted = { "live.js": file("../upstream/cinch-web/client/cinch-live.js") + "\n" + file("client/live.js") };
+  const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8"), wanted = { "live.js": file("client/cinch-live.js") + "\n" + file("client/live.js") };
   for (const name of ["resources.js", "resources.css", "theme.css"]) wanted[name] = file(`client/${name}`);
   const given = await Promise.all(Object.entries(wanted).map(async ([name, text]) => [name, (await (await fetch(`${origin}/_maratus/${name}`)).text()) === text]));
   check("the server has its files as they are", given.every(([, same]) => same) && (await fetch(origin + "/_maratus/none.css")).status === 404, given.filter(([, same]) => !same).join()); }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fill this folder with the packages that the framework and the pilots use, at the revisions
-# in pins.env. `cinch-web`, `cinch-postgres` and `tree-sitter-cinch` are the compiler's, with the
-# patches from here.
+# in pins.env. `cinch-postgres` and `tree-sitter-cinch` are the compiler's, with the patches from
+# here.
 #
 #     upstream/setup.sh           what a build needs
 #     upstream/setup.sh site      and the baseline of benswift.me, with its built output
@@ -37,7 +37,6 @@ patched() {
 }
 
 patched postgres packages/postgres cinch-postgres
-patched web packages/web cinch-web
 patched tree-sitter-cinch tooling/tree-sitter-cinch tree-sitter-cinch
 # The parser for the grammar has 43 MB. What this says only matters if it fails.
 if [ ! -e tree-sitter-cinch/src/parser.c ]; then

@@ -103,8 +103,8 @@ time recipe =
 
 `html!` turns markup into a value. What's in braces is a Cinch expression, and a
 text in it is escaped. A file that uses `html!` needs the two imports that name
-`web/html`. Spaces on a line stay, as in HTML. A line break between two tags, or
-between a brace and a tag, leaves no space, so write `{" "}` where one belongs.
+`web/html`. A space or a line break right before a tag gets lost if there's
+another tag or a brace before it, so write `{" "}` where one belongs.
 
 The program takes the usual site, and changes one thing in it:
 

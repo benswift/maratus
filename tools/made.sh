@@ -4,13 +4,9 @@
 # does check.sh. If no file has changed, there's nothing to do.
 set -eu
 cd "$(dirname "$0")/.."
-upstream=../upstream/cinch-web/client
 
 # `reveal/deck.js` for client/decks/reveal/deck.js in the module of client/decks
-short() {
-    name=${1#"$folder/"}
-    echo "${name#"$upstream/"}"
-}
+short() { echo "${1#"$folder/"}"; }
 
 # `reveal-deck-js`
 constant() { short "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g'; }
@@ -62,6 +58,6 @@ module() {
 
 # shellcheck disable=SC2046 # one word for each file, and none has a space
 {
-    module client client "$upstream/cinch-live.js" $(find client -path client/decks -prune -o -type f -print | LC_ALL=C sort)
+    module client client $(find client -path client/decks -prune -o -type f -print | LC_ALL=C sort)
     module decks client/decks $(find client/decks -type f ! -name '*.md' ! -name '*.d.ts' | LC_ALL=C sort)
 }

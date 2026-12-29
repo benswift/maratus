@@ -82,12 +82,12 @@ import data/string as string
 import effect/stm (STM)
 import text/scan as scan
 import text/strconv as strconv
-import web/live/template as Live
-import syntax web/live/template as live
 
 import maratus/data (Db, Failure, Taken, explain, reading, transaction, within)
 import maratus/data/table (Command, Id, carry-out, look-up, no-policy)
 import maratus/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
+import maratus/live/template as Live
+import syntax maratus/live/template as live
 import maratus/terminal (log)
 
 import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, fetch, vote-for)

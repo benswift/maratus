@@ -21,14 +21,14 @@ clang=$CINCH_HOME/../llvm/bin/clang
 made="$main $CINCH_HOME $*"
 
 if [ -x "$output" ] && [ "$(cat "$work/made" 2>/dev/null)" = "$made" ] &&
-    [ -z "$(find -L "$main" package.toml src vendor client tools ../upstream/cinch-web/src -newer "$output" -print | head -1)" ]; then
+    [ -z "$(find -L "$main" package.toml src vendor client tools -newer "$output" -print | head -1)" ]; then
     exit 0
 fi
 
 # The compiler finds modules beside the program, so they're all linked there.
 rm -rf "$root"
 mkdir -p "$root" "$work/native"
-for entry in src/* ../upstream/cinch-web/src/*; do
+for entry in src/* "$CINCH_HOME"/packages/web/src/*; do
     ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
 done
 ln -s "$main" "$root/main.cinch"

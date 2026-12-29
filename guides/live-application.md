@@ -25,10 +25,10 @@ import data/json
 import effect/stm (STM, atomically, tvar-modify, tvar-read-io)
 import text/scan as scan
 import text/show (nat-to-string)
-import web/live/template as Live
-import syntax web/live/template as live
 
 import maratus/live (Event, Page, Step, View, field, message, page, stay, tell)
+import maratus/live/template as Live
+import syntax maratus/live/template as live
 
 export Choice, choices, poll, vote
 
