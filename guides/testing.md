@@ -110,7 +110,7 @@ each page.
 To see it find something, forget to tell the other pages about a vote:
 
 ```sh fails
-sed -i 's/tell \[message "votes" JNull\] after/stay after/' src/poll.cinch
+perl -pi -e 's/tell \[message "votes" JNull\] after/stay after/' src/poll.cinch
 maratus test
 ```
 
@@ -126,7 +126,7 @@ FAILED  every list is up to date
 It tries the shortest ways first, so every step that it shows is needed.
 
 ```sh
-sed -i 's/    stay after/    tell [message "votes" JNull] after/' src/poll.cinch
+perl -pi -e 's/    stay after/    tell [message "votes" JNull] after/' src/poll.cinch
 ```
 
 An `Exploration` says who's there, what they can do besides clicking, and what

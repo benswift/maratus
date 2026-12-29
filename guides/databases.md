@@ -251,7 +251,7 @@ Columns that aren't there, tables that differ between the two databases and SQL
 that only works on one of them are found before the program is compiled:
 
 ```sh fails
-sed -i 's/SET votes = votes + 1/SET vote = votes + 1/' statements.sql
+perl -pi -e 's/SET votes = votes \+ 1/SET vote = votes + 1/' statements.sql
 maratus schema
 ```
 
@@ -260,7 +260,7 @@ statements.sql:9: vote-for: no such column: vote
 ```
 
 ```sh
-sed -i 's/SET vote = votes + 1/SET votes = votes + 1/' statements.sql
+perl -pi -e 's/SET vote = votes \+ 1/SET votes = votes + 1/' statements.sql
 maratus schema --check
 ```
 
