@@ -1,7 +1,7 @@
 # Maratus
 
-Maratus makes websites and web applications in [Cinch](https://cinch.systems/).
-Its name is that of the [peacock spiders](https://en.wikipedia.org/wiki/Maratus).
+Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
+[peacock spiders](https://en.wikipedia.org/wiki/Maratus).
 
 - A folder of Markdown is a site as it is, without any code.
 - A deck of slides is a Markdown file too.
@@ -11,14 +11,46 @@ Its name is that of the [peacock spiders](https://en.wikipedia.org/wiki/Maratus)
 - SQLite and PostgreSQL work the same way, and the compiler knows their tables.
 - A declaration of a table's labels, links and rights gives it lists and forms.
 
+It's an experiment, and there's no release yet. Cinch changes every day, so each
+version of Maratus works with one revision of its compiler. Names here will
+change too. Compiling the program of a small site takes half a minute, and that
+of an application with resources 50 to 70 seconds. Nobody has run it for the
+public yet. The [roadmap](ROADMAP.md) says what comes next.
+
+## Setup
+
+You need Git, [mise](https://mise.jdx.dev/), and a C library with its linker.
+`lld` is only for WebAssembly:
+
 ```sh
+sudo apt install build-essential lld   # Ubuntu 26.04
+```
+
+mise gets the other tools:
+
+```sh
+git clone https://github.com/benswift/maratus.git
+cd maratus
+mise trust
+mise run setup
+. ./env.sh
+```
+
+The first time, `mise run setup` builds the Cinch compiler in
+`~/.cache/cinch-toolchains`, which takes three minutes with 12 cores. After that
+it builds the command `maratus` and the others here. The last line puts them on
+the path of this terminal, so each new one needs it too.
+
+## A first site
+
+```sh
+cd ~/somewhere
 maratus new garden
 cd garden
 maratus dev
 ```
 
-This shows the site at `http://localhost:4000`, and shows it again when a file
-in it has changed.
+The site is at `http://localhost:4000`, and changes there when you save a file.
 
 ## Guides
 
@@ -48,9 +80,51 @@ the code for one.
 | resources | [maratus/resource](src/maratus/resource.cinch) | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch), [visit](src/maratus/resource/visit.cinch), [look](src/maratus/resource/look.cinch) |
 | tests | [maratus/testing](src/maratus/testing.cinch) | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [data/testing](src/maratus/data/testing.cinch) |
 
-## Limits
+## Examples
 
-Cinch is young and changes every day. This version of Maratus works with one
-revision of its compiler. Compiling the program of a small site takes half a
-minute, and that of an application with resources 50 to 70 seconds. Nobody has
-run it for the public yet. It has only been tested on Linux on x86-64.
+Both of these show an application at `http://localhost:4000`, and `--port` takes
+another port:
+
+```sh
+# The manual of the framework itself. Any folder with a Cinch package will do
+maratus docs dev .
+
+# The people, publications and events of an invented school, in a new SQLite database
+cd examples/admin && maratus dev
+```
+
+[packages/docs](packages/docs/README.md) is the program that makes manuals, a
+site with a program of its own. [examples/admin](examples/admin/README.md) is an
+application with accounts and rights, and runs on PostgreSQL too.
+
+## Working on Maratus
+
+```sh
+mise run test                 # the framework's tests, two minutes with 24 cores
+mise run test browser         # one of them
+mise run test:guides          # does what the guides say, three minutes
+mise run test:docs            # the manuals, one minute
+mise run test:admin           # the example, on SQLite and PostgreSQL, three minutes
+mise run test:plugin          # Cinch as WebAssembly
+mise run lint
+```
+
+The tests start PostgreSQL servers of their own under `.local`, and stop them.
+Those that look at pages need a Chrome, and are skipped if there's none. Some use
+a Firefox too, if there's one. `CHROME` and `FIREFOX` can name them.
+`mise run measure` times the framework, and `mise tasks` lists the rest.
+
+- `src/`, `client/` and `command/` are the framework, its scripts for browsers
+  and the command. `templates/` has what `maratus new` copies
+- `packages/docs/` makes manuals, and `packages/vite-plugin-cinch/` imports Cinch
+  as WebAssembly in a Vite project
+- `upstream/` is for the packages that Maratus uses. `mise run setup` gets them,
+  and puts our patches on two of them
+- `vendor/` has the C libraries that read Markdown and YAML
+
+## Licence
+
+[Apache License 2.0 with LLVM exceptions](LICENSE), like Cinch itself. The live
+pages began as copies of two files from Cinch's `packages/web`. The licences of
+other people's code are beside it, in [vendor](vendor/README.md),
+[client/decks](client/decks/README.md) and `packages/docs/vendor`.
