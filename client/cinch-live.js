@@ -1,7 +1,6 @@
 /**
  * The client of Cinch's `packages/web`, with changes of our own. It's a copy of its
- * client/cinch-live.js at d57e72927c5e, which is under the Apache License 2.0 with LLVM
- * exceptions. The licence is in vendor/cinch.
+ * client/cinch-live.js at d57e72927c5e, which has the same licence as this repository.
  *
  * Implements:
  *   - `CinchLiveSocket`: multiplexed WebSocket transport with Phoenix-v2-compatible
