@@ -1,0 +1,314 @@
+-- What the store and the pages get out of a declaration: which inputs an action asks for, what a
+-- list can do with them, what a text means as a value, and what's wrong with the declaration
+-- itself. All of it is pure.
+import data/string as string
+import data/time/date (year)
+import data/time/timestamp (Timestamp)
+import data/time/timestamp as timestamp
+import text/scan as scan
+import text/strconv as strconv
+import text/time/iso as iso
+
+import maratus/data (Id)
+import maratus/data/sql (
+  Cell, Day, Days, Empty, Flag, Flags, Moment, Moments, Texts, Whole, Wholes, Words
+)
+import maratus/data/table (Column, Field, Given, Table, field, with-default)
+import maratus/data/table as table
+import maratus/resource (
+  Action, Adds, Calendar, Changes, Clock, Falling, Filtered, In, Input, Invalid, Lines, Link,
+  Listed, Markdown, Options, Picture, Problem, Refers, Removes, Resource, Rising, Searched, Seen,
+  Shape, Stamped, Tallied, Target, Through, Tick, Unaccepted, Use, action-called, ids-text,
+  shown-text
+)
+import maratus/words (split)
+
+export row-id, shown-to
+export inputs-of, input-called, title-input, label-of, target-of
+export used-as, columns-in, links-in, references, can-narrow, usual-order, can-sort
+export text-in, ids-in, parsed, Meant (..), prepared, mistake-in, is-left-out
+export gaps
+
+-- | The column with the number of a row.
+row-id: Table r -> Field r (Id r)
+row-id of-rows = field of-rows.name "id" table/id |> with-default
+
+-- | The resource as its pages show it to somebody: without the inputs for rows that this person
+-- may never see.
+shown-to: actor -> Resource actor r -> Resource actor r
+shown-to actor about =
+  let is-open = \one -> maybe True (\to -> not (to.is-closed actor)) (target-of one)
+  in Resource { ..about, inputs = filter is-open about.inputs }
+
+-- | The input with this name.
+input-called: Resource actor r -> String -> Option (Input actor r)
+input-called about name = find (\one -> one.name == name) about.inputs
+
+-- | What people call the input with this name.
+label-of: Resource actor r -> (name: String) -> String
+label-of about name = maybe name (\one -> one.label) (input-called about name)
+
+-- | What the form of an action asks for.
+inputs-of: Resource actor r -> Action actor r -> List (Input actor r)
+inputs-of about doing = filter (\one -> case (one.forms, one.source) of
+  (Some names, _) -> elem doing.name names
+  (_, In _ Clock) -> False
+  (_, In _ Picture) -> False
+  (_, Through link) -> is-usual doing && link.through /= link.to.table && is-none link.by
+  _ -> is-usual doing) about.inputs
+
+is-usual: Action actor r -> Bool
+is-usual doing = doing.name == "new" || doing.name == "edit"
+
+-- | The input for the column that serves as a title.
+title-input: Resource actor r -> Option (Input actor r)
+title-input about = input-called about about.known.title.name
+
+-- | The inputs that are used in this way.
+used-as: Use -> Resource actor r -> List (Input actor r)
+used-as use about = filter (is-used use) about.inputs
+
+is-used: Use -> Input actor r -> Bool
+is-used use one = elem use one.uses
+
+-- | The columns of these inputs, without the links.
+columns-in: List (Input actor r) -> List (Column r)
+columns-in inputs = filter-map (\one -> case one.source of
+  In column _ -> Some column
+  _ -> None) inputs
+
+-- | The links among these inputs, by name.
+links-in: List (Input actor r) -> List (String, Link actor)
+links-in inputs = filter-map (\one -> case one.source of
+  Through link -> Some (one.name, link)
+  _ -> None) inputs
+
+-- | The columns among these inputs that refer to another row.
+references: List (Input actor r) -> List (Column r, Target actor)
+references inputs = filter-map (\one -> case one.source of
+  In column (Refers to) -> Some (column, to)
+  _ -> None) inputs
+
+-- | What an input has other rows of, if it has any.
+target-of: Input actor r -> Option (Target actor)
+target-of one = case one.source of
+  In _ (Refers to) -> Some to
+  Through link -> Some link.to
+  _ -> None
+
+-- | Whether there are values to choose from.
+is-choice: Input actor r -> Bool
+is-choice one = case one.source of
+  In _ (Options _) -> True
+  In _ Tick -> True
+  _ -> is-some (target-of one)
+
+-- | Whether a list can be narrowed by it.
+can-narrow: Input actor r -> Bool
+can-narrow one = is-used Filtered one || is-used Tallied one
+
+-- | The name of the column whose order a list has at first, and whether it's falling.
+usual-order: Resource actor r -> (String, Bool)
+usual-order about = case (used-as Rising about, used-as Falling about) of
+  (first : _, _) -> (first.name, False)
+  (_, first : _) -> (first.name, True)
+  _ -> (about.known.title.name, False)
+
+-- | Whether a list can be sorted by the column with this name.
+can-sort: Resource actor r -> (name: String) -> Bool
+can-sort about name =
+  let (usual, _) = usual-order about
+  in name == about.known.title.name || name == usual || any (\column -> column.name == name) (columns-in (used-as Listed about))
+
+-- | What an input has in a row, as text for a form.
+text-in: Input actor r -> Seen r -> String
+text-in one seen = case one.source of
+  In _ _ -> maybe "" shown-text (lookup one.name seen.row.cells)
+  Through _ -> maybe "" (\linked -> ids-text (map (\(id, _) -> id) linked.rows)) (lookup one.name seen.links)
+
+-- | The ids in the text of a link, such as `12,5`.
+ids-in: String -> List I64
+ids-in text = filter-map (\word -> to-option (strconv/atoi (scan/string-strip word))) (split "," text)
+
+-- Values for an action
+
+-- | What a text means for an input.
+data Meant actor r
+  | Value (Given r)
+  | Links (Link actor) (List I64)
+
+-- | A text for an input as its value, or what's wrong with it.
+parsed: Input actor r -> String -> Result String (Meant actor r)
+parsed one typed = case one.source of
+  Through link ->
+    let ids = ids-in typed
+    in if one.is-needed && is-empty ids then Err "Choose at least one." else Ok (Links link ids)
+  In column shape -> map (\cell -> Value (Given { column, cell })) (as-cell one column shape typed)
+
+as-cell: Input actor r -> Column r -> Shape actor -> String -> Result String Cell
+as-cell one column shape typed =
+  let text = tidied shape typed
+  in if text == "" then blank one column shape
+    else if has-odd-characters (is-long shape) text then Err "This has a character that can't be kept."
+    else if string/length text > longest shape then Err (string/concat-all ["Use at most ", string/from-nat (longest shape), " characters."])
+    else case filter-map (\check -> check text) one.checks of
+      wrong : _ -> Err wrong
+      [] -> of-kind column shape text
+
+tidied: Shape actor -> String -> String
+tidied shape typed = if is-long shape then scan/string-rstrip (scan/string-normalize-newlines typed) else scan/string-strip typed
+
+is-long: Shape actor -> Bool
+is-long shape = case shape of
+  Lines -> True
+  Markdown -> True
+  _ -> False
+
+-- | A limit for texts that have no other, in characters.
+longest: Shape actor -> Nat
+longest shape = if is-long shape then 100000 else 1000
+
+-- | Control characters. PostgreSQL can't keep the first of them, and none has a use here.
+has-odd-characters: (long: Bool) -> String -> Bool
+has-odd-characters long text = any (\c -> c < ' ' && not (long && (c == '\n' || c == '\t'))) (string/unpack text)
+
+blank: Input actor r -> Column r -> Shape actor -> Result String Cell
+blank one column shape = case (one.is-needed, column.is-optional, column.kind) of
+  (True, _, _) -> Err (case shape of
+    Options _ -> "Choose one."
+    Refers _ -> "Choose one."
+    Calendar -> "Choose a day."
+    _ -> "Fill this in.")
+  (_, True, kind) -> Ok (Empty kind)
+  (_, _, Texts) -> Ok (Words "")
+  (_, _, Flags) -> Ok (Flag False)
+  _ -> Err "Fill this in."
+
+of-kind: Column r -> Shape actor -> String -> Result String Cell
+of-kind column shape text = case column.kind of
+  Texts -> case shape of
+    Options options -> if any (\(option, _) -> option == text) options then Ok (Words text) else Err "Choose one of the options."
+    Picture -> Err "Choose a file."
+    _ -> Ok (Words text)
+  Wholes -> either (\_ -> Err "Write a whole number.") (\number -> Ok (Whole number)) (strconv/parse-int text 10 64)
+  Flags -> case text of
+    "yes" -> Ok (Flag True)
+    "no" -> Ok (Flag False)
+    _ -> Err "Choose yes or no."
+  Days -> case iso/date-from-string text of
+    Ok date -> if year date >= 1 then Ok (Day date) else Err "Choose a later day."
+    Err _ -> Err "Write a day such as 2026-03-01."
+  Moments -> case iso/timestamp-from-string text of
+    Ok moment -> Ok (Moment (timestamp/to-unix-micros moment))
+    Err _ -> Err "Write a time such as 2026-03-01T09:30:00Z."
+
+-- | What's wrong with the text of a field, or an empty text.
+mistake-in: Action actor r -> Input actor r -> String -> String
+mistake-in doing one text = if is-left-out doing one text then "" else either identity (\_ -> "") (parsed one text)
+
+-- | Whether a new row can do without an empty field, because the table has a value for it.
+is-left-out: Action actor r -> Input actor r -> (text: String) -> Bool
+is-left-out doing one text = text == "" && doing.does == Adds && (case one.source of
+  In column _ -> column.has-default
+  _ -> not one.is-needed)
+
+-- | What an action is given, by the names of the inputs. A new row needs all that the action asks
+-- for, unless the table has a value for it. A change only has to name what it changes.
+prepared: Resource actor r -> Action actor r -> List (String, String) -> Result (Problem r) (List (String, Meant actor r))
+prepared about doing texts =
+  let
+    inputs = inputs-of about doing
+    others = filter (\name -> not (any (\one -> one.name == name) inputs)) (map (\(name, _) -> name) texts)
+    results = concat-map (\one -> case lookup one.name texts of
+      Some text -> [(one.name, parsed one text)]
+      None -> if doing.does /= Adds || is-left-out doing one "" then [] else [(one.name, parsed one "")]) inputs
+    wrong = filter-map (\(name, outcome) -> case outcome of
+      Err why -> Some (name, why)
+      Ok _ -> None) results
+  in case (others, wrong) of
+    (_ : _, _) -> Err (Unaccepted others)
+    (_, _ : _) -> Err (Invalid wrong)
+    _ -> Ok (filter-map (\(name, outcome) -> case outcome of
+      Ok found -> Some (name, found)
+      Err _ -> None) results)
+
+-- Mistakes in a declaration
+
+-- | Mistakes in a resource that its types don't show. Its pages look for them too, and say in the
+-- log what they are. `actor` is somebody who may do everything, because some of the values that
+-- an action sets depend on the actor.
+gaps: actor -> Resource actor r -> List String
+gaps actor about =
+  let
+    known = about.known
+    columns = map (\one -> one.name) known.table.columns
+    twice = \what names -> map (\name -> string/concat-all ["there are two ", what, " called ", name]) (repeated names)
+    found = concat-map identity
+      [twice "actions" (map (\one -> one.name) about.actions)
+      , twice "inputs" (map (\one -> one.name) about.inputs)
+      , filter-map (\name -> if elem name columns then None else Some (string/concat-all ["the table ", known.table.name, " has no column ", name])) ["id", "version"]
+      , (if is-some (title-input about) then [] else [string/concat-all ["the title ", known.title.name, " has no input"]])
+      , concat-map (\one -> input-gaps about one) about.inputs
+      , concat-map (\one -> action-gaps actor about one) about.actions
+      ]
+  in map (\one -> string/concat-all [known.name, ": ", one]) found
+
+repeated: List String -> List String
+repeated names = case names of
+  [] -> []
+  name : rest -> if elem name rest then name : repeated rest else repeated rest
+
+-- | What the address of a list says besides the inputs that narrow it: a search, how it's
+-- sorted, the page, and what somebody has just done.
+reserved-names: List String
+reserved-names = ["q", "sort", "page", "did"]
+
+input-gaps: Resource actor r -> Input actor r -> List String
+input-gaps about one =
+  let
+    is-filter = can-narrow one
+    is-link = is-empty (columns-in [one])
+    is-text = any (\column -> column.kind == Texts) (columns-in [one])
+    has-options = (case one.source of
+      In _ (Options _) -> True
+      _ -> False)
+    rules =
+      [(is-filter && elem one.name reserved-names, "can't narrow a list, because its address uses the name for something else")
+      , (is-filter && not (is-choice one), "can't narrow a list, because it has no values to choose from")
+      , (is-used Tallied one && not has-options, "can't be tallied, because it has no options")
+      , (is-used Searched one && not is-text, "isn't a text, so a search can't look there")
+      , (is-link && (is-used Rising one || is-used Falling one), "is a link, so a list can't have its order")
+      , (is-link && not (is-empty one.checks), "is a link, so there's no text to check")
+      ]
+    actions = filter (\name -> is-none (action-called about name)) (maybe [] identity one.forms)
+    constraints = filter (\name -> is-none (lookup name about.known.table.rules)) (map (\(name, _) -> name) one.explains)
+  in map (\words -> string/concat-all [one.name, " ", words]) (concat-map identity
+    [one.mistakes
+    , filter-map (\(is-wrong, words) -> if is-wrong then Some words else None) rules
+    , map (\name -> string/concat "is in the form of an action that isn't there: " name) actions
+    , map (\name -> string/concat "explains a constraint that isn't there: " name) constraints
+    ])
+
+action-gaps: actor -> Resource actor r -> Action actor r -> List String
+action-gaps actor about doing =
+  let
+    asked = inputs-of about doing
+    names = map (\one -> one.name) asked
+    set = append (map (\one -> one.column.name) (doing.sets timestamp/epoch actor)) (map (\one -> one.name) (used-as Stamped about))
+    wrong = concat-map (\one -> map (\words -> string/concat-all ["it asks for ", one.name, words]) (concat-map identity
+      [(if elem one.name ["id", "version"] then [", which only the database sets"] else [])
+      , (if elem one.name set then [" and also sets it"] else [])
+      , (if doing.does == Removes then [", but it only deletes a row"] else [])
+      , (case one.source of
+          In _ Clock -> [", and forms can't ask for a time"]
+          In _ Picture | doing.does /= Changes || names /= [one.name] -> [", so it has to be a change that asks for nothing else"]
+          -- To replace its rows would delete those of the other resource.
+          Through link | link.through == link.to.table -> [", which can only be shown, because there's no table in between"]
+          _ -> [])
+      ])) asked
+    missing = (case doing.does of
+      Adds -> filter-map (\column ->
+        if column.has-default || column.is-optional || elem column.name names || elem column.name set then None
+          else Some (string/concat-all ["a new row needs ", column.name, ", and nothing gives it one"])) about.known.table.columns
+      _ -> [])
+  in map (\one -> string/concat-all ["the action ", doing.name, ": ", one]) (append wrong missing)

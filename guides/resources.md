@@ -114,8 +114,7 @@ import web/types (SafeHtml)
 import syntax web/html as html
 
 import maratus/data (Db)
-import maratus/resource/pages (head, pages)
-import maratus/resource/visit (anybody)
+import maratus/resource/pages (anybody, head, pages)
 import maratus/serve (Answer, Reply, redirect)
 import maratus/serve/folder (from-folder)
 import maratus/words (split)
@@ -318,6 +317,11 @@ signed in:
       let page = visited visit (programme-page db id)
 ```
 
+`visited` is from [maratus/resource/pages](../src/maratus/resource/pages.cinch),
+which also has parts for such a page: `notice-part` shows what somebody has just
+done, `trouble-text` says why that didn't work, `shown-references` is a list of
+links to rows, and `row-address` gives the address of one.
+
 ## From a program
 
 `act` in [maratus/resource/store](../src/maratus/resource/store.cinch) does an
@@ -346,7 +350,7 @@ do:
 import effect/stm (STM)
 import effect/test (assert)
 
-import maratus/resource (gaps)
+import maratus/resource/pages (gaps)
 import maratus/testing (suite)
 import maratus/testing/sqlite (on-sqlite)
 import maratus/testing/story (

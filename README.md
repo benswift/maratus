@@ -78,7 +78,7 @@ the code for one.
 | slides | [maratus/decks](src/maratus/decks.cinch) | [player](src/maratus/decks/player.cinch) for the browser, [slides](src/maratus/decks/slides.cinch), [as-text](src/maratus/decks/as-text.cinch), [qr](src/maratus/qr.cinch) |
 | live pages | [maratus/live](src/maratus/live.cinch) | [serve](src/maratus/serve.cinch) and [program](src/maratus/program.cinch) for the server around them, [serve/folder](src/maratus/serve/folder.cinch), [uploads](src/maratus/uploads.cinch) |
 | databases | [maratus/data](src/maratus/data.cinch) | [sqlite](src/maratus/data/sqlite.cinch), [postgres](src/maratus/data/postgres.cinch), or [open](src/maratus/data/open.cinch) for a program with both, [table](src/maratus/data/table.cinch) |
-| resources | [maratus/resource](src/maratus/resource.cinch) | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch), [visit](src/maratus/resource/visit.cinch), [look](src/maratus/resource/look.cinch) |
+| resources | [maratus/resource](src/maratus/resource.cinch) | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch) |
 | tests | [maratus/testing](src/maratus/testing.cinch) | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [testing/sqlite](src/maratus/testing/sqlite.cinch) or [testing/postgres](src/maratus/testing/postgres.cinch) |
 
 ## Examples
