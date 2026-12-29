@@ -2,11 +2,11 @@
 
 CinchWeb runs on Linux on x86-64. Nobody has tried it on macOS yet.
 
-It needs [mise](https://mise.jdx.dev/), which gets the other tools, and Clang 21
-with a C library, which turns the programs into machine code:
+It needs [mise](https://mise.jdx.dev/), which gets the other tools, and a C
+library with its linker:
 
 ```sh skip
-sudo apt install build-essential clang-21 llvm-21   # Ubuntu 26.04
+sudo apt install build-essential   # Ubuntu 26.04
 ```
 
 CinchWeb isn't published yet, so it runs from its workspace. In that folder:

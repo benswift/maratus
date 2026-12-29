@@ -1,23 +1,22 @@
 #!/bin/sh
 # Get the compiler that this workspace uses, unless it's here already: in the folder
-# CINCH_TOOLCHAINS, ~/.cache/cinch-toolchains by default. The first time takes some minutes
-# and needs Rust, and Clang 21 from the system. JOBS is the number of jobs, 12 unless it's set.
+# CINCH_TOOLCHAINS, ~/.cache/cinch-toolchains by default. The first time takes some minutes.
+# Rust and Clang come from mise. JOBS is the number of jobs, 12 unless it's set.
 set -eu
 cd "$(dirname "$0")/.."
 root=${CINCH_TOOLCHAINS:?source env.sh first}
 home=${CINCH_HOME:?source env.sh first}
 revision=$(cat tools/cinch-revision)
 
-if [ ! -x "$root/llvm/bin/clang" ]; then
-    mkdir -p "$root"
-    for folder in /usr/lib/llvm-21 /opt/homebrew/opt/llvm@21 /usr/local/opt/llvm@21; do
-        [ ! -x "$folder/bin/clang" ] || ln -sfn "$folder" "$root/llvm"
-    done
-fi
-if [ ! -x "$root/llvm/bin/clang" ]; then
-    echo "Install Clang 21 first, with \`apt install clang-21 llvm-21\` or \`brew install llvm@21\`." >&2
-    echo "If LLVM 21 is somewhere else, make $root/llvm a link to it." >&2
-    exit 1
+# The package has no plain `clang`. macOS has one of its own.
+if [ "$(uname -s)" = Linux ]; then
+    clang=$(mise where conda:clang-21)/bin/clang-21
+    # Other builds may be using the link, so leave it alone if it's right.
+    if [ "$(readlink "$root/llvm/bin/clang" || true)" != "$clang" ]; then
+        mkdir -p "$root/llvm/bin"
+        ln -sfn "$clang" "$root/llvm/bin/clang"
+        ln -sfn clang "$root/llvm/bin/clang++"
+    fi
 fi
 
 if [ ! -f "$home/seed/Cargo.toml" ]; then
