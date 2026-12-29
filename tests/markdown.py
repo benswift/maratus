@@ -85,6 +85,7 @@ OWN = [
     ("comments", "{/* a: b */}\n\n{/* c\nd */} {/*e*/}\n\nf {/* g */} *{/* h */}i*\n\n- {/* j */}\n\n<A>\n{/* k */}\n</A>", "<p>1: a: b</p>\n<p>3: c\nd</p>\n<p>4: e</p>\n<p>f (g) <em>(h)i</em></p>\n<ul>\n<li>8: j</li>\n</ul>\n<p>11: k</p>\n"),
     ("used", "<A>\n\n- *<B/>*\n\n| a |\n|---|\n| [<C/>](d) |\n\n</A>\n\n> # :::e[<F/>]\n>\n> :::g[<H/>]\n> <I/>[^1]\n> :::\n\n[^1]: <J/>", "A:1 B:3 C:7 F:11 g:13 H:13 I:14 J:17"),
     ("smart", "`a`'s *b*'s **c**'s [d](/d)'s and 'e `f`' it's", '<p><code>a</code>’s <em>b</em>’s <strong>c</strong>’s <a href="/d">d</a>’s and ‘e <code>f</code>’ it’s</p>\n'),
+    ("smart", "(LCA '20) '19/20, the '80s, it's '100 years' and '7'", '<p>(LCA ’20) ’19/20, the ’80s, it’s ‘100 years’ and ‘7’</p>\n'),
     ("commonmark", "a[^1] ~b~ www.x.org\n\n[^1]: c d\n\n| a |\n|---|\n\n:::tip\ne\n:::", "<p>a[^1] ~b~ www.x.org</p>\n<p>[^1]: c d</p>\n<p>| a |\n|---|</p>\n<p>:::tip\ne\n:::</p>\n"),
     ("code", '```cinch title="src/a <b>.cinch"\n1\n```\n\n```title="c.txt"\n<d>\n```', '<figure class="code"><figcaption>src/<wbr>a &lt;b&gt;.cinch</figcaption><pre tabindex="0"><code class="language-cinch"><span class="hl-number">1</span>\n</code></pre></figure>\n<figure class="code"><figcaption>c.txt</figcaption><pre tabindex="0"><code>&lt;d&gt;\n</code></pre></figure>\n'),
     ("untrusted", '<script>alert(1)</script>\n\n<b onclick="x">b</b><!-- c -->\n\n<!-- d -->', '<p>&lt;script&gt;alert(1)&lt;/script&gt;\n</p>\n<p>&lt;b onclick="x"&gt;b&lt;/b&gt;</p>\n'),
