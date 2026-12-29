@@ -38,6 +38,7 @@ profile=$(mktemp -d "${TMPDIR%/}/chrome.XXXXXX")
 trap 'rm -rf "$profile"' EXIT
 # Ctrl-C also reaches Chrome, and its profile can only go after it.
 trap : INT TERM
+# On macOS, a key for this profile would otherwise go into the person's keychain.
 "$found" --headless=new --remote-debugging-pipe --user-data-dir="$profile" --no-first-run \
     --no-default-browser-check --disable-background-networking --disable-component-update \
-    --disable-sync --mute-audio "$@" 3<&0 4>&1 </dev/null >/dev/null 2>&1
+    --disable-sync --mute-audio --use-mock-keychain "$@" 3<&0 4>&1 </dev/null >/dev/null 2>&1
