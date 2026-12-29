@@ -39,9 +39,13 @@ export async function chrome({ flags = [] } = {}) {
   // Commands go through a pipe, so that nobody else on this machine can send any. Ubuntu
   // doesn't let Chrome make its sandbox, and these pages are our own. What Chrome puts into the
   // folder for temporary files stays there when it's ended from outside, so that's in its profile.
+  // Chrome draws no window that macOS says is behind others, unless it's told to. The last option
+  // keeps the key for its cookies out of the keychain of macOS, which can ask a person first.
   const child = spawn(program, [
     "--headless=new", "--no-sandbox", "--remote-debugging-pipe", "--no-first-run",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
+    "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling", "--use-mock-keychain",
     ...flags, `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: profile } });
   const gone = new Promise((done) => child.once("exit", done));

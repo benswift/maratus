@@ -404,7 +404,8 @@ const early = async (browser, address, name, random) => {
   await visit(page, `${address}/?${name}`);
   const shown = await settled(page);
   await visit(page, `${address}/?${name}-first`);
-  await page.run(() => history.back());
+  // Chrome can leave the page before it has answered this.
+  await page.run(() => history.back()).catch(() => {});
   await page.until((name) => location.search === name, { given: [`?${name}`] });
   await connected(page);
   const back = await settled(page);

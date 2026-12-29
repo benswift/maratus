@@ -2,7 +2,7 @@
 # Run the admin's tests on SQLite and PostgreSQL: tests/run.sh [--release]
 # First the migrations, the program and the suite, at the same time. Then the pages, over HTTP
 # and in Chrome and Firefox, which CHROME and FIREFOX can name, and what happens when a database
-# or a disk fails.
+# or a disk fails. With fewer than 12 processors those four run one after the other.
 # With --release the program and the suite are built as for a release.
 set -eu
 cd "$(dirname "$0")/.."
@@ -39,8 +39,12 @@ start schema maratus schema --check
 start suite maratus postgres run maratus test "$@"
 start build maratus build "$@"
 finish schema suite build
+next() { [ "$(getconf _NPROCESSORS_ONLN)" -ge 12 ] || wait; }
 start http maratus postgres run node tests/http.mjs
+next
 start chrome maratus postgres run node tests/browser.mjs
+next
 start firefox env BROWSER=firefox maratus postgres run node tests/browser.mjs
+next
 start failures maratus postgres run node tests/failures.mjs
 finish http chrome firefox failures

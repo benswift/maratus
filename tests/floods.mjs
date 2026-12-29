@@ -12,6 +12,10 @@ const [program, ...words] = process.argv.slice(2);
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 const repeat = (count, make) => Array.from({ length: count }, (_, i) => make(i));
 
+/** The most megabytes that a server may still have after an attack. macOS counts what a program
+ *  has given back until something else needs it. */
+const mostAfter = process.platform === "darwin" ? 200 : 60;
+
 const running = new Set();
 process.once("exit", () => running.forEach((child) => child.kill()));
 
@@ -231,7 +235,7 @@ async function attacked(attack) {
   const longest = Math.round(Math.max(...waits)), after = server.memory();
   server.stop();
   return {
-    fine: !broken && longest < 250 && peak < 200 && after < 60,
+    fine: !broken && longest < 250 && peak < 200 && after < mostAfter,
     text: `(${said}): others wait ${longest} ms at most, ${peak} MB meanwhile, ${after} MB afterwards`,
   };
 }

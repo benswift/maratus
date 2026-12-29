@@ -45,6 +45,8 @@ const lock = {
 
 /** Lets the server write files up to this size, as if the disk was full after that. */
 const limit = (server, size) => execFileSync("prlimit", ["--pid", String(server.pid), `--fsize=${size}:unlimited`]);
+/** Only Linux can do that to a program that runs already. */
+const cannotLimit = (name, part) => process.platform !== "linux" && (console.log(`skip ${name}: ${part}: this needs Linux`), true);
 
 /** Makes every change fail, until the function that it gives is called. SQLite can still read. */
 const breakdown = {
@@ -82,7 +84,7 @@ const parts = {
     const [list, waited] = await timed(vera.request("GET", "/people"));
     const [late, took] = await saving;
     check(`${name}: a save gives up when another program has the lock`, says(late, "isn't saved. Try again") && person(server, 2) === before, `${took} ms ${JSON.stringify(late).slice(0, 300)}`);
-    check(`${name}: and others wait no longer than that`, list.status === 200 && waited < 1500, waited);
+    check(`${name}: and others wait no longer than that`, list.status === 200 && waited < took + 500, waited);
     const posted = await edda.request("POST", "/people/2/edit", { form: { "form.version": versionIn(form), "form.do": "save", name: "From a browser without scripts" } });
     check(`${name}: a form without scripts comes back with what was typed`, posted.status === 422 && says(posted.text, "isn't saved. Try again") && says(posted.text, "From a browser without scripts"), `${posted.status} ${posted.text.slice(0, 200)}`);
     await release();
@@ -92,6 +94,7 @@ const parts = {
   },
 
   async "a breakdown"(server, name) {
+    if (name === "SQLite" && cannotLimit(name, "a breakdown")) return;
     const [edda, vera] = await Promise.all([visitor(server, 2), visitor(server, 1)]);
     const [form, list, record] = await Promise.all([edda.open("/people/3/edit"), vera.open("/people"), vera.open("/people/3")]);
     const before = person(server, 3), canRead = name === "SQLite";
@@ -136,6 +139,7 @@ const parts = {
   },
 
   async "a full disk"(server, name) {
+    if (cannotLimit(name, "a full disk")) return;
     const edda = await visitor(server, 2), before = server.uploads().length;
     const form = await edda.request("GET", "/people/4/portrait");
     const send = () => {
