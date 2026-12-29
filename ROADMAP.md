@@ -15,17 +15,15 @@
 - **Tests without a browser**: stories, and random walks through an application.
 - **Manuals** of Cinch packages, and Cinch as WebAssembly in a Vite project.
 
-## Next: less of it
+## Next
 
-Fewer commands and names. The applications so far use two thirds of what the
-modules for sites export.
+**Faster builds.** After each change, Cinch's older compiler compiles the whole
+program. The one that's written in Cinch can build module by module, but not
+Maratus yet. In a trial, a change took 6 seconds with it, and 1.5 seconds when it
+stayed in memory. The missing parts belong in Cinch itself.
 
 ## Later
 
-- **Faster builds.** After each change, Cinch's older compiler compiles the whole
-  program. The one that's written in Cinch can build module by module, but not
-  Maratus yet. In a trial, a change took 6 seconds with it, and 1.5 seconds when
-  it stayed in memory.
 - **Accounts.** Maratus has none. The example keeps sessions in the database, and
   a template with signing in and roles should come from that.
 - **A release** that a project can use without a checkout of this repository.

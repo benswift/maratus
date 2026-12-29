@@ -379,6 +379,3 @@ Without `shown.look`, a deck has no colours or fonts, for a look that starts fro
 nothing. If the site has a content security policy, `speaker-script` from
 [maratus/decks](../src/maratus/decks.cinch) is what the notes need in its
 `script-src`, and the fonts need `'self'` in `font-src`.
-
-[maratus/decks/as-text](../src/maratus/decks/as-text.cinch) makes the text of a
-deck, for a file beside its page.
