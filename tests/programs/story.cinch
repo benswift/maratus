@@ -1,6 +1,5 @@
 -- Stories on a small site, with every step of `maratus/testing/story`, and the messages of
 -- stories that don't work out. Then `maratus/testing/explore`, which has to find mistakes.
--- The live page of the site has the events of `maratus/live/action`.
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
@@ -8,7 +7,6 @@ import effect/test (Fail, Pass, assert-eq)
 import text/cookie as cookie
 import text/http as http
 import text/http (WireRequest)
-import text/json/types (FromJSON, ToJSON)
 import text/show (nat-to-string)
 import web/html as Html
 import web/types (SafeHtml)
@@ -18,7 +16,6 @@ import maratus/live (
   Away, Elsewhere, Event, Message, NotFound, Page, Rejected, View, field, go, message, page,
   refused, soon, stay, tell, view
 )
-import maratus/live/action (send, sent)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 import maratus/serve (Answer, Reply, Telling, Live as LivePage, html-response, redirect)
@@ -130,13 +127,6 @@ Old text</textarea></label>
   <label for="nowhere">Astray</label>
 }
 
-data Action
-  | Add
-  | Typing
-  | Remove Nat
-  | Leave
-  deriving (ToJSON, FromJSON)
-
 data List-state = { notes: List Note, typed: String, last: String }
 
 list: TVar (List Note) -> String -> (is-told: Bool) -> Page
@@ -144,17 +134,17 @@ list notes who is-told = page (View
   { start = \_ -> do
       now <- tvar-read-io notes
       Ok (List-state { notes = now, typed = "", last = "" })
-  , event = \event now -> case sent event of
-      Some Add -> do
+  , event = \event now -> case (event.name, field "note" event) of
+      ("add", _) -> do
         atomically (tvar-modify notes (\all -> append all [Note { id = next-id all, text = maybe "" identity (field "text" event), by = who }]))
         tell ["notes"] ({ ..now, typed = "" })
-      Some Typing -> stay ({ ..now, typed = maybe "" identity (field "text" event), last = string/join (map (\(name, value) -> name <> "=" <> value) event.fields) " " })
-      Some (Remove id) -> do
-        atomically (tvar-modify notes (filter (\one -> one.id /= id)))
+      ("typing", _) -> stay ({ ..now, typed = maybe "" identity (field "text" event), last = string/join (map (\(name, value) -> name <> "=" <> value) event.fields) " " })
+      ("remove", Some id) -> do
+        atomically (tvar-modify notes (filter (\one -> nat-to-string one.id /= id)))
         after <- tvar-read-io notes
         if is-told then tell ["notes"] now else stay ({ ..now, notes = after })
-      Some Leave -> go "/found?left" now
-      None -> stay now
+      ("leave", _) -> go "/found?left" now
+      _ -> stay now
   , news = \_ now -> do
       after <- tvar-read-io notes
       Ok ({ ..now, notes = after })
@@ -174,17 +164,17 @@ show-list now = live!{
   <h1>List</h1>
   <ul>
     @for one in {now.notes} {
-      <li phx-key={nat-to-string one.id}>{one.text} from {one.by} <button phx-click={send (Remove one.id)}>Remove</button></li>
+      <li phx-key={nat-to-string one.id}>{one.text} from {one.by} <button phx-click="remove" phx-value-note={one.id}>Remove</button></li>
     }
   </ul>
-  <form phx-submit={send Add} phx-change={send Typing}>
+  <form phx-submit="add" phx-change="typing">
     <label>New note <input name="text" value={now.typed}></label>
     <label>Comment <input name="comment"></label>
     <button>Add</button>
   </form>
   <p id="typed">{now.last}</p>
   <div id="own" phx-update="ignore"><label>Mine <input name="mine"></label></div>
-  <button phx-click={send Leave}>Leave</button> <button phx-click="Remove 1">Forged</button>
+  <button phx-click="leave">Leave</button> <button phx-click="remove" phx-value-note="-1">Forged</button>
   <p><a href="/">Home</a></p>
 }
 

@@ -182,10 +182,8 @@ somebody may do.
 A button with `phx-disable-with="Adding…"` shows this text until the server has
 answered, and does nothing meanwhile if somebody presses it again.
 
-The name of an event is a text, so the compiler doesn't notice a wrong one.
-[maratus/live/action](../src/maratus/live/action.cinch) makes events from a
-type of your own, and then it does. A build takes about five seconds longer with
-it.
+The name of an event is a text, so the compiler doesn't notice a wrong one. A
+[story](testing.md) with a click on the button does.
 
 ## Forms
 
