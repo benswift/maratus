@@ -24,12 +24,15 @@ import maratus/problem (Checked, Problem, describe)
 import maratus/serve (Program)
 import maratus/testing (Test, suite)
 import maratus/theme (shown-number)
-import maratus/words (replace, with-article)
+import maratus/words (replace, whole-number, with-article)
+import maratus/yaml as yaml
+import maratus/yaml (Fraction, Whole, Words)
 
 main: Program Int
 main = do
   videos <- components
-  suite (("a component in Markdown", videos) : tests)
+  values <- in-yaml scalars
+  suite (("a component in Markdown", videos) : ("numbers in YAML", values) : tests)
 
 tests: List Test
 tests =
@@ -40,6 +43,7 @@ tests =
       (map (\one -> assert-eq one False (is-local one))
         ["", "a", "//b", "/\\b", "\\\\b", "\\/b", "http://b", "javascript:alert(1)", "/\t/b", "/\n/b", "/\r\nX: y", "\t//b", " //b"]))
   , ("a noun with its article", map (\(noun, both) -> assert-eq noun both (with-article noun)) [("person", "a person"), ("event", "an event"), ("user", "a user")])
+  , ("a whole number in a text", map (\(text, number) -> assert-eq text number (maybe "none" string/from-i64 (whole-number text))) wholes)
   , ("a number as people write it", map (\(decimals, number, text) -> assert-eq text text (shown-number decimals number)) numbers)
   , ("addresses and ids in HTML", in-page)
   , ("spaces in markup", spaces "A" "B")
@@ -77,8 +81,41 @@ found-from page address = assert-eq (page <> " to " <> address) ("https://x.org"
 numbers: List (Nat, F64, String)
 numbers =
   [ (1, 27.68, "27.7"), (1, 12.0, "12"), (2, 2.5, "2.5"), (2, 100.0, "100"), (3, 0.125, "0.125"), (0, 1200.4, "1200")
-  , (1, 0.0, "0"), (1, sub-f64 0.0 0.04, "0"), (1, sub-f64 0.0 3.25, "-3.2"), (1, sub-f64 0.0 10.0, "-10")
+  , (1, 0.0, "0"), (1, sub-f64 0.0 0.04, "0"), (1, sub-f64 0.0 3.25, "-3.3"), (1, sub-f64 0.0 10.0, "-10")
+  , (2, 0.027, "0.03"), (3, 0.027, "0.027"), (3, 0.0004, "0"), (6, 0.000001, "0.000001"), (0, 0.5, "1"), (0, 0.4, "0")
+  , (2, 1234567.891, "1234567.89"), (1, 99.96, "100"), (0, 1.0e21, "1000000000000000000000")
   ]
+
+wholes: List (String, String)
+wholes =
+  [ ("12", "12"), ("-3", "-3"), ("+7", "7"), ("007", "7"), ("0", "0"), ("-0", "0"), ("000", "0"), ("0000000000000000000000012", "12")
+  , ("9223372036854775807", "9223372036854775807"), ("9223372036854775808", "none"), ("99999999999999999999", "none")
+  , ("-9223372036854775808", "-9223372036854775808"), ("-9223372036854775809", "none")
+  , ("", "none"), ("-", "none"), ("+-1", "none"), ("1 ", "none"), (" 1", "none"), ("1.0", "none"), ("1_000", "none"), ("\u{663}", "none")
+  ]
+
+-- | A plain value, and what it is.
+scalars: List (String, String)
+scalars =
+  [ ("12", "whole 12"), ("-3", "whole -3"), ("99999999999999999999", "words"), ("1.5", "1.5"), (".5", "0.5"), ("5.", "5"), ("+1.5", "1.5")
+  , ("-.5e-3", "-0.0005"), ("1e3", "1000"), ("1E+3", "1000"), ("1e999", "words"), ("1.2.3", "words"), (".", "words"), ("1e", "words")
+  , ("e5", "words"), ("1e2e3", "words"), ("+", "words"), ("1-2", "words"), ("2026-12-30", "words"), (".inf", "words"), ("1.5 kg", "words")
+  ]
+
+in-yaml: List (String, String) -> [IO] List Check
+in-yaml values = case values of
+  [] -> []
+  (text, wanted) : rest -> do
+    found <- yaml/read 1 text
+    others <- in-yaml rest
+    let kind = case found of
+          Ok value -> case value.content of
+            Whole number -> string/concat "whole " (string/from-i64 number)
+            Fraction number -> shown-number 4 number
+            Words _ -> "words"
+            _ -> "something else"
+          Err _ -> "a mistake"
+    assert-eq text wanted kind : others
 
 -- | A space on one line stays, and a line break before a tag that begins doesn't.
 spaces: String -> String -> List Check

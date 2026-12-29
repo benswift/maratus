@@ -632,7 +632,7 @@ def club(home: Path) -> None:
     check("types: a build", status == 0, said)
     page = lambda name: (site / "dist" / name / "index.html").read_text()  # noqa: E731
     found = page("walks")
-    places = [found.find(one) for one in ("start at nine", ">Creek</a>", "<b>9.2 km</b>", ">Coast &amp; cliffs</a>", "<b>6.5 km</b>", ">Ridge</a>", "<b>12 km</b>")]
+    places = [found.find(one) for one in ("start at nine", ">Creek</a>", "<b>9.3 km</b>", ">Coast &amp; cliffs</a>", "<b>6.5 km</b>", ">Ridge</a>", "<b>12 km</b>")]
     check("types: what files say is in the list below the folder's text", -1 not in places and places == sorted(places), found)
     found = page("walks/coast")
     check("types: and on their pages", 0 < found.find("<b>6.5 km</b>") < found.find("Words."), found)

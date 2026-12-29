@@ -1,11 +1,12 @@
 -- The usual look: `client/theme.css`, and parts of pages for it. A site with its own look doesn't
 -- need any of this.
 import algebra/semigroup
+import data/machine
 import data/nat as nat
 import data/string as string
 import data/time/date (Date)
 import text/scan as scan
-import text/strconv (format-float64)
+import text/show (nat-to-string)
 import text/time/iso as iso
 import text/time/strtime (date-strftime)
 import web/html as Html
@@ -16,6 +17,7 @@ import maratus/made/client (theme-css)
 import maratus/markdown/html as markdown-html
 import maratus/markdown/tree (Document, Heading, MadeText, Node, Made, Table, each-block, in-document)
 import maratus/site/output (File, Output, address-of)
+import maratus/words (natural-number, replace, split, without-start)
 
 export style-sheet, style-files, own-styles, icon, shown-date, shown-number, with-anchors, with-wide-tables
 
@@ -47,17 +49,26 @@ shown-date date = html!{<time datetime={iso/date-to-string date}>{maybe "" ident
 shown-number: (decimals: Nat) -> F64 -> String
 shown-number decimals number =
   let
-    digits = maybe "" identity (to-option (format-float64 number 'f' (maybe 0 identity (nat/checked-to-i64 decimals))))
-    short = if scan/string-contains "." digits then trimmed (string/unpack digits |> reverse) else digits
-  in if short == "-0" then "0" else short
+    scale = f64-from-decimal (string/to-bytes (string/concat "1e" (nat-to-string decimals)))
+    rounded = div-f64 (round-f64 (mul-f64 number scale)) scale
+    written = with-point (maybe "" identity (string/from-bytes (f64-to-decimal (abs-f64 rounded))))
+  in if flt-f64 rounded 0.0 then string/concat "-" written else written
 
--- | Without the zeros at the end of a fraction, and without its point if nothing is left. The
--- last digit comes first.
-trimmed: List Char -> String
-trimmed digits = case digits of
-  one : rest | one == '0' -> trimmed rest
-  one : rest | one == '.' -> string/pack (reverse rest)
-  _ -> string/pack (reverse digits)
+-- | The runtime writes 27.7 as `2.77e1`, and 0.027 as `2.7e-2`.
+with-point: String -> String
+with-point number = case split "e" number of
+  [first, power] ->
+    let
+      digits = replace "." "" first
+      zeros = \count -> string/pack (replicate count '0')
+      -- How many digits come before the point, or how many zeros come after it.
+      size = maybe 0 identity (natural-number (maybe power identity (without-start "-" power)))
+      all = string/byte-length digits
+    in case () of
+      _ | scan/string-starts-with "-" power -> string/concat-all ["0.", zeros (nat/saturating-sub size 1), digits]
+      _ | size + 1 < all -> string/concat-all [string/slice-bytes digits 0 (size + 1), ".", string/slice-bytes digits (size + 1) all]
+      _ -> string/concat digits (zeros (nat/saturating-sub (size + 1) all))
+  _ -> number
 
 -- | A link to itself at the end of each heading that has an id. The style sheet shows a `#` there.
 with-anchors: Document -> Document

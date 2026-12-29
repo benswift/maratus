@@ -4,13 +4,14 @@
 import data/bytes as bytes
 import data/char (is-ascii-digit)
 import data/hash-map as table
+import data/machine (f64-from-decimal, is-finite-f64)
 import data/nat as nat
 import data/string as string
 import foreign/managed (with-alive)
 import text/scan as scan
-import text/strconv as strconv
 
 import maratus/memory (bytes-at, free, int-at, text-at, word-at, zeroed)
+import maratus/words (replace, split, whole-number)
 
 export Value (..), Content (..), Field (..), Mistake (..), read
 
@@ -204,16 +205,30 @@ plain words =
   if elem words ["", "~", "null", "Null", "NULL"] then Nothing
   else if elem words ["true", "True", "TRUE"] then Flag True
   else if elem words ["false", "False", "FALSE"] then Flag False
-  else if only is-ascii-digit (scan/string-drop-while is-sign words) then (case strconv/atoi words of
-    Ok number -> Whole number
-    Err _ -> Words words)
-  else if only (\char -> is-ascii-digit char || is-sign char || elem char ['.', 'e', 'E']) words then (case strconv/parse-float64 words of
-    Ok number -> Fraction number
-    Err _ -> Words words)
-  else Words words
+  else case whole-number words of
+    Some number -> Whole number
+    None | is-fraction words -> case f64-from-decimal (string/to-bytes words) of
+      number | is-finite-f64 number -> Fraction number
+      _ -> Words words
+    _ -> Words words
 
-only: (Char -> Bool) -> String -> Bool
-only allowed words = scan/string-drop-while allowed words == ""
+-- | Whether it's a number with a point or an exponent, such as `2.5`, `.5` or `1e6`. The runtime
+-- ends the program if it's to read anything else as one.
+is-fraction: String -> Bool
+is-fraction words = case split "e" (replace "E" "e" words) of
+  [number] -> scan/string-contains "." number && is-decimal number
+  [number, power] -> is-decimal number && is-digits (without-sign power)
+  _ -> False
 
-is-sign: Char -> Bool
-is-sign char = char == '-' || char == '+'
+is-decimal: String -> Bool
+is-decimal number = case split "." (without-sign number) of
+  [whole] -> is-digits whole
+  [whole, rest] -> is-digits (string/concat whole rest)
+  _ -> False
+
+is-digits: String -> Bool
+is-digits text = text /= "" && scan/string-drop-while is-ascii-digit text == ""
+
+without-sign: String -> String
+without-sign number =
+  if any (\sign -> scan/string-starts-with sign number) ["-", "+"] then string/slice-bytes number 1 (string/byte-length number) else number
