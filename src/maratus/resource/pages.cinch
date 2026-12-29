@@ -10,6 +10,7 @@ import text/http (WireRequest)
 import text/http as http
 
 import maratus/data (Db, id-from)
+import maratus/live (View)
 import maratus/resource (Action, Adds, Resource, action-called, picture-called, picture-of)
 import maratus/resource/addresses (search-in)
 import maratus/resource/editing (Again, Editing, Saved, editing)
@@ -18,8 +19,8 @@ import maratus/resource/form (bases-text, sent)
 import maratus/resource/listing (listing)
 import maratus/resource/picture (picture-answer, picture-form, picture-posted)
 import maratus/resource/record (More, showing)
-import maratus/resource/visit (Inner, Visit, posted, statically, texts-in, visited, with-actor)
-import maratus/serve (Answer, Around, Live, Reply, Telling, html-response, redirect, refusal-in)
+import maratus/resource/visit (Visit, drawn, visited, with-actor)
+import maratus/serve (Answer, Around, Live, Telling, posted, redirect, texts-in)
 
 export pages
 
@@ -36,7 +37,7 @@ pages db visit about more around request path =
   in case (http/req-method request, path) of
     ("GET", []) -> shown (visited visit list)
     ("POST", []) -> do
-      answered <- posted visit list "act" around request
+      answered <- posted (visited visit list) "act" around request
       Some answered
     ("GET", [one]) -> case (id-from one, adding-called about one) of
       (Some id, _) -> shown (visited visit (showing db about more id said))
@@ -61,7 +62,7 @@ pages db visit about more around request path =
       _ -> None
     ("GET", [one, name, file]) -> case (id-from one, picture-called about name) of
       (Some id, Some column) -> do
-        answered <- picture-answer db visit about column id file request
+        answered <- picture-answer db visit about column id file around request
         Some answered
       _ -> None
     _ -> None
@@ -73,17 +74,15 @@ adding-called about name = case action-called about name of
 
 -- | Answer the posted form of an action. After a mistake it's shown again, with all that was
 -- typed.
-saved: Db r -> Visit actor -> Resource actor t -> Action actor t -> Inner actor (Editing t) -> Around -> WireRequest -> [IO, STM] Answer
-saved db visit about doing form around request = with-actor visit (\actor -> do
-  begun <- form.start actor
-  case begun of
-    Err refusal -> Reply (refusal-in around refusal)
-    Ok state -> do
-      after <- editing/submitted db about doing actor (sent (texts-in (http/req-post-form request))) state
-      case after of
-        Saved address news -> Telling news (redirect address)
-        Again next news ->
-          -- The page is new, so the fields that keep their text in the browser start with what
-          -- was posted.
-          let whole = Editing { ..next, began = map (\entry -> (entry.name, entry.typed)) next.form.entries, bases = bases-text next.form }
-          in Telling news (html-response (if next.tries > 0 then 422 else 200) (around (form.title whole) (statically form actor whole))))
+saved: Db r -> Visit actor -> Resource actor t -> Action actor t -> (actor -> View (Editing t)) -> Around -> WireRequest -> [IO, STM] Answer
+saved db visit about doing form-for around request = with-actor visit around (\actor -> do
+  let form = form-for actor
+  state <-? form.start ()
+  after <- editing/submitted db about doing actor (sent (texts-in (http/req-post-form request))) state
+  Ok (case after of
+    Saved address news -> Telling news (redirect address)
+    Again next news ->
+      -- The page is new, so the fields that keep their text in the browser start with what was
+      -- posted.
+      let whole = Editing { ..next, began = map (\entry -> (entry.name, entry.typed)) next.form.entries, bases = bases-text next.form }
+      in Telling news (drawn (if next.tries > 0 then 422 else 200) around form whole)))

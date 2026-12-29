@@ -8,8 +8,10 @@ import { readFileSync } from "node:fs";
 import { connect } from "./tools/socket.mjs";
 import "./tools/stopped.mjs";
 
-const server = spawn(process.argv[2], ["0"], { stdio: ["ignore", "pipe", "inherit"] });
+const server = spawn(process.argv[2], ["0"], { stdio: ["ignore", "pipe", "pipe"] });
 process.on("exit", () => server.kill());
+let logged = "";
+server.stderr.on("data", (data) => (logged += data));
 const origin = String(await new Promise((ready) => server.stdout.once("data", ready))).trim(), port = Number(new URL(origin).port);
 
 let failed = 0;
@@ -38,11 +40,14 @@ const ended = async (one) => {
   while (await Promise.race([one.next(), late]));
   return one.code;
 };
-/** What's in the elements with an `id`, after some changes to the HTML of a page. */
-const after = (html, ...all) => {
+/** The HTML of a page after some changes. */
+const changed = (html, ...all) => {
   for (const [at, gone, come] of all.flat()) html = html.slice(0, at) + come + html.slice(at + gone);
-  return Object.fromEntries([...html.matchAll(/id="(\w+)"[^>]*>([^<]*)</g)].map(([, id, text]) => [id, text]));
+  return html;
 };
+/** What's in the elements with an `id` after them. */
+const after = (...all) =>
+  Object.fromEntries([...changed(...all).matchAll(/id="(\w+)"[^>]*>([^<]*)</g)].map(([, id, text]) => [id, text]));
 /** Sends these bytes over a connection of its own, and gives the first line of the answer. */
 const raw = (text) =>
   new Promise((done) => {
@@ -109,19 +114,19 @@ const ada = await open("/");
 check("the whole page comes first", html.includes(ada.page.page) && ada.page.title === "Counter" && ada.page.note === note, `${ada.first.size} bytes for ${ada.page.page.length} characters`);
 {
   ada.send("more?by=2");
-  const answer = await heard(ada), news = await heard(ada);
-  check("a click", after(ada.page.page, answer.answer).count === "2", `${answer.size} bytes: ${answer.text}`);
-  check("the news of it", after(ada.page.page, answer.answer, news.news).heard === "1", `${news.size} bytes: ${news.text}`);
+  const answer = await heard(ada), clicked = after(ada.page.page, answer.answer);
+  check("a click", clicked.count === "2", `${answer.size} bytes: ${answer.text}`);
+  check("the page has its own news with the answer", clicked.heard === "1" && clicked.told === "1", JSON.stringify(clicked));
   ada.send("rename?name=Grace %26 Søren");
   const named = await heard(ada);
-  check("one field", after(ada.page.page, answer.answer, news.news, named.answer).shown === "Grace &amp; Søren", `${named.size} bytes: ${named.text}`);
+  check("one field", after(ada.page.page, answer.answer, named.answer).shown === "Grace &amp; Søren", `${named.size} bytes: ${named.text}`);
   ada.send("nothing?");
   const none = await heard(ada);
   check("no change", none.text === '{"answer":[]}', `${none.size} bytes`);
   ada.send("entitle?name=Ada+L&tags[]=a%26b&tags[]=c%3Dd&&empty&_target=tags[]");
   const entitled = await heard(ada);
   check("a new title, with all the fields", entitled.text === '{"answer":[],"title":"name=Ada L tags[]=a&b tags[]=c=d empty= _target=tags[]"}', entitled.text);
-  check("no title if it's the same", html.includes("<title>Counter</title>") && ![answer, news, named, none].some(({ title }) => title));
+  check("no title if it's the same", html.includes("<title>Counter</title>") && ![answer, named, none].some(({ title }) => title));
   ada.send("");
   check("an empty message gets one back", (await ada.next()).size === 2);
 }
@@ -144,7 +149,6 @@ check("the whole page comes first", html.includes(ada.page.page) && ada.page.tit
   const passed = Date.now() - from, more = (await calls()) - first;
   check("a stream of events", stream.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
   check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`);
-  await heard(ada);
   await heard(ada);
   const both = await heard(ada);
   ada.send("nothing?");
@@ -176,6 +180,69 @@ for (const [name, leave] of [["says goodbye", (one) => one.send("", { op: 8 })],
   one.socket.destroy();
   await pause(50);
   ada.take();
+}
+
+// Events and news that fail
+
+{
+  const one = await open("/moody"), other = await open("/moody");
+  let page = one.page.page;
+  const alert = () => /<p class="alert" role="alert">([^<]*)</.exec(page)?.[1];
+  const does = async (name) => {
+    one.send(`${name}?`);
+    const said = await heard(one);
+    page = changed(page, said.answer);
+    return said;
+  };
+  const learns = async (mood) => {
+    await post(`/mood?is=${mood}`);
+    const { news } = await heard(one);
+    page = changed(page, news ?? []);
+  };
+  check("a page that's fine says nothing", !alert());
+  await does("away");
+  check("one whose event fails stays as it is, and says why", alert()?.startsWith("The database isn&#39;t answering") && after(page).now === "fine", page);
+  await does("rejected");
+  check("the program can give a reason of its own", alert() === "Not &lt;today&gt;.", alert());
+  await does("fault");
+  check("a mistake in the program is only in the log", alert()?.includes("a mistake in the program") && !page.includes("a test of"), alert());
+  await does("calm");
+  check("the next event takes that away", !alert() && after(page).now === "calm", page);
+  const gone = await does("elsewhere");
+  check("an event that needs another page first leads there", gone.go === "/patient" && !alert(), gone.text);
+
+  await learns("away");
+  check("a page that can't take in its news says so", alert()?.startsWith("This page may be out of date"), alert());
+  const from = Date.now();
+  page = changed(page, (await heard(one)).news);
+  check("and catches up by itself", !alert() && Date.now() - from < 3500, `after ${Date.now() - from} ms: ${page}`);
+  await learns("away");
+  await does("quiet");
+  check("or at its next event", !alert() && after(page).now === "quiet", page);
+  one.take();
+  await post("/mood?is=gone");
+  const codes = await Promise.all([one, other].map(ended));
+  check("a page that isn't there any more loads again", codes.join() === "4000,4000", codes.join());
+}
+for (const [why, status, words] of [
+  ["away", 503, "<h1>Not available at the moment</h1>"],
+  ["fault", 500, "<h1>Not working</h1>"],
+  ["gone", 404, "<h1>Not found</h1>"],
+  ["forbidden", 403, "<h1>Not allowed</h1>"],
+  ["rejected", 403, "Not &lt;today&gt;."],
+  ["elsewhere", 303, ""],
+]) {
+  const answer = await get(`/refused?why=${why}`), text = await answer.text();
+  check(`a page that can't be shown (${why})`, answer.status === status && text.includes(words) && !text.includes("a test") && (status === 303 ? answer.headers.get("location") === "/patient" : text.includes("live.js")), `${answer.status} ${text}`);
+}
+{
+  const watching = await open("/moody"), form = (event) => post(`/moody?event=${event}`);
+  const [calm, away, gone] = [await form("calm"), await form("away"), await form("elsewhere")], texts = [await calm.text(), await away.text()];
+  check("a posted form does what the event does", calm.status === 200 && after(texts[0]).now === "calm", `${calm.status} ${texts[0]}`);
+  check("and other pages hear of it", after(watching.page.page, (await heard(watching)).news).heard === "1");
+  check("one that fails says why", away.status === 422 && texts[1].includes('role="alert">The database isn'), `${away.status} ${texts[1]}`);
+  check("and one that leads elsewhere is a redirect", gone.status === 303 && gone.headers.get("location") === "/patient", gone.status);
+  watching.socket.destroy();
 }
 
 // Other sites, and other readers
@@ -230,7 +297,7 @@ for (const [name, headers] of [
     one.socket.destroy();
   }
   const words = await away?.text();
-  check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available</title>") && words.includes("live.js"), words);
+  check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available at the moment</title>") && words.includes("live.js"), words);
   check("a browser that connects is asked to wait, and gets it later", seen.size === 2 && seen.has(1013) && seen.has("shown"), [...seen].join(" "));
   const none = await get("/none"), text = await none.text();
   check("a page that isn't there has the layout of the others", none.status === 404 && text.includes("<title>Not found</title>") && text.includes("live.js"), text);
@@ -343,5 +410,15 @@ check("a body of 900 kB that takes 17 seconds arrives", (await steady).includes(
   check("a page can be called again every few seconds", JSON.stringify(texts) === '[[[3,1,"1"]],[[3,1,"2"]]]' && took < 7000 && more === 0, `${took} ms, ${more} more, ${JSON.stringify(texts)}`);
 }
 check("still serving", (await get("/")).status === 200);
+{
+  const lines = new Set(logged.split("\n").filter((line) => line && !/^\(\d+ more like this\)$/.test(line)));
+  const expected = [
+    "no database: a test",
+    "a test of a mistake",
+    "The answer to /said isn't sent, because of a line break in X-Said",
+    "A page is disconnected, because of an event with more than 1000 fields",
+  ];
+  check("the log has what went wrong, and nothing else", [...lines].sort().join("\n") === expected.sort().join("\n"), [...lines].join("; "));
+}
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);

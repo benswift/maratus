@@ -20,8 +20,9 @@ export Element (..), page, elements, matching, text-of, described, exact
 export given, has, is-seen, is-off, name-of, called, usable, fields, labelled, options, boxes
 export form-of, form-fields, together, default-button, form-data, field-data, missing, nearest,
   emptied
-export typed, ticked, picked, answered, form-answered, focused, unfocused, focus-mark, patched
-export rejoined, unsent, joined-words, value, is-ticked, is-same-choice, is-line, raw-text
+export typed, ticked, picked, awaiting, answered, form-answered, focused, unfocused, focus-mark
+export patched, Spot, spot, at-spot, rejoined, unsent, joined-words, value, is-ticked
+export is-same-choice, is-line, raw-text
 
 -- | An element, and those around it from the inside out. `at` is its number on the page.
 data Element = {
@@ -41,7 +42,8 @@ typed-mark = " typed"
 ticked-mark: String
 ticked-mark = " ticked"
 
--- On what somebody has changed, until the server has answered an event with it.
+-- On what somebody has changed, until the server has answered an event with it. If that event
+-- waits for a connection, this says which one it is.
 new-mark: String
 new-mark = " new"
 
@@ -549,16 +551,23 @@ ticked at state tree =
 picked: (at: Nat) -> (value: String) -> Node -> Node
 picked at value tree = changed at (with-new typed-mark value) (focused at tree)
 
--- | The server has answered an event with what's in these fields.
-answered: List Element -> Node -> Node
-answered them tree = foldl (\now one ->
-  changed one.at (\attributes -> filter (\(name, _) -> name /= new-mark) attributes) now) tree (filter (\one -> has new-mark one) them)
+-- | The event about what somebody has just changed in these fields waits for a connection, and
+-- this is its mark.
+awaiting: (mark: String) -> List Element -> Node -> Node
+awaiting mark them tree = foldl (\now one -> changed one.at (with-attribute new-mark mark) now) tree them
+
+-- | The server has answered an event with what's in these fields. `later` has the marks of the
+-- events that it hasn't answered yet, about newer changes.
+answered: (later: List String) -> List Element -> Node -> Node
+answered later them tree = foldl (\now one ->
+  changed one.at (\attributes -> filter (\(name, _) -> name /= new-mark) attributes) now) tree
+  (filter (\one -> maybe False (\mark -> not (among mark later)) (given new-mark one)) them)
 
 -- | The server has answered a form with these fields. The one that somebody is in shows what the
 -- server has too, until they type again.
 form-answered: List Element -> Node -> Node
 form-answered them tree = foldl (\now one -> changed one.at (with-attribute focus-mark "sent") now)
-  (answered them tree) (filter (has focus-mark) them)
+  (answered [] them tree) (filter (has focus-mark) them)
 
 -- | Move to this field. The browser's client leaves the text that somebody types there alone.
 focused: (at: Nat) -> Node -> Node
@@ -600,11 +609,11 @@ changed at change nodes = case nodes of
   HtmlNodesEnd -> HtmlNodesEnd
 
 -- | The new version of a page, with what stays from the one before, going by the rules of
--- `client/live.js`. What somebody has changed stays until the server has
--- answered an event with it, or until the server gives the field another value than before. After
--- that, a text stays while somebody is in the field and hasn't sent its form, or if the new
--- version has no `value` for it. An element with `phx-update="ignore"` stays as it is. The new
--- version is the answer to an event of this page, or it's there because of news.
+-- `client/live.js`. What somebody has changed stays until the server has answered an event with
+-- it. Without a `phx-change`, it also goes when the server gives the field another value than
+-- before. After that, a text stays while somebody is in the field and hasn't sent its form, or
+-- if the new version has no `value` for it. An element with `phx-update="ignore"` stays as it
+-- is. The new version is the answer to an event of this page, or it's there because of news.
 patched: (is-answer: Bool) -> (before: Node) -> (after: Node) -> Node
 patched is-answer before after =
   let
@@ -623,10 +632,11 @@ carried olds old tree =
         let
           is-typing = given focus-mark old == Some ""
           keeps-text = is-text old && (is-typing || not (has-given new))
-          is-new = has new-mark old && can-keep old new && (keeps-text || is-same olds old news new)
+          is-heard = is-some (nearest (has "phx-change") new)
+          is-new = has new-mark old && can-keep old new && (keeps-text || is-heard || is-same olds old news new)
           marks = concat
             [mark-of focus-mark old
-            , if is-new then [(new-mark, "")] else []
+            , if is-new then mark-of new-mark old else []
             , if is-new || keeps-text then append (mark-of typed-mark old) (mark-of ticked-mark old) else []
             ]
         in changed new.at (\attributes -> append marks attributes) tree
@@ -647,17 +657,21 @@ with-own is-answer olds tree =
     [] -> tree
     some -> marked own-mark (map (\one -> one.at) some) tree
 
--- The same element in another version. Several can have the same place, and then the first is
--- still the first.
+-- | How to find an element again in another version of the page. Several can have the same
+-- place, and then the first is still the first.
+data Spot = { name: String, around: String, turn: Nat } deriving (Eq)
+
+spot: (all: List Element) -> Element -> Spot
+spot all one =
+  let around = place one
+  in Spot { name = one.name, around, turn = length-nat (filter (\other -> other.at < one.at && other.name == one.name && place other == around) all) }
+
+at-spot: Spot -> (all: List Element) -> Option Element
+at-spot wanted all = head (drop wanted.turn (filter (\one -> one.name == wanted.name && place one == wanted.around) all))
+
+-- The same element in another version
 counterpart: (olds: List Element) -> Element -> (news: List Element) -> Option Element
-counterpart olds old news =
-  let
-    at-place = place old
-    alike = \all -> filter (\one -> place one == at-place && one.name == old.name) all
-    turn = length-nat (filter (\one -> one.at < old.at) (alike olds))
-  in case drop turn (alike news) of
-    new : _ -> Some new
-    [] -> None
+counterpart olds old news = at-spot (spot olds old) news
 
 -- Whether a field can keep what's in it. In a list without keys, a box can become the one of
 -- another row.
@@ -665,17 +679,18 @@ can-keep: (old: Element) -> (new: Element) -> Bool
 can-keep old new = kind new == kind old && (is-text old || given "value" new == given "value" old)
 
 -- | The new version of a page that connects again. It has the state that the server starts with,
--- so a form with a `phx-change` keeps what somebody has put in it.
-rejoined: (before: Node) -> (after: Node) -> Node
-rejoined before after =
+-- so a form with a `phx-change` keeps what somebody has put in it, and so do the fields that an
+-- event is `coming` for.
+rejoined: (coming: List Element) -> (before: Node) -> (after: Node) -> Node
+rejoined coming before after =
   let
     olds = elements before
     bound = filter (\one -> is-some (nearest (has "phx-change") one)) olds
-    first = patched False (answered bound before) after
+    first = patched False (answered [] bound before) after
   in foldl (\tree old -> case counterpart olds old (elements tree) of
     Some new | can-keep old new ->
       changed new.at (\attributes -> append (if is-field old && can-have old new then content-marks old else [(own-mark, "")]) attributes) tree
-    _ -> tree) first (filter (\one -> has own-mark one && is-sent-again one) bound)
+    _ -> tree) first (filter (\one -> has own-mark one && (is-sent-again one || any (\other -> other.at == one.at) coming)) bound)
 
 -- Whether the server gets this field again after a new connection. A hidden one can come from an
 -- event too, though the browser never keeps what's in it.
@@ -693,7 +708,8 @@ can-have old new = old.name /= "select" || is-empty (filter (\one -> not (among 
 
 content-marks: Element -> List (String, String)
 content-marks one =
-  [(if is-box one then ticked-mark else typed-mark, string/concat-all (content one)), (new-mark, ""), (own-mark, "")]
+  [(if is-box one then ticked-mark else typed-mark, string/concat-all (content one))
+  , (new-mark, maybe "" identity (given new-mark one)), (own-mark, "")]
 
 -- | What a page sends again after a new connection: each form of the version before for which the
 -- server has something else, the same form now, and its fields. They're those of the version

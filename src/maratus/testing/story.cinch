@@ -30,16 +30,17 @@ import web/types (SafeHtml, safe-html-raw)
 import syntax web/html as html
 
 import maratus/addresses (absolute, is-local)
+import maratus/failure (is-passing)
 import maratus/files as files
-import maratus/live (Event, Go, Message, Page, Session, Stay)
+import maratus/live (Event, Go, Message, Page, Reload, Session, Stay)
 import maratus/live as live
-import maratus/serve (Answer, FromFile, Live, News, Reply, Telling, refusal-in)
+import maratus/serve (Answer, FromFile, Live, News, Reply, Telling, failure-response)
 import maratus/testing (Test)
 import maratus/testing/page (
-  Element, answered, boxes, called, default-button, described, elements, focused, form-answered,
-  field-data, form-data, form-fields, form-of, given, has, is-off, is-same-choice, joined-words,
-  labelled, matching, missing, name-of, nearest, options, patched, picked, rejoined, text-of,
-  ticked, together, typed, unfocused, unsent, usable
+  Element, Spot, answered, at-spot, awaiting, boxes, called, default-button, described, elements,
+  focused, form-answered, field-data, form-data, form-fields, form-of, given, has, is-off,
+  is-same-choice, joined-words, labelled, matching, missing, name-of, nearest, options, patched,
+  picked, rejoined, spot, text-of, ticked, together, typed, unfocused, unsent, usable
 )
 import maratus/testing/page as seen
 import maratus/words (after, before, split, without-start)
@@ -99,14 +100,17 @@ data Open = {
   is-elsewhere: Bool,
 }
 
--- | `waiting` has the changes since the connection broke, each with the number of the element
--- whose `phx-change` it is.
+-- | `waiting` has the changes since the connection broke.
 data Connected = {
   session: Session,
   around: String -> SafeHtml -> SafeHtml,
   is-on: Bool,
-  waiting: List (Nat, Event),
+  waiting: List Waiting,
 }
+
+-- | An event about a form, or about a field with a `phx-change` of its own. What somebody has
+-- changed just before it has its mark, and nothing has "0", for a form that's sent again.
+data Waiting = { about: Spot, mark: String, event: Event }
 
 -- Stories
 
@@ -308,7 +312,7 @@ look-each now people = case people of
         fresh <- renewed now one open
         string/join (concat
           [ [one.name, open.address, if is-connected open then "connected" else "", seen/exact open.tree]
-          , maybe [] (\live -> map (\(_, event) -> event.name <> "?" <> url-encoded event.fields) live.waiting) open.live
+          , maybe [] (\live -> map (\one -> one.event.name <> "?" <> url-encoded one.event.fields) live.waiting) open.live
           , either (\why -> [why]) (\other -> [other.address, seen/exact other.tree]) fresh ]) "\n")
     others <- look-each now rest
     here : others
@@ -345,8 +349,8 @@ load now one request left = do
         (Ok _, Ok session) -> Done (with-person ({ ..one, open = Some (Open
           { address = http/req-request-uri request, status = 200, tree = drawn around session
           , live = Some (Connected { session, around, is-on = True, waiting = [] }), is-elsewhere = False }) }) now)
-        (Err refusal, _) -> arrive now one request (refusal-in around refusal) [] left
-        (_, Err refusal) -> arrive now one request (refusal-in around refusal) [] left
+        (Err why, _) -> arrive now one request (failure-response around why) [] left
+        (_, Err why) -> arrive now one request (failure-response around why) [] left
 
 drawn: (String -> SafeHtml -> SafeHtml) -> Session -> Node
 drawn around session = seen/page (safe-html-raw (around (live/title session) (live/html session)))
@@ -356,7 +360,7 @@ arrive now given-person request response messages left = do
   let
     one = { ..given-person, cookies = foldl with-cookie given-person.cookies (http/resp-header-values response "Set-Cookie") }
     address = http/req-request-uri request
-  heard <- spread messages (with-person one now)
+  heard <- spread messages "" left (with-person one now)
   let there = somebody one.name heard
   case leads-to address response of
     Here -> Done (with-person ({ ..there, open = Some (Open
@@ -424,16 +428,21 @@ with-cookie cookies header =
 
 -- Live pages
 
--- | Send an event of a live page, and pass on the news that it leads to.
-send: World -> Person -> Open -> Event -> [IO, STM] Outcome
-send now one open event = case open.live of
+-- | Send an event of a live page, and pass on the news that it leads to. `settled` says that the
+-- server has what's in the fields that go with the event. If the event fails, they keep what
+-- somebody has put in them.
+send: World -> Person -> Open -> (settled: Node -> Node) -> Event -> [IO, STM] Outcome
+send now one open settled event = case open.live of
   Some live | live.is-on -> do
-    (reaction, _) <- live/react live.session event
-    let shown = shown-again True open live reaction.session
-    after <- spread reaction.messages (with-person ({ ..one, open = Some shown }) now)
+    reaction <- live/react live.session event
+    let
+      is-done = reaction.failed == None
+      shown = shown-again is-done (if is-done then Open { ..open, tree = settled open.tree } else open) live reaction.session
+    after <- spread reaction.messages one.name 10 (with-person ({ ..one, open = Some shown }) now)
     case reaction.next of
       Stay -> Done after
       Go address -> go-to after (somebody one.name after) open address
+      Reload -> load after (somebody one.name after) (get open.address) 10
   _ -> Impossible "the page isn't connected"
 
 shown-again: (is-answer: Bool) -> Open -> Connected -> Session -> Open
@@ -450,33 +459,44 @@ go-to now one open link = case led-to open.address link of
     -- Such as `mailto:`, which opens another program
     else Done now
 
--- | Pass news on to every connected page that follows it, as the server does.
-spread: List Message -> World -> [IO, STM] World
-spread messages now = case messages of
+-- | Pass news on to every connected page that follows it, as the server does. The page of the
+-- person whom it comes from has it already.
+spread: List Message -> (from: String) -> (left: Nat) -> World -> [IO, STM] World
+spread messages from left now = case messages of
   [] -> now
   first : rest -> do
-    people <- told-each first now.people
-    spread rest (World { ..now, people })
+    after <- told-each first (filter (\name -> name /= from) (map (\one -> one.name) now.people)) left now
+    spread rest from left after
 
-told-each: Message -> List Person -> [IO, STM] List Person
-told-each news people = case people of
-  [] -> []
-  one : rest -> do
+told-each: Message -> List String -> (left: Nat) -> World -> [IO, STM] World
+told-each news names left now = case names of
+  [] -> now
+  name : rest -> do
+    let one = somebody name now
     after <- (case one.open of
-      Some open -> do
-        shown <- told-page news open
-        { ..one, open = Some shown }
-      None -> one)
-    others <- told-each news rest
-    after : others
+      Some open -> told-page news one open left now
+      None -> now)
+    told-each news rest left after
 
-told-page: Message -> Open -> [IO, STM] Open
-told-page news open = case open.live of
-  Some live | live.is-on && any (\topic -> elem topic (news.topic : news.also)) (live/topics live.session) -> do
-    (session, update) <- live/hear live.session [news]
-    if live/is-nothing update then Open { ..open, live = Some (Connected { ..live, session }) }
-      else shown-again False open live session
-  _ -> open
+told-page: Message -> Person -> Open -> (left: Nat) -> World -> [IO, STM] World
+told-page news one open left now = case open.live of
+  Some live | live.is-on && any (\topic -> elem topic news.topics) (live/topics live.session) -> do
+    reaction <- live/hear live.session [news]
+    let session = reaction.session
+    case reaction.next of
+      Reload -> loaded-again now one open left
+      _ -> with-person ({ ..one, open = Some (if live/is-nothing (live/update live.session session)
+        then Open { ..open, live = Some (Connected { ..live, session }) }
+        else shown-again False open live session) }) now
+  _ -> now
+
+-- What the browser does if a page has something else at its address now
+loaded-again: World -> Person -> Open -> (left: Nat) -> [IO, STM] World
+loaded-again now one open left = if left == 0 then now else do
+  outcome <- load now one (get open.address) (left - 1)
+  case outcome of
+    Done after -> after
+    _ -> now
 
 -- What people do
 
@@ -519,7 +539,7 @@ alike found = case found of
 
 press: World -> Person -> Open -> List Element -> Element -> [IO, STM] Outcome
 press now one open all button = case (in-live open (nearest (has "phx-click") button), nearest (\each -> each.name == "a" && has "href" each) button, form-of all button) of
-  (Some bound, _, _) -> send now one open (Event
+  (Some bound, _, _) -> send now one open identity (Event
     { name = maybe "" identity (given "phx-click" bound), fields = phx-values bound })
   (_, Some link, _) -> go-to now one open (maybe "" identity (given "href" link))
   (_, _, Some form) | is-submit button -> submitted now one open all form (Some button)
@@ -546,7 +566,7 @@ submitted now one open all form button =
       _ -> given name form
   in case (empty, in-live open (nearest (has "phx-submit") form)) of
     (_ : _, _) -> Impossible ("the browser doesn't send the form without " <> string/join (map quoted empty) " and ")
-    (_, Some bound) -> send now one ({ ..open, tree = form-answered (form-fields all form) open.tree }) (Event
+    (_, Some bound) -> send now one open (\tree -> form-answered (form-fields all form) tree) (Event
       { name = maybe "" identity (given "phx-submit" bound), fields = append (phx-values bound) data-given })
     _ -> case (led-to open.address (maybe open.address identity (setting "action")), setting "method") of
       (_, Some "dialog") -> Done now
@@ -620,12 +640,22 @@ change now one open before field tree = do
       let
         name = maybe "" identity (given "name" now-field)
         found = append (maybe (field-data now-field) (\form -> form-data all form None) (form-of all now-field)) [("_target", name)]
-        sent = if bound.name == "form" then form-fields all bound else together all now-field
+        about = if bound.name == "form" then bound else now-field
         event = changing bound (maybe "" identity (given "phx-change" bound)) found
       case open.live of
-        Some live | not live.is-on -> Done (with-person ({ ..one, open = Some (Open
-          { ..after, live = Some (Connected { ..live, waiting = append live.waiting [(bound.at, event)] }) }) }) now)
-        _ -> send now one ({ ..after, tree = answered sent tree }) event
+        Some live | not live.is-on ->
+          let mark = nat-to-string (length-nat live.waiting + 1)
+          in Done (with-person ({ ..one, open = Some (Open
+            { ..after, tree = awaiting mark (together all now-field) tree
+            , live = Some (Connected { ..live, waiting = append live.waiting [Waiting { about = spot all about, mark, event }] }) }) }) now)
+        _ -> send now one after (\before -> answered [] (fields-of all about) before) event
+
+-- The fields whose content is in an event about this form or this field
+fields-of: List Element -> Element -> List Element
+fields-of all about = if about.name == "form" then form-fields all about else together all about
+
+fields-for: List Element -> Waiting -> List Element
+fields-for all one = maybe [] (fields-of all) (at-spot one.about all)
 
 changing: (bound: Element) -> (name: String) -> List (String, String) -> Event
 changing bound name found = Event { name, fields = append (phx-values bound) found }
@@ -670,40 +700,44 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
         case again of
           Ok session -> do
             let
-              tree = rejoined open.tree (drawn around session)
+              olds = elements open.tree
+              first = rejoined (concat-map (fields-for olds) live.waiting) open.tree (drawn around session)
               again = filter-map (\(form, there, values) ->
-                if any (\(at, _) -> at == form.at) live.waiting then None
-                  else Some (changing there (maybe "" identity (given "phx-change" there)) values)) (unsent open.tree tree)
+                let about = spot olds form
+                in if any (\one -> one.about == about) live.waiting then None
+                  else Some (Waiting { about, mark = "0", event = changing there (maybe "" identity (given "phx-change" there)) values })) (unsent open.tree first)
+              coming = append again live.waiting
+              news = elements first
+              asked = map (\one -> one.at) (concat-map (fields-for news) coming)
+              -- The server has the same as somebody's other fields.
+              tree = answered [] (filter (\one -> is-some (nearest (has "phx-change") one) && not (elem one.at asked)) news) first
               next = Open { ..open, tree, live = Some (Connected { session, around, is-on = True, waiting = [] }) }
-            sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address (append again (map (\(_, event) -> event) live.waiting))
-          Err Later -> Impossible "the page can't be shown now"
+            sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address coming
+          Err why | is-passing why -> Impossible "the page can't be shown now"
           Err _ -> load now one (get open.address) 10
       -- The browser loads what there is instead.
       _ -> load now one (get open.address) 10
   _ -> Impossible "the page is connected already"))
 
--- What a page sends after a new connection, in order. Its fields keep what's in them until the
--- last answer.
-sent-again: World -> (who: String) -> (address: String) -> List Event -> [IO, STM] Outcome
-sent-again now who address events = with-page (Place { who, parts = [] }) now (\one open ->
-  let
-    all = elements open.tree
-    settled = Open { ..open, tree = answered (filter (\each -> is-some (nearest (has "phx-change") each)) all) open.tree }
-  in case events of
-    _ | open.address /= address -> Done now
-    [] -> Done (with-person ({ ..one, open = Some settled }) now)
-    event : rest -> do
-      outcome <- send now one (if is-empty rest then settled else open) event
-      case outcome of
-        Done after -> sent-again after who address rest
-        other -> other)
+-- What a page sends after a new connection, in order. Each answer is about the fields that
+-- nobody has changed again after that event.
+sent-again: World -> (who: String) -> (address: String) -> List Waiting -> [IO, STM] Outcome
+sent-again now who address events = with-page (Place { who, parts = [] }) now (\one open -> case events of
+  _ | open.address /= address -> Done now
+  [] -> Done now
+  first : rest -> do
+    let later = map (\each -> each.mark) rest
+    outcome <- send now one open (\tree -> answered later (fields-for (elements tree) first) tree) first.event
+    case outcome of
+      Done after -> sent-again after who address rest
+      other -> other)
 
 -- | Something that happens elsewhere, such as in another program. Its messages reach the open
 -- pages.
 meanwhile: (what: String) -> (Unit -> [IO, STM] List Message) -> Step
 meanwhile what act = deed ("meanwhile " <> quoted what) (\_ now -> do
   messages <- act ()
-  after <- spread messages now
+  after <- spread messages "" 10 now
   Done after)
 
 -- What people see

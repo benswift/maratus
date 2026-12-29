@@ -132,7 +132,7 @@ const parts = {
       const { status, headers } = await nobody.request("POST", "/sign-in", { form: { account } });
       check(
         `${name}: there's no account ${JSON.stringify(account)}`,
-        status === 400 && !headers.has("set-cookie"),
+        status === 403 && !headers.has("set-cookie"),
         status,
       );
     }
@@ -645,14 +645,12 @@ const parts = {
     const page = await people.Vera.open("/people/10"),
       form = { "form.version": version(10), "form.do": "save" };
     const taken = await people.Edda.request("POST", "/people/10/unpublish", { form });
-    await until(() => JSON.stringify(page.news).includes("Not here any more"));
-    const again = await people.Vera.request("GET", "/people/10");
+    const code = await Promise.race([page.gone, pause(5000)]),
+      again = await people.Vera.request("GET", "/people/10");
     check(
       `${name}: a page that's open doesn't keep a row that's hidden now`,
-      taken.status === 303 &&
-        JSON.stringify(page.news).includes("Not here any more") &&
-        again.status === 404,
-      `${taken.status} ${JSON.stringify(page.news).slice(0, 300)}`,
+      taken.status === 303 && code === 4000 && again.status === 404,
+      `${taken.status} ${code} ${again.status} ${JSON.stringify(page.news).slice(0, 300)}`,
     );
     page.close();
     await people.Edda.request("POST", "/people/10/publish", {
@@ -901,7 +899,7 @@ const parts = {
     });
     check(
       `${name}: an open page can't save after its session has expired`,
-      everything(server) === before && JSON.stringify(late).includes("signed out"),
+      everything(server) === before && late.go === "/sign-in",
       JSON.stringify(late).slice(0, 300),
     );
     const refused = await eno.request("GET", "/people");
@@ -923,13 +921,13 @@ const parts = {
     const off = await ada.request("POST", "/accounts/3/edit", {
       form: { ...form, "active[]": "" },
     });
-    await until(() => JSON.stringify(open.news).includes("signed out"));
+    const code = await Promise.race([open.gone, pause(5000)]);
     check(
       `${name}: an account that isn't active any more loses its open pages`,
       off.status === 303 &&
-        JSON.stringify(open.news).includes("signed out") &&
+        code === 4000 &&
         (await again.request("GET", "/people")).status === 303,
-      `${off.status} ${JSON.stringify(open.news).slice(0, 300)}`,
+      `${off.status} ${code} ${JSON.stringify(open.news).slice(0, 300)}`,
     );
     const back = await ada.request("POST", "/accounts/3/edit", {
       form: { ...form, "form.version": Number(form["form.version"]) + 1, active: "yes" },

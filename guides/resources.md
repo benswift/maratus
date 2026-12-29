@@ -132,11 +132,11 @@ import web/types (SafeHtml)
 import syntax web/html as html
 
 import maratus/data (Db)
-import maratus/live (NotFound)
+import maratus/live (NotFound, refused)
 import maratus/resource/pages (pages)
 import maratus/resource/record (nothing-more)
 import maratus/resource/visit (anybody)
-import maratus/serve (Answer, Reply, redirect, refusal-in)
+import maratus/serve (Answer, Live, Reply, redirect)
 import maratus/serve/folder (from-folder)
 import maratus/words (split)
 
@@ -149,7 +149,7 @@ answer db request = case split "/" (http/req-path request) of
   ["", ""] -> Reply (redirect "/books")
   "" : "books" : rest -> do
     found <- pages db anybody books nothing-more layout request rest
-    maybe (Reply (refusal-in layout NotFound)) identity found
+    maybe (Live (refused NotFound) layout) identity found
   _ -> from-folder "public" request
 
 layout: (title: String) -> SafeHtml -> SafeHtml
@@ -325,15 +325,19 @@ which is `nothing-more` above, adds something to the page of a row:
 
 ```cinch
 programme-link: More Actor Event
-programme-link _ event = live!{<p><a class="button" href={address-of event}>Programme</a></p>}
+programme-link _ event = Ok (live!{<p><a class="button" href={address-of event}>Programme</a></p>})
 ```
 
 The admin's
 [programme of an event](../examples/admin/src/admin/programme.cinch) is a page
 written by hand. It reads the talks with a statement of its own, and publishes
-several of them with the action that the other pages have. Its state and
-functions are an `Inner`, which is like the `View` of a live page and also gets
-whoever is signed in.
+several of them with the action that the other pages have. `programme-page` gives
+a `View` for an actor, and `visited visit` makes a page of that for whoever is
+signed in:
+
+```cinch
+      let page = visited visit (programme-page db id)
+```
 
 ## From a program
 
@@ -349,7 +353,7 @@ The last parameter has the values for the columns that the action accepts, and
 `asked` makes it from values with types, as in
 `asked [give book.title "Middlemarch", give book.author "George Eliot"]`. If it
 worked, the outcome has messages for open pages. Send them with `Telling`, or
-with `tell` from a live page.
+from a live page as the `messages` of its `Step`.
 
 ## Testing
 

@@ -4,8 +4,9 @@
 // The page connects to its own address. The first message has all of its HTML, and each one
 // after that only what's different: from which character on, how many go, and what comes there
 // instead, as in {"answer":[[118,6,"Pizza"]]}. Those are the answers to what this page has sent,
-// in the same order, or `news` from others. An event looks like the end of an address, as in
-// `add?name=Pizza`. An empty message asks whether the other side is still there.
+// in the same order, or `news` from others. An answer with `failed` says that nothing has come of
+// the event. An event looks like the end of an address, as in `add?name=Pizza`. An empty message
+// asks whether the other side is still there.
 // `maratus/serve` is the server's side of this.
 {
   const root = document.getElementById("live");
@@ -402,7 +403,28 @@
   let sent = [];
   const waiting = [];
 
-  const mark = (state) => { document.documentElement.dataset.live = state; };
+  /** What the page says after two seconds without a connection. */
+  const troubles = {
+    disconnected: "The connection is gone. What you type stays here until it's back.",
+    waiting: "The server can't show this page at the moment. What you type stays here, and the page tries again in a few seconds.",
+    refused: "This page can't be updated any more. Copy what you still need, then reload it.",
+  };
+  const notice = document.createElement("p");
+  notice.className = "alert";
+  notice.setAttribute("role", "alert");
+  let telling;
+
+  const mark = (state) => {
+    const { dataset } = document.documentElement;
+    if (dataset.live === state) return;
+    dataset.live = state;
+    clearTimeout(telling);
+    if (!troubles[state]) return notice.remove();
+    telling = setTimeout(() => {
+      notice.textContent = troubles[state];
+      document.body.append(notice);
+    }, 2000);
+  };
 
   const post = (event) => {
     socket.send(event.words);
@@ -430,7 +452,7 @@
   const hear = (data) => {
     clearTimeout(silence);
     silence = null;
-    const { page, note, answer, news, title, go } = data ? JSON.parse(data) : {};
+    const { page, note, answer, news, title, go, failed } = data ? JSON.parse(data) : {};
     if (page !== undefined) return arrive(page, note, title);
     // Only now, because an event that's too much for the server ends each connection right after
     // the page.
@@ -439,11 +461,12 @@
     if (answer) {
       const event = sent.shift();
       release(event.button);
-      answered(event);
+      // Otherwise the fields keep what somebody has put in them, for the next try.
+      if (!failed) answered(event);
     }
     for (const [at, gone, come] of answer ?? news) html = html.slice(0, at) + come + html.slice(at + gone);
     if (title !== undefined) document.title = around.join(title);
-    draw(Boolean(answer));
+    draw(Boolean(answer) && !failed);
     if (go) location.assign(go);
   };
 

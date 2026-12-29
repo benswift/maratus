@@ -1,36 +1,21 @@
--- Live pages for somebody who is signed in. The account is read again at each event and each
--- message, because a session can end and a role can change while a page is open. If the
--- database doesn't answer, the page keeps its state, shows a notice, and tries again.
+-- Live pages for somebody who is signed in. Who that is gets looked up again at each event and
+-- each message, because a session can end and a role can change while a page is open.
 --
--- An application's own pages can use this too. `visited` makes the live page, and `posted`
--- answers its forms for browsers without scripts.
+-- An application's own pages can use this too.
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM)
-import text/http as http
-import text/http (WireRequest)
-import text/url/query as query
-import web/types (SafeHtml)
+import text/http (WireResponse)
 
-import maratus/data (Away, Busy, Failure, Unsure, explain)
-import maratus/live (
-  Elsewhere, Event, Go, Later, Message, Page, Refusal, Stay, Step, View, page, soon
-)
+import maratus/live (Elsewhere, Failure, Message, Page, Step, View, page, what-to-say)
 import maratus/live/template as Live
-import syntax maratus/live/template as live
 import maratus/resource (
   Failed, Invalid, Missing, Problem, Refused, Resource, Stale, Unaccepted, input-called, link-called
 )
-import maratus/resource/look (nothing)
-import maratus/resource/store (Trouble, news-ids, topic-of)
-import maratus/serve (
-  Answer, Around, Reply, Telling, html-response, redirect, refusal-in, refusal-response
-)
-import maratus/terminal (log)
+import maratus/resource/store (Trouble, changed-rows)
+import maratus/serve (Answer, Around, answered, html-response)
 
-export Visit (..), anybody, Inner (..), News (..), visited
-export with-actor, posted, statically, texts-in
-export later, trouble-text
+export Visit (..), anybody, visited, with-actor, drawn, trouble-text
 
 -- | How the pages find out who opens them, and where pictures are kept.
 data Visit actor = {
@@ -49,160 +34,52 @@ data Visit actor = {
 anybody: Visit Unit
 anybody = Visit { who = \_ -> Ok (Some ()), sign-in = "/", follows = \_ -> [], uploads = "build/uploads" }
 
--- | Why an open page has to read the database again.
-data News
-  -- | Actions have changed rows. The oldest message is the first.
-  | Rows (List Message)
-  -- | Anything can be different: the account of this person has changed, so they may see and
-  -- do other things, or the page has missed messages because the database didn't answer.
-  | Anything
+signed-in: Visit actor -> [IO, STM] Result Failure actor
+signed-in visit = do
+  found <-? visit.who ()
+  maybe (Err (Elsewhere visit.sign-in)) (\actor -> Ok actor) found
 
--- | A view whose functions also take the signed-in person.
-data Inner actor s = {
-  start: actor -> [IO, STM] Result Refusal s,
-  event: actor -> Event -> s -> [IO, STM] Step s,
-  -- | Take in what has changed. After a failure the page stays as it was, with a notice, and
-  -- this is tried again every few seconds.
-  news: actor -> News -> s -> [IO, STM] Result Failure s,
-  topics: s -> List String,
-  title: s -> String,
-  show: actor -> s -> Live/LiveNode,
-}
+data Inside actor s = { actor: actor, inside: s }
 
-data State actor s
-  | Here (Present actor s)
-  | SignedOut
-
-data Present actor s = {
-  actor: actor,
-  inside: s,
-  -- | The database didn't answer when this person last did something.
-  is-away: Bool,
-  -- | The page has missed messages because it didn't.
-  is-behind: Bool,
-}
-
--- | A page for whoever is signed in. It looks up who that is again before each event and when
--- news arrives, so a new role or a sign-out counts at once.
-visited: Visit actor -> Inner actor s -> Page
-visited visit inner = page (View
+-- | A page for whoever is signed in. The function makes the view for this person, as they are at
+-- the moment. If something about them changes, such as their role, the view gets `news` without a
+-- message, because they may see and do other things then.
+visited: Visit actor -> (actor -> View s) -> Page
+visited visit view-for = page (View
   { start = \_ -> do
-      known <- visit.who ()
-      case known of
-        Err why -> later why
-        Ok None -> Err (Elsewhere visit.sign-in)
-        Ok (Some actor) -> do
-          begun <- inner.start actor
-          case begun of
-            Err refusal -> Err refusal
-            Ok inside -> Ok (Here (Present { actor, inside, is-away = False, is-behind = False }))
-  , event = \event state -> case state of
-      SignedOut -> Step { state, messages = [], next = Stay }
-      Here before -> do
-        known <- visit.who ()
-        case known of
-          Err why -> do
-            log (explain why)
-            Step { state = Here ({ ..before, is-away = True }), messages = [], next = Stay }
-          Ok None -> Step { state = SignedOut, messages = [], next = Stay }
-          Ok (Some actor) -> do
-            step <- inner.event actor event before.inside
-            Step
-              { state = Here ({ ..before, actor, inside = step.state, is-away = False })
-              , messages = step.messages, next = step.next }
-  , news = \messages state -> case state of
-      SignedOut -> SignedOut
-      Here before -> do
-        known <- visit.who ()
-        case known of
-          Err why -> missed messages why before
-          Ok None -> SignedOut
-          Ok (Some actor) -> do
-            let is-any = before.is-behind || any (is-about (visit.follows actor)) messages
-            after <- inner.news actor (if is-any then Anything else Rows messages) before.inside
-            case after of
-              Err why -> missed messages why ({ ..before, actor })
-              Ok inside -> Here (Present { actor, inside, is-away = False, is-behind = False })
-  , topics = \state -> (case state of
-      SignedOut -> []
-      Here now -> concat-map identity
-        [if now.is-away || now.is-behind then [soon] else [], visit.follows now.actor, inner.topics now.inside])
-  , title = \state -> (case state of
-      SignedOut -> "Signed out"
-      Here now -> inner.title now.inside)
-  , show = \state -> show-state visit inner state
+      actor <-? signed-in visit
+      let view = view-for actor
+      inside <-? view.start ()
+      Ok (Inside { actor, inside })
+  , event = \event now -> do
+      actor <-? signed-in visit
+      let view = view-for actor
+      step <-? view.event event now.inside
+      Ok (Step { state = Inside { actor, inside = step.state }, messages = step.messages, next = step.next })
+  , news = \news now -> do
+      actor <-? signed-in visit
+      let
+        view = view-for actor
+        is-about-them = \one -> any (\topic -> elem topic (visit.follows actor)) (changed-rows one)
+      inside <-? view.news (if any is-about-them news then [] else news) now.inside
+      Ok (Inside { actor, inside })
+  , topics = \now ->
+      let view = view-for now.actor
+      in append (visit.follows now.actor) (view.topics now.inside)
+  , title = \now -> let view = view-for now.actor in view.title now.inside
+  , show = \now -> let view = view-for now.actor in view.show now.inside
   })
 
--- | The page can't be read again now. It has missed nothing if this was only another try.
-missed: List Message -> Failure -> Present actor s -> [IO] State actor s
-missed messages why before = do
-  log (explain why)
-  Here ({ ..before, is-behind = before.is-behind || any (\one -> one.topic /= soon) messages })
+-- | Answer for whoever is signed in. After a failure, the page says so.
+with-actor: Visit actor -> Around -> (actor -> [IO, STM] Result Failure Answer) -> [IO, STM] Answer
+with-actor visit around use = answered around (do
+  actor <-? signed-in visit
+  use actor)
 
--- | Whether a message is about one of these rows, and not about another that refers to it.
-is-about: (topics: List String) -> Message -> Bool
-is-about topics news =
-  let named = news.topic : map (\id -> topic-of news.topic id) (news-ids news)
-  in any (\topic -> elem topic named) topics
-
-show-state: Visit actor -> Inner actor s -> State actor s -> Live/LiveNode
-show-state visit inner state = case state of
-  SignedOut -> live!{<div class="page"><h1>You're signed out</h1><p><a href={visit.sign-in}>Sign in</a> to go on.</p></div>}
-  Here now -> live!{<div class="page">{if now.is-away then away else if now.is-behind then behind else nothing}{inner.show now.actor now.inside}</div>}
-
-away: Live/LiveNode
-away = live!{<p class="notice bad" role="alert">The database isn't answering, so nothing has changed. What you've typed is still here. Try again in a moment.</p>}
-
-behind: Live/LiveNode
-behind = live!{<p class="notice bad" role="status">The database isn't answering, so this page may be out of date. It catches up as soon as it can.</p>}
-
--- | The same page as plain HTML, in answer to a posted form. It isn't connected, so it doesn't
--- change by itself.
-statically: Inner actor s -> actor -> s -> SafeHtml
-statically inner actor state = Live/live-html (live!{<div class="page">{inner.show actor state}</div>})
-
--- | Answer for whoever is signed in.
-with-actor: Visit actor -> (actor -> [IO, STM] Answer) -> [IO, STM] Answer
-with-actor visit use = do
-  known <- visit.who ()
-  case known of
-    Err why -> do
-      log (explain why)
-      Reply (refusal-response Later)
-    Ok None -> Reply (redirect visit.sign-in)
-    Ok (Some actor) -> use actor
-
--- | Answer a posted form as the open page does when it gets the form as an event with this
--- name. The answer is the page as it is afterwards, or a redirect if the event leads to
--- another address.
-posted: Visit actor -> Inner actor s -> (event: String) -> Around -> WireRequest -> [IO, STM] Answer
-posted visit inner event around request = with-actor visit (\actor -> do
-  begun <- inner.start actor
-  case begun of
-    Err refusal -> Reply (refusal-in around refusal)
-    Ok state -> do
-      step <- inner.event actor (Event { name = event, fields = texts-in (http/req-post-form request) }) state
-      Telling step.messages (case step.next of
-        Go address -> redirect address
-        Stay -> html-response 200 (around (inner.title step.state) (statically inner actor step.state))))
-
--- | The names and texts of a posted form, or of what follows the `?` of an address. Texts that
--- aren't UTF-8 are left out. If the whole can't be decoded there are none, so an action gets no
--- version of its row and changes nothing.
-texts-in: Result e query/Values -> List (String, String)
-texts-in decoded = case decoded of
-  Err _ -> []
-  Ok values -> concat-map (\(name, texts) -> (case string/from-bytes name of
-    Some known -> filter-map (\text -> (case string/from-bytes text of
-      Some read -> Some (known, read)
-      None -> None)) texts
-    None -> [])) (query/values-pairs values)
-
--- | Why there's no page now. What the database said goes into the log.
-later: Failure -> [IO] Result Refusal a
-later why = do
-  log (explain why)
-  Err Later
+-- | A page as plain HTML, in answer to a posted form. It isn't connected, so it doesn't change by
+-- itself.
+drawn: (status: Nat) -> Around -> View s -> s -> WireResponse
+drawn status around view state = html-response status (around (view.title state) (Live/live-html (view.show state)))
 
 -- | Why an action didn't happen, in a sentence or two.
 trouble-text: Resource actor r -> Trouble r -> String
@@ -214,18 +91,10 @@ trouble-text about trouble =
     Stale _ -> row <> " has changed since you last saw it. Look at it again first."
     Invalid wrong -> string/join (map (\(name, why) -> if name == "" then why else label-of about name <> ": " <> why) wrong) " "
     Unaccepted names -> "This can't be set here: " <> string/join names ", " <> "."
-    Failed failure -> failed-text failure
+    Failed failure -> what-to-say failure
 
 label-of: Resource actor r -> (name: String) -> String
 label-of about name = case (input-called about name, link-called about name) of
   (Some input, _) -> input.label
   (_, Some link) -> link.label
   _ -> name
-
-failed-text: Failure -> String
-failed-text failure = case failure of
-  Busy _ -> "Somebody else was saving at the same moment, so your change isn't saved. Try again."
-  Unsure _ -> "The database stopped answering, so this may or may not be saved. Check before you try again."
-  Away _ -> "The database isn't answering, so nothing has changed. Try again in a moment."
-  _ -> "This doesn't work because of a mistake in the program, and nothing has changed."
-

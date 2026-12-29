@@ -16,11 +16,14 @@ import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 import syntax web/html as html
 
 import maratus/live (
-  Event, Later, Message, NotFound, View, Page, stay, tell, message, field, page, refused, soon
+  Away, Elsewhere, Event, Failure, Fault, Forbidden, Message, NotFound, Page, Rejected, View, field,
+  message, page, refused, soon, stay, tell, view
 )
 import maratus/live/template as Live
 import syntax maratus/live/template as live
-import maratus/serve (App, Answer, News, Reply, Telling, Live as LivePage, redirect, usual-limits, run)
+import maratus/serve (
+  Answer, App, Live as LivePage, News, Reply, Telling, posted, redirect, run, usual-limits
+)
 
 -- | `heard` counts messages, and `told` how often the page got some.
 data Counter = { count: Nat, name: String, heard: Nat, told: Nat, title: String }
@@ -52,10 +55,8 @@ on-event event now = case event.name of
 counter: Page
 counter = page (View
   { start = \_ -> Ok (Counter { count = 0, name = "Ada", heard = 0, told = 0, title = "Counter" })
-  , event = \event now ->
-      if event.name == "more" then tell [message "counter" JNull] (on-event event now)
-      else stay (on-event event now)
-  , news = \messages now -> { ..now, heard = now.heard + list/length-nat messages, told = now.told + 1 }
+  , event = \event now -> if event.name == "more" then tell ["counter"] (on-event event now) else stay (on-event event now)
+  , news = \messages now -> Ok ({ ..now, heard = now.heard + list/length-nat messages, told = now.told + 1 })
   , topics = \_ -> ["counter", "names"]
   , title = \now -> now.title
   , show = show-counter
@@ -66,13 +67,9 @@ data Notes = { all: List String, rows: List String }
 -- | It writes down every event, and the names and texts that came with it.
 notes: Page
 notes = page (View
-  { start = \_ -> Ok (Notes { all = [], rows = ["a", "b", "c"] })
+  { ..view "Notes" (\_ -> Ok (Notes { all = [], rows = ["a", "b", "c"] })) show-notes
   , event = \event now -> stay (if event.name == "turn" then { ..now, rows = reverse now.rows }
       else { ..now, all = append now.all [string/join (event.name : map (\(name, text) -> name <> "=" <> text) event.fields) " "] })
-  , news = \_ now -> now
-  , topics = \_ -> []
-  , title = \_ -> "Notes"
-  , show = show-notes
   })
 
 show-notes: Notes -> Live/LiveNode
@@ -99,13 +96,28 @@ show-notes now =
 -- | It's called again every few seconds until it has been twice.
 patient: Page
 patient = page (View
-  { start = \_ -> Ok 0
-  , event = \_ calls -> stay calls
-  , news = \_ calls -> calls + 1
+  { ..view "Patient" (\_ -> Ok 0) (\calls -> live!{<p>{calls}</p>})
+  , news = \_ calls -> Ok (calls + 1)
   , topics = \calls -> if calls < 2 then [soon] else []
-  , title = \_ -> "Patient"
-  , show = \calls -> live!{<p>{calls}</p>}
   })
+
+data Mood = { now: String, heard: Nat }
+
+-- | Its events and its news fail if they name a failure. Any other event ends up on the page.
+moody: Page
+moody = page (View
+  { ..view "Moody" (\_ -> Ok (Mood { now = "fine", heard = 0 })) (\mood -> live!{<p id="now">{mood.now}</p><p id="heard">{mood.heard}</p>})
+  , event = \event mood -> maybe (tell ["moods"] ({ ..mood, now = event.name })) Err (failure-called event.name)
+  , news = \messages mood -> maybe (Ok ({ ..mood, heard = mood.heard + 1 })) Err (foldl (\found one -> (case one.body of
+      JStr name -> failure-called name
+      _ -> found)) None messages)
+  , topics = \_ -> ["moods"]
+  })
+
+failure-called: String -> Option Failure
+failure-called name = lookup name
+  [("away", Away "a test"), ("fault", Fault "a test of a mistake"), ("gone", NotFound), ("forbidden", Forbidden)
+  , ("elsewhere", Elsewhere "/patient"), ("rejected", Rejected "Not <today>.")]
 
 layout: (title: String) -> SafeHtml -> SafeHtml
 layout title inner = Html/render-html-document (html!{
@@ -120,22 +132,28 @@ answer: Nat -> WireRequest -> [IO, STM] Answer
 answer calls request = case http/req-path request of
   "/" -> LivePage counter layout
   -- For half a second it's there, and for the next it isn't.
-  "/flicker" -> LivePage (if maybe 0 identity (checked-rem calls 10) < 5 then counter else refused Later) layout
+  "/flicker" -> LivePage (if maybe 0 identity (checked-rem calls 10) < 5 then counter else refused (Away "a test")) layout
   "/notes" -> LivePage notes layout
   "/patient" -> LivePage patient layout
+  "/moody" | http/req-method request == "POST" -> do
+    after <- posted moody (maybe "" identity (http/req-query-param request "event")) layout request
+    after
+  "/moody" -> LivePage moody layout
+  "/refused" -> LivePage (maybe counter refused (failure-called (maybe "" identity (http/req-query-param request "why")))) layout
   "/none" -> LivePage (refused NotFound) layout
+  "/mood" -> Telling [Message { topics = ["moods"], body = JStr (maybe "" identity (http/req-query-param request "is")) }] (redirect "/")
   "/news" -> News ["calls", "counter"]
   -- A message on two topics that the page follows, and one that it doesn't
-  "/both" -> Telling [Message { topic = "nobody", also = ["names", "counter"], body = JNull }] (redirect "/")
-  "/add" -> Telling [message "counter" JNull] (redirect "/")
-  "/add-many" -> Telling (replicate (maybe 0 identity (nat/checked-from-i64 (either (\_ -> 0) identity (strconv/atoi (maybe "" identity (http/req-query-param request "count")))))) (message "counter" JNull)) (redirect "/")
+  "/both" -> Telling [message ["nobody", "names", "counter"]] (redirect "/")
+  "/add" -> Telling [message ["counter"]] (redirect "/")
+  "/add-many" -> Telling (replicate (maybe 0 identity (nat/checked-from-i64 (either (\_ -> 0) identity (strconv/atoi (maybe "" identity (http/req-query-param request "count")))))) (message ["counter"])) (redirect "/")
   "/calls" -> Reply (http/response-text 200 (nat-to-string calls))
   "/said" -> Reply (http/resp-with-header (http/response-text 200 "fine") "X-Said" (maybe "" identity (http/req-query-param request "it")))
   "/to" -> Reply (redirect (maybe "" identity (http/req-query-param request "it")))
   _ -> Reply (http/response-text 404 "Not found")
 
 every: Nat -> [IO, STM] (Nat, List Message)
-every calls = (calls + 1, [message "calls" (JStr (nat-to-string (calls + 1)))])
+every calls = (calls + 1, [Message { topics = ["calls"], body = JStr (nat-to-string (calls + 1)) }])
 
 main: [IO, MVar, STM] Int
 main = do

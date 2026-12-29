@@ -75,25 +75,22 @@ changed since it ran there. So a change to a table is always another migration.
 
 ```cinch title="src/poll.cinch"
 -- A poll that keeps its votes, and that everybody can add to.
-import data/json
 import effect/stm (STM)
 import text/scan as scan
 
-import maratus/data (Db, Failure, Id, Taken, explain, id-from, id-text, query, run)
-import maratus/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
+import maratus/data (Db, Failure, Rejected, Taken, query, run)
+import maratus/live (Event, Page, Step, View, field, id-field, page, stay, tell, view)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
-import maratus/terminal (log)
 
-import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, fetch, vote-for)
+import schema (AddChoiceParams, AllChoicesRow, add-choice, all-choices, fetch, vote-for)
 
 export poll
 
 data Poll = {
   choices: List AllChoicesRow,
-  -- | What's in the form.
+  -- | What's in the form, and what's wrong with it.
   typed: AddChoiceParams,
-  -- | Why the last thing that this person did hasn't worked.
   problem: String,
 }
 
@@ -102,66 +99,33 @@ blank = AddChoiceParams { name = "", note = "" }
 
 poll: Db r -> Page
 poll db = page (View
-  { start = \_ -> do
-      found <- query db all-choices
-      case found of
-        Ok now -> Ok (Poll { choices = now, typed = blank, problem = "" })
-        Err why -> do
-          log (explain why)
-          Err Later
-  , event = on-event db
-  , news = \_ now -> again db now
+  { ..view "What's for lunch?" (\_ -> do
+      choices <-? query db all-choices
+      Ok (Poll { choices, typed = blank, problem = "" })) show-poll
   , topics = \_ -> ["votes"]
-  , title = \_ -> "What's for lunch?"
-  , show = show-poll
+  , news = \_ now -> do
+      choices <-? query db all-choices
+      Ok (Poll { ..now, choices })
+  , event = on-event db
   })
 
--- | The page with what the database has now. If it doesn't answer, the page stays as it is.
-again: Db r -> Poll -> [IO, STM] Poll
-again db now = do
-  found <- query db all-choices
-  case found of
-    Ok after -> Poll { ..now, choices = after }
-    Err why -> do
-      log (explain why)
-      now
-
-on-event: Db r -> Event -> Poll -> [IO, STM] Step Poll
-on-event db event now = case (event.name, chosen event, field "name" event) of
+on-event: Db r -> Event -> Poll -> [IO, STM] Result Failure (Step Poll)
+on-event db event now = case (event.name, id-field "choice" event, field "name" event) of
   ("vote", Some choice, _) -> do
-    done <- run db (vote-for choice)
-    after-change db now ({ ..now, problem = "" }) done
+    _ <-? run db (vote-for choice)
+    tell ["votes"] now
   ("fetch", Some choice, _) -> do
-    done <- run db (fetch choice)
-    let problem = case done of
-          Ok 0 -> "Somebody else is fetching it."
-          _ -> ""
-    after-change db now ({ ..now, problem }) done
+    changed <-? run db (fetch choice)
+    if changed == 0 then Err (Rejected "Somebody else is fetching it.") else tell ["votes"] now
   ("add", _, Some name) -> do
-    let
-      typed = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
-      same = Poll { ..now, typed }
-    if typed.name == "" then stay ({ ..same, problem = "Say what it's called." }) else do
-      done <- run db (add-choice typed)
-      after-change db same ({ ..now, typed = blank, problem = "" }) done
+    let typed = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
+    if typed.name == "" then stay (Poll { ..now, typed, problem = "Say what it's called." }) else do
+      added <- run db (add-choice typed)
+      case added of
+        Ok _ -> tell ["votes"] (Poll { ..now, typed = blank, problem = "" })
+        Err (Taken _) -> stay (Poll { ..now, typed, problem = "This is there already." })
+        Err why -> Err why
   _ -> stay now
-
--- | The choice whose button somebody has pressed.
-chosen: Event -> Option (Id Choice)
-chosen event = do
-  text <-? field "choice" event
-  id-from text
-
--- | The next state if a change has worked, and the same one with a problem if it hasn't.
-after-change: Db r -> (now: Poll) -> (next: Poll) -> Result Failure a -> [IO, STM] Step Poll
-after-change db now next outcome = case outcome of
-  Ok _ -> do
-    after <- again db next
-    tell [message "votes" JNull] after
-  Err (Taken _) -> stay (Poll { ..now, problem = "This is there already." })
-  Err why -> do
-    log (explain why)
-    stay (Poll { ..now, problem = "This didn't work. Try again in a while." })
 
 show-poll: Poll -> Live/LiveNode
 show-poll now = live!{
@@ -169,18 +133,18 @@ show-poll now = live!{
     <h1>What's for lunch?</h1>
     <ul role="list">
       @for one in {now.choices} {
-        <li phx-key={id-text one.id}>
-          <button phx-click="vote" phx-value-choice={id-text one.id}>{one.name}</button>
+        <li phx-key={one.id}>
+          <button phx-click="vote" phx-value-choice={one.id}>{one.name}</button>
           <output>{one.votes}</output>
           <small>{one.note}</small>
-          @if {one.is-fetched} {<em>somebody is fetching it</em>} @else {<button phx-click="fetch" phx-value-choice={id-text one.id}>I'll fetch it</button>}
+          @if {one.is-fetched} {<em>somebody is fetching it</em>} @else {<button phx-click="fetch" phx-value-choice={one.id}>I'll fetch it</button>}
         </li>
       }
     </ul>
-    <p role="status">{now.problem}</p>
     <form phx-submit="add">
       <label>Something else <input name="name" value={now.typed.name}></label>
       <label>A note <input name="note" value={now.typed.note}></label>
+      <p role="status">{now.problem}</p>
       <button>Add</button>
     </form>
   </main>
@@ -195,9 +159,11 @@ compiles. A comment in the SQL above a table, a column or a statement is also in
 the module. Statements that give the same columns share the type `ListedRow` if
 each has the line `-- row: listed` below its name.
 
-`run` gives how many rows have changed, or a list with those rows if the statement
-has a `RETURNING`. So `fetch` gives 1 to the first person and 0 to everybody after
-that, even if two of them press the button at the same moment.
+`query` gives a list of rows. If there should be one, such as the row for an
+address, `query-one` gives that, or `Err NotFound`. `run` gives how many rows have
+changed, or a list with those rows if the statement has a `RETURNING`. So `fetch`
+gives 1 to the first person and 0 to everybody after that, even if two of them
+press the button at the same moment.
 
 Each `run` is a transaction. `transaction` makes one of several steps, and keeps
 all of them or none:
@@ -214,7 +180,9 @@ transaction, whichever function does it. If a step fails, or the function gives 
 `Err`, nothing has changed. News for other pages goes out after the transaction, so
 nobody hears of a change that didn't happen.
 
-A change can fail for these reasons:
+## When something fails
+
+Statements can fail for these reasons:
 
 | Failure | What has happened |
 | --- | --- |
@@ -234,8 +202,14 @@ If that says `RAISE(ABORT, 'booking_overlap')`, the change is an
 `Unfit "booking_overlap"`. On PostgreSQL the same comes from an `EXCLUDE` with
 this name, or from a trigger that says `RAISE EXCEPTION 'booking_overlap'`.
 
-`explain` is for the log: its text can have values from the statement in it, so
-don't show it on a page.
+The page of the poll says what's wrong for all of these, as
+[A live application](live-application.md#when-something-fails) explains. Only
+`Taken` has a text of its own there, beside the field that it's about. If somebody
+opens the page while the database is `Away` or `Busy`, the status is 503.
+
+In your own code, `what-to-say` gives the sentence for people, and `explain` the
+one for the log. The second can have values from the statement in it, so don't
+show it on a page.
 
 ## Mistakes
 

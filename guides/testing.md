@@ -107,10 +107,11 @@ get it back.
 this poll it only looks at the list, because the text in the form is different on
 each page.
 
-To see it find something, forget to tell the other pages about a vote:
+To see it find something, let the page read the votes again itself after a vote,
+and tell nobody:
 
 ```sh fails
-perl -pi -e 's/tell \[message "votes" JNull\] after/stay after/' src/poll.cinch
+perl -pi -e 's/tell \["votes"\] now/stay (Poll { ..now, choices = tvar-read-io votes })/' src/poll.cinch
 maratus test
 ```
 
@@ -126,7 +127,7 @@ FAILED  every list is up to date
 It tries the shortest ways first, so every step that it shows is needed.
 
 ```sh
-perl -pi -e 's/    stay after/    tell [message "votes" JNull] after/' src/poll.cinch
+perl -pi -e 's/stay \(Poll \{ ..now, choices = tvar-read-io votes \}\)/tell ["votes"] now/' src/poll.cinch
 ```
 
 An `Exploration` says who's there, what they can do besides clicking, and what

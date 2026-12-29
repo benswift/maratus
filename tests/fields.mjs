@@ -75,7 +75,8 @@ const isText = (label) => /Text|Long|Bare|Solo|Reason|Filter|Line/.test(label),
   isPick = (label) => /Pick|Land|Town/.test(label),
   isWay = (label) => label.includes("Way");
 const isButton = (label) => ["Send", "Keep", "Add", "Mark", "Give", "Nothing"].includes(label);
-const words = ["one", " two ", "given", "a line", "x"];
+/** The server doesn't take an event with a "no" in it. */
+const words = ["one", " two ", "given", "a line", "x", "no"];
 
 /** What's in a field now: its text, whether it's ticked, or null if it isn't there. */
 const contentOf = (selector) => {
@@ -90,7 +91,7 @@ const optionsOf = (selector) =>
  *  without the buttons. */
 const prepare = () => {
   globalThis.described = () =>
-    [...document.querySelectorAll("p")]
+    [...document.querySelectorAll("p:not(.alert)")]
       .map((row) => {
         const field = row.querySelector("input, textarea, select"),
           text = row.querySelector("label").firstChild.data;
@@ -101,10 +102,11 @@ const prepare = () => {
           ] ?? `${text} "${field.value}"`;
         return content.replace(/\s+/g, " ").trim();
       })
-      .concat(document.querySelector("output").textContent);
+      .concat(Array.from(document.querySelectorAll("output, #live > .alert"), (one) => one.textContent));
 };
 
-const isAnswered = () => document.documentElement.dataset.live === "connected" && !line.asked.length;
+const isAnswered = () =>
+  document.documentElement.dataset.live === "connected" && !line.asked.length;
 /** The page is connected, and no form is on its way. */
 const isSettled = () =>
   document.documentElement.dataset.live === "connected" &&
@@ -407,6 +409,8 @@ const report = (name, all, wrong) =>
           .join("\n    ")}`,
   );
 const listed = (story) => story.map((step) => step.join(" ")).join(", ");
+/** Only the fields, without the number of events and what was wrong with the last one. */
+const inFields = (shown = []) => shown.filter((line) => !/ events, |a no in it/.test(line));
 const apart = (name, shown, there = []) =>
   shown
     .flatMap((part, at) =>
@@ -469,7 +473,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     slow,
     slow.flatMap(({ story, shown }, number) => {
       // How often a form is sent again depends on when the connection is back.
-      const [end, there] = [shown, ends[number]?.at(-1) ?? []].map((all) => all.slice(0, -1));
+      const [end, there] = [shown, ends[number]?.at(-1)].map(inFields);
       return end.join() === there.join() ? [] : [`${listed(story)}${apart(name, end, there)}`];
     }),
   );
@@ -501,8 +505,12 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     `${name}: the same after 4 steps before the script, ${soon.length} times`,
     soon,
     soon.flatMap(({ story, shown }, number) => {
-      const there = starts[number]?.at(-1) ?? [];
-      return shown.join() === there.join() ? [] : [`${listed(story)}${apart(name, shown, there)}`];
+      // The page sends each change with all of the form as it is then, so a "no" is in all of them.
+      const isTaken = !story.some((step) => step.includes("no"));
+      const [end, there] = [shown, starts[number]?.at(-1)].map(
+        isTaken ? (all = []) => all : inFields,
+      );
+      return end.join() === there.join() ? [] : [`${listed(story)}${apart(name, end, there)}`];
     }),
   );
   // Chrome puts old content back. It stays in Bare, because the server gives that no `value`.

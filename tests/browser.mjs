@@ -139,10 +139,14 @@ async function living(browser) {
   const { port } = new URL(server.address);
   await server.stop();
   await Promise.all([ada, ben].map((page) => page.until(() => document.documentElement.dataset.live === "disconnected")));
+  const notice = () => document.querySelector("body > [role=alert]")?.textContent ?? "";
+  const said = await ada.until(() => document.querySelector("body > [role=alert]"));
+  check("live: after two seconds without a connection, a page says so", said > 1500 && said < 3500 && (await ada.run(notice)).startsWith("The connection is gone."), `after ${said} ms`);
   const second = await start(counter, [port]);
   const back = await Promise.all([ada, ben].map((page) => page.until(connected, { limit: 20_000 })));
   await pause(300);
   check("live: both come back after a restart", Math.max(...back) < 10_000, `after ${back.join(" and ")} ms`);
+  check("live: and don't say that any more", (await ada.run(notice)) + (await ben.run(notice)) === "");
   check("live: with everything in its place", JSON.stringify(await ben.run(kept)) === wanted, JSON.stringify(await ben.run(kept)));
   await ben.press("Enter");
   await ben.until(text, { given: ["#shown", "Ada and what I haven't saved"] });

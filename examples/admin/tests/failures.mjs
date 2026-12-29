@@ -83,10 +83,10 @@ const parts = {
     const saving = timed(save(form, { name: "Too early" }));
     const [list, waited] = await timed(vera.request("GET", "/people"));
     const [late, took] = await saving;
-    check(`${name}: a save gives up when another program has the lock`, says(late, "isn't saved. Try again") && person(server, 2) === before, `${took} ms ${JSON.stringify(late).slice(0, 300)}`);
+    check(`${name}: a save gives up when another program has the lock`, says(late, "so nothing has changed. Try again") && person(server, 2) === before, `${took} ms ${JSON.stringify(late).slice(0, 300)}`);
     check(`${name}: and others wait no longer than that`, list.status === 200 && waited < took + 500, waited);
     const posted = await edda.request("POST", "/people/2/edit", { form: { "form.version": versionIn(form), "form.do": "save", name: "From a browser without scripts" } });
-    check(`${name}: a form without scripts comes back with what was typed`, posted.status === 422 && says(posted.text, "isn't saved. Try again") && says(posted.text, "From a browser without scripts"), `${posted.status} ${posted.text.slice(0, 200)}`);
+    check(`${name}: a form without scripts comes back with what was typed`, posted.status === 422 && says(posted.text, "so nothing has changed. Try again") && says(posted.text, "From a browser without scripts"), `${posted.status} ${posted.text.slice(0, 200)}`);
     await release();
     const second = await save(form, { name: "After the lock" });
     check(`${name}: the same form can be saved once the lock is gone`, person(server, 2).startsWith("After the lock"), JSON.stringify(second).slice(0, 300));
@@ -126,7 +126,7 @@ const parts = {
     // The page shows the authors too, and a change to a tag doesn't read them.
     server.sql("ALTER TABLE authorship RENAME TO hidden");
     const renamed = await ada.request("POST", `/tags/${tag}/edit`, { form: { "form.version": version(), "form.do": "save", name: "Renamed meanwhile" } });
-    check(`${name}: a page that can't read its news says so`, renamed.status === 303 && await until(() => says(record.news, "this page may be out of date")), `${renamed.status} ${JSON.stringify(record.news).slice(0, 300)}`);
+    check(`${name}: a page that can't read its news says so`, renamed.status === 303 && await until(() => says(record.news, "This page may be out of date")), `${renamed.status} ${JSON.stringify(record.news).slice(0, 300)}`);
     await pause(3500);
     check(`${name}: and says it once`, record.news.length === 1, JSON.stringify(record.news).slice(0, 600));
     server.sql("ALTER TABLE hidden RENAME TO authorship");

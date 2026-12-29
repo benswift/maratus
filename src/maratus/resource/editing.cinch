@@ -11,11 +11,9 @@ import effect/stm (STM)
 import text/strconv as strconv
 import web/types (SafeHtml)
 
-import maratus/data (Db, Failure, Id, explain)
+import maratus/data (Db, Failure, Id, explain, what-to-say)
 import maratus/data/table (Nothing)
-import maratus/live (
-  Event, Forbidden, Message, NotFound, Refusal, Step, go, stay
-)
+import maratus/live (Event, Forbidden, Go, Message, NotFound, Stay, Step, View, stay)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 import maratus/resource (
@@ -36,7 +34,7 @@ import maratus/resource/look (
 )
 import maratus/resource/record (rendered)
 import maratus/resource/store (Asked, Chosen, Seen, act, choices, one, titles, topic-of)
-import maratus/resource/visit (Anything, Inner, News, Rows, later, trouble-text)
+import maratus/resource/visit (trouble-text)
 import maratus/terminal (log)
 import maratus/words (split, with-article)
 
@@ -70,14 +68,14 @@ data Editing t = {
 }
 
 -- | `starts` has texts for the fields of a new row, by the names of columns.
-editing: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> (starts: List (String, String)) -> (said: String) -> Inner actor (Editing t)
-editing db about doing id starts said = Inner
-  { start = \actor -> begun db about doing id starts said actor
-  , event = \actor event state -> happened db about doing actor event state
-  , news = \actor news state -> heard db about doing actor news state
+editing: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> (starts: List (String, String)) -> (said: String) -> actor -> View (Editing t)
+editing db about doing id starts said actor = View
+  { start = \_ -> begun db about doing id starts said actor
+  , event = \event state -> happened db about doing actor event state
+  , news = \news state -> heard db about doing actor news state
   , topics = \state -> append (maybe [] (\seen -> [row-topic about seen.row.id]) state.seen) (nub (map (\(_, to) -> to.name) (offered about doing)))
   , title = \state -> titled state.notice (title-of about doing state)
-  , show = \_ state -> show-editing about doing state
+  , show = \state -> show-editing about doing state
   }
 
 row-topic: Resource actor t -> Id t -> String
@@ -114,37 +112,27 @@ texts-of doing seen = append
   (map (\column -> (column.name, maybe "" shown-text (lookup column.name seen.row.cells))) doing.accepts)
   (map (\name -> (name, ids-text (map (\(id, _) -> id) (maybe [] (\linked -> linked.rows) (lookup name seen.links))))) doing.links)
 
-begun: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> List (String, String) -> String -> actor -> [IO, STM] Result Refusal (Editing t)
+begun: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> List (String, String) -> String -> actor -> [IO, STM] Result Failure (Editing t)
 begun db about doing id starts said actor = do
-  found <- (case id of
+  seen <-? (case id of
     None -> (case doing.allows actor of
-      Nothing -> Ok (Err Forbidden)
-      _ -> Ok (Ok None))
+      Nothing -> Err Forbidden
+      _ -> Ok None)
     Some known -> do
-      row <- one db about actor known
-      (case row of
-        Err why -> Err why
-        Ok None -> Ok (Err NotFound)
-        Ok (Some seen) -> if elem doing.name seen.may then Ok (Ok (Some seen)) else Ok (Err Forbidden)))
-  case found of
-    Err why -> later why
-    Ok (Err refusal) -> Err refusal
-    Ok (Ok seen) -> do
-      let
-        texts = case seen of
-          Some row -> texts-of doing row
-          None -> append
-            (map (\column -> (column.name, maybe (maybe "" (\input -> input.starts) (input-for about column)) identity (lookup column.name starts))) doing.accepts)
-            (map (\name -> (name, maybe "" identity (lookup name starts))) doing.links)
-        form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked doing.links
-        fields-taken = append (map (\column -> column.name) doing.accepts) doing.links
-        state = Editing
-          { seen, form, starts = filter (\(name, _) -> elem name fields-taken) starts, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
-          , tries = 0, added = 0, is-gone = False, is-allowed = True, is-done = False }
-      offers <- loaded db actor (offered about doing) state
-      case offers of
-        Err why -> later why
-        Ok all -> Ok (Editing { ..state, offers = all })
+      row <-? one db about actor known
+      if elem doing.name row.may then Ok (Some row) else Err Forbidden)
+  let
+    texts = case seen of
+      Some row -> texts-of doing row
+      None -> append
+        (map (\column -> (column.name, maybe (maybe "" (\input -> input.starts) (input-for about column)) identity (lookup column.name starts))) doing.accepts)
+        (map (\name -> (name, maybe "" identity (lookup name starts))) doing.links)
+    form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked doing.links
+    fields-taken = append (map (\column -> column.name) doing.accepts) doing.links
+    state = Editing
+      { seen, form, starts = filter (\(name, _) -> elem name fields-taken) starts, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
+      , tries = 0, added = 0, is-gone = False, is-allowed = True, is-done = False }
+  with-offers db actor (offered about doing) state
 
 -- Choices
 
@@ -158,25 +146,27 @@ loaded db actor wanted state = case wanted of
   [] -> Ok state.offers
   (name, to) : rest -> do
     let search = maybe "" (\before -> before.search) (lookup name state.offers)
-    found <- choices db to actor search (wrapping-add-i64 most-choices 1)
-    names <- titles db to actor (nub (maybe [] (\entry -> concat-map ids-in [entry.typed, entry.now]) (entry-called name state.form)))
-    case (found, names) of
-      (Err why, _) -> Err why
-      (_, Err why) -> Err why
-      (Ok some, Ok known) ->
-        let offer = Offer { choices = take 50 some, has-more = not (is-empty (drop 50 some)), search, names = known }
-        in loaded db actor rest ({ ..state, offers = with-offer name offer state.offers })
+    found <-? choices db to actor search (wrapping-add-i64 most-choices 1)
+    names <-? titles db to actor (nub (maybe [] (\entry -> concat-map ids-in [entry.typed, entry.now]) (entry-called name state.form)))
+    let offer = Offer { choices = take 50 found, has-more = not (is-empty (drop 50 found)), search, names }
+    loaded db actor rest ({ ..state, offers = with-offer name offer state.offers })
 
 with-offer: String -> Offer -> List (String, Offer) -> List (String, Offer)
 with-offer name offer offers = (name, offer) : filter (\(other-name, _) -> other-name /= name) offers
 
--- | The same after an event. The page keeps the choices that it has if the database doesn't
--- answer.
+-- | The page with its choices for these names as they are now.
+with-offers: Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] Result Failure (Editing t)
+with-offers db actor wanted state = do
+  offers <-? loaded db actor wanted state
+  Ok (Editing { ..state, offers })
+
+-- | The same after an event. What somebody has typed has to stay, so if the database doesn't
+-- answer, the page keeps the choices that it has.
 offers-again: Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] Editing t
 offers-again db actor wanted state = do
-  found <- loaded db actor wanted state
+  found <- with-offers db actor wanted state
   case found of
-    Ok offers -> { ..state, offers }
+    Ok fresh -> fresh
     Err why -> do
       log (explain why)
       { ..state, notice = Bad "The database isn't answering, so the lists to choose from may be out of date." }
@@ -186,7 +176,7 @@ searching name search offers = map (\(one, offer) -> if one == name then (one, O
 
 -- Events
 
-happened: Db r -> Resource actor t -> Action actor t -> actor -> Event -> Editing t -> [IO, STM] Step (Editing t)
+happened: Db r -> Resource actor t -> Action actor t -> actor -> Event -> Editing t -> [IO, STM] Result Failure (Step (Editing t))
 happened db about doing actor event state = case event.name of
   "typed" -> do
     let given = sent event.fields
@@ -201,9 +191,9 @@ happened db about doing actor event state = case event.name of
     if state.is-done || added-in given < state.added then stay state
       else do
         after <- submitted db about doing actor given state
-        case after of
-          Saved address news -> go address news ({ ..state, is-done = True })
-          Again next news -> Step { ..stay next, messages = news }
+        Ok (case after of
+          Saved address news -> Step { state = Editing { ..state, is-done = True }, messages = news, next = Go address }
+          Again next news -> Step { state = next, messages = news, next = Stay })
   _ -> stay state
 
 added-in: Sent -> I64
@@ -308,7 +298,7 @@ tried db about doing actor press is-older before =
             in failed (if is-empty rest then correct-this else string/join rest " ") ({ ..state, form = marked })
           Stale _ -> do
             now <- reread db about doing actor state
-            either (\_ -> failed "The database isn't answering, so nothing has changed. Try again in a moment." state) (failed somebody-else) now
+            either (\why -> failed (what-to-say why) state) (failed somebody-else) now
           Missing -> do
             now <- reread db about doing actor state
             failed (trouble-text about trouble) (either (\_ -> state) identity now)
@@ -338,35 +328,21 @@ after-that db about doing actor press ids news state = case (press, doing.does, 
   (_, Removes, _) -> Saved (with-word doing.name (everything-address about)) news
   (_, _, id : _) -> do
     row <- one db about actor id
-    Saved (with-word doing.name (case row of
-      Ok (Some _) -> row-address about.known.name (number-of id)
-      _ -> everything-address about)) news
+    Saved (with-word doing.name (either (\_ -> everything-address about) (\_ -> row-address about.known.name (number-of id)) row)) news
   _ -> Saved (everything-address about) news
 
 -- News
 
 -- | Read the row again if an action has touched it or a resource that it's linked with, and the
 -- choices that can be different.
-heard: Db r -> Resource actor t -> Action actor t -> actor -> News -> Editing t -> [IO, STM] Result Failure (Editing t)
-heard db about doing actor news state = do
+heard: Db r -> Resource actor t -> Action actor t -> actor -> List Message -> Editing t -> [IO, STM] Result Failure (Editing t)
+heard db about doing actor messages state = do
   let
-    (is-mine, theirs) = case news of
-      Anything -> (True, offered about doing)
-      Rows messages ->
-        ( maybe False (\seen -> any (\one -> elem (row-topic about seen.row.id) one.also) messages) state.seen
-        , filter (\(_, to) -> any (\one -> one.topic == to.name) messages) (offered about doing))
+    has = \topic -> is-empty messages || any (\one -> elem topic one.topics) messages
+    theirs = filter (\(_, to) -> has to.name) (offered about doing)
     is-linked = any (\(name, _) -> elem name doing.links) theirs
-  after <- if is-mine || is-linked then reread db about doing actor state else Ok state
-  case after of
-    Ok fresh | not (is-empty theirs) -> with-offers db actor theirs fresh
-    _ -> after
-
-with-offers: Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] Result Failure (Editing t)
-with-offers db actor wanted state = do
-  found <- loaded db actor wanted state
-  case found of
-    Ok offers -> Ok ({ ..state, offers })
-    Err why -> Err why
+  fresh <-? if is-linked || has (maybe "" (\seen -> row-topic about seen.row.id) state.seen) then reread db about doing actor state else Ok state
+  with-offers db actor theirs fresh
 
 -- | Read the row again, and take in what others have saved.
 reread: Db r -> Resource actor t -> Action actor t -> actor -> Editing t -> [IO, STM] Result Failure (Editing t)
@@ -377,9 +353,9 @@ reread db about doing actor state = case state.seen of
   Some before -> do
     found <- one db about actor before.row.id
     case found of
+      Err NotFound -> Ok ({ ..state, is-gone = True, offers = [], previews = [], notice = Quiet })
       Err why -> Err why
-      Ok None -> Ok ({ ..state, is-gone = True, offers = [], previews = [], notice = Quiet })
-      Ok (Some seen) -> do
+      Ok seen -> do
         let
           form = merged (check-for about doing) seen.row.version (texts-of doing seen) state.form
           fresh = { ..state, seen = Some seen, is-allowed = elem doing.name seen.may }
@@ -402,8 +378,10 @@ show-editing: Resource actor t -> Action actor t -> Editing t -> Live/LiveNode
 show-editing about doing state =
   let back = maybe (everything-address about) (\seen -> row-address about.known.name (number-of seen.row.id)) state.seen
   in live!{
-    <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a>{maybe nothing (\seen -> if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}</nav>
-    {if state.is-gone then left-over about doing state else form-node about doing back state}
+    <div class="page">
+      <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a>{maybe nothing (\seen -> if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}</nav>
+      {if state.is-gone then left-over about doing state else form-node about doing back state}
+    </div>
   }
 
 form-node: Resource actor t -> Action actor t -> (back: String) -> Editing t -> Live/LiveNode

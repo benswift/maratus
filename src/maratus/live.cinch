@@ -2,6 +2,9 @@
 -- after an event or a message, and show it. They can read and write, because they have `IO`,
 -- and `STM` for the databases of `maratus/data`. The server runs them one at a time.
 --
+-- Each of them can fail, and `<-?` ends it at the first failure. The page then stays as it is
+-- and says so, and the log has the reason.
+--
 -- `maratus/live/template` has the markup, and compares two versions of a page.
 import data/json
 import data/nat as nat
@@ -9,15 +12,24 @@ import effect/stm (STM)
 import text/strconv as strconv
 import web/types (SafeHtml)
 
-import maratus/live/template (Change, LiveNode, changes, live-html)
+import maratus/failure (
+  Away, Busy, Dangling, Elsewhere, Failure, Fault, Forbidden, NotFound, Rejected, Taken, Unfit,
+  Unsure, explain, is-expected, what-to-say
+)
+import maratus/id (Id, id-from)
+import maratus/live/template (
+  Change, LiveNode, changes, live-attr, live-el, live-frag, live-html, live-text
+)
+import maratus/terminal (log)
 
-export Event (..), field, number-field
+export Event (..), field, number-field, id-field
 export Message (..), message, soon
-export Refusal (..)
+export Failure (..), explain, what-to-say
 export Step (..), Next (..), stay, tell, go
-export View (..)
+export View (..), view
 export Page, page, refused
-export Session, begin, html, title, topics, Reaction (..), Update (..), is-nothing, react, hear
+export Session, begin, html, title, topics, Reaction (..), react, hear, Update (..), update,
+  is-nothing
 
 -- Events
 
@@ -39,22 +51,24 @@ number-field name event = do
   number <-? to-option (strconv/atoi text)
   nat/checked-from-i64 number
 
+-- | A field with the id of a row, such as `phx-value-choice={one.id}`. Anybody can send any id,
+-- so the page still has to see whether this person may do something with that row.
+id-field: (name: String) -> Event -> Option (Id r)
+id-field name event = do
+  text <-? field name event
+  id-from text
+
 -- Messages
 
 -- | News for the open pages that follow one of its topics. Each page gets it once, however
 -- many of them it follows. It says what changed and not what it is now, because those who
 -- follow a topic may not see the same things. Each page reads again what its own reader may
 -- see.
-data Message = {
-  topic: String,
-  -- | Further topics, such as those of the rows that a change is about.
-  also: List String,
-  body: Json,
-}
+data Message = { topics: List String, body: Json }
 
--- | News for the pages that follow this topic.
-message: (topic: String) -> Json -> Message
-message topic body = Message { topic, also = [], body }
+-- | News without a body.
+message: (topics: List String) -> Message
+message topics = Message { topics, body = JNull }
 
 -- | A topic with a message from the server every few seconds. A page can follow it for as long
 -- as it has to try something again.
@@ -63,66 +77,78 @@ soon = "soon"
 
 -- Views
 
--- | Why there's nothing to show.
-data Refusal
-  | NotFound
-  | Forbidden
-  -- | The reader has to go to another address first, such as the one for signing in.
-  | Elsewhere String
-  -- | It can't be shown now, such as when the database doesn't answer. Pages that are open
-  -- wait and try again.
-  | Later
-
--- | Whether the page stays, or leaves for another address of this site.
+-- | Whether the page stays, or leaves for another address of this site. `Reload` loads this one
+-- again, because there's something else at its address now.
 data Next
   | Stay
   | Go String
+  | Reload
 
 -- | What an event leads to. The server sends the messages once the function has returned, so
--- a function that changes a database returns them after the transaction.
+-- they're about changes that have happened.
 data Step s = { state: s, messages: List Message, next: Next }
 
 -- | Only the state changes.
-stay: s -> Step s
-stay state = Step { state, messages = [], next = Stay }
+stay: s -> Result Failure (Step s)
+stay state = Ok (Step { state, messages = [], next = Stay })
 
--- | The state changes, and other pages get these messages.
-tell: List Message -> s -> Step s
-tell messages state = Step { state, messages, next = Stay }
+-- | The state changes, and there's news for the pages that follow one of these topics. If this
+-- page is one of them, it gets the news before the browser gets the answer. So an event needn't
+-- read again what it has changed.
+tell: (topics: List String) -> s -> Result Failure (Step s)
+tell topics state = Ok (Step { state, messages = [message topics], next = Stay })
 
 -- | Leave for another address of this site.
-go: String -> List Message -> s -> Step s
-go address messages state = Step { state, messages, next = Go address }
+go: (address: String) -> s -> Result Failure (Step s)
+go address state = Ok (Step { state, messages = [], next = Go address })
 
--- | A page whose state has the type `s`. The server makes the state twice: for the HTML that
--- answers the request, and again once the browser has connected. It doesn't keep the first.
+-- | A page whose state has the type `s`. `view` makes one with what's usual.
 data View s = {
-  start: Unit -> [IO, STM] Result Refusal s,
-  event: Event -> s -> [IO, STM] Step s,
-  -- | What to do about messages, oldest first. There's more than one if others came while the
-  -- server was busy, so that a page reads again once for all of them.
-  news: List Message -> s -> [IO, STM] s,
+  -- | Make the state. The server does it twice: for the HTML that answers the request, and again
+  -- once the browser has connected. It doesn't keep the first.
+  start: Unit -> [IO, STM] Result Failure s,
+  -- | After a failure, the state stays as it was and the page says what's wrong, until the next
+  -- event.
+  event: Event -> s -> [IO, STM] Result Failure (Step s),
+  -- | Take in messages, oldest first. There are several if others came while the server was busy,
+  -- so that a page reads again once for all of them. There's none if anything can be different.
+  -- After a failure the page says that it may be out of date, and the server tries again without
+  -- a message every few seconds. After `NotFound`, `Forbidden` or `Elsewhere`, the browser loads
+  -- the page again.
+  news: List Message -> s -> [IO, STM] Result Failure s,
+  -- | What the page wants news about.
   topics: s -> List String,
-  -- | The title of the page.
   title: s -> String,
   show: s -> LiveNode,
 }
 
+-- | A view that starts again when there's news, and does nothing else. It follows no topics until
+-- it gets some, as in `View { ..view title start show, topics = \_ -> ["votes"] }`.
+view: (title: String) -> (start: Unit -> [IO, STM] Result Failure s) -> (show: s -> LiveNode) -> View s
+view title start show = View
+  { start
+  , event = \_ state -> stay state
+  , news = \_ _ -> start ()
+  , topics = \_ -> []
+  , title = \_ -> title
+  , show
+  }
+
 -- | A view without the type of its state, so that one function can choose between views.
 data Page
-  | Page (Unit -> [IO, STM] Result Refusal Session)
+  | Page (Unit -> [IO, STM] Result Failure Session)
 
 -- | A view as something that a site can answer with.
 page: View s -> Page
 page view = Page (\_ -> do
-  found <- view.start ()
-  case found of
-    Err refusal -> Err refusal
-    Ok state -> Ok (session view state))
+  state <-? view.start ()
+  Ok (session view (Open { state, failed = None, is-behind = False })))
 
 -- | A page that can't be shown, for this reason.
-refused: Refusal -> Page
-refused refusal = Page (\_ -> Err refusal)
+refused: Failure -> Page
+refused why = Page (\_ -> Err why)
+
+-- Pages that are open
 
 -- | A page that's open, as it was last shown.
 data Session = {
@@ -130,29 +156,92 @@ data Session = {
   title: String,
   follows: List String,
   on-event: Event -> [IO, STM] Reaction,
-  on-news: List Message -> [IO, STM] Session,
+  on-news: List Message -> [IO, STM] Reaction,
 }
 
--- | What an event has led to: the page after it, messages for others, and where to go.
-data Reaction = { session: Session, messages: List Message, next: Next }
+-- | What an event or news have led to: the page after it, messages for others, and where to go.
+data Reaction = {
+  session: Session,
+  messages: List Message,
+  next: Next,
+  -- | Why nothing has happened.
+  failed: Option Failure,
+}
+
+data Open s = {
+  state: s,
+  -- | Why the last event has done nothing.
+  failed: Option Failure,
+  -- | Whether the page couldn't take in its news.
+  is-behind: Bool,
+}
 
 #[diverges]
-session: View s -> s -> Session
-session view state = Session
-  { shown = view.show state
-  , title = view.title state
-  , follows = view.topics state
+session: View s -> Open s -> Session
+session view now = Session
+  -- The notice comes last, so what's on the page stays where it is.
+  { shown = live-frag [view.show now.state, notice now]
+  , title = view.title now.state
+  , follows = followed view now
   , on-event = \event -> do
-      step <- view.event event state
-      Reaction { session = session view step.state, messages = step.messages, next = step.next }
+      outcome <- view.event event now.state
+      case outcome of
+        Err why -> do
+          noted why
+          let (told, next) = (case why of
+            Elsewhere address -> (None, Go address)
+            _ -> (Some why, Stay))
+          Reaction { session = session view (Open { ..now, failed = told }), messages = [], next, failed = Some why }
+        Ok step -> do
+          let
+            after = Open { ..now, state = step.state, failed = None }
+            mine = (case step.next of
+              Stay -> filter (is-about (followed view after)) step.messages
+              _ -> [])
+          (there, next) <- if is-empty mine then (after, step.next) else caught-up view mine after
+          Reaction { session = session view there, messages = step.messages, next, failed = None }
   , on-news = \news -> do
-      after <- view.news news state
-      session view after
+      (there, next) <- caught-up view news now
+      Reaction { session = session view there, messages = [], next, failed = None }
   }
 
+-- | A page that's behind tries again until it can read what's new.
+followed: View s -> Open s -> List String
+followed view now = if now.is-behind then soon : view.topics now.state else view.topics now.state
+
+is-about: (topics: List String) -> Message -> Bool
+is-about topics news = any (\topic -> elem topic topics) news.topics
+
+-- | The page after news. The log gets the reason once, and not for each time that it's tried.
+caught-up: View s -> List Message -> Open s -> [IO, STM] (Open s, Next)
+caught-up view news now = do
+  outcome <- view.news (if now.is-behind then [] else news) now.state
+  case outcome of
+    Ok state -> (Open { ..now, state, is-behind = False }, Stay)
+    Err why | is-expected why -> (now, Reload)
+    Err why -> do
+      if now.is-behind then () else noted why
+      (Open { ..now, is-behind = True }, Stay)
+
+noted: Failure -> [IO] Unit
+noted why = if is-expected why then () else log (explain why)
+
+notice: Open s -> LiveNode
+notice now = case now.failed of
+  Some why -> alert (what-to-say why)
+  None -> if now.is-behind then alert "This page may be out of date. It catches up as soon as the server can read it again." else live-text ""
+
+alert: String -> LiveNode
+alert words = live-el "p" [live-attr "class" "alert", live-attr "role" "alert"] [live-text words]
+
 -- | Open a page. This is for servers, and for tests without one.
-begin: Page -> [IO, STM] Result Refusal Session
-begin (Page start) = start ()
+begin: Page -> [IO, STM] Result Failure Session
+begin (Page start) = do
+  opened <- start ()
+  case opened of
+    Err why -> noted why
+    Ok _ -> ()
+  opened
 
 -- | The markup of a page, without the layout around it.
 html: Session -> SafeHtml
@@ -166,13 +255,17 @@ title now = now.title
 topics: Session -> List String
 topics now = now.follows
 
+-- | Pass on an event. If the page follows its own messages, it has taken them in.
+react: Session -> Event -> [IO, STM] Reaction
+react now event = now.on-event event
+
+-- | Pass on messages, oldest first.
+hear: Session -> List Message -> [IO, STM] Reaction
+hear now news = now.on-news news
+
 -- | What a browser has to do to get from one version of a page to the next: the changes of its
 -- HTML, and the title if that's another one.
 data Update = { changes: List Change, title: Option String }
-
--- | Whether the page is still the same.
-is-nothing: Update -> Bool
-is-nothing found = is-empty found.changes && found.title == None
 
 update: (before: Session) -> (after: Session) -> Update
 update before after = Update
@@ -180,14 +273,6 @@ update before after = Update
   , title = if after.title == before.title then None else Some after.title
   }
 
--- | Pass on an event.
-react: Session -> Event -> [IO, STM] (Reaction, Update)
-react before event = do
-  reaction <- before.on-event event
-  (reaction, update before reaction.session)
-
--- | Pass on messages, oldest first.
-hear: Session -> List Message -> [IO, STM] (Session, Update)
-hear before news = do
-  after <- before.on-news news
-  (after, update before after)
+-- | Whether the page is still the same.
+is-nothing: Update -> Bool
+is-nothing found = is-empty found.changes && found.title == None

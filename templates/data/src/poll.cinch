@@ -1,57 +1,28 @@
 -- A poll that keeps its votes. Everybody who has the page open sees each vote as it comes in.
-import data/json
 import effect/stm (STM)
 
-import maratus/data (Db, Id, explain, id-from, id-text, query, run)
-import maratus/live (Event, Later, Page, View, field, message, page, stay, tell)
+import maratus/data (Db, query, run)
+import maratus/live (Page, View, id-field, page, stay, tell, view)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
-import maratus/terminal (log)
 
-import schema (AllChoicesRow, Choice, all-choices, vote-for)
+import schema (AllChoicesRow, all-choices, vote-for)
 
 export poll
 
+-- | Each page shows what it last read in the database. A page that follows "votes" reads again
+-- whenever somebody tells it. If the database doesn't answer, the page stays as it is and says
+-- so.
 poll: Db r -> Page
 poll db = page (View
-  { start = \_ -> do
-      found <- query db all-choices
-      case found of
-        Ok now -> Ok now
-        Err why -> do
-          log (explain why)
-          Err Later
-  , event = \event now -> case (event.name, chosen event) of
-      ("vote", Some id) -> do
-        done <- run db (vote-for id)
-        case done of
-          Err why -> do
-            log (explain why)
-            stay now
-          Ok _ -> do
-            after <- again db now
-            tell [message "votes" JNull] after
-      _ -> stay now
-  , news = \_ now -> again db now
+  { ..view "What's for lunch?" (\_ -> query db all-choices) show-choices
   , topics = \_ -> ["votes"]
-  , title = \_ -> "What's for lunch?"
-  , show = show-choices
+  , event = \event now -> case (event.name, id-field "choice" event) of
+      ("vote", Some id) -> do
+        _ <-? run db (vote-for id)
+        tell ["votes"] now
+      _ -> stay now
   })
-
-chosen: Event -> Option (Id Choice)
-chosen event = do
-  text <-? field "choice" event
-  id-from text
-
--- | What the database has now, or what the page has if it doesn't answer.
-again: Db r -> List AllChoicesRow -> [IO, STM] List AllChoicesRow
-again db now = do
-  found <- query db all-choices
-  case found of
-    Ok after -> after
-    Err why -> do
-      log (explain why)
-      now
 
 show-choices: List AllChoicesRow -> Live/LiveNode
 show-choices now = live!{
@@ -59,8 +30,8 @@ show-choices now = live!{
     <h1>What's for lunch?</h1>
     <ul role="list">
       @for one in {now} {
-        <li phx-key={id-text one.id}>
-          <button phx-click="vote" phx-value-choice={id-text one.id}>{one.name}</button>
+        <li phx-key={one.id}>
+          <button phx-click="vote" phx-value-choice={one.id}>{one.name}</button>
           <output>{one.votes}</output>
         </li>
       }

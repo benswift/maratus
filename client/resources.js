@@ -165,28 +165,6 @@
     },
   };
 
-  // Shows a message when the connection has been gone for more than two seconds.
-  const saying = document.createElement("p");
-  const texts = {
-    connecting: "",
-    disconnected: "The connection is gone. What you type stays here until it's back.",
-    waiting: "The server can't show this page at the moment. What you type stays here, and the page tries again in a few seconds.",
-    refused: "This page can't be updated any more. Copy what you still need, then reload it.",
-  };
-  let timer;
-  new MutationObserver(() => {
-    clearTimeout(timer);
-    const text = texts[document.documentElement.dataset.live] || "";
-    timer = setTimeout(() => {
-      saying.className = text ? "notice bad cut" : "";
-      saying.textContent = text;
-    }, text ? 2000 : 0);
-  }).observe(document.documentElement, { attributeFilter: ["data-live"] });
-  addEventListener("DOMContentLoaded", () => {
-    saying.setAttribute("role", "status");
-    document.body.append(saying);
-  });
-
   const tools = [
     ["Bold", "b", (text) => ["**" + (text || "bold") + "**", 2]],
     ["Italic", "i", (text) => ["*" + (text || "italic") + "*", 1]],

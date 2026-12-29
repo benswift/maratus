@@ -21,11 +21,10 @@ This version of the page also has a form:
 ```cinch title="src/poll.cinch"
 -- A poll that everybody can add to. Everybody who has the page open sees each change as it
 -- comes in.
-import data/json
 import effect/stm (STM, atomically, tvar-modify, tvar-read-io)
 import text/scan as scan
 
-import maratus/live (Event, Page, Step, View, field, message, page, stay, tell)
+import maratus/live (Event, Failure, Page, Step, View, field, page, stay, tell, view)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 
@@ -46,35 +45,22 @@ data Poll = {
 
 poll: TVar (List Choice) -> Page
 poll votes = page (View
-  { start = \_ -> do
-      now <- tvar-read-io votes
-      Ok (Poll { choices = now, typed = "", problem = "" })
-  , event = on-event votes
-  , news = \_ now -> again votes now
+  { ..view "What's for lunch?" (\_ -> Ok (Poll { choices = tvar-read-io votes, typed = "", problem = "" })) show-poll
   , topics = \_ -> ["votes"]
-  , title = \_ -> "What's for lunch?"
-  , show = show-poll
+  , news = \_ now -> Ok (Poll { ..now, choices = tvar-read-io votes })
+  , event = on-event votes
   })
 
-again: TVar (List Choice) -> Poll -> [IO, STM] Poll
-again votes now = do
-  after <- tvar-read-io votes
-  { ..now, choices = after }
-
-on-event: TVar (List Choice) -> Event -> Poll -> [IO, STM] Step Poll
+on-event: TVar (List Choice) -> Event -> Poll -> [IO, STM] Result Failure (Step Poll)
 on-event votes event now = case (event.name, field "name" event) of
   ("vote", Some name) -> do
-    atomically (tvar-modify votes (\all -> vote name all))
-    after <- again votes now
-    tell [message "votes" JNull] after
-  ("add", Some typed) -> do
-    all <- tvar-read-io votes
-    case new-choice (scan/string-strip typed) all of
-      Err problem -> stay ({ ..now, typed, problem })
-      Ok choice -> do
-        atomically (tvar-modify votes (\old -> append old [choice]))
-        after <- again votes now
-        tell [message "votes" JNull] ({ ..after, typed = "", problem = "" })
+    atomically (tvar-modify votes (vote name))
+    tell ["votes"] now
+  ("add", Some typed) -> case new-choice (scan/string-strip typed) (tvar-read-io votes) of
+    Err problem -> stay (Poll { ..now, typed, problem })
+    Ok choice -> do
+      atomically (tvar-modify votes (\all -> append all [choice]))
+      tell ["votes"] (Poll { ..now, typed = "", problem = "" })
   _ -> stay now
 
 vote: String -> List Choice -> List Choice
@@ -118,11 +104,14 @@ to it:
 
 | Field | When it runs |
 | --- | --- |
-| `start` | when somebody opens the page. It gives the first state, or the reason why there's none |
+| `start` | when somebody opens the page. It gives the first state |
 | `event` | when somebody does something. It gives the next state |
-| `news` | when another page has sent messages. It gets them too, and gives the next state |
+| `news` | when there are messages for this page. It gives the next state |
 | `topics` | after each change, for the messages that this page wants |
 | `title` and `show` | after each change |
+
+`view` makes one from a title, `start` and `show`. It starts again when there's
+news, and does nothing after an event. The poll has its own functions for both.
 
 `start` runs twice: for the HTML that answers the request, and again when the
 browser connects. So people can read the page before any script runs, and the
@@ -131,13 +120,15 @@ server keeps nothing for a browser that never connects.
 `event` ends with one of these:
 
 - `stay now` goes on with this state
-- `tell messages now` also sends messages to the pages that follow their topics
-- `go address messages now` also sends the browser to another address
+- `tell ["votes"] now` also sends a message to the pages that follow this topic
+- `go "/results" now` sends the browser to another address
 
 A message only says that something has changed, and each page then reads what it
-shows again. So a page never gets something that its reader may not see. If you
-forget to send a message, the program still compiles, and other pages show
-something old. `explore` finds that, as [Testing](testing.md) explains.
+shows again. So a page never gets something that its reader may not see. The page
+that sends a message gets it too if it follows the topic, so `on-event` doesn't
+have to read the votes again. If you forget to send one, the program still
+compiles, and pages show something old. `explore` finds that, as
+[Testing](testing.md) explains.
 
 The server does one thing at a time. Nothing else happens between reading the
 choices and adding one, so two people can't add the same choice. It also means
@@ -222,6 +213,38 @@ that like any other change. Fields that nobody has changed show the new state.
 What isn't in a field starts from the beginning, such as which part of a page is
 open. If it should last, put it in the address or in a database.
 
+## When something fails
+
+`start`, `event` and `news` can end with a failure, such as the one of a database
+that doesn't answer. `<-?` ends them at the first step that fails:
+
+```cinch
+        _ <-? run db (vote-for id)
+        tell ["votes"] now
+```
+
+After a failed event, everything on the page stays as it was, with what somebody
+has put in its fields. Until the next event, the page also says what's wrong, and
+the log has the details. So you only write code for a failure if you have
+something better to say about it.
+
+Your own checks can end with one of these:
+
+| Failure | After an event | When somebody opens the page |
+| --- | --- | --- |
+| `Rejected "The poll is closed."` | the page says so | the browser gets this text with the status 403 |
+| `Forbidden` | the page says "You can't do this." | the status is 403 |
+| `NotFound` | the page says "This isn't here any more." | the status is 404 |
+| `Elsewhere "/sign-in"` | the browser goes there | the browser goes there |
+
+After news that end with one of them, the browser loads the page again. After any
+other failure, the page says that it may be out of date, and the server tries
+again every few seconds.
+
+What the page says is in a `<p class="alert" role="alert">` after everything else,
+and `theme.css` keeps that at the bottom of the window. There's also one when the
+connection has been gone for two seconds.
+
 ## Addresses
 
 `answer` gets each request and gives an `Answer`. In this version of
@@ -280,8 +303,10 @@ layout title content = Html/render-html-document (html!{
 `maratus dev` runs, a page loads again when you change a file in `public`.
 
 People can read a live page without JavaScript, but its buttons don't work then.
-Links do, and so do forms with an `action`, which arrive at `answer` like every
-request. The server only takes a form from its own pages.
+Links do, and so do forms with a `method` and an `action`, which arrive at
+`answer` like every request. `posted (poll votes) "add" layout request` answers
+such a form as the open page answers the event `add`. The server only takes a form
+from its own pages.
 
 ## What belongs to the browser
 
@@ -322,14 +347,9 @@ leaves an element with `phx-update="ignore"` as it is:
 ## Who somebody is
 
 When a page connects, the server asks `answer` again, with the address and the
-cookies. So `answer` can look up who somebody is and give that to the page.
-`start` can then give a reason instead of a state:
-
-| Reason | What happens |
-| --- | --- |
-| `Err NotFound`, `Err Forbidden` | the browser gets a page with status 404 or 403 |
-| `Err (Elsewhere "/sign-in")` | the browser goes there |
-| `Err Later` | the browser tries again after a while, for example when a database doesn't answer |
+cookies. So `answer` can look up who somebody is and give that to the page. If
+there's nobody, `Live (refused (Elsewhere "/sign-in")) layout` sends the browser
+to the page for signing in.
 
 If somebody else has signed in with the same browser since the page was opened,
 it loads again when it connects. Maratus has no accounts or passwords. The

@@ -33,13 +33,13 @@ import text/http as http
 import text/json as json
 import text/sha256 as sha256
 import text/url (query-unescape)
+import text/url/query as query
 import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
 
 import maratus/addresses (encoded)
+import maratus/failure (Elsewhere, Failure, Forbidden, NotFound, Rejected, is-passing)
 import maratus/files as files
-import maratus/live (
-  Elsewhere, Event, Forbidden, Go, Later, Message, NotFound, Page, Refusal, Stay, message, soon
-)
+import maratus/live (Event, Go, Message, Page, Reload, Stay, message, refused, soon)
 import maratus/live as live
 import maratus/live/template (Change)
 import maratus/made/client as made
@@ -54,7 +54,8 @@ import maratus/terminal (log)
 import maratus/words (after, before, replace, split)
 
 export App (..), Answer (..), Limits (..), Program, usual-limits, app, app-with, run
-export Around, html-response, refusal-response, refusal-in, redirect
+export Around, html-response, failure-response, redirect
+export answered, posted, texts-in
 
 -- | What a program that serves can do: `main: Program Int`.
 effects Program = [IO, MVar, STM]
@@ -225,7 +226,7 @@ turn app before room swept called = do
   tidy <- if now == swept then room else each-second app now room
   let due = wrapping-sub-i64 millis called >= app.pace
   (state, news) <- if due then app.every app.state else (app.state, [])
-  told <- spread app now news tidy
+  told <- spread app now None news tidy
   let
     next = App { ..app, state }
     last = if due then millis else called
@@ -279,8 +280,8 @@ receive app now connection input room = case peer-at connection room of
       with-peer connection peer room
     Whole request more -> do
       _ <- loop/keep connection 0
-      (peer, news) <- answered app now connection request more
-      spread app now news (with-peer connection peer room)
+      (peer, news) <- on-request app now connection request more
+      spread app now None news (with-peer connection peer room)
   Some (Following follower) -> take-in app now follower input room
   _ -> room
 
@@ -326,17 +327,21 @@ next-message app now key room = case table/lookup-nat key room.peers of
             (Some _, _) -> Room { ..kept, asking = and-last kept.asking key }
             (None, Some code) -> hang-up follower.connection code kept
             _ -> kept)
-          spread app now news rest
+          spread app now (Some key) news rest
   _ -> room
 
 -- | Tell a page all the news that waits for it, and the browser what that changes.
 next-news: (key: Nat) -> Room -> [IO, STM] Room
 next-news key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> do
-    (page, update) <- live/hear follower.page (reverse follower.news)
-    if live/is-nothing update then ()
-      else say follower.connection (update-message "news" update [])
-    with-peer follower.connection (Some (Following (Follower { ..without-news follower, page }))) room
+    heard <- live/hear follower.page (reverse follower.news)
+    case heard.next of
+      Reload -> hang-up follower.connection close-reload room
+      _ -> do
+        let update = live/update follower.page heard.session
+        if live/is-nothing update then ()
+          else say follower.connection (update-message "news" update [])
+        with-peer follower.connection (Some (Following (Follower { ..without-news follower, page = heard.session }))) room
   _ -> room
 
 without-news: Follower -> Follower
@@ -347,8 +352,8 @@ without-news follower = Follower { ..follower, news = [], news-count = 0 }
 -- | Answer a request, unless it's one that starts something longer. None means that the
 -- connection ends. The news that the answer leads to comes with it. `more` says that something
 -- has come after the request.
-answered: App s -> U64 -> Connection -> WireRequest -> (more: Bool) -> [IO, STM] (Option Peer, List Message)
-answered app now connection request more = case web-socket/accept request of
+on-request: App s -> U64 -> Connection -> WireRequest -> (more: Bool) -> [IO, STM] (Option Peer, List Message)
+on-request app now connection request more = case web-socket/accept request of
   Some greeting -> do
     peer <- connected app now connection request greeting
     (peer, [])
@@ -473,24 +478,55 @@ respond app request = case own-file (http/req-path request) of
       Live page around -> do
         opened <- live/begin page
         case opened of
-          Err refusal -> Reply (refusal-in around refusal)
+          Err why -> Reply (failure-response around why)
           Ok session -> Reply (html-response 200 (around (live/title session) (container (note app request) session)))
       _ -> answer
 
--- | The answer if there's no page, with this around it.
-refusal-in: Around -> Refusal -> WireResponse
-refusal-in around refusal = case refusal of
+-- | What a browser gets if a page can't be shown, with this around it.
+failure-response: Around -> Failure -> WireResponse
+failure-response around why = case why of
   Elsewhere address -> redirect address
-  NotFound -> html-response 404 (around "Not found" (unsafe-raw-html "<h1>Not found</h1><p>There's no page at this address, or you can't see it.</p>"))
-  Forbidden -> html-response 403 (around "Not allowed" (unsafe-raw-html "<h1>Not allowed</h1><p>You can't see this page, or do what it's for.</p>"))
-  Later -> http/resp-with-header (html-response 503 (around "Not available" (unsafe-raw-html "<h1>Not available at the moment</h1><p>Something that this page needs isn't answering. Reload the page in a few seconds.</p>"))) "Retry-After" "5"
+  NotFound -> failed-page 404 around "Not found" "There's no page at this address, or you can't see it."
+  Forbidden -> failed-page 403 around "Not allowed" "You can't see this page, or do what it's for."
+  Rejected reason -> failed-page 403 around "Not allowed" reason
+  _ | is-passing why -> http/resp-with-header
+    (failed-page 503 around "Not available at the moment" "Something that this page needs isn't answering. Reload the page in a few seconds.") "Retry-After" "5"
+  _ -> failed-page 500 around "Not working" "This page can't be shown because of a mistake in the program. The log says what it is."
 
--- | The same as a page of its own, for when it isn't known who asks.
-refusal-response: Refusal -> WireResponse
-refusal-response = refusal-in (\title inner -> unsafe-raw-html (string/concat-all
-  ["<!DOCTYPE html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-  , "<title>", html/escape title, "</title><link rel=\"stylesheet\" href=\"/_maratus/theme.css\"><main>", safe-html-raw inner
-  , "<p><a href=\"/\">Go to the start</a></p></main></html>\n"]))
+failed-page: (status: Nat) -> Around -> (title: String) -> (words: String) -> WireResponse
+failed-page status around title words = html-response status (around title (unsafe-raw-html (string/concat-all
+  ["<h1>", html/escape title, "</h1><p>", html/escape words, "</p>"])))
+
+-- | The answer of something that can fail. If it has, the browser gets a page with the reason,
+-- and this around it.
+answered: Around -> Result Failure Answer -> Answer
+answered around outcome = either (\why -> Live (refused why) around) identity outcome
+
+-- | Answer a posted form as the open page does when it gets the form as an event with this name.
+-- So a form with a `method`, an `action` and a `phx-submit` also works without scripts. The
+-- answer is the page as it is after the event, with the status 422 if that has failed, or a
+-- redirect if the event leads to another address.
+posted: Page -> (event: String) -> Around -> WireRequest -> [IO, STM] Answer
+posted page event around request = do
+  opened <- live/begin page
+  case opened of
+    Err why -> Reply (failure-response around why)
+    Ok session -> do
+      reaction <- live/react session (Event { name = event, fields = texts-in (http/req-post-form request) })
+      Telling reaction.messages (case reaction.next of
+        Stay -> html-response (maybe 200 (\_ -> 422) reaction.failed) (around (live/title reaction.session) (live/html reaction.session))
+        Go address -> redirect address
+        Reload -> redirect (http/req-request-uri request))
+
+-- | The names and texts of a posted form (`http/req-post-form request`), or of what follows the
+-- `?` of an address (`http/req-query request`). Texts that aren't UTF-8 are left out. If the
+-- whole can't be decoded there are none.
+texts-in: Result e query/Values -> List (String, String)
+texts-in decoded = case decoded of
+  Err _ -> []
+  Ok values -> concat-map (\(name, texts) -> (case string/from-bytes name of
+    Some known -> filter-map (\text -> map (\read -> (known, read)) (string/from-bytes text)) texts
+    None -> [])) (query/values-pairs values)
 
 -- | Send the reader on to another address, also after a form. Whatever can't be in an address
 -- is escaped. If the address comes from outside, such as from `?to=` on a page for signing in,
@@ -586,10 +622,8 @@ connected app now connection request greeting =
       Live page _ -> live/begin page
       _ -> Err NotFound)
     case opened of
-      Err refusal -> do
-        let code = (case refusal of
-          Later -> close-later
-          _ -> close-reload)
+      Err why -> do
+        let code = if is-passing why then close-later else close-reload
         _ <- loop/send connection (build/concat [greeting, web-socket/close code])
         loop/close connection
         None
@@ -683,11 +717,16 @@ obey follower asks =
     else case event-in asks of
       None -> (Follower { ..follower, asked = none-waiting, ends = Some frame/close-unsupported-data }, [])
       Some event -> do
-        (reaction, update) <- live/react follower.page event
-        say follower.connection (update-message "answer" update (case reaction.next of
-          Stay -> []
-          Go address -> [("go", JStr address)]))
-        (Follower { ..follower, page = reaction.session }, reaction.messages)
+        reaction <- live/react follower.page event
+        case reaction.next of
+          Reload -> (Follower { ..follower, asked = none-waiting, ends = Some close-reload }, reaction.messages)
+          next -> do
+            say follower.connection (update-message "answer" (live/update follower.page reaction.session) (concat-map identity
+              [case next of
+                Go address -> [("go", JStr address)]
+                _ -> []
+              , if is-some reaction.failed then [("failed", JBool True)] else []]))
+            (Follower { ..follower, page = reaction.session }, reaction.messages)
 
 -- | An event as the browser sends it. It looks like the end of an address, as in
 -- `vote?name=Soup`: the name, and after `?` the fields as in a form.
@@ -733,19 +772,19 @@ message-with parts = json/ordered-bytes (foldr (\(name, value) rest -> JObj name
 -- News
 
 -- | Put news where the pages that follow it get it when it's their turn, and send it to those
--- who listen to it.
-spread: App s -> U64 -> List Message -> Room -> [IO, STM] Room
-spread app now news room = case news of
+-- who listen to it. The page that it comes from has it already.
+spread: App s -> U64 -> (from: Option Nat) -> List Message -> Room -> [IO, STM] Room
+spread app now from news room = case news of
   [] -> room
   first : rest -> do
-    after <- to-each app now first (topics-of first) (table/to-list room.peers) room
-    spread app now rest after
+    after <- to-each app now first (topics-of first) (filter (\(key, _) -> Some key /= from) (table/to-list room.peers)) room
+    spread app now from rest after
 
 -- | The topics of a message. There can be thousands, one for each row.
 type Topics = table/HashMap String Unit
 
 topics-of: Message -> Topics
-topics-of news = foldl (\known topic -> table/insert-str topic () known) table/empty (news.topic : news.also)
+topics-of news = foldl (\known topic -> table/insert-str topic () known) table/empty news.topics
 
 -- | The first topic that a page or a stream has in common with a message.
 shared: Topics -> List String -> Option String
@@ -758,9 +797,11 @@ to-each app now news named listed room = case listed of
     after <- (if follower.news-count >= app.limits.news then hang-up follower.connection frame/close-going-away room
       else post key follower news room)
     to-each app now news named rest after
-  (key, Listening connection topics _) : rest | is-some (shared named topics) -> do
-    _ <- loop/send connection (sent-event (maybe news.topic identity (shared named topics)) news)
-    to-each app now news named rest (with-peer connection (Some (Listening connection topics now)) room)
+  (_, Listening connection topics _) : rest -> case shared named topics of
+    None -> to-each app now news named rest room
+    Some topic -> do
+      _ <- loop/send connection (sent-event topic news)
+      to-each app now news named rest (with-peer connection (Some (Listening connection topics now)) room)
   _ : rest -> to-each app now news named rest room
 
 post: (key: Nat) -> Follower -> Message -> Room -> Room
@@ -816,7 +857,7 @@ counting = 10
 each-second: App s -> U64 -> Room -> [IO, STM] Room
 each-second app now room = do
   tidy <- sweep app now room
-  if rem-u64 now 3 == 0 then spread app now [message soon JNull] tidy else tidy
+  if rem-u64 now 3 == 0 then spread app now None [message [soon]] tidy else tidy
 
 -- | Hang up on those who have been silent for too long, and count events afresh.
 sweep: App s -> U64 -> Room -> [IO, STM] Room

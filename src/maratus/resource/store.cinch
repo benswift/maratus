@@ -14,12 +14,10 @@ import effect/clock as clock
 import effect/stm (STM)
 import text/strconv as strconv
 
-import maratus/data (
-  Busy, Dangling, Db, Failure, Id, Taken, Unfit, explain, transaction-or
-)
+import maratus/data (Busy, Dangling, Db, Failure, Id, NotFound, Taken, Unfit, explain)
 import maratus/data/sql (
   Cell, Empty, Flag, Flags, Kind, Piece, Put, Say, Sql, Texts, Whole, Wholes, Words, change, joined,
-  listed, rows
+  listed, rows, transaction-or
 )
 import maratus/data/table (
   Column, Condition, Given, Nothing, add-row, all-of, any-of, both, change-rows, count-rows, equals,
@@ -38,7 +36,7 @@ export Seen (..), Linked (..), one, cell-of, Search (..), everything, Found (..)
   numbers, page-size, again
 export choices, titles, now
 export Chosen (..), chosen-text, chosen-in, Asked (..), asked, Trouble (..), Done (..), act
-export topic-of, news-ids
+export topic-of, news-ids, changed-rows
 
 -- Rows
 
@@ -138,12 +136,13 @@ on-rows about = filter (\act -> act.does /= Adds) about.actions
 visible: Resource actor r -> actor -> Id r -> Condition r
 visible about actor id = both (is about.id id) (scoped (about.known.seen actor))
 
--- | One row with all its columns, and up to 200 rows of each link, if this person may see it.
-one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Option (Seen t))
+-- | One row with all its columns, and up to 200 rows of each link, or `NotFound` if this person
+-- can't see it.
+one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Seen t)
 one db about actor id = do
   found <-? meeting db about actor about.known.table.columns (on-rows about) (visible about actor id) []
   whole <-? with-links db about.links actor most-links found
-  Ok (head whole)
+  maybe (Err NotFound) (\seen -> Ok seen) (head whole)
 
 -- | What one row has in a column, if this person may see it.
 cell-of: Db r -> Resource actor t -> actor -> Id t -> Column t -> [IO, STM] Result Failure (Option Cell)
@@ -695,26 +694,33 @@ topic-of: (name: String) -> (id: I64) -> String
 topic-of name id = string/concat-all [name, ":", string/from-i64 id]
 
 -- | A message for lists, by the name of the resource, and for the pages of these rows and of
--- the others that they touch.
+-- the others that they touch. Its body says which rows it's about, without the others.
 news-of: Job actor r -> List (Id r) -> (touched: List (String, I64)) -> List Message
 news-of job ids touched =
   let
     name = job.about.known.name
     numbers = map (\id -> string/from-i64 (number-of id)) ids
-    body = JObj "ids" (foldr (\id rest -> JArr (JStr id) rest) JArrEnd numbers) (JObj "action" (JStr job.doing.name) JObjEnd)
+    body = JObj "of" (JStr name) (JObj "ids" (foldr (\id rest -> JArr (JStr id) rest) JArrEnd numbers) (JObj "action" (JStr job.doing.name) JObjEnd))
     rows = append (map (\id -> (name, number-of id)) ids) touched
     topics = map (\(resource-name, id) -> topic-of resource-name id) rows
-  in if is-empty ids then [] else [Message { topic = name, also = without-repeats topics, body }]
+  in if is-empty ids then [] else [Message { topics = name : without-repeats topics, body }]
 
 -- | `nub` compares each with all others, and a tag can have thousands of rows.
 without-repeats: List String -> List String
 without-repeats all = table/keys (foldl (\known one -> table/insert-str one () known) table/empty all)
 
--- | The rows that such a message is about. Its topic is the name of their resource.
-news-ids: Message -> List I64
-news-ids news = case news.body of
-  JObj "ids" ids _ -> numbers-in ids
+-- | The rows of a resource that an action has changed, if the message is about that.
+news-ids: (name: String) -> Message -> List I64
+news-ids name news = case news.body of
+  JObj "of" (JStr other) (JObj "ids" ids _) | other == name -> numbers-in ids
   _ -> []
+
+-- | The topics of the rows that an action has changed. For any other message, it's all of its
+-- topics.
+changed-rows: Message -> List String
+changed-rows news = case news.body of
+  JObj "of" (JStr name) (JObj "ids" ids _) -> map (\id -> topic-of name id) (numbers-in ids)
+  _ -> news.topics
 
 numbers-in: Json -> List I64
 numbers-in ids = case ids of

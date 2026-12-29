@@ -2,7 +2,6 @@
 -- stories that don't work out. Then `maratus/testing/explore`, which has to find mistakes.
 -- The live page of the site has the events of `maratus/live/action`.
 import algebra/semigroup
-import data/json
 import data/string as string
 import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
 import effect/test (Fail, Pass, assert-eq)
@@ -16,9 +15,9 @@ import web/types (SafeHtml)
 import syntax web/html as html
 
 import maratus/live (
-  Elsewhere, Event, Page, View, field, go, message, page, refused, stay, tell
+  Away, Elsewhere, Event, Message, NotFound, Page, Rejected, View, field, go, message, page,
+  refused, soon, stay, tell, view
 )
-import maratus/live as refusal
 import maratus/live/action (send, sent)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
@@ -86,12 +85,13 @@ notes-site notes is-told = \request ->
     ("GET", "/loop") -> Reply (redirect "/loop")
     ("GET", "/a b") -> shown 200 "A b" (html!{<h1>A b</h1>})
     ("GET", "/plain") -> Reply (http/response-text 200 "a < b & c")
-    ("GET", "/refused") -> LivePage (refused refusal/NotFound) layout
+    ("GET", "/refused") -> LivePage (refused NotFound) layout
     ("GET", "/moved") -> LivePage (refused (Elsewhere "/found?moved")) layout
+    ("GET", "/moody") -> LivePage moody layout
     ("GET", "/list") -> LivePage (list notes who is-told) layout
     ("POST", "/clear") -> do
       atomically (tvar-modify notes (\_ -> []))
-      Telling [message "notes" JNull] (redirect "/list")
+      Telling [message ["notes"]] (redirect "/list")
     _ -> shown 404 "Not found" (html!{<h1>Not found</h1>})
 
 shown: Nat -> String -> Html/HtmlNode -> Answer
@@ -147,18 +147,17 @@ list notes who is-told = page (View
   , event = \event now -> case sent event of
       Some Add -> do
         atomically (tvar-modify notes (\all -> append all [Note { id = next-id all, text = maybe "" identity (field "text" event), by = who }]))
-        after <- tvar-read-io notes
-        tell [message "notes" JNull] ({ ..now, notes = after, typed = "" })
+        tell ["notes"] ({ ..now, typed = "" })
       Some Typing -> stay ({ ..now, typed = maybe "" identity (field "text" event), last = string/join (map (\(name, value) -> name <> "=" <> value) event.fields) " " })
       Some (Remove id) -> do
         atomically (tvar-modify notes (filter (\one -> one.id /= id)))
         after <- tvar-read-io notes
-        tell (if is-told then [message "notes" JNull] else []) ({ ..now, notes = after })
-      Some Leave -> go "/found?left" [] now
+        if is-told then tell ["notes"] now else stay ({ ..now, notes = after })
+      Some Leave -> go "/found?left" now
       None -> stay now
   , news = \_ now -> do
       after <- tvar-read-io notes
-      { ..now, notes = after }
+      Ok ({ ..now, notes = after })
   , topics = \_ -> ["notes"]
   , title = \now -> nat-to-string (length-of now.notes) <> " notes"
   , show = show-list
@@ -187,6 +186,28 @@ show-list now = live!{
   <div id="own" phx-update="ignore"><label>Mine <input name="mine"></label></div>
   <button phx-click={send Leave}>Leave</button> <button phx-click="Remove 1">Forged</button>
   <p><a href="/">Home</a></p>
+}
+
+-- | It counts what goes well. Some of its buttons fail, and so does its news if the message says
+-- so.
+moody: Page
+moody = page (View
+  { ..view "Moody" (\_ -> Ok 0) show-moody
+  , event = \event now -> case event.name of
+      "reject" -> Err (Rejected "Not <today>.")
+      "sign-in" -> Err (Elsewhere "/found?first")
+      _ -> stay (now + 1)
+  , news = \messages now -> case messages of
+      [one] | elem "away" one.topics -> Err (Away "a test")
+      [one] | elem "gone" one.topics -> Err NotFound
+      _ -> Ok (now + 1)
+  , topics = \_ -> ["moods"]
+  })
+
+show-moody: Nat -> Live/LiveNode
+show-moody now = live!{
+  <p id="count">{now}</p>
+  <button phx-click="fine">Fine</button> <button phx-click="reject">Reject</button> <button phx-click="sign-in">Sign in first</button>
 }
 
 -- What works
@@ -252,8 +273,18 @@ stories =
       , reads "#typed" ["text=Jam comment=Red _target=comment"], reads "input" ["Jam", "Red", ""] ])
   , ("an event that leads to another page", [visit "/list", click "Leave", at "/found?left"])
   , ("an event that the page doesn't know", [visit "/list", click "Forged", titled "2 notes", up-to-date])
+  , ("an event that fails",
+      [ visit "/moody", click "Fine", click "Reject", sees "Not <today>.", reads "#count" ["1"]
+      , click "Fine", sees-no "Not <today>.", reads "#count" ["2"] ])
+  , ("an event that needs another page first", [visit "/moody", click "Sign in first", at "/found?first"])
+  , ("news that can't be read",
+      [ visit "/moody", meanwhile "the database stops" (\_ -> [message ["moods", "away"]])
+      , sees "This page may be out of date.", reads "#count" ["0"], click "Fine", sees "This page may be out of date."
+      , meanwhile "a few seconds pass" (\_ -> [message [soon]]), sees-no "out of date", reads "#count" ["2"] ])
+  , ("a page that isn't there any more loads again",
+      [visit "/moody", click "Fine", meanwhile "somebody deletes it" (\_ -> [message ["moods", "gone"]]), reads "#count" ["0"]])
   , ("news from elsewhere",
-      [visit "/list", meanwhile "nothing changes" (\_ -> [message "notes" JNull]), up-to-date])
+      [visit "/list", meanwhile "nothing changes" (\_ -> [message ["notes"]]), up-to-date])
   ]
 
 -- What doesn't. The name of each is the message that it has to have.

@@ -522,8 +522,8 @@ const parts = {
     // Sign out in another page of the same browser.
     const other = await eno.another("/people");
     await other.click(".who button");
-    await eno.says("h1", "You're signed out");
-    check(`${name}: signing out in one page empties the others`, await eno.run(() => !document.querySelector("#f-job")));
+    await eno.says("h1", "Sign in");
+    check(`${name}: after signing out in one page, the others are at the one for signing in`, await eno.run(() => location.pathname === "/sign-in" && !document.querySelector("#f-job")));
     await Promise.all([eno.close(), draft.close(), other.close(), ada.close()]);
   },
 
@@ -614,7 +614,7 @@ const parts = {
     const back = await server.again(async () => {
       await edda.until(() => document.documentElement.dataset.live === "disconnected");
       await edda.fill("#f-name", "Typed while it was away");
-      await edda.says(".cut", "The connection is gone");
+      await edda.says(".alert", "The connection is gone");
     });
     await edda.until(connected, { limit: 20_000 });
     await pause(400);

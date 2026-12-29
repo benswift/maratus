@@ -3,7 +3,6 @@
 -- Every resource gets its pages from the framework. The admin's own addresses are matched
 -- first, so a page written by hand can replace a generated one.
 import algebra/semigroup
-import data/json
 import data/string as string
 import effect/stm (STM)
 import text/cookie as cookie
@@ -16,15 +15,16 @@ import web/types (SafeHtml)
 import syntax web/html as html
 
 import maratus/addresses (is-local)
-import maratus/data (Db, Id, explain, id-from)
+import maratus/data (Db, Id, id-from, id-text)
 import maratus/data/table (Nothing)
-import maratus/live (Later, NotFound, message, refused)
+import maratus/live (NotFound, Rejected, message, refused)
 import maratus/resource (Resource)
 import maratus/resource/pages (pages)
 import maratus/resource/record (More, nothing-more)
-import maratus/resource/visit (Visit, posted, visited)
-import maratus/serve (Answer, Around, Live, Reply, Telling, html-response, redirect, refusal-in)
-import maratus/terminal (log)
+import maratus/resource/visit (Visit, visited)
+import maratus/serve (
+  Answer, Around, Live, Reply, Telling, answered, html-response, posted, redirect
+)
 import maratus/words (split)
 
 import admin/programme (programme-link, programme-page)
@@ -61,16 +61,11 @@ answer db uploads request = do
     ("POST", ["sign-out"]) -> signed-out db token
     _ | not (elem method ["GET", "POST"]) ->
       Reply (http/resp-with-header (http/response-text 405 "The admin only answers GET, HEAD and POST.") "Allow" "GET, HEAD, POST")
-    _ -> do
-      known <- session/who db token
+    _ -> answered outside (do
+      known <-? session/who db token
       case known of
-        -- An open page tries to join again after a few seconds. With a plain reply it would
-        -- reload, and lose what was typed.
-        Err why -> do
-          log (explain why)
-          Live (refused Later) outside
-        Ok None -> Reply (redirect (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in))
-        Ok (Some actor) -> page-for db uploads token actor request path
+        None -> Ok (Reply (redirect (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in)))
+        Some actor -> Ok (page-for db uploads token actor request path))
 
 own-file: (kind: String) -> (text: String) -> http/WireResponse
 own-file kind text = http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "Cache-Control" "max-age=300"
@@ -83,18 +78,18 @@ page-for db uploads token actor request path =
     name : rest -> do
       found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about more ->
         if about.known.name == name then \_ -> pages db visit about more (around actor name) request rest else \_ -> None))
-      maybe (Reply (refusal-in (around actor "") NotFound)) identity found
-    [] -> Reply (refusal-in (around actor "") NotFound)
+      maybe (Live (refused NotFound) (around actor "")) identity found
+    [] -> Live (refused NotFound) (around actor "")
 
 -- | The pages that the admin has besides those of its resources.
 by-hand: Db r -> Visit Actor -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
 by-hand db visit around-it request path = case path of
-  ["events", event, "programme"] -> case (id-from event, http/req-method request) of
-    (Some id, "GET") -> Some (Live (visited visit (programme-page db id)) around-it)
-    (Some id, "POST") -> do
-      answered <- posted visit (programme-page db id) "publish" around-it request
+  ["events", event, "programme"] -> case id-from event of
+    None -> None
+    Some id -> do
+      let page = visited visit (programme-page db id)
+      answered <- if http/req-method request == "POST" then posted page "publish" around-it request else Live page around-it
       Some answered
-    _ -> None
   _ -> None
 
 first-of: List (Unit -> [IO, STM] Option a) -> [IO, STM] Option a
@@ -124,55 +119,36 @@ token-of: WireRequest -> String
 token-of request = maybe "" cookie/value (http/req-cookie request "session")
 
 account-topic: Actor -> String
-account-topic actor = case actor.id of
-  Id number -> "accounts:" <> string/from-i64 number
+account-topic actor = "accounts:" <> id-text actor.id
 
 signed-in: Db r -> WireRequest -> [IO, STM] Answer
-signed-in db request = do
+signed-in db request = answered outside (do
   let account = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (http/req-form-value request "account")))
-  begun <- session/begin db (Id account)
-  case begun of
-    Ok None -> Reply (http/response-text 400 "There's no such account, or it isn't active.")
-    Ok (Some fresh) -> Reply (http/resp-with-header (redirect (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> fresh <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))
-    Err why -> do
-      log (explain why)
-      Reply (refusal-in outside Later)
+  begun <-? session/begin db (Id account)
+  token <-? maybe (Err (Rejected "There's no such account, or it isn't active.")) (\token -> Ok token) begun
+  Ok (Reply (http/resp-with-header (redirect (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> token <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))))
 
 -- | End the session, and tell the pages that are still open with it.
 signed-out: Db r -> (token: String) -> [IO, STM] Answer
-signed-out db token = do
-  known <- session/who db token
-  ended <- session/end db token
-  case (known, ended) of
-    (_, Err why) -> do
-      log (explain why)
-      Reply (refusal-in outside Later)
-    (Ok (Some actor), _) -> Telling [message (account-topic actor) JNull] without-cookie
-    _ -> Reply without-cookie
+signed-out db token = answered outside (do
+  known <-? session/who db token
+  _ <-? session/end db token
+  Ok (Telling (maybe [] (\actor -> [message [account-topic actor]]) known) without-cookie))
 
 without-cookie: http/WireResponse
 without-cookie = http/resp-with-header (redirect sign-in) "Set-Cookie" "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
 
 sign-in-page: Db r -> WireRequest -> [IO, STM] Answer
-sign-in-page db request = do
-  found <- session/accounts db
-  case found of
-    Err why -> do
-      log (explain why)
-      Reply (refusal-in outside Later)
-    Ok accounts ->
-      let to = wanted (http/req-query-param request "to")
-      in Reply (html-response 200 (outside "Sign in" (Html/render-html-safe (html!{
-        <h1>Sign in</h1>
-        <p>This is a demonstration. The people are invented, and the accounts have no passwords.</p>
-        <form method="post" action={sign-in} class="accounts">
-          <input type="hidden" name="to" value={to}>
-          {map (\one -> html!{<p><button name="account" value={string/from-i64 (id-of one)}>{one.name}</button>{" "}<span>{role-name one.role}</span></p>}) accounts}
-        </form>}))))
-
-id-of: Actor -> I64
-id-of actor = case actor.id of
-  Id number -> number
+sign-in-page db request = answered outside (do
+  accounts <-? session/accounts db
+  let to = wanted (http/req-query-param request "to")
+  Ok (Reply (html-response 200 (outside "Sign in" (Html/render-html-safe (html!{
+    <h1>Sign in</h1>
+    <p>This is a demonstration. The people are invented, and the accounts have no passwords.</p>
+    <form method="post" action={sign-in} class="accounts">
+      <input type="hidden" name="to" value={to}>
+      {map (\one -> html!{<p><button name="account" value={id-text one.id}>{one.name}</button>{" "}<span>{role-name one.role}</span></p>}) accounts}
+    </form>}))))))
 
 role-name: Role -> String
 role-name role = case role of

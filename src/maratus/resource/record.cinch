@@ -7,7 +7,7 @@ import web/types (SafeHtml)
 
 import maratus/data (Db, Failure, Id)
 import maratus/data/sql (Whole, Words)
-import maratus/live (Message, NotFound, stay, tell)
+import maratus/live (Stay, Step, View, stay)
 import maratus/live/template as Live
 import syntax maratus/live/template as live
 import maratus/markdown as markdown
@@ -20,25 +20,23 @@ import maratus/resource (
 import maratus/resource/addresses (action-address, everything-address, narrowed-address)
 import maratus/resource/form (sent)
 import maratus/resource/look (
-  Bad, Good, Notice, Quiet, gone, nothing, notice-part, shown-cell, shown-references, titled
+  Bad, Good, Notice, Quiet, nothing, notice-part, shown-cell, shown-references, titled
 )
 import maratus/resource/store (Asked, Chosen, Linked, Seen, act, one, topic-of)
-import maratus/resource/visit (Inner, later, trouble-text)
+import maratus/resource/visit (trouble-text)
 
 export Record (..), showing, More, nothing-more, pressed-on, rendered
 
 -- | What an application adds to the page of a row. It's made again each time the row is read.
-type More actor t = actor -> Seen t -> [IO, STM] Live/LiveNode
+type More actor t = actor -> Seen t -> [IO, STM] Result Failure Live/LiveNode
 
 -- | For a page that only has what the resource says.
 nothing-more: More actor t
-nothing-more _ _ = nothing
+nothing-more _ _ = Ok nothing
 
 -- | The page of one row, as the server keeps it.
 data Record t = {
   seen: Seen t,
-  -- | Whether the row has gone since, or this person can't see it any more.
-  is-gone: Bool,
   -- | Its Markdown as HTML, by column.
   texts: List (String, SafeHtml),
   more: Live/LiveNode,
@@ -47,25 +45,14 @@ data Record t = {
 
 -- | The page of one row, which follows what others change in it. `said` is the notice that it
 -- starts with, such as after a save.
-showing: Db r -> Resource actor t -> More actor t -> Id t -> (said: String) -> Inner actor (Record t)
-showing db about more id said = Inner
-  { start = \actor -> do
-      found <- one db about actor id
-      case found of
-        Err why -> later why
-        Ok None -> Err NotFound
-        Ok (Some seen) -> do
-          now <- filled about more actor (if said == "" then Quiet else Good said) seen
-          Ok now
-  , event = \actor event state ->
-      if event.name /= "act" then stay state
-        else do
-          (after, news) <- pressed-on db about more actor event.fields state
-          tell news after
-  , news = \actor _ state -> reread db about more actor state
+showing: Db r -> Resource actor t -> More actor t -> Id t -> (said: String) -> actor -> View (Record t)
+showing db about more id said actor = View
+  { start = \_ -> read db about more actor (if said == "" then Quiet else Good said) id
+  , event = \event state -> if event.name == "act" then pressed-on db about more actor event.fields state else stay state
+  , news = \_ state -> read db about more actor state.notice id
   , topics = \state -> topics-of about state.seen
-  , title = \state -> if state.is-gone then "Not here any more" else titled state.notice (state.seen.title <> " · " <> about.many)
-  , show = \actor state -> show-record (shown-to actor about) actor state
+  , title = \state -> titled state.notice (state.seen.title <> " · " <> about.many)
+  , show = \state -> show-record (shown-to actor about) actor state
   }
 
 number-of: Id t -> I64
@@ -81,13 +68,14 @@ topics-of about seen =
     linked = concat-map (\(name, some) -> maybe [] (\link -> map (\(id, _) -> topic-of link.to.name id) some.rows) (link-called about name)) seen.links
   in nub (topic-of about.known.name (number-of seen.row.id) : append referred linked)
 
-filled: Resource actor t -> More actor t -> actor -> Notice -> Seen t -> [IO, STM] Record t
-filled about more actor notice seen = do
+read: Db r -> Resource actor t -> More actor t -> actor -> Notice -> Id t -> [IO, STM] Result Failure (Record t)
+read db about more actor notice id = do
+  seen <-? one db about actor id
   texts <- rendered-each (filter-map (\input -> (case (input.shape, lookup input.column.name seen.row.cells) of
     (Markdown, Some (Words text)) -> if text == "" then None else Some (input.column.name, text)
     _ -> None)) about.inputs) []
-  added <- more actor seen
-  Record { seen, is-gone = False, texts, more = added, notice }
+  added <-? more actor seen
+  Ok (Record { seen, texts, more = added, notice })
 
 rendered-each: List (String, String) -> List (String, SafeHtml) -> [IO] List (String, SafeHtml)
 rendered-each texts done = case texts of
@@ -104,37 +92,20 @@ rendered text = do
     Fine document -> markdown-html/document (untrusted document)
     Wrong _ -> Live/live-html (live!{<pre>{text}</pre>})
 
-reread: Db r -> Resource actor t -> More actor t -> actor -> Record t -> [IO, STM] Result Failure (Record t)
-reread db about more actor state = do
-  found <- one db about actor state.seen.row.id
-  case found of
-    Err why -> Err why
-    Ok None -> Ok ({ ..state, is-gone = True, texts = [], more = nothing, notice = Quiet })
-    Ok (Some seen) -> do
-      after <- filled about more actor state.notice seen
-      Ok after
-
 -- | Do what a button on the page asks for.
-pressed-on: Db r -> Resource actor t -> More actor t -> actor -> List (String, String) -> Record t -> [IO, STM] (Record t, List Message)
+pressed-on: Db r -> Resource actor t -> More actor t -> actor -> List (String, String) -> Record t -> [IO, STM] Result Failure (Step (Record t))
 pressed-on db about more actor given state = do
-  let
-    form = sent given
-    id = state.seen.row.id
+  let form = sent given
   case maybe None (\name -> action-called about name) (lookup "form.action" given) of
-    None -> (state, [])
-    Some doing ->
-      if not (is-direct doing) then (state, [])
-        else do
-          outcome <- act db about doing actor [Chosen { id, version = form.version }] (Asked { values = [], links = [] })
-          case outcome of
-            Ok done -> do
-              -- If the row can't be read now, the news about it comes to this page as well.
-              after <- reread db about more actor ({ ..state, notice = Good doing.done })
-              (either (\_ -> state) identity after, done.news)
-            Err trouble -> do
-              let told = { ..state, notice = Bad (trouble-text about trouble) }
-              after <- reread db about more actor told
-              (either (\_ -> told) identity after, [])
+    Some doing | is-direct doing -> do
+      outcome <- act db about doing actor [Chosen { id = state.seen.row.id, version = form.version }] (Asked { values = [], links = [] })
+      case outcome of
+        Ok done -> Ok (Step { state = Record { ..state, notice = Good doing.done }, messages = done.news, next = Stay })
+        Err trouble -> do
+          -- Another program can have changed the row, and that comes without news.
+          fresh <-? read db about more actor (Bad (trouble-text about trouble)) state.seen.row.id
+          stay fresh
+    _ -> stay state
 
 -- | Whether a button can do it at once, without a form or a confirmation.
 is-direct: Action actor r -> Bool
@@ -143,13 +114,7 @@ is-direct doing = doing.does /= Adds && is-empty doing.accepts && is-empty doing
 -- Rendering
 
 show-record: Resource actor t -> actor -> Record t -> Live/LiveNode
-show-record about actor state = live!{
-  <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a></nav>
-  {if state.is-gone then gone about.known.one else row-node about actor state}
-}
-
-row-node: Resource actor t -> actor -> Record t -> Live/LiveNode
-row-node about actor state =
+show-record about actor state =
   let
     seen = state.seen
     is-long = \input -> (case input.shape of
@@ -157,15 +122,18 @@ row-node about actor state =
       _ -> False)
     facts = filter (\input -> not (is-long input) && input.column.name /= about.known.title.name) about.inputs
   in live!{
-    <header class="head">
-      <h1>{seen.title}</h1>
-      {buttons about seen}
-    </header>
-    {notice-part state.notice}
-    <dl class="facts">{map (\input -> detail about.known.name input seen) facts}</dl>
-    <div class="texts">{map (\input -> maybe nothing (\text -> live!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.column.name state.texts)) (filter is-long about.inputs)}</div>
-    {state.more}
-    {map (\link -> linked-node actor link seen) about.links}
+    <div class="page">
+      <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a></nav>
+      <header class="head">
+        <h1>{seen.title}</h1>
+        {buttons about seen}
+      </header>
+      {notice-part state.notice}
+      <dl class="facts">{map (\input -> detail about.known.name input seen) facts}</dl>
+      <div class="texts">{map (\input -> maybe nothing (\text -> live!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.column.name state.texts)) (filter is-long about.inputs)}</div>
+      {state.more}
+      {map (\link -> linked-node actor link seen) about.links}
+    </div>
   }
 
 detail: (name: String) -> Input actor t -> Seen t -> Live/LiveNode
