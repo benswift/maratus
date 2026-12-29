@@ -130,11 +130,19 @@ It tries the shortest ways first, so every step that it shows is needed.
 perl -pi -e 's/stay \(Poll \{ ..now, choices = tvar-read-io votes \}\)/tell ["votes"] now/' src/poll.cinch
 ```
 
-An `Exploration` says who's there, what they can do besides clicking, and what
-has to be so all the time. `longest` is the number of steps in a row, and `most`
-the number of states to look at. If there are more, the result says so, as in
-`the first 1000 states up to 4 steps`. Two orders lead to the same state if the
-pages look the same afterwards, and also after loading them again.
+An `Exploration` has these fields, and `usual` a value for each:
+
+| Field | What it says |
+| --- | --- |
+| `people` | who's there, and what each of them does first |
+| `steps` | what any of them can do next, besides clicking |
+| `clicks` | whether they can click on everything that's there |
+| `always` | what has to be so after each step |
+| `longest` | how many steps there are in a row |
+| `most` | how many states to look at. If there are more, the result says so, as in `the first 1000 states up to 4 steps` |
+
+Two orders lead to the same state if the pages look the same afterwards, and also
+after loading them again.
 
 ## Functions
 

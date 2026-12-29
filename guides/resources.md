@@ -82,7 +82,7 @@ after `|>` say more about it:
 | Words | Effect |
 | --- | --- |
 | `needed`, `up-to`, `email`, `that` | check what people type. Without `up-to`, a text can have 1,000 characters, or 100,000 in a field for Markdown or several lines |
-| `explained` | says what to tell somebody when a constraint of the table stops them |
+| `explained` | says what to tell somebody when a constraint of the table stops them, or a [trigger](databases.md#when-something-fails) |
 | `shaped` | makes a field for Markdown, several lines or a picture |
 | `labelled`, `with-help`, `starting` | give the options other names, add a line below the label, and fill in the field of a new row |
 | `listed` | shows it in the list, after the title. People can sort by it |
@@ -92,7 +92,8 @@ after `|>` say more about it:
 | `only-in ["lend"]`, `only-shown` | change which forms ask for it. Usually `add` and `edit` do |
 
 `stamped "Changed" book.changed-at` would be an input for a time, which each
-action sets that adds or changes a row.
+action sets that adds or changes a row. Forms can't ask for a time yet, only for
+a date.
 
 The second list has what people can do. `add`, `edit` and `delete` have the usual
 names and messages, and take a function that says who may do it with which rows.
@@ -101,6 +102,13 @@ fills in by itself, and `asking` a question that comes first.
 
 No input is in a form for `Lend`, so it's a button. It's only there for books
 that are here.
+
+An action can also record the time or who does it. In the example
+[admin](../examples/admin/README.md), whoever adds something owns it:
+
+```cinch
+Action { ..add (changed-by about), sets = \_ actor -> [give about.owner actor.id] }
+```
 
 ## The pages
 
@@ -222,8 +230,7 @@ page with a mistake in its declaration only shows an error, and the log says why
 ## Who may do what
 
 The first parameter of a resource's functions is whoever asks. Here it's `Unit`,
-because nobody signs in. In the example
-[admin](../examples/admin/README.md) it's an account:
+because nobody signs in. In the admin it's an account:
 
 ```cinch
 data Actor = { id: Id Account, name: String, role: Role }
@@ -359,6 +366,11 @@ signed in:
 ```cinch
       let page = visited visit (programme-page db id)
 ```
+
+The topic of a resource is its name. A page of yours with
+`topics = \_ -> ["books"]` hears of each change to a book, whoever makes it and
+on whichever page. `topic-of "books" id` is the topic of a single one, which its
+own page follows.
 
 `visited` is from [maratus/resource/pages](../src/maratus/resource/pages.cinch),
 which also has parts for such a page: `notice-part` shows what somebody has just

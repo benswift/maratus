@@ -283,7 +283,7 @@ so a text that the database would reject doesn't compile.
 | `String` | `TEXT` | `text` |
 | `Bool` | `INTEGER CHECK (active IN (0, 1))` | `boolean` |
 | `Date` | `TEXT CHECK (starts_on IS date(starts_on))` | `date` |
-| `Timestamp` | `INTEGER`, in microseconds since 1970 | `timestamptz` |
+| `Timestamp` | `INTEGER` with a name that ends in `_at`, in microseconds since 1970 | `timestamptz` |
 | `Id Choice` | `INTEGER PRIMARY KEY AUTOINCREMENT`, or a reference to one | `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, or a reference to one |
 | a type of its own | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
 

@@ -141,6 +141,9 @@ aren't part of the site any more. `maratus serve` shows `dist` as it is.
 }
 ```
 
+`--cover` is the colour behind the menu. The menu's text is light on every page,
+so this has to be dark.
+
 The usual look is in [cascade layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer),
 so your rules go before it, however short their selectors are. Its properties are
 at the top of [theme.css](../client/theme.css). To start from nothing, put your
