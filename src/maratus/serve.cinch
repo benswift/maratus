@@ -22,7 +22,6 @@ import effect/file as file
 import effect/fs as fs
 import effect/stm (STM)
 import effect/stream/section (End)
-import net/http/web-socket/frame as frame
 import text/cookie as cookie
 import text/hex as hex
 import text/html as html
@@ -53,12 +52,9 @@ import maratus/serve/web-socket as web-socket
 import maratus/terminal (log)
 import maratus/words (after, before, replace, split)
 
-export App (..), Answer (..), Limits (..), Program, usual-limits, app, app-with, run
+export App (..), Answer (..), Limits (..), usual-limits, app, app-with, run
 export Around, html-response, failure-response, redirect
 export answered, posted, texts-in
-
--- | What a program that serves can do: `main: Program Int`.
-effects Program = [IO, MVar, STM]
 
 -- | A program that serves, with the state that it keeps between requests.
 data App s = {
@@ -183,7 +179,7 @@ data Follower = {
   reader: web-socket/Reader,
   page: live/Session,
   -- | Messages from the browser that wait.
-  asked: Queue Bytes,
+  asked: Queue String,
   -- | News that waits, with the newest first, and how many there are.
   news: List Message,
   news-count: Nat,
@@ -201,7 +197,7 @@ data Follower = {
 
 -- | Answer requests until the system stops the program. `ready` gets the port. It's False if
 -- the server can't listen.
-run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, MVar, STM] Bool
+run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, STM] Bool
 run app ready = do
   started <- loop/start app.port app.everywhere (loop/Bounds
     { for-one = app.limits.waiting
@@ -216,7 +212,7 @@ run app ready = do
       True
 
 #[diverges]
-turn: App s -> Loop -> Room -> (swept: U64) -> (called: I64) -> [IO, MVar, STM] Unit
+turn: App s -> Loop -> Room -> (swept: U64) -> (called: I64) -> [IO, STM] Unit
 turn app before room swept called = do
   (happened, connections) <- loop/next before (if not (is-idle room) then 0 else if app.pace < 1000 then app.pace else 1000)
   time <- clock/monotonic-ns
@@ -263,10 +259,10 @@ peer-at connection room = table/lookup-nat (loop/number connection) room.peers
 without-connection: Connection -> Room -> Room
 without-connection connection room = case peer-at connection room of
   Some (Following follower) | is-some (next-of follower.asked) ->
-    with-peer connection (Some (Following (Follower { ..follower, ends = Some frame/close-going-away }))) room
+    with-peer connection (Some (Following (Follower { ..follower, ends = Some web-socket/going-away }))) room
   _ -> with-peer connection None room
 
-receive: App s -> U64 -> Connection -> Bytes -> Room -> [IO, MVar, STM] Room
+receive: App s -> U64 -> Connection -> Bytes -> Room -> [IO, STM] Room
 receive app now connection input room = case peer-at connection room of
   Some (Asking _ before since _) -> case with-part app.limits.headers app.limits.body before input of
     Partly after -> do
@@ -317,9 +313,9 @@ next-message app now key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> case next-of follower.asked of
     None -> room
     Some (asks, asked) ->
-      if has-more app.limits.fields asks then do
+      if has-more app.limits.fields (string/to-bytes asks) then do
           log (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
-          hang-up follower.connection frame/close-policy-violation room
+          hang-up follower.connection web-socket/too-many room
         else do
           (after, news) <- obey (Follower { ..follower, asked }) asks
           let kept = with-peer follower.connection (Some (Following after)) room
@@ -665,13 +661,13 @@ note app request =
   in hex/encode (sha256/sum (string/to-bytes (string/concat-all [made/stamp, " ", who])))
 
 -- | Take in what a live connection has sent. Its messages wait for their turn.
-take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, MVar, STM] Room
+take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, STM] Room
 take-in app now follower input room = do
-  (reader, inputs) <- web-socket/read follower.reader input
+  let (reader, inputs) = web-socket/read follower.reader input
   may <- loop/keep follower.connection (web-socket/waiting reader)
   let events = follower.events + list/length-nat inputs
-  if not may then hang-up follower.connection frame/close-going-away room
-    else if events > app.limits.events then hang-up follower.connection frame/close-policy-violation room
+  if not may then hang-up follower.connection web-socket/going-away room
+    else if events > app.limits.events then hang-up follower.connection web-socket/too-many room
     else do
       let begun = if web-socket/waiting follower.reader == 0 || any is-message inputs then now else follower.begun
       after <- sorted-in (Follower { ..follower, reader, events, heard = now, begun }) inputs
@@ -697,7 +693,7 @@ sorted-in follower inputs = case inputs of
     _ <- loop/send follower.connection (web-socket/pong payload)
     sorted-in follower rest
   web-socket/Pong : rest -> sorted-in follower rest
-  web-socket/Leave : _ -> Follower { ..follower, ends = Some frame/close-normal }
+  web-socket/Leave : _ -> Follower { ..follower, ends = Some web-socket/normal }
   web-socket/Broken code : _ -> Follower { ..follower, ends = Some code }
 
 hang-up: Connection -> U16 -> Room -> [IO, STM] Room
@@ -713,13 +709,13 @@ say connection words = do
 
 -- | Do what one message asks, and give the news that it leads to. An empty message asks whether
 -- the server is still there. If one makes no sense, the connection ends.
-obey: Follower -> Bytes -> [IO, STM] (Follower, List Message)
+obey: Follower -> String -> [IO, STM] (Follower, List Message)
 obey follower asks =
-  if bytes/len asks == 0 then do
+  if asks == "" then do
       say follower.connection (bytes/new 0)
       (follower, [])
     else case event-in asks of
-      None -> (Follower { ..follower, asked = none-waiting, ends = Some frame/close-unsupported-data }, [])
+      None -> (Follower { ..follower, asked = none-waiting, ends = Some web-socket/not-an-event }, [])
       Some event -> do
         reaction <- live/react follower.page event
         case reaction.next of
@@ -734,9 +730,8 @@ obey follower asks =
 
 -- | An event as the browser sends it. It looks like the end of an address, as in
 -- `vote?name=Soup`: the name, and after `?` the fields as in a form.
-event-in: Bytes -> Option Event
-event-in asks = do
-  words <-? string/from-bytes asks
+event-in: String -> Option Event
+event-in words = do
   form <-? after "?" words
   name <-? unescaped (before "?" words)
   fields <-? fields-in (split "&" form)
@@ -798,7 +793,7 @@ to-each: App s -> U64 -> Message -> Topics -> List (Nat, Peer) -> Room -> [IO, S
 to-each app now news named listed room = case listed of
   [] -> room
   (key, Following follower) : rest | is-some (shared named (live/topics follower.page)) -> do
-    after <- (if follower.news-count >= app.limits.news then hang-up follower.connection frame/close-going-away room
+    after <- (if follower.news-count >= app.limits.news then hang-up follower.connection web-socket/going-away room
       else post key follower news room)
     to-each app now news named rest after
   (_, Listening connection topics _) : rest -> case shared named topics of
@@ -893,7 +888,7 @@ swept idle now peer room = case peer of
       with-peer connection (Some (Listening connection topics now)) room
   Following follower ->
     if gt-u64 (saturating-sub-u64 now follower.heard) live-patience || is-unfinished now follower then
-      hang-up follower.connection frame/close-going-away room
+      hang-up follower.connection web-socket/going-away room
     else if ge-u64 (saturating-sub-u64 now follower.counted-from) counting then
       with-peer follower.connection (Some (Following (Follower { ..follower, events = 0, counted-from = now }))) room
     else room
@@ -909,6 +904,6 @@ say-goodbye: List (Nat, Peer) -> [IO, STM] Unit
 say-goodbye listed = case listed of
   [] -> ()
   (_, Following follower) : rest -> do
-    _ <- loop/send follower.connection (web-socket/close frame/close-going-away)
+    _ <- loop/send follower.connection (web-socket/close web-socket/going-away)
     say-goodbye rest
   _ : rest -> say-goodbye rest

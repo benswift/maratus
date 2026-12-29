@@ -1,42 +1,35 @@
--- The messages of a WebSocket (RFC 6455), from the server's side. The library's parser
--- checks and unmasks each frame. This puts fragments together and says what to answer.
+-- The messages of a WebSocket (RFC 6455), from the server's side. A message can come in several
+-- frames, and a browser masks the bytes of each.
+import algebra/semigroup ((<>))
 import data/bytes as bytes
 import data/bytes/build as build
-import data/machine (u32-to-nat)
 import data/nat as nat
 import data/string as string
-import foreign/managed (with-alive)
-import net/http/web-socket/frame as frame
 import text/base64 as base64
 import text/http (WireRequest, req-header, req-method, req-proto)
 import text/scan (string-downcase-ascii, string-split-on, string-strip)
+import text/sha1 as sha1
 
-import maratus/serve/parts (Parts, and-part, no-parts, together)
+import maratus/serve/parts (Parts, and-part, between, no-parts, together)
 import maratus/serve/parts as parts
 
 export Reader, reader, waiting, Input (..), read, text, pong, ping, close, accept
+export normal, going-away, wrong-frame, not-an-event, not-text, too-many, too-long
 
 -- | What has arrived on one connection, and how much may.
 data Reader = {
-  state: frame/ParserState,
   -- | What has arrived of the next frame, and how many bytes that needs before it's worth
   -- looking at again.
   frame: Parts,
   needed: Nat,
-  -- | The frames that have arrived of a message in several.
+  -- | The frames that have arrived of a message that isn't whole yet.
   message: Parts,
   most: Nat,
 }
 
 -- | A reader that takes messages of at most this many bytes.
 reader: (most: Nat) -> Reader
-reader most = Reader
-  { state = frame/parser-init-server (maybe 0 wrapping-i64-to-u64 (nat/checked-to-i64 most))
-  , frame = no-parts
-  , needed = 0
-  , message = no-parts
-  , most
-  }
+reader most = Reader { frame = no-parts, needed = 0, message = no-parts, most }
 
 -- | How many bytes it keeps, because a message isn't whole yet.
 waiting: Reader -> Nat
@@ -48,69 +41,109 @@ most-frames = 1000
 
 -- | What a browser has sent.
 data Input
-  | Text Bytes
+  | Text String
   | Ping Bytes
   | Pong
   | Leave
   -- | The peer broke the protocol or a limit. Send this code and hang up.
   | Broken U16
 
+-- Why a connection ends (section 7.4)
+
+normal: U16
+normal = 1000
+
+going-away: U16
+going-away = 1001
+
+wrong-frame: U16
+wrong-frame = 1002
+
+-- | Bytes that aren't a text, or a text that isn't an event.
+not-an-event: U16
+not-an-event = 1003
+
+not-text: U16
+not-text = 1007
+
+too-many: U16
+too-many = 1008
+
+too-long: U16
+too-long = 1009
+
 -- | Add what has arrived, and give the messages that are whole now, oldest first. Nothing
 -- comes after `Leave` or `Broken`.
-read: Reader -> Bytes -> [MVar] (Reader, List Input)
+read: Reader -> Bytes -> (Reader, List Input)
 read before arrived =
   let now = and-part before.frame arrived
   in if parts/size now < before.needed then ({ ..before, frame = now }, [])
     else frames { ..before, frame = no-parts, needed = 0 } (together now) 0 []
 
 #[diverges]
-frames: Reader -> Bytes -> U32 -> List Input -> [MVar] (Reader, List Input)
-frames now input offset found = do
-  let end = wrapping-i64-to-u32 (bytes/len-i64 input)
-  one <- parse now.state input offset end
-  if eq-u8 one.status frame/parse-need-more then do
-      let rest = part input offset end
-      ({ ..now, frame = and-part no-parts rest, needed = frame-size rest }, reverse found)
-    else if ne-u8 one.status frame/parse-ok then
-      (now, reverse (Broken one.close-code : found))
-    else do
-      let
-        payload = part input one.payload-off (wrapping-add-u32 one.payload-off one.payload-len)
-        next = { ..now, state = frame/parser-apply now.state one }
-        after = wrapping-add-u32 offset one.consumed
-      case kind one of
-        Control Leave -> (next, reverse (Leave : found))
-        Control Pong -> frames next input after (Pong : found)
-        Control _ -> frames next input after (Ping payload : found)
-        Fragment -> do
-          let message = and-part now.message payload
-          if parts/size message > now.most || parts/count message > most-frames then
-              (next, reverse (Broken frame/close-message-too-big : found))
-            else if eq-u8 one.fin 1 then
-              frames { ..next, message = no-parts } input after (Text (together message) : found)
-            else frames { ..next, message } input after found
+frames: Reader -> Bytes -> (at: Nat) -> List Input -> (Reader, List Input)
+frames now input at found = case frame-at now input at of
+  Unfinished needed -> ({ ..now, frame = and-part no-parts (between input at (bytes/len input)), needed }, reverse found)
+  Wrong code -> (now, reverse (Broken code : found))
+  Whole frame ->
+    let
+      payload = unmasked input frame.start frame.end
+      message = and-part now.message payload
+    in case frame.kind of
+      8 -> (now, reverse (Leave : found))
+      9 -> frames now input frame.end (Ping payload : found)
+      10 -> frames now input frame.end (Pong : found)
+      _ | parts/count message > most-frames -> (now, reverse (Broken too-long : found))
+      _ | not frame.is-last -> frames { ..now, message } input frame.end found
+      _ -> case string/from-bytes (together message) of
+        None -> (now, reverse (Broken not-text : found))
+        Some whole -> frames { ..now, message = no-parts } input frame.end (Text whole : found)
 
-data Kind
-  | Control Input
-  | Fragment
+data Frame = {
+  -- | 0 goes on with a message, 1 is a text, 2 is bytes, 8 the end, 9 a ping and 10 a pong.
+  kind: Nat,
+  is-last: Bool,
+  -- | Where its payload is. The mask is in the four bytes before.
+  start: Nat,
+  end: Nat,
+}
 
-kind: frame/WsFrameResult -> Kind
-kind one =
-  if eq-u8 one.opcode frame/op-close then Control Leave
-  else if eq-u8 one.opcode frame/op-pong then Control Pong
-  else if eq-u8 one.opcode frame/op-ping then Control (Ping (bytes/new 0))
-  else Fragment
+data Next
+  | Whole Frame
+  -- | The rest of it hasn't arrived. It has at least this many bytes.
+  | Unfinished Nat
+  | Wrong U16
 
--- | How many bytes a frame has, as far as its beginning says. Those from a browser have a mask
--- of four bytes before the payload.
-frame-size: (start: Bytes) -> Nat
-frame-size start = case number-at start 1 1 of
-  None -> 2
-  Some second ->
-    let short = if second >= 128 then second - 128 else second
-    in if short < 126 then 6 + short
-      else if short == 126 then maybe 4 (\length -> 8 + length) (number-at start 2 2)
-      else maybe 10 (\length -> 14 + length) (number-at start 2 8)
+-- | The frame that begins at a place (section 5.2). The first byte has its kind, and whether
+-- it's the last of its message. The second has a bit for the mask, and the length or in how
+-- many bytes the length follows.
+frame-at: Reader -> Bytes -> (at: Nat) -> Next
+frame-at now input at = case (number-at input at 1, number-at input (at + 1) 1) of
+  (Some first, Some second) ->
+    let
+      kind = nat/rem first 16
+      is-last = first >= 128
+      short = nat/rem second 128
+      is-open = parts/count now.message > 0
+      fits = case kind of
+        0 -> is-open
+        1 -> not is-open
+        2 -> not is-open
+        _ -> (kind == 8 || kind == 9 || kind == 10) && is-last && short < 126
+      (head, length) =
+        if short < 126 then (6, Some short)
+        else if short == 126 then (8, number-at input (at + 2) 2)
+        else (14, number-at input (at + 2) 8)
+    in case length of
+      _ | second < 128 || nat/rem first 128 >= 16 || not fits -> Wrong wrong-frame
+      _ | kind == 2 -> Wrong not-an-event
+      None -> Unfinished head
+      Some count | kind < 8 && parts/size now.message + count > now.most -> Wrong too-long
+      Some count ->
+        let end = at + head + count
+        in if end <= bytes/len input then Whole (Frame { kind, is-last, start = at + head, end })
+          else Unfinished (head + count)
+  _ -> Unfinished 2
 
 -- | The number in some bytes with the highest first, if they're all there.
 number-at: Bytes -> (at: Nat) -> (count: Nat) -> Option Nat
@@ -122,41 +155,54 @@ digits-from input at left so-far =
   else if at < bytes/len input then digits-from input (at + 1) (left - 1) (so-far * 256 + bytes/get input at)
   else None
 
-#[inline(never)]
-parse: frame/ParserState -> Bytes -> U32 -> U32 -> [MVar] frame/WsFrameResult
-parse state input offset end =
-  with-alive input (frame/parse-frame-dma state (bytes-data input) offset end)
+-- | The payload from one place to another, without the mask before it.
+unmasked: Bytes -> (from: Nat) -> (to: Nat) -> Bytes
+unmasked input from to =
+  let mask = between input (nat/saturating-sub from 4) from
+  in eights (build/concat [mask, mask]) (between input from to) 0
 
-part: Bytes -> U32 -> U32 -> Bytes
-part input from to = parts/between input (u32-to-nat from) (u32-to-nat to)
+-- | Take the mask off eight bytes at a time, in place.
+eights: (mask: Bytes) -> Bytes -> (at: Nat) -> Bytes
+eights mask payload at =
+  if at + 8 <= bytes/len payload && 8 <= bytes/len mask then
+    let _ = bytes/store-le64 payload at (bit-xor-u64 (bytes/load-le64 payload at) (bytes/load-le64 mask 0))
+    in eights mask payload (at + 8)
+  else singles mask payload at 0
+
+singles: (mask: Bytes) -> Bytes -> (at: Nat) -> (place: Nat) -> Bytes
+singles mask payload at place =
+  if at < bytes/len payload && place < bytes/len mask then
+    let _ = bytes/set-u8 payload at (bit-xor-u8 (bytes/get-u8 payload at) (bytes/get-u8 mask place))
+    in singles mask payload (at + 1) (place + 1)
+  else payload
 
 -- What the server sends
 
 -- | A message with a text in UTF-8.
 text: Bytes -> Bytes
-text payload = whole frame/op-text payload
+text payload = whole 1 payload
 
 ping: Bytes
-ping = whole frame/op-ping (bytes/new 0)
+ping = whole 9 (bytes/new 0)
 
 -- | The answer to a ping, with the bytes that came with it.
 pong: Bytes -> Bytes
-pong payload = whole frame/op-pong payload
+pong payload = whole 10 payload
 
--- | The last frame, with the reason as a number from section 7.4 of the RFC.
+-- | The last frame, with the reason.
 close: U16 -> Bytes
-close code = whole frame/op-close (big-endian 2 (u16-to-u64 code))
+close code = whole 8 (big-endian 2 (u16-to-u64 code))
 
 -- | One whole frame. A server doesn't mask its frames.
-whole: U8 -> Bytes -> Bytes
-whole opcode payload =
+whole: (kind: U8) -> Bytes -> Bytes
+whole kind payload =
   let
     count = wrapping-i64-to-u64 (bytes/len-i64 payload)
     length =
       if le-u64 count 125 then big-endian 1 count
       else if le-u64 count 65535 then build/concat [big-endian 1 126, big-endian 2 count]
       else build/concat [big-endian 1 127, big-endian 8 count]
-  in build/concat [bytes/from-u8s [bit-or-u8 128 opcode], length, payload]
+  in build/concat [bytes/from-u8s [bit-or-u8 128 kind], length, payload]
 
 big-endian: (count: Nat) -> U64 -> Bytes
 big-endian count number = bytes/from-u8s (digits count number [])
@@ -184,6 +230,6 @@ accept request = do
       && version == "13" && bytes/len nonce == 16
   if valid then Some (string/to-bytes (string/concat-all [
       "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ",
-      frame/compute-accept key,
+      base64/encode (sha1/sum (string/to-bytes (key <> "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))),
       "\r\n\r\n"]))
     else None

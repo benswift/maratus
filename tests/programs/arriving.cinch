@@ -5,34 +5,29 @@ import data/bytes as bytes
 import data/bytes/build as build
 import data/nat as nat
 import data/string as string
+import effect/stm (STM)
 import effect/test (Check, assert, assert-eq)
 import text/http as http
 import text/show (nat-to-string)
 
-import maratus/serve (Program)
 import maratus/serve/arriving (Arriving, Found, Partly, Whole, Wrong, nothing-yet, size, with-part)
 import maratus/serve/parts (between)
 import maratus/serve/web-socket (Broken, Input, Leave, Ping, Pong, Text)
 import maratus/serve/web-socket as web-socket
 import maratus/testing (suite)
 
-main: Program Int
-main = do
-  halves <- each-message (\(name, all, found) -> each-cut name all found (cuts all))
-  bits <- each-message (\(name, all, found) -> do
-    said <- heard (web-socket/reader 70000) (pieces (if bytes/len all > 1000 then 999 else 1) all)
-    [assert-eq name found said])
-  many <- in-frames
-  suite
-    [("requests that are cut in two", concat-map cut-in-two requests)
-    , ("requests that come byte for byte", map (\(text, _, found) -> assert-eq text found (in-parts 1 text)) requests)
-    , ("requests that come in threes", map (\(text, _, found) -> assert-eq text found (in-parts 3 text)) requests)
-    , ("how much is there", counted)
-    , ("a long body", long)
-    , ("messages that are cut in two", halves)
-    , ("messages that come in small parts", bits)
-    , ("messages in many frames", many)
-    ]
+main: [IO, STM] Int
+main = suite
+  [("requests that are cut in two", concat-map cut-in-two requests)
+  , ("requests that come byte for byte", map (\(text, _, found) -> assert-eq text found (in-parts 1 text)) requests)
+  , ("requests that come in threes", map (\(text, _, found) -> assert-eq text found (in-parts 3 text)) requests)
+  , ("how much is there", counted)
+  , ("a long body", long)
+  , ("messages that are cut in two", concat-map in-halves messages)
+  , ("messages that come in small parts", map in-bits messages)
+  , ("messages in many frames", in-frames)
+  , ("masks", masks)
+  ]
 
 lines: List String -> String
 lines all = string/join all "\r\n"
@@ -82,11 +77,8 @@ cut-in-two (text, known, found) =
       early -> [assert-eq (text <> " is known at " <> nat-to-string at) found (shown early), assert (text <> " is known too early, at " <> nat-to-string at) (known <= at)])
     (numbers 1 (bytes/len all))
 
-numbers: Nat -> Nat -> List Nat
-numbers from count = map (\i -> from + i) (counting count)
-
-counting: Nat -> List Nat
-counting count = if count == 0 then [] else append (counting (count - 1)) [count - 1]
+numbers: (from: Nat) -> (count: Nat) -> List Nat
+numbers from count = if count == 0 then [] else from : numbers (from + 1) (count - 1)
 
 cut: Nat -> Bytes -> (Bytes, Bytes)
 cut at all = (between all 0 at, between all at (bytes/len all))
@@ -102,7 +94,7 @@ after-all so-far parts = case parts of
     found -> shown found
 
 pieces: (step: Nat) -> Bytes -> List Bytes
-pieces step all = filter (\one -> bytes/len one > 0) (map (\i -> between all (i * step) (if i * step + step < bytes/len all then i * step + step else bytes/len all)) (counting (bytes/len all)))
+pieces step all = filter (\one -> bytes/len one > 0) (map (\i -> between all (i * step) (if i * step + step < bytes/len all then i * step + step else bytes/len all)) (numbers 0 (bytes/len all)))
 
 counted: List Check
 counted =
@@ -130,13 +122,20 @@ filled left part so-far = if left == 0 then "waits" else case with-part 100 2000
 
 -- Messages of a WebSocket
 
--- | A frame from a browser, with a mask that changes nothing.
+-- | A frame from a browser, which hides the payload with a mask of four bytes.
 frame: (first: U8) -> Bytes -> Bytes
 frame first payload =
   let
     count = bytes/len payload
     length = if count < 126 then [count + 128] else if count < 65536 then 254 : digits 2 count else 255 : digits 8 count
-  in build/concat [bytes/from-u8s [first], bytes/from-u8s (map low-byte length), bytes/new 4, payload]
+  in build/concat [bytes/from-u8s (first : map low-byte length), bytes/from-u8s (map mask (numbers 0 4)), bytes/from-u8s (hidden payload 0)]
+
+mask: (place: Nat) -> U8
+mask place = low-byte (17 * (place + 1))
+
+hidden: Bytes -> (at: Nat) -> List U8
+hidden payload at =
+  if at < bytes/len payload then bit-xor-u8 (bytes/get-u8 payload at) (mask (nat/rem at 4)) : hidden payload (at + 1) else []
 
 low-byte: Nat -> U8
 low-byte number = maybe 0 (\whole -> wrapping-u64-to-u8 (wrapping-i64-to-u64 whole)) (nat/checked-to-i64 number)
@@ -161,18 +160,21 @@ messages =
   , ("a pong and the end", build/concat [frame 138 (bytes/new 0), frame 136 (bytes/new 0), frame 129 (string/to-bytes "late")], "pong leave")
   , ("too long", frame 129 (of-size 70001), "broken 1009")
   , ("too long in frames", build/concat [frame 1 (of-size 40000), frame 128 (of-size 40000)], "broken 1009")
+  , ("as long as it can be, with a ping", build/concat [frame 1 (of-size 70000), frame 137 (string/to-bytes "?"), frame 128 (bytes/new 0)], "ping 70000 bytes")
+  , ("a letter in two frames", build/concat [frame 1 (bytes/from-u8s [195]), frame 128 (bytes/from-u8s [169])], "[é]")
+  -- What no browser sends
+  , ("half a letter", frame 129 (bytes/from-u8s [195]), "broken 1007")
+  , ("without a mask", bytes/from-u8s [129, 1, 97], "broken 1002")
+  , ("a bit without a meaning", frame 193 (bytes/new 0), "broken 1002")
+  , ("a kind without a meaning", frame 131 (bytes/new 0), "broken 1002")
+  , ("one for the end without a meaning", frame 139 (bytes/new 0), "broken 1002")
+  , ("bytes", frame 130 (bytes/new 0), "broken 1003")
+  , ("the end of nothing", frame 128 (bytes/new 0), "broken 1002")
+  , ("a message in a message", build/concat [frame 1 (bytes/new 0), frame 129 (bytes/new 0)], "broken 1002")
+  , ("half a ping", frame 9 (bytes/new 0), "broken 1002")
+  , ("a long ping", frame 137 (of-size 126), "broken 1002")
+  , ("the longest that can be written", bytes/from-u8s (append [129, 255] (replicate 12 255)), "broken 1009")
   ]
-
-each-message: ((String, Bytes, String) -> [MVar] List Check) -> [MVar] List Check
-each-message use = each-of use messages
-
-each-of: (a -> [MVar] List Check) -> List a -> [MVar] List Check
-each-of use all = case all of
-  [] -> []
-  first : rest -> do
-    now <- use first
-    later <- each-of use rest
-    append now later
 
 -- | Everywhere in a short message, and around the head and the end of a long one.
 cuts: Bytes -> List Nat
@@ -181,25 +183,29 @@ cuts all =
   in if count < 1000 then numbers 1 count
     else append (numbers 1 20) (filter (\at -> at < count) (map (\back -> if back < count then count - back else 1) (numbers 1 20)))
 
-each-cut: String -> Bytes -> String -> List Nat -> [MVar] List Check
-each-cut name all found places = each-of (\at -> do
+in-halves: (String, Bytes, String) -> List Check
+in-halves (name, all, found) = map (\at ->
   let (first, second) = cut at all
-  said <- heard (web-socket/reader 70000) [first, second]
-  [assert-eq (name <> ", cut at " <> nat-to-string at) found said]) places
+  in assert-eq (name <> ", cut at " <> nat-to-string at) found (heard 70000 [first, second])) (cuts all)
 
-heard: web-socket/Reader -> List Bytes -> [MVar] String
-heard reader parts = do
-  found <- all-heard reader parts
-  string/join (map told found) " "
+in-bits: (String, Bytes, String) -> Check
+in-bits (name, all, found) = assert-eq name found (heard 70000 (pieces (if bytes/len all > 1000 then 999 else 1) all))
 
-all-heard: web-socket/Reader -> List Bytes -> [MVar] List Input
-all-heard reader parts = case parts of
+-- | Every length around those that fit into eight bytes.
+masks: List Check
+masks = map (\count -> assert-eq (nat-to-string count <> " bytes")
+  (string/concat-all ["[", string/concat-all (replicate count "a"), "]"])
+  (heard 70000 [frame 129 (of-size count)])) (numbers 0 21)
+
+heard: (most: Nat) -> List Bytes -> String
+heard most given = string/join (map told (all-heard (web-socket/reader most) given)) " "
+
+all-heard: web-socket/Reader -> List Bytes -> List Input
+all-heard reader given = case given of
   [] -> []
-  first : rest -> do
-    (after, found) <- web-socket/read reader first
-    if any ends found then found else do
-      more <- all-heard after rest
-      append found more
+  first : rest ->
+    let (after, found) = web-socket/read reader first
+    in if any ends found then found else append found (all-heard after rest)
 
 ends: Input -> Bool
 ends input = case input of
@@ -209,7 +215,7 @@ ends input = case input of
 
 told: Input -> String
 told input = case input of
-  Text content -> if bytes/len content > 100 then nat-to-string (bytes/len content) <> " bytes" else "[" <> maybe "?" identity (string/from-bytes content) <> "]"
+  Text content -> if string/byte-length content > 100 then nat-to-string (string/byte-length content) <> " bytes" else "[" <> content <> "]"
   Ping _ -> "ping"
   Pong -> "pong"
   Leave -> "leave"
@@ -217,12 +223,13 @@ told input = case input of
 
 -- | A message can come in 1,000 frames. The time for more would grow with their square if each
 -- added up those before.
-in-frames: [MVar] List Check
-in-frames = do
+in-frames: List Check
+in-frames =
   let
     one = string/to-bytes "a"
     message = \between -> build/concat (concat-map identity [[frame 1 one], replicate between (frame 0 one), [frame 128 one]])
-  most <- heard (web-socket/reader 1000000) [message 998]
-  more <- heard (web-socket/reader 1000000) [message 999]
-  far-more <- heard (web-socket/reader 1000000) [message 200000]
-  [assert-eq "1,000" "1000 bytes" most, assert-eq "1,001" "broken 1009" more, assert-eq "200,000" "broken 1009" far-more]
+  in
+    [assert-eq "1,000" "1000 bytes" (heard 1000000 [message 998])
+    , assert-eq "1,001" "broken 1009" (heard 1000000 [message 999])
+    , assert-eq "200,000" "broken 1009" (heard 1000000 [message 200000])
+    ]

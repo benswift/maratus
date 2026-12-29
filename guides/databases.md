@@ -324,7 +324,7 @@ import maratus/testing/story (
 import schema (fetch, migrations)
 import site (answer)
 
-main: [IO, MVar, STM] Int
+main: [IO, STM] Int
 main = do
   stories <- on-sqlite migrations (\db -> do
     lunch <- story "everybody can vote and add something" (answer db)

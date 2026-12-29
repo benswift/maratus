@@ -361,7 +361,7 @@ import books (books)
 import schema (migrations)
 import site (answer)
 
-main: [IO, MVar, STM] Int
+main: [IO, STM] Int
 main = do
   stories <- on-sqlite migrations (\db -> do
     twice <- story "a book is only there once" (answer db)

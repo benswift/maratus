@@ -23,7 +23,7 @@ import maratus/testing/story (
 import poll (choices, vote)
 import site (answer)
 
-main: [IO, MVar, STM] Int
+main: [IO, STM] Int
 main = do
   votes <- tvar-new-io choices
   lunch <- story "everybody sees a vote" (answer votes)
