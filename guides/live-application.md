@@ -12,7 +12,8 @@ maratus dev
 
 Open `http://localhost:4000` in two windows, and vote in one of them.
 `src/poll.cinch` is the page, `src/site.cinch` says what's at which address, and
-`src/main.cinch` starts the program.
+`src/main.cinch` starts the program. If you haven't written any Cinch yet,
+[Cinch for web developers](cinch.md) has what you need for this guide.
 
 ## A page that everybody can add to
 

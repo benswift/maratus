@@ -57,14 +57,15 @@ The site is at `http://localhost:4000`, and changes there when you save a file.
 
 1. [Installing](guides/install.md)
 2. [A site from a folder of Markdown](guides/static-site.md)
-3. [A site with a program](guides/site-with-a-program.md)
-4. [What Markdown can do](guides/markdown.md)
-5. [A live application](guides/live-application.md)
-6. [Databases](guides/databases.md)
-7. [Resources](guides/resources.md)
-8. [Testing](guides/testing.md)
-9. [JavaScript and WebAssembly](guides/javascript.md)
-10. [Slides](guides/decks.md)
+3. [Cinch for web developers](guides/cinch.md)
+4. [A site with a program](guides/site-with-a-program.md)
+5. [What Markdown can do](guides/markdown.md)
+6. [A live application](guides/live-application.md)
+7. [Databases](guides/databases.md)
+8. [Resources](guides/resources.md)
+9. [Testing](guides/testing.md)
+10. [JavaScript and WebAssembly](guides/javascript.md)
+11. [Slides](guides/decks.md)
 
 ## What to import
 
@@ -80,6 +81,7 @@ the code for one.
 | databases | [maratus/data](src/maratus/data.cinch) | [sqlite](src/maratus/data/sqlite.cinch), [postgres](src/maratus/data/postgres.cinch), or [open](src/maratus/data/open.cinch) for a program with both, [table](src/maratus/data/table.cinch) |
 | resources | [maratus/resource](src/maratus/resource.cinch) | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch) |
 | tests | [maratus/testing](src/maratus/testing.cinch) | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [testing/sqlite](src/maratus/testing/sqlite.cinch) or [testing/postgres](src/maratus/testing/postgres.cinch) |
+| any code | [maratus/each](src/maratus/each.cinch) for lists | [words](src/maratus/words.cinch) for numbers in texts, [files](src/maratus/files.cinch), [terminal](src/maratus/terminal.cinch) |
 
 ## Examples
 

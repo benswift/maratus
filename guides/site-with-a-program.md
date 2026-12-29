@@ -2,7 +2,8 @@
 
 [A folder of Markdown](static-site.md) is a site as it is. With a program, its
 files can say more, some pages can come from other data, and all of the HTML is
-yours to change.
+yours to change. If you haven't written any Cinch yet, read
+[Cinch for web developers](cinch.md) first.
 
 ## Add a program
 
