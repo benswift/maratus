@@ -76,24 +76,33 @@
     fill(node, version);
   };
 
+  const nothing = () => {};
+  /** Returns the focus to a field that an update has taken away, if one of the next answers
+   *  brings it back. After a new connection, a page starts without the fields that depend on what
+   *  somebody has chosen, until its form has an answer. */
+  let returnLater = nothing;
+
   /** Notes who has the focus, and gives a function that returns it after an update. */
   const holdFocus = () => {
     const element = document.activeElement;
-    if (!element || !root.contains(element)) return () => {};
+    if (!element || element === document.body) return returnLater;
+    if (!root.contains(element)) return nothing;
     const id = element.getAttribute("id"), name = (isTypedIn(element) || element.options) && element.getAttribute("name");
     const { selectionStart: from, selectionEnd: to, selectionDirection: way } = element;
     // Asking for these makes the browser lay out the page.
     const { scrollTop, scrollLeft } = typeof from === "number" ? element : {};
-    return () => {
+    const back = () => {
       const there = root.contains(element) ? element
         : (id && root.querySelector(`#${CSS.escape(id)}`))
           || (name && root.querySelector(`${element.localName}[name="${CSS.escape(name)}"]`));
+      returnLater = there ? nothing : back;
       if (!there) return;
       if (there !== document.activeElement) there.focus({ preventScroll: true });
       if (typeof from !== "number" || typeof there.selectionStart !== "number") return;
       if (there.selectionStart !== from || there.selectionEnd !== to) there.setSelectionRange(from, to, way);
       Object.assign(there, { scrollTop, scrollLeft });
     };
+    return back;
   };
 
   let isDrawing = false;
@@ -524,6 +533,7 @@
     const form = isDone && event.isSubmit && event.focus === document.activeElement ? event.form : null;
     draw(isDone);
     form?.querySelector("[autofocus]")?.focus();
+    if (!sent.length) returnLater = nothing;
     if (go) location.assign(go);
   };
 
@@ -543,6 +553,7 @@
       clearTimeout(event.timer);
       post(event);
     }
+    if (!sent.length) returnLater = nothing;
     mark("connected");
   };
 

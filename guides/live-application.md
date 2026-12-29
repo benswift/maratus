@@ -226,6 +226,8 @@ If the connection breaks, the server drops the state of the page, and `start`
 makes a new one when the browser connects again. The page then sends each form
 with a `phx-change` in which somebody has changed something, and `event` gets
 that like any other change. Fields that nobody has changed show the new state.
+Somebody who's typing stays in their field, also if it's one that `start` leaves
+out and that only comes back with the answer to its form.
 
 What isn't in a field starts from the beginning, such as which part of a page is
 open. If it should last, put it in the address or in a database.

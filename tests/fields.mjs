@@ -275,13 +275,18 @@ const isFine = (story) => {
         label === name ||
         (verb === "enter" && (isSent(story[at - 1][1]) ? "Send" : "Keep") === name),
     );
+  const filled = (name) =>
+    story.findLast(([verb, label]) => verb === "fill" && label === name)?.[2];
   return ([before, after, isStart]) => {
+    const [name] = after.split(' "');
     if (
       (isStart && /Solo|Alone|Filter/.test(after)) ||
       after.includes("events") ||
       after === before.replace(/" (.*) "$/, '"$1"') ||
       (before === "(x) Way c" && after === "( ) Way c") ||
-      after === "(x) Way a"
+      after === "(x) Way a" ||
+      // A field that goes and comes back is empty until the answer to its text.
+      after === `${name} "${filled(name)}"`
     )
       return true;
     return (
@@ -359,6 +364,25 @@ const typedOn = async (page, address, name) => {
   const during = await page.run(contentOf, selectors.Text);
   await page.run(() => document.activeElement.blur());
   return [during, await page.run(contentOf, selectors.Text)];
+};
+
+/** Somebody is in a field that's only there because of another choice when the connection breaks.
+ *  The next one starts without this field, until the answer to the form brings it back. Gives where
+ *  they are then. */
+const backIn = async (page, address, name) => {
+  await visit(page, `${address}/?${name}`);
+  await take(page, ["choose", "Pick", "three"]);
+  await page.until(isAnswered);
+  await take(page, ["fill", "Reason", "a line"]);
+  await page.until(isAnswered);
+  await page.run((selector) => document.querySelector(selector).setSelectionRange(2, 4), selectors.Reason);
+  await cut(page);
+  await connect(page);
+  await page.until(isAnswered);
+  return page.run(() => {
+    const { name, value, selectionStart, selectionEnd } = document.activeElement;
+    return [name, value, selectionStart, selectionEnd].join();
+  });
 };
 
 // Before the script
@@ -462,7 +486,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     slow = [],
     soon = [],
     problems = [];
-  let typed;
+  let typed, kept;
   await Promise.all(
     Array.from({ length: lanes }, async (_, lane) => {
       const page = await open(browser);
@@ -474,7 +498,10 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
         if (number % 12 === 0)
           soon[number / 12] = await early(browser, address, `${name}-early${number}`, random);
       }
-      if (lane === 0) typed = await typedOn(page, address, `${name}-on`);
+      if (lane === 0) {
+        typed = await typedOn(page, address, `${name}-on`);
+        kept = await backIn(page, address, `${name}-back`);
+      }
       problems.push(...page.problems);
       await page.close();
     }),
@@ -533,6 +560,11 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     `${name}: what somebody types after Enter stays until they leave the field`,
     typed.join("|") === " two |two",
     typed.join("|"),
+  );
+  check(
+    `${name}: somebody is still in a field that goes and comes back with a new connection`,
+    kept === "reason,a line,2,4",
+    kept,
   );
 
   // To the server, these are changes that wait for the connection.
