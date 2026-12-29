@@ -274,7 +274,8 @@ cinchweb build
 ```cinch
 make: Setting -> [IO] Checked (List Output)
 make setting = do
-  posts <- folder post "content/posts"
+  found <- folder post "content/posts"
+  let posts = map (filter (\one -> setting.drafts || not one.front.draft)) found
   files <- assets/folder setting.developing "/assets/" "assets"
   public <- as-they-are "public"
   everything public <$> files <*> posts |> and-then identity
@@ -283,7 +284,8 @@ make setting = do
 A `Checked` value is either `Fine`, or `Wrong` with a list of problems. `<$>`
 and `<*>` combine several and collect the problems of all of them, and
 `and-then` goes on if there are none. `folder` reads the files with a decoder,
-and `only` around a decoder is what finds a misspelt name in them. At the end,
+and `only` around a decoder is what finds a misspelt name in them.
+`setting.drafts` is true in `dev`, and with `--drafts`. At the end,
 `check-links` looks for links that lead nowhere:
 
 ```cinch
