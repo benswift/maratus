@@ -1,4 +1,4 @@
-// `cinchweb slides check` runs this in a deck that's open in Chrome, in a window of the size of a
+// `maratus slides check` runs this in a deck that's open in Chrome, in a window of the size of a
 // slide. It goes through the slides and gives what doesn't fit on them, in pixels of a slide,
 // which is 1280 wide and 720 high.
 async function fit() {

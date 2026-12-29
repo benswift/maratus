@@ -1,7 +1,7 @@
 # Testing
 
-Each file in `tests` is a program, and `cinchweb test` compiles and runs all of
-them. `cinchweb test poll` only runs `tests/poll.cinch`.
+Each file in `tests` is a program, and `maratus test` compiles and runs all of
+them. `maratus test poll` only runs `tests/poll.cinch`.
 
 This guide goes on with the poll from [A live application](live-application.md).
 
@@ -10,12 +10,12 @@ This guide goes on with the poll from [A live application](live-application.md).
 A story says what people do on a site, and what they see there:
 
 ```cinch title="tests/poll.cinch"
--- Run this with `cinchweb test`.
+-- Run this with `maratus test`.
 import effect/stm (STM, atomically, tvar-modify, tvar-new-io)
 
-import cinchweb/testing (suite)
-import cinchweb/testing/explore (Exploration, explore, usual)
-import cinchweb/testing/story (
+import maratus/testing (suite)
+import maratus/testing/explore (Exploration, explore, usual)
+import maratus/testing/story (
   answers, click, disconnect, enter, fill, meanwhile, person, reads, reconnect, sees, story,
   up-to-date, visit, within
 )
@@ -58,7 +58,7 @@ main = do
 ```
 
 ```sh
-cinchweb test
+maratus test
 ```
 
 ```text
@@ -111,7 +111,7 @@ To see it find something, forget to tell the other pages about a vote:
 
 ```sh fails
 sed -i 's/tell \[message "votes" JNull\] after/stay after/' src/poll.cinch
-cinchweb test
+maratus test
 ```
 
 ```text
@@ -161,10 +161,10 @@ order:
 ```
 
 ```sh skip
-cinchweb postgres run cinchweb test
+maratus postgres run maratus test
 ```
 
-`cinchweb postgres run` starts a PostgreSQL server for one command. See
+`maratus postgres run` starts a PostgreSQL server for one command. See
 [Databases](databases.md).
 
 ## In a browser
@@ -172,20 +172,20 @@ cinchweb postgres run cinchweb test
 No script runs in a story, and styles don't count. A story also leaves out what
 the server checks before it asks `answer`, such as the size of a request, or
 which site a form comes from. For these, a test needs a server and a browser.
-`cinchweb serve --port 0` takes a free port, and writes the address when it's
+`maratus serve --port 0` takes a free port, and writes the address when it's
 ready.
 
 ## Before a release
 
 Cinch is young, and some of its mistakes only show in optimised programs.
-`cinchweb test --release` compiles the tests like `cinchweb build --release`
+`maratus test --release` compiles the tests like `maratus build --release`
 does, which takes twice as long.
 
-One of them crashes a program, and all that `cinchweb` can say is that it
+One of them crashes a program, and all that `maratus` can say is that it
 crashed. This happens to a loop that updates a record, if the record it starts
 with was made of constants alone
 ([issue 426](https://github.com/iand675/cinch/issues/426)). Make that record in
-a function that isn't inlined and takes one of the fields. `cinchweb slides
+a function that isn't inlined and takes one of the fields. `maratus slides
 check` does this for its counts:
 
 ```cinch
@@ -207,4 +207,4 @@ connections come and go. Write `#[critical]` above the `machine`. Without it, th
 compiler stops after 4,096 states, or as many as `max_states` says, and doesn't
 tell you that there are more.
 [connection.cinch](../tests/programs/connection.cinch) is the model of how a page
-and the server of CinchWeb talk to each other.
+and the server of Maratus talk to each other.

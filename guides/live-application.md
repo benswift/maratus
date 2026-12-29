@@ -5,9 +5,9 @@ browser tells the server, and the server sends back what has changed on the page
 It can also tell every other page that shows the same thing.
 
 ```sh
-cinchweb new lunch --live
+maratus new lunch --live
 cd lunch
-cinchweb dev
+maratus dev
 ```
 
 Open `http://localhost:4000` in two windows, and vote in one of them.
@@ -28,7 +28,7 @@ import text/show (nat-to-string)
 import web/live/template as Live
 import syntax web/live/template as live
 
-import cinchweb/live (Event, Page, Step, View, field, message, page, stay, tell)
+import maratus/live (Event, Page, Step, View, field, message, page, stay, tell)
 
 export Choice, choices, poll, vote
 
@@ -109,7 +109,7 @@ show-poll now = live!{
 }
 ```
 
-After you save it, `cinchweb dev` compiles the program again, which takes about
+After you save it, `maratus dev` compiles the program again, which takes about
 half a minute, and the open pages connect to the new one.
 
 ## The parts of a view
@@ -189,7 +189,7 @@ all of them. A browser can send any event, whether or not the page has a button
 for it, so `event` checks what somebody may do.
 
 The name of an event is a text, so the compiler doesn't notice a wrong one.
-[cinchweb/live/action](../src/cinchweb/live/action.cinch) makes events from a
+[maratus/live/action](../src/maratus/live/action.cinch) makes events from a
 type of your own, and then it does. A build takes about five seconds longer with
 it.
 
@@ -239,8 +239,8 @@ import web/html as Html
 import web/types (SafeHtml)
 import syntax web/html as html
 
-import cinchweb/serve (Answer, Live)
-import cinchweb/serve/folder (from-folder)
+import maratus/serve (Answer, Live)
+import maratus/serve/folder (from-folder)
 
 import poll (Choice, poll)
 
@@ -260,10 +260,10 @@ layout title content = Html/render-html-document (html!{
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>{title}</title>
       <link rel="icon" href="data:,">
-      <link rel="stylesheet" href="/_cinchweb/theme.css">
+      <link rel="stylesheet" href="/_maratus/theme.css">
       <link rel="stylesheet" href="/app.css">
       <script defer src="/app.js"></script>
-      <script defer src="/_cinchweb/live.js"></script>
+      <script defer src="/_maratus/live.js"></script>
     </head>
     <body>{content}</body>
   </html>
@@ -279,7 +279,7 @@ layout title content = Html/render-html-document (html!{
 | `FromFile NAME RESPONSE` | the response with this file as its body, or the part of it that the browser asks for |
 
 `from-folder` gives an `Answer` as well, and downloads can have any size. While
-`cinchweb dev` runs, a page loads again when you change a file in `public`.
+`maratus dev` runs, a page loads again when you change a file in `public`.
 
 People can read a live page without JavaScript, but its buttons don't work then.
 Links do, and so do forms with an `action`, which arrive at `answer` like every
@@ -292,7 +292,7 @@ one:
 
 ```js title="public/app.js"
 // What this application does in the browser itself.
-globalThis.cinchwebHooks = {
+globalThis.maratusHooks = {
   // Marks a number for a moment when it changes.
   count: {
     mounted() {
@@ -333,13 +333,13 @@ cookies. So `answer` can look up who somebody is and give that to the page.
 | `Err Later` | the browser tries again after a while, for example when a database doesn't answer |
 
 A live page only connects with the cookie `session` that it was opened with, if
-there was one. CinchWeb has no accounts or passwords. The admin pilot has a small
+there was one. Maratus has no accounts or passwords. The admin pilot has a small
 example of [sessions in a database](../../pilots/admin/src/admin/session.cinch).
 
 ## Put it on a server
 
 ```sh
-cinchweb build --release
+maratus build --release
 ```
 
 This makes the program `build/release/lunch`. It runs on Linux with the same C

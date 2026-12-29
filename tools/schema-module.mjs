@@ -1,4 +1,4 @@
-// The Cinch module that `cinchweb schema` writes, laid out as `cinch fmt` leaves it. schema.mjs
+// The Cinch module that `maratus schema` writes, laid out as `cinch fmt` leaves it. schema.mjs
 // collects what's in it:
 //
 // - tables: { name, type, value, comment, columns, rules }. A rule has the name of a constraint
@@ -12,7 +12,7 @@
 const width = 100;
 
 /** The first lines of the module. They also tell it from one that's written by hand. */
-const heading = `-- The tables and statements of both databases, with their types. \`cinchweb schema\` writes this
+const heading = `-- The tables and statements of both databases, with their types. \`maratus schema\` writes this
 -- file, so change the migrations or statements.sql and run it again.`;
 
 /** What the module imports. If a table or a statement has one of these names, the module uses
@@ -20,9 +20,9 @@ const heading = `-- The tables and statements of both databases, with their type
 const library = [
   ["data/time/date", "date", "Date"],
   ["data/time/timestamp", "timestamp", "Timestamp"],
-  ["cinchweb/data", "db", "Days Flags Moments Say Texts Wholes"],
+  ["maratus/data", "db", "Days Flags Moments Say Texts Wholes"],
   [
-    "cinchweb/data/table",
+    "maratus/data/table",
     "table",
     "Choice Command Field Id Lookup Migrations Step Table cell-at field joined one-of put with-default",
   ],
@@ -209,10 +209,10 @@ function written({ tables, statements, migrations }, own) {
       [...used].some((name) => name.startsWith(`${alias}/`)) && `import ${from} as ${alias}`,
     ].filter(Boolean);
   });
-  const [ofCinch, ofCinchWeb] = [imports.slice(0, 2).flat(), imports.slice(2).flat()];
+  const [ofCinch, ofMaratus] = [imports.slice(0, 2).flat(), imports.slice(2).flat()];
   const blocks = [
-    [heading, ...(ofCinch.length ? ofCinch : ofCinchWeb)],
-    ofCinch.length ? ofCinchWeb : [],
+    [heading, ...(ofCinch.length ? ofCinch : ofMaratus)],
+    ofCinch.length ? ofMaratus : [],
     ...body,
   ];
   return `${blocks

@@ -1,0 +1,138 @@
+-- A static site: a function that makes all of its pages, and the program around it, which
+-- `maratus build`, `maratus dev` and `maratus serve` run.
+--
+-- Every build makes every page, and then only writes those that differ. So a page can use
+-- anything that it needs, and there's nothing to keep track of.
+import algebra/semigroup
+import data/list (length-nat)
+import data/string as string
+import effect/clock as clock
+import effect/stm (STM)
+import text/http (WireRequest)
+import text/show (nat-to-string)
+
+import maratus/live (Message)
+import maratus/problem (Checked, Fine, Problem, Wrong)
+import maratus/program (serving, start-with)
+import maratus/serve (Answer, App, Program, app-with)
+import maratus/serve/folder (from-folder)
+import maratus/site/output (Copy, File, Moved, Output, Page, distinct, faults, write-all)
+import maratus/site/preview as preview
+import maratus/terminal (
+  Words, arguments, complain, complain-of, has, misused, option, say, understood
+)
+
+export Site (..), Setting (..), Output, Page, File, Copy, Moved, site, program, program-with
+
+-- | How to make a site, and where it goes.
+data Site = {
+  -- | The folder for the finished files.
+  out: String,
+  -- | Folders and files that pages are made from. While somebody works on the site, a change
+  -- in them makes it again.
+  watches: List String,
+  make: Setting -> [IO] Checked (List Output),
+  -- | What to do in the folder of the finished files after a build, such as an index for search.
+  finish: (folder: String) -> [IO] Checked Unit,
+}
+
+-- | What a site is made for.
+data Setting = {
+  -- | Whether to show what isn't finished.
+  drafts: Bool,
+  -- | Whether somebody is working on the site, who sees it at an address on their computer.
+  developing: Bool,
+}
+
+-- | A site with the usual folders.
+site: (make: Setting -> [IO] Checked (List Output)) -> Site
+site make = Site
+  { out = "dist"
+  , watches = ["content", "assets", "public", "data", "site.toml"]
+  , make
+  , finish = \_ -> Fine ()
+  }
+
+-- | The program of a site. Its first argument says what to do.
+program: Site -> Program Int
+program given = do
+  words <- arguments
+  program-with given words
+
+-- | The same for a program that has looked at its arguments.
+program-with: Site -> List String -> Program Int
+program-with given words = do
+  asked <- understood (append serving [("out", "FOLDER"), ("drafts", ""), ("no-drafts", "")]) words
+  case asked.plain of
+    "build" : _ -> build given asked
+    "dev" : _ -> work-on given asked
+    "serve" : _ -> show-finished given asked
+    "check" : _ -> look-over given
+    _ -> do
+      complain "This is the program of a site. It takes build, dev, serve or check"
+      misused
+
+made-by: Site -> Setting -> [IO] Checked (List Output)
+made-by given setting = do
+  made <- given.make setting
+  map distinct made
+
+build: Site -> Words -> [IO] Int
+build given asked = do
+  start <- clock/monotonic-ns
+  made <- made-by given (Setting { drafts = has "drafts" asked, developing = False })
+  let out = maybe given.out identity (option "out" asked)
+  written <- (case made of
+    Wrong found -> Wrong found
+    Fine outputs -> write-all out outputs)
+  finished <- (case written of
+    Wrong found -> Wrong found
+    Fine _ -> given.finish out)
+  end <- clock/monotonic-ns
+  case (written, finished) of
+    (Wrong found, _) -> failed found
+    (_, Wrong found) -> failed found
+    (Fine done, Fine _) -> do
+      say (string/concat-all
+        [out, ": ", counted done.pages "page", " and ", counted done.others "other file"
+        , ", ", nat-to-string done.changed, " changed, ", nat-to-string done.removed, " removed, in "
+        , string/from-u64 (div-u64 (saturating-sub-u64 end start) 1000000), " ms"])
+      0
+
+-- | Make every page, and write none.
+look-over: Site -> [IO] Int
+look-over given = do
+  made <- made-by given (Setting { drafts = True, developing = False })
+  case made of
+    Wrong found -> failed found
+    Fine outputs -> case faults outputs of
+      [] -> do
+        say (counted (length-nat outputs) "file" <> " to make, and nothing wrong")
+        0
+      found -> failed found
+
+failed: List Problem -> [IO] Int
+failed found = do
+  complain-of found
+  1
+
+counted: Nat -> String -> String
+counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
+
+work-on: Site -> Words -> Program Int
+work-on given asked = do
+  let make = \_ -> made-by given (Setting { drafts = not (has "no-drafts" asked), developing = True })
+  now <- preview/first given.watches make
+  start-with [] asked (local now
+    (\state request -> preview/answer state request)
+    (\state -> preview/renew make state))
+
+show-finished: Site -> Words -> Program Int
+show-finished given asked =
+  let out = maybe given.out identity (option "out" asked)
+  in start-with [] asked (local () (\_ request -> from-folder out request) (\state -> (state, [])))
+
+-- | Nothing here needs a secret, because there are no live pages.
+local: s -> (s -> WireRequest -> [IO, STM] Answer) -> (s -> [IO, STM] (s, List Message)) -> App s
+local state answer every =
+  App { ..app-with (string/to-bytes "nothing here is signed") state answer, every }

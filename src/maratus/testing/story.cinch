@@ -1,0 +1,837 @@
+-- What people do on a site, and what they see there, without a browser or a server:
+--
+--     story "everybody sees a vote" (only (poll votes))
+--       [ person "Vera" [visit "/"]
+--       , person "Edda" [visit "/", click "Salad"]
+--       , person "Vera" [reads "output" ["0", "1", "0"]]
+--       ]
+--
+-- Links, buttons and fields go by the names that people see. Each person has cookies and one
+-- page of their own, and a live page stays connected, so it hears about what others do.
+--
+-- No script runs, and styles don't count. What needs those is for a test in a browser. So is
+-- what `maratus/serve` does before it asks the site, such as rejecting forms of other sites
+-- and requests that are too long.
+import algebra/semigroup
+import data/bytes as bytes
+import data/json
+import data/list (concat, length-nat)
+import data/string as string
+import effect/stm (STM)
+import effect/test (Fail, Pass)
+import text/html/document (Node)
+import text/http as http
+import text/http (WireRequest, WireResponse)
+import text/hex as hex
+import text/json as json
+import text/sha256 as sha256
+import text/show (nat-to-string)
+import text/url (query-escape-text)
+import web/html as Html
+import web/types (SafeHtml, safe-html-raw)
+import syntax web/html as html
+
+import maratus/addresses (absolute, is-local)
+import maratus/files as files
+import maratus/live (Event, Go, Message, Page, Session, Stay)
+import maratus/live as live
+import maratus/serve (Answer, FromFile, Live, News, Reply, Telling, refusal-in)
+import maratus/testing (Test)
+import maratus/testing/page (
+  Element, answered, boxes, called, default-button, described, elements, focused, form-answered,
+  form-data, form-fields, form-of, given, has, is-off, is-same-choice, is-ticked, joined-words,
+  labelled, matching, missing, name-of, nearest, options, patched, picked, rejoined, text-of,
+  ticked, together, typed, unfocused, unsent, usable
+)
+import maratus/testing/page as seen
+import maratus/words (after, before, split, without-start)
+
+export Site, only
+export Step, story, person, within, beside, click-nth
+export visit, click, fill, choose, tick, untick, enter, reload, disconnect, reconnect, meanwhile
+export sees, sees-no, reads, at, titled, answers, up-to-date
+export World, Deed, Outcome (..), world, deeds, all-done, done, offers, look, trouble, said
+
+-- | What answers requests, as in `App`.
+type Site = WireRequest -> [IO, STM] Answer
+
+-- | A site that has only this page, at `/`.
+only: Page -> Site
+only shown = \request -> case http/req-path request of
+  "/" -> Live shown with-title
+  _ -> Reply (http/response-text 404 "Not found")
+
+with-title: (title: String) -> SafeHtml -> SafeHtml
+with-title title content = Html/render-html-document (html!{<html lang="en"><head><title>{title}</title></head><body>{content}</body></html>})
+
+-- | Something that people do or see.
+data Step
+  | One Deed
+  | Several (Place -> Place) (List Step)
+
+-- | One thing that somebody does.
+data Deed = { words: String, act: Place -> World -> [IO, STM] Outcome, place: Place }
+
+-- | Who does it, and in which part of the page.
+data Place = { who: String, parts: List Part }
+
+data Part
+  | Within String
+  | Beside String
+
+-- | What came of a step.
+data Outcome
+  | Done World
+  -- | There's no way to do it, such as a button that isn't there. The text says why.
+  | Impossible String
+  -- | It isn't as it has to be.
+  | Wrong String
+
+-- | Everybody, and what they have in front of them.
+data World = { site: Site, people: List Person }
+
+data Person = { name: String, cookies: List (String, String), open: Option Open }
+
+-- | An open page. Of another site, only the address is known.
+data Open = {
+  address: String,
+  status: Nat,
+  tree: Node,
+  live: Option Connected,
+  is-elsewhere: Bool,
+}
+
+-- | `waiting` has the changes since the connection broke, each with the number of the element
+-- whose `phx-change` it is.
+data Connected = {
+  session: Session,
+  around: String -> SafeHtml -> SafeHtml,
+  is-on: Bool,
+  waiting: List (Nat, Event),
+}
+
+-- Stories
+
+-- | Do all this in order, up to the first thing that can't be done or isn't as it has to be.
+-- The message shows the steps up to there, and the page as this person sees it.
+story: (name: String) -> Site -> List Step -> [IO, STM] Test
+story name site steps = do
+  outcome <- all-done (world site) (deeds steps) []
+  (name, [case outcome of
+    Ok _ -> Pass name
+    Err message -> Fail "" message])
+
+-- | Do these in order, and give what there is after them. The error has all steps up to the
+-- one that didn't work.
+all-done: World -> List Deed -> (before: List Deed) -> [IO, STM] Result String World
+all-done now all before = case all of
+  [] -> Ok now
+  deed : rest -> do
+    outcome <- done now deed
+    case outcome of
+      Done after -> all-done after rest (deed : before)
+      Impossible why -> Err (trouble now (reverse before) deed why)
+      Wrong why -> Err (trouble now (reverse before) deed why)
+
+-- | What went wrong with a step, after which others, and what this person had in front of them.
+trouble: World -> (before: List Deed) -> Deed -> (why: String) -> String
+trouble now before deed why = string/join (concat
+  [map shown-deed before, [shown-deed deed <> "   <- " <> why, ""], shown-world deed.place.who now]) "\n"
+
+-- | A site that nobody has visited yet.
+world: Site -> World
+world site = World { site, people = [] }
+
+-- | All steps as a flat list, in which each deed knows who does it.
+deeds: List Step -> List Deed
+deeds steps = concat-map (\step -> flat step (Place { who = "Somebody", parts = [] })) steps
+
+flat: Step -> Place -> List Deed
+flat step place = case step of
+  One deed -> [Deed { ..deed, place }]
+  Several change steps -> flat-all steps (change place)
+
+flat-all: List Step -> Place -> List Deed
+flat-all steps place = case steps of
+  [] -> []
+  first : rest -> append (flat first place) (flat-all rest place)
+
+-- | Do one step of a story.
+done: World -> Deed -> [IO, STM] Outcome
+done now deed = deed.act deed.place now
+
+shown-deed: Deed -> String
+shown-deed deed = deed.place.who <> "  " <> said deed
+
+-- | A step as it's written in the story.
+said: Deed -> String
+said deed = string/join (append (map (\part -> case part of
+  Within selector -> "within " <> quoted selector
+  Beside text -> "beside " <> quoted text) (reverse deed.place.parts)) [deed.words]) " "
+
+quoted: String -> String
+quoted words = "\"" <> words <> "\""
+
+-- | What somebody has in front of them, as lines of text.
+shown-world: (who: String) -> World -> List String
+shown-world who now = case map (\one -> one.open) (known who now) of
+  Some (Some open) -> (who <> " sees this at " <> open.address <> ":") : map (\line -> "  " <> line) (described open.tree)
+  _ -> [who <> " has no page open."]
+
+-- | Somebody does all this. The first person of a story without a name is Somebody.
+person: (name: String) -> List Step -> Step
+person name steps = Several (\place -> Place { ..place, who = name }) steps
+
+-- | Look only at what's in the elements that this CSS selector finds.
+within: (selector: String) -> List Step -> Step
+within selector steps = Several (\place -> Place { ..place, parts = Within selector : place.parts }) steps
+
+-- | Look only at the row, list item, article, section, group of fields or form that has this
+-- text, as in `beside "Ada Lovelace" [click "Edit"]`.
+beside: (text: String) -> List Step -> Step
+beside text steps = Several (\place -> Place { ..place, parts = Beside text : place.parts }) steps
+
+deed: String -> (Place -> World -> [IO, STM] Outcome) -> Step
+deed words act = One (Deed { words, act, place = Place { who = "", parts = [] } })
+
+-- People
+
+known: String -> World -> Option Person
+known name now = find (\one -> one.name == name) now.people
+
+-- This person as they are now, or a new one
+somebody: String -> World -> Person
+somebody name now = maybe (Person { name, cookies = [], open = None }) identity (known name now)
+
+with-person: Person -> World -> World
+with-person one now = World { ..now, people =
+  if is-some (known one.name now) then map (\other -> if other.name == one.name then one else other) now.people
+    else append now.people [one] }
+
+-- | Do something with the page that this person has open.
+with-page: Place -> World -> (Person -> Open -> [IO, STM] Outcome) -> [IO, STM] Outcome
+with-page place now act = case known place.who now of
+  Some one -> case one.open of
+    Some open -> act one open
+    None -> Impossible (place.who <> " has no page open")
+  None -> Impossible (place.who <> " has no page open")
+
+-- | The same with the elements in the part of the page that the step is about.
+with-part: Place -> World -> (Person -> Open -> List Element -> List Element -> [IO, STM] Outcome) -> [IO, STM] Outcome
+with-part place now act = with-page place now (\one open -> do
+  let all = elements open.tree
+  case narrowed (reverse place.parts) open.tree all of
+    Err why -> Impossible why
+    Ok part -> act one open all part)
+
+-- The elements that are in all of these, one in the other
+narrowed: List Part -> Node -> List Element -> Result String (List Element)
+narrowed parts tree now = case parts of
+  [] -> Ok now
+  part : rest -> do
+    found <-? part-in part tree now
+    narrowed rest tree (filter (\each -> is-in found each || any (is-in found) each.around) now)
+
+is-in: List Element -> Element -> Bool
+is-in some one = any (\each -> each.at == one.at) some
+
+part-in: Part -> Node -> List Element -> Result String (List Element)
+part-in part tree now = case part of
+  Within selector -> do
+    found <-? matching selector tree
+    case filter (is-in now) found of
+      [] -> Err ("there's nothing for " <> quoted selector)
+      some -> Ok some
+  Beside text ->
+    let
+      wanted = joined-words text
+      groups = filter (\one -> is-group one && contains wanted (text-of one.inside)) now
+    in case filter (\one -> not (any (\other -> is-in other.around one) groups)) groups of
+      [innermost] -> Ok [innermost]
+      [] -> Err ("there are no rows, items and the like with " <> quoted text)
+      several -> Err ("there are " <> nat-to-string (length-nat several) <> " rows, items and the like with " <> quoted text)
+
+-- Those that aren't in another one of them
+outermost: List Element -> List Element
+outermost some = filter (\one -> not (any (is-in some) one.around)) some
+
+is-group: Element -> Bool
+is-group one = elem one.name groups || has "phx-key" one || given "role" one == Some "group"
+
+groups: List String
+groups = ["li", "tr", "article", "section", "fieldset", "form", "dialog", "details", "figure", "aside", "nav", "header", "footer"]
+
+contains: (part: String) -> String -> Bool
+contains part words = part == "" || length-nat (split part words) > 1
+
+-- | A step for each link and button that somebody can click now.
+offers: (who: String) -> World -> List Step
+offers who now = case map (\one -> one.open) (known who now) of
+  Some (Some open) ->
+    let
+      all = elements open.tree
+      names = map (\one -> name-of all one) (filter (\one -> not (is-off one) && is-live-now open one) (usable all))
+    in map (\(name, number) -> person who [if count name names == 1 then click name else click-nth name number]) (with-turns names [])
+  _ -> []
+
+-- While a page isn't connected, only what works without the server's news counts.
+is-live-now: Open -> Element -> Bool
+is-live-now open one = case open.live of
+  Some live | not live.is-on -> is-none (nearest (has "phx-click") one) && is-none (nearest (has "phx-submit") one)
+  _ -> True
+
+count: String -> List String -> Nat
+count name names = length-nat (filter (\other -> other == name) names)
+
+-- Each name, and how often it has come up by then
+with-turns: List String -> (before: List String) -> List (String, Nat)
+with-turns names before = case names of
+  [] -> []
+  name : rest -> (name, count name before + 1) : with-turns rest (name : before)
+
+is-connected: Open -> Bool
+is-connected open = maybe False (\live -> live.is-on) open.live
+
+-- | Where things stand, going by everything that's in the pages people have open, and in those
+-- they would have if they loaded them again. Two worlds with the same text are taken for the
+-- same.
+look: World -> [IO, STM] String
+look now = do
+  each <- look-each now now.people
+  hex/encode (sha256/sum (string/to-bytes (string/join each "\n\n")))
+
+look-each: World -> List Person -> [IO, STM] List String
+look-each now people = case people of
+  [] -> []
+  one : rest -> do
+    here <- (case one.open of
+      None -> one.name
+      Some open -> do
+        fresh <- renewed now one open
+        string/join (concat
+          [ [one.name, open.address, if is-connected open then "connected" else "", seen/exact open.tree]
+          , maybe [] (\live -> map (\(_, event) -> event.name <> maybe "" identity (string/from-bytes (json/ordered-bytes event.value))) live.waiting) open.live
+          , either (\why -> [why]) (\other -> [other.address, seen/exact other.tree]) fresh ]) "\n")
+    others <- look-each now rest
+    here : others
+
+-- What this person would have after loading the page again
+renewed: World -> Person -> Open -> [IO, STM] Result String Open
+renewed now one open = if open.is-elsewhere then Ok open else do
+  outcome <- load (World { ..now, people = [one] }) one (get open.address) 10
+  case outcome of
+    Done there -> case map (\other -> other.open) (known one.name there) of
+      Some (Some fresh) -> Ok fresh
+      _ -> Err "there's no page"
+    Impossible why -> Err why
+    Wrong why -> Err why
+
+-- Requests
+
+-- | Ask for a page, go where the answer leads, and look at what's there.
+load: World -> Person -> WireRequest -> (left: Nat) -> [IO, STM] Outcome
+load now one request left = do
+  answer <- now.site (with-headers one request)
+  case answer of
+    Reply response -> arrive now one request response [] left
+    Telling messages response -> arrive now one request response messages left
+    FromFile name response -> do
+      content <- files/read name
+      arrive now one request (maybe (http/response-text 404 "") (http/resp-with-body response) content) [] left
+    News _ -> Wrong (http/req-request-uri request <> " is a stream of events, which isn't a page")
+    Live shown around -> do
+      -- The server makes the state twice: for the first answer, and once the page connects.
+      first <- live/begin shown
+      again <- live/begin shown
+      case (first, again) of
+        (Ok _, Ok session) -> Done (with-person ({ ..one, open = Some (Open
+          { address = http/req-request-uri request, status = 200, tree = drawn around session
+          , live = Some (Connected { session, around, is-on = True, waiting = [] }), is-elsewhere = False }) }) now)
+        (Err refusal, _) -> arrive now one request (refusal-in around refusal) [] left
+        (_, Err refusal) -> arrive now one request (refusal-in around refusal) [] left
+
+drawn: (String -> SafeHtml -> SafeHtml) -> Session -> Node
+drawn around session = seen/page (safe-html-raw (around (live/title session) (live/html session)))
+
+arrive: World -> Person -> WireRequest -> WireResponse -> List Message -> (left: Nat) -> [IO, STM] Outcome
+arrive now given-person request response messages left = do
+  let
+    one = { ..given-person, cookies = foldl with-cookie given-person.cookies (http/resp-header-values response "Set-Cookie") }
+    address = http/req-request-uri request
+  heard <- spread messages (with-person one now)
+  let there = somebody one.name heard
+  case leads-to address response of
+    Here -> Done (with-person ({ ..there, open = Some (Open
+      { address, status = http/resp-status response, tree = tree-of response, live = None, is-elsewhere = False }) }) heard)
+    Away place -> Done (with-person ({ ..there, open = Some (elsewhere place) }) heard)
+    To next ->
+      if left == 0 then Wrong (address <> " leads from one address to the next without an end")
+        else load heard there (get next) (left - 1)
+
+-- Where the browser goes after an answer
+data Way
+  | Here
+  | To String
+  | Away String
+
+leads-to: (address: String) -> WireResponse -> Way
+leads-to address response = case http/resp-header response "Location" of
+  Some place | is-redirect (http/resp-status response) -> maybe (Away place) To (led-to address place)
+  _ -> Here
+
+is-redirect: Nat -> Bool
+is-redirect status = elem status redirects
+
+redirects: List Nat
+redirects = [301, 302, 303, 307, 308]
+
+tree-of: WireResponse -> Node
+tree-of response =
+  let body = maybe "" identity (string/from-bytes (http/resp-body response))
+  in case http/resp-header response "Content-Type" of
+    Some kind | is-some (without-start "text/html" kind) -> seen/page body
+    _ -> seen/page ("<pre>" <> string/concat-all (map (\c -> if c == '<' then "&lt;" else if c == '&' then "&amp;" else string/pack [c]) (string/unpack body)) <> "</pre>")
+
+elsewhere: String -> Open
+elsewhere address = Open { address, status = 200, tree = seen/page "", live = None, is-elsewhere = True }
+
+-- | The address on this site that a link leads to, or None if it's another site.
+led-to: (page: String) -> (link: String) -> Option String
+led-to page link =
+  let
+    -- A link that has only a `#…` keeps the `?…` of the page.
+    address = if before "#" link == "" then before "#" page else absolute "" (before "?" (before "#" page)) (before "#" link)
+  in if is-local address then Some address else None
+
+get: String -> WireRequest
+get address = http/new-request "GET" address (bytes/new 0)
+
+with-headers: Person -> WireRequest -> WireRequest
+with-headers one request =
+  let
+    named = http/req-with-host request "localhost"
+    fetched = http/req-with-header named "Sec-Fetch-Site" "same-origin"
+    jar = string/join (map (\(name, value) -> name <> "=" <> value) one.cookies) "; "
+  in if jar == "" then fetched else http/req-with-header fetched "Cookie" jar
+
+-- | Keep what a `Set-Cookie` says, or forget a cookie that ends with it.
+with-cookie: List (String, String) -> String -> List (String, String)
+with-cookie cookies header =
+  let
+    pair = before ";" header
+    name = joined-words (before "=" pair)
+    others = filter (\(other, _) -> other /= name) cookies
+    ends = any (\part -> joined-words part == "Max-Age=0") (split ";" header)
+  in if ends then others else (name, joined-words (maybe "" identity (after "=" pair))) : others
+
+-- Live pages
+
+-- | Send an event of a live page, and pass on the news that it leads to.
+send: World -> Person -> Open -> Event -> [IO, STM] Outcome
+send now one open event = case open.live of
+  Some live | live.is-on -> do
+    (reaction, _) <- live/react live.session event
+    let shown = shown-again True open live reaction.session
+    after <- spread reaction.messages (with-person ({ ..one, open = Some shown }) now)
+    case reaction.next of
+      Stay -> Done after
+      Go address -> go-to after (somebody one.name after) open address
+  _ -> Impossible "the page isn't connected"
+
+shown-again: (is-answer: Bool) -> Open -> Connected -> Session -> Open
+shown-again is-answer open live session =
+  Open { ..open, tree = patched is-answer open.tree (drawn live.around session), live = Some (Connected { ..live, session }) }
+
+-- A link to a part of the page that's already open only moves the page.
+go-to: World -> Person -> Open -> (link: String) -> [IO, STM] Outcome
+go-to now one open link = case led-to open.address link of
+  Some address | address == open.address && contains "#" link -> Done now
+  Some address -> load now one (get address) 10
+  None -> if any (\start -> is-some (without-start start link)) ["http:", "https:", "//"]
+    then Done (with-person ({ ..one, open = Some (elsewhere link) }) now)
+    -- Such as `mailto:`, which opens another program
+    else Done now
+
+-- | Pass news on to every connected page that follows it, as the server does.
+spread: List Message -> World -> [IO, STM] World
+spread messages now = case messages of
+  [] -> now
+  first : rest -> do
+    people <- told-each first now.people
+    spread rest (World { ..now, people })
+
+told-each: Message -> List Person -> [IO, STM] List Person
+told-each news people = case people of
+  [] -> []
+  one : rest -> do
+    after <- (case one.open of
+      Some open -> do
+        shown <- told-page news open
+        { ..one, open = Some shown }
+      None -> one)
+    others <- told-each news rest
+    after : others
+
+told-page: Message -> Open -> [IO, STM] Open
+told-page news open = case open.live of
+  Some live | live.is-on && any (\topic -> elem topic (news.topic : news.also)) (live/topics live.session) -> do
+    (session, change) <- live/hear live.session [news]
+    case change of
+      None -> Open { ..open, live = Some (Connected { ..live, session }) }
+      Some _ -> shown-again False open live session
+  _ -> open
+
+-- What people do
+
+-- | Go to an address, as if it was typed into the browser.
+visit: (address: String) -> Step
+visit address = deed ("visit " <> quoted address) (\place now -> load now (somebody place.who now) (get address) 10)
+
+-- | Click a link, a button or something else that reacts to it. A part of its name is enough
+-- if there's nothing with exactly this name.
+click: (name: String) -> Step
+click name = deed ("click " <> quoted name) (\place now -> with-part place now (\one open all part -> do
+  let candidates = usable part
+  case alike (called name all candidates) of
+    [] -> Impossible ("there's nothing to click called " <> quoted name <> offered (map (\each -> name-of all each) candidates))
+    [button] | is-off button -> Impossible (quoted name <> " is disabled")
+    [button] -> press now one (left-field open) all button
+    several -> Impossible ("there are " <> nat-to-string (length-nat several) <> " to click called " <> quoted name <> ". Say which with `beside` or `within`")))
+
+-- | Click one of several that have the same name, counted from 1.
+click-nth: (name: String) -> Nat -> Step
+click-nth name number = deed ("click " <> quoted name <> " number " <> nat-to-string number) (\place now -> with-part place now (\one open all part -> do
+  case drop (if number > 0 then number - 1 else 0) (filter (\each -> name-of all each == name) (usable part)) of
+    button : _ | not (is-off button) -> press now one (left-field open) all button
+    _ -> Impossible "it isn't there"))
+
+-- A click takes the focus away from the field that somebody was in.
+left-field: Open -> Open
+left-field open = Open { ..open, tree = unfocused open.tree }
+
+offered: List String -> String
+offered names = case names of
+  [] -> ", or anything else"
+  _ -> ". There's " <> string/join (map quoted names) ", "
+
+-- Several links to the same address are as good as one.
+alike: List Element -> List Element
+alike found = case found of
+  first : _ : _ | first.name == "a" && not (any (\one -> one.name /= "a" || given "href" one /= given "href" first) found) -> [first]
+  _ -> found
+
+press: World -> Person -> Open -> List Element -> Element -> [IO, STM] Outcome
+press now one open all button = case (in-live open (nearest (has "phx-click") button), nearest (\each -> each.name == "a" && has "href" each) button, form-of all button) of
+  (Some bound, _, _) -> send now one open (Event
+    { name = maybe "" identity (given "phx-click" bound), kind = "click", value = object (phx-values bound) })
+  (_, Some link, _) -> go-to now one open (maybe "" identity (given "href" link))
+  (_, _, Some form) | is-submit button -> submitted now one open all form (Some button)
+  _ | has "commandfor" button || has "popovertarget" button || button.name == "summary" -> Done now
+  _ -> Impossible (quoted (name-of all button) <> " does nothing without a script")
+
+is-submit: Element -> Bool
+is-submit one = maybe "submit" identity (given "type" one) == "submit" || given "type" one == Some "image"
+
+-- Only what's in a live page can send events.
+in-live: Open -> Option Element -> Option Element
+in-live open found = if is-some open.live then found else None
+
+phx-values: Element -> List (String, Json)
+phx-values one = filter-map (\(name, value) -> map (\short -> (short, JStr value)) (without-start "phx-value-" name)) one.attributes
+
+submitted: World -> Person -> Open -> List Element -> (form: Element) -> (button: Option Element) -> [IO, STM] Outcome
+submitted now one open all form button =
+  let
+    empty = if has "novalidate" form || maybe False (has "formnovalidate") button then [] else missing all form
+    data-given = form-data all form button
+    setting name = case button of
+      Some pressed | is-some (given ("form" <> name) pressed) -> given ("form" <> name) pressed
+      _ -> given name form
+  in case (empty, in-live open (nearest (has "phx-submit") form)) of
+    (_ : _, _) -> Impossible ("the browser doesn't send the form without " <> string/join (map quoted empty) " and ")
+    (_, Some bound) -> send now one ({ ..open, tree = form-answered (form-fields all form) open.tree }) (Event
+      { name = maybe "" identity (given "phx-submit" bound), kind = "submit"
+      , value = object (append (phx-values bound) (as-json data-given)) })
+    _ -> case (led-to open.address (maybe open.address identity (setting "action")), setting "method") of
+      (_, Some "dialog") -> Done now
+      (None, _) -> Impossible "the form goes to another site"
+      (Some address, Some method) | method == "post" || method == "POST" -> load now one
+        (http/req-with-header (http/new-request "POST" address (string/to-bytes (url-encoded data-given)))
+          "Content-Type" "application/x-www-form-urlencoded") 10
+      (Some address, _) -> load now one (get (before "?" address <> "?" <> url-encoded data-given)) 10
+
+url-encoded: List (String, String) -> String
+url-encoded pairs = string/join (map (\(name, value) -> query-escape-text name <> "=" <> query-escape-text value) pairs) "&"
+
+-- | What the browser's client makes of the fields of a form: one text for each name, and a
+-- list for a name that ends in `[]`.
+as-json: List (String, String) -> List (String, Json)
+as-json pairs = foldl (\found (name, value) -> case seen-list name of
+  Some short -> put short (as-list (append (list-in short found) [JStr value])) found
+  None -> put name (JStr value) found) [] pairs
+
+seen-list: String -> Option String
+seen-list name = case split "[]" name of
+  [short, ""] -> Some short
+  _ -> None
+
+list-in: String -> List (String, Json) -> List Json
+list-in name found = case lookup name found of
+  Some list -> items list
+  None -> []
+
+items: Json -> List Json
+items list = case list of
+  JArr first rest -> first : items rest
+  _ -> []
+
+as-list: List Json -> Json
+as-list all = foldr (\one rest -> JArr one rest) JArrEnd all
+
+put: String -> Json -> List (String, Json) -> List (String, Json)
+put name value found =
+  if is-some (lookup name found) then map (\(other, old) -> if other == name then (other, value) else (other, old)) found
+    else append found [(name, value)]
+
+object: List (String, Json) -> Json
+object found = foldr (\(name, value) rest -> JObj name value rest) JObjEnd (foldl (\all (name, value) -> put name value all) [] found)
+
+-- | Type into the field with this label, in place of what's there.
+fill: (label: String) -> (text: String) -> Step
+fill label text = deed ("fill " <> quoted label <> " " <> quoted text) (\place now ->
+  in-field place now label (\one -> not (boxes "checkbox" one || boxes "radio" one || one.name == "select")) (\_ field tree -> Ok (typed field.at text tree)))
+
+-- | Choose an option of the list with this label, or of the group of buttons. If it's chosen
+-- already, browsers send nothing.
+choose: (label: String) -> (option: String) -> Step
+choose label option = deed ("choose " <> quoted label <> " " <> quoted option) (\place now -> with-part place now (\one open all part -> do
+  let
+    lists = labelled label (\each -> each.name == "select") all part
+    group = filter (\each -> boxes "radio" each && any (is-group-called label all) each.around) part
+  case (lists, group) of
+    (Ok list, _) -> case find (\(value, words) -> words == option || value == option) (options list) of
+      Some (value, _) -> change now one open all list (picked list.at value open.tree)
+      None -> Impossible (quoted label <> " has no option " <> quoted option <> offered (map (\(_, words) -> words) (options list)))
+    (Err why, []) -> Impossible why
+    (_, _) -> case labelled option (boxes "radio") all group of
+      Err why -> Impossible why
+      Ok button -> change now one open all button (ticked button.at True open.tree)))
+
+is-group-called: String -> List Element -> Element -> Bool
+is-group-called label all one = case one.name of
+  "fieldset" -> any (\each -> each.name == "legend" && text-of each.inside == joined-words label) (elements one.inside)
+  _ -> given "role" one == Some "radiogroup" && name-of all one == joined-words label
+
+-- | Tick a box, or choose a radio button. If it's ticked already, nothing is sent.
+tick: (label: String) -> Step
+tick label = deed ("tick " <> quoted label) (\place now ->
+  in-field place now label (\one -> boxes "checkbox" one || boxes "radio" one) (\_ field tree -> Ok (ticked field.at True tree)))
+
+-- | Take the tick out of a box.
+untick: (label: String) -> Step
+untick label = deed ("untick " <> quoted label) (\place now ->
+  in-field place now label (boxes "checkbox") (\_ field tree -> Ok (ticked field.at False tree)))
+
+in-field: Place -> World -> (label: String) -> (Element -> Bool) -> (List Element -> Element -> Node -> Result String Node) -> [IO, STM] Outcome
+in-field place now label wanted act = with-part place now (\one open all part ->
+  case labelled label wanted all part of
+    Err why -> Impossible why
+    Ok field | is-off field -> Impossible (quoted label <> " is disabled")
+    Ok field | has "readonly" field -> Impossible (quoted label <> " can only be read")
+    Ok field -> case act all field open.tree of
+      Err why -> Impossible why
+      Ok tree -> change now one open all field tree)
+
+-- | The page after somebody has changed a field. A live page hears about it if the field or
+-- its form has a `phx-change`.
+change: World -> Person -> Open -> List Element -> Element -> Node -> [IO, STM] Outcome
+change now one open before field tree = do
+  let
+    after = Open { ..open, tree }
+    all = elements tree
+    now-field = maybe field identity (find (\each -> each.at == field.at) all)
+  if is-same-choice field now-field then Done (with-person ({ ..one, open = Some (Open { ..open, tree = focused field.at open.tree }) }) now)
+    else case in-live open (nearest (has "phx-change") now-field) of
+    None -> Done (with-person ({ ..one, open = Some after }) now)
+    Some bound -> do
+      let
+        name = maybe "" identity (given "name" now-field)
+        found = case form-of all now-field of
+          Some form -> append (as-json (form-data all form None)) [("_target", as-list [JStr name])]
+          None -> [("value", if boxes "checkbox" now-field then JBool (is-ticked now-field) else JStr (seen/value now-field))]
+        sent = if bound.name == "form" then form-fields all bound else together all now-field
+        event = changing bound (maybe "" identity (given "phx-change" bound)) found
+      case open.live of
+        Some live | not live.is-on -> Done (with-person ({ ..one, open = Some (Open
+          { ..after, live = Some (Connected { ..live, waiting = append live.waiting [(bound.at, event)] }) }) }) now)
+        _ -> send now one ({ ..after, tree = answered sent tree }) event
+
+changing: (bound: Element) -> (name: String) -> List (String, Json) -> Event
+changing bound name found = Event { name, kind = "change", value = object (append (phx-values bound) found) }
+
+-- | Press Enter in the field that was filled in last.
+enter: Step
+enter = deed "enter" (\place now -> with-page place now (\one open -> do
+  let all = elements open.tree
+  case find (has seen/focus-mark) all of
+    None -> Impossible (place.who <> " isn't in a field")
+    Some field | field.name == "textarea" -> Impossible "Enter starts another line in this field"
+    Some field -> case form-of all field of
+      None -> Impossible "the field isn't in a form"
+      Some form -> case default-button all form of
+        Some button | is-off button -> Impossible (quoted (name-of all button) <> " is disabled")
+        Some button -> press now one open all button
+        None | length-nat (filter seen/is-line (form-fields all form)) > 1 ->
+          Impossible "Enter doesn't send this form, because it has several fields and no button"
+        None -> submitted now one open all form None))
+
+-- | Load the page again.
+reload: Step
+reload = deed "reload" (\place now -> with-page place now (\one open ->
+  if open.is-elsewhere then Impossible "it's another site's page" else load now one (get open.address) 10))
+
+-- | Lose the connection of a live page. It stays as it is, and hears no news.
+disconnect: Step
+disconnect = deed "disconnect" (\place now -> with-page place now (\one open -> case open.live of
+  Some live | live.is-on -> Done (with-person ({ ..one, open = Some (Open { ..open, live = Some (Connected { ..live, is-on = False }) }) }) now)
+  _ -> Impossible "the page isn't connected"))
+
+-- | Connect the page again. The server makes its state from the start, and the page sends what
+-- this person has put in forms with a `phx-change`. What they have changed in fields without one
+-- stays too.
+reconnect: Step
+reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> case open.live of
+  Some live | not live.is-on -> do
+    answer <- now.site (with-headers one (get open.address))
+    case answer of
+      Live shown around -> do
+        again <- live/begin shown
+        case again of
+          Ok session -> do
+            let
+              tree = rejoined open.tree (drawn around session)
+              again = filter-map (\(form, there, values) ->
+                if any (\(at, _) -> at == form.at) live.waiting then None
+                  else Some (changing there (maybe (maybe "" identity (given "phx-change" there)) identity (given "phx-auto-recover" there))
+                    (as-json values))) (unsent open.tree tree)
+              next = Open { ..open, tree, live = Some (Connected { session, around, is-on = True, waiting = [] }) }
+            sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address (append again (map (\(_, event) -> event) live.waiting))
+          Err Later -> Impossible "the page can't be shown now"
+          Err _ -> load now one (get open.address) 10
+      -- The browser loads what there is instead.
+      _ -> load now one (get open.address) 10
+  _ -> Impossible "the page is connected already"))
+
+-- What a page sends after a new connection, in order. Its fields keep what's in them until the
+-- last answer.
+sent-again: World -> (who: String) -> (address: String) -> List Event -> [IO, STM] Outcome
+sent-again now who address events = with-page (Place { who, parts = [] }) now (\one open ->
+  let
+    all = elements open.tree
+    settled = Open { ..open, tree = answered (filter (\each -> is-some (nearest (has "phx-change") each)) all) open.tree }
+  in case events of
+    _ | open.address /= address -> Done now
+    [] -> Done (with-person ({ ..one, open = Some settled }) now)
+    event : rest -> do
+      outcome <- send now one (if is-empty rest then settled else open) event
+      case outcome of
+        Done after -> sent-again after who address rest
+        other -> other)
+
+-- | Something that happens elsewhere, such as in another program. Its messages reach the open
+-- pages.
+meanwhile: (what: String) -> (Unit -> [IO, STM] List Message) -> Step
+meanwhile what act = deed ("meanwhile " <> quoted what) (\_ now -> do
+  messages <- act ()
+  after <- spread messages now
+  Done after)
+
+-- What people see
+
+judged: String -> (Open -> List Element -> List Element -> Option String) -> Step
+judged words judge = deed words (\place now -> with-part place now (\_ open all part ->
+  case judge open all part of
+    None -> Done now
+    Some why -> Wrong why))
+
+-- The text of the part of the page that the step is about
+part-text: Open -> List Element -> List Element -> String
+part-text open all part = if length-nat all == length-nat part then text-of open.tree
+  else string/join (map (\one -> text-of one.inside) (outermost part)) " "
+
+-- | This text is on the page.
+sees: (text: String) -> Step
+sees text = judged ("sees " <> quoted text) (\open all part ->
+  if contains (joined-words text) (part-text open all part) then None else Some "it isn't there")
+
+-- | The page, or the part of it, doesn't have this text.
+sees-no: (text: String) -> Step
+sees-no text = judged ("sees-no " <> quoted text) (\open all part ->
+  if contains (joined-words text) (part-text open all part) then Some "it's there" else None)
+
+-- | The elements for this CSS selector have exactly these texts, in this order. For fields,
+-- it's what's in them. `reads ".error" []` means that there are none.
+reads: (selector: String) -> (texts: List String) -> Step
+reads selector texts = judged ("reads " <> quoted selector <> " " <> listed texts) (\open _ part -> case matching selector open.tree of
+  Err why -> Some why
+  Ok found ->
+    let there = map (\one -> if elem one.name with-values then seen/value one else text-of one.inside)
+          (filter (\one -> any (\other -> other.at == one.at) part) found)
+    in if there == map joined-words texts then None else Some ("it's " <> listed there))
+
+with-values: List String
+with-values = ["input", "textarea", "select"]
+
+listed: List String -> String
+listed texts = "[" <> string/join (map quoted texts) ", " <> "]"
+
+-- | The address of the page, with what comes after a `?`.
+at: (address: String) -> Step
+at address = judged ("at " <> quoted address) (\open _ _ -> if open.address == address then None else Some ("it's " <> quoted open.address))
+
+-- | The page has exactly this title.
+titled: (title: String) -> Step
+titled title = judged ("titled " <> quoted title) (\_ all _ -> case find (\one -> one.name == "title") all of
+  Some one | text-of-title one == joined-words title -> None
+  Some one -> Some ("it's " <> quoted (text-of-title one))
+  None -> Some "the page has no title")
+
+text-of-title: Element -> String
+text-of-title one = joined-words (seen/raw-text one.inside)
+
+-- | The status of the page, such as 404.
+answers: (status: Nat) -> Step
+answers status = judged ("answers " <> nat-to-string status) (\open _ _ ->
+  if open.status == status then None else Some ("it's " <> nat-to-string open.status))
+
+-- | This live page has the same text as one that the same person opens now, so it has heard
+-- about everything. What's in the fields of forms doesn't count, but the options that a list
+-- offers do. If something else differs on purpose, such as which rows are open, name the part
+-- that has to be the same, as in `within "table" [up-to-date]`.
+up-to-date: Step
+up-to-date = deed "up-to-date" (\place now -> with-part place now (\one open _ _ -> if not (is-connected open) then Impossible "the page isn't connected" else do
+  fresh <- renewed now one open
+  case fresh of
+    Ok other ->
+      let
+        mine = in-part place open
+        theirs = in-part place other
+      in if mine == theirs then Done now else Wrong ("a new page has " <> different mine theirs)
+    Err why -> Wrong why))
+
+in-part: Place -> Open -> List String
+in-part place open =
+  let tree = seen/emptied open.tree
+  in case (place.parts, narrowed (reverse place.parts) tree (elements tree)) of
+    ([], _) -> described tree
+    (_, Ok part) -> concat-map (\one -> described one.inside) (outermost part)
+    _ -> []
+
+-- The first line that isn't the same
+different: List String -> List String -> String
+different mine theirs = case (mine, theirs) of
+  (a : rest, b : others) | a == b -> different rest others
+  (a : _, b : _) -> quoted b <> " where this one has " <> quoted a
+  ([], b : _) -> quoted b <> " at its end"
+  (a : _, []) -> "no " <> quoted a <> " at its end"
+  _ -> "the same"

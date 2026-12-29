@@ -1,6 +1,6 @@
 # Manuals of Cinch packages
 
-`cinchweb docs` makes the manual of a Cinch package as a static site. It has the
+`maratus docs` makes the manual of a Cinch package as a static site. It has the
 README and guides, a page for each public module with the types that the
 compiler checked and one with its source, and a search by name, by type and in
 the text. The pages work from a disk and in any folder of a site. Without
@@ -9,13 +9,13 @@ of all names.
 
 ```sh
 . ./env.sh                                    # in the folder of this workspace
-cinchweb docs path/to/package                 # writes path/to/package/build/docs
-cinchweb docs dev path/to/package             # shows it while you work on it
-cinchweb docs check path/to/package           # what it has, and what's wrong
-cinchweb docs all path/to/packages --out public
+maratus docs path/to/package                 # writes path/to/package/build/docs
+maratus docs dev path/to/package             # shows it while you work on it
+maratus docs check path/to/package           # what it has, and what's wrong
+maratus docs all path/to/packages --out public
 ```
 
-`cinchweb docs --help` has the options. `docs all` makes a manual for each
+`maratus docs --help` has the options. `docs all` makes a manual for each
 package that it finds, in `public/NAME/VERSION`, with a page that lists them.
 Their types link to each other's pages. `results.json` says how it went for each
 one, and the command ends with 1 if a package has no manual.

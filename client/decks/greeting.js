@@ -6,7 +6,7 @@ const stays = 12_000;
 
 export function greet() {
   // A program that drives a browser knows its way.
-  if (navigator.webdriver || isKnown(`cinchweb:greeted:${location.pathname}`)) return;
+  if (navigator.webdriver || isKnown(`maratus:greeted:${location.pathname}`)) return;
   const note = document.createElement("div");
   note.className = "deck-greeting";
   note.role = "status";

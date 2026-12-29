@@ -1,6 +1,6 @@
 # What Markdown can do
 
-CinchWeb reads [CommonMark](https://commonmark.org/) with what GitHub adds to it:
+Maratus reads [CommonMark](https://commonmark.org/) with what GitHub adds to it:
 tables, footnotes, task lists, struck text and bare links. The parser is GitHub's
 own. This page is about the rest.
 
@@ -41,7 +41,7 @@ Press <kbd>Ctrl</kbd> to stop.
 
 ```sh
 cd site
-cinchweb build
+maratus build
 ```
 
 ## Quotes, dashes and headings
@@ -64,7 +64,7 @@ A name that the site doesn't know is a mistake, with the line that it's in.
 
 The language after the fence colours the code, and `title="…"` puts a title above
 it. The names are the usual ones, such as `python`, `sql` or `sh`, and
-[cinchweb/highlight](../src/cinchweb/highlight.cinch) lists all 49. The colours
+[maratus/highlight](../src/maratus/highlight.cinch) lists all 49. The colours
 are made while the site is built, so pages need no script for them.
 
 ## HTML
@@ -103,8 +103,8 @@ one after it has tried the callouts. A site without a program only knows those.
 
 ## Changes of your own
 
-`cinchweb/markdown` gives a tree.
-[cinchweb/markdown/tree](../src/cinchweb/markdown/tree.cinch) has its types, and
+`maratus/markdown` gives a tree.
+[maratus/markdown/tree](../src/maratus/markdown/tree.cinch) has its types, and
 functions that go through all of it. `each-block` replaces every block with a
 list of blocks, and `each-inline` does so for the text in them. This is how the
 links beside headings get there:
@@ -118,7 +118,7 @@ with-anchors document = in-document (each-block (\node -> case node.block of
   _ -> [node])) document
 ```
 
-[cinchweb/markdown/links](../src/cinchweb/markdown/links.cinch) finds and
+[maratus/markdown/links](../src/maratus/markdown/links.cinch) finds and
 changes the address of every link and picture, also of those in HTML, and
-`sections` from [cinchweb/markdown/headings](../src/cinchweb/markdown/headings.cinch)
+`sections` from [maratus/markdown/headings](../src/maratus/markdown/headings.cinch)
 lists the headings for a table of contents.

@@ -1,6 +1,7 @@
-# CinchWeb
+# Maratus
 
-CinchWeb makes websites and web applications in [Cinch](https://cinch.systems/).
+Maratus makes websites and web applications in [Cinch](https://cinch.systems/).
+Its name is that of the [peacock spiders](https://en.wikipedia.org/wiki/Maratus).
 
 - A folder of Markdown is a site as it is, without any code.
 - A deck of slides is a Markdown file too.
@@ -11,9 +12,9 @@ CinchWeb makes websites and web applications in [Cinch](https://cinch.systems/).
 - A declaration of a table's labels, links and rights gives it lists and forms.
 
 ```sh
-cinchweb new garden
+maratus new garden
 cd garden
-cinchweb dev
+maratus dev
 ```
 
 This shows the site at `http://localhost:4000`, and shows it again when a file
@@ -39,17 +40,17 @@ the code for one.
 
 | For | Start with | And then |
 | --- | --- | --- |
-| sites | [cinchweb/plain](src/cinchweb/plain.cinch) for the usual one with changes, or [cinchweb/site](src/cinchweb/site.cinch) | [content](src/cinchweb/content.cinch), [content/links](src/cinchweb/content/links.cinch) and [decode](src/cinchweb/decode.cinch) to read files, [assets](src/cinchweb/assets.cinch), [vite](src/cinchweb/vite.cinch), [feed](src/cinchweb/feed.cinch), [sitemap](src/cinchweb/sitemap.cinch), [theme](src/cinchweb/theme.cinch) |
-| Markdown | [cinchweb/markdown](src/cinchweb/markdown.cinch) | [tree](src/cinchweb/markdown/tree.cinch), [html](src/cinchweb/markdown/html.cinch), [source](src/cinchweb/markdown/source.cinch), [headings](src/cinchweb/markdown/headings.cinch), [code](src/cinchweb/markdown/code.cinch), [links](src/cinchweb/markdown/links.cinch), [components](src/cinchweb/markdown/components.cinch), [untrusted](src/cinchweb/markdown/untrusted.cinch) |
-| slides | [cinchweb/decks](src/cinchweb/decks.cinch) | [player](src/cinchweb/decks/player.cinch) for the browser, [slides](src/cinchweb/decks/slides.cinch), [as-text](src/cinchweb/decks/as-text.cinch), [qr](src/cinchweb/qr.cinch) |
-| live pages | [cinchweb/live](src/cinchweb/live.cinch) | [serve](src/cinchweb/serve.cinch) and [program](src/cinchweb/program.cinch) for the server around them, [serve/folder](src/cinchweb/serve/folder.cinch), [action](src/cinchweb/live/action.cinch) for events with types, [uploads](src/cinchweb/uploads.cinch) |
-| databases | [cinchweb/data](src/cinchweb/data.cinch) | [open](src/cinchweb/data/open.cinch), [table](src/cinchweb/data/table.cinch) |
-| resources | [cinchweb/resource](src/cinchweb/resource.cinch) | [pages](src/cinchweb/resource/pages.cinch), [store](src/cinchweb/resource/store.cinch), [visit](src/cinchweb/resource/visit.cinch), [look](src/cinchweb/resource/look.cinch) |
-| tests | [cinchweb/testing](src/cinchweb/testing.cinch) | [story](src/cinchweb/testing/story.cinch), [explore](src/cinchweb/testing/explore.cinch), [data/testing](src/cinchweb/data/testing.cinch) |
+| sites | [maratus/plain](src/maratus/plain.cinch) for the usual one with changes, or [maratus/site](src/maratus/site.cinch) | [content](src/maratus/content.cinch), [content/links](src/maratus/content/links.cinch) and [decode](src/maratus/decode.cinch) to read files, [assets](src/maratus/assets.cinch), [vite](src/maratus/vite.cinch), [feed](src/maratus/feed.cinch), [sitemap](src/maratus/sitemap.cinch), [theme](src/maratus/theme.cinch) |
+| Markdown | [maratus/markdown](src/maratus/markdown.cinch) | [tree](src/maratus/markdown/tree.cinch), [html](src/maratus/markdown/html.cinch), [source](src/maratus/markdown/source.cinch), [headings](src/maratus/markdown/headings.cinch), [code](src/maratus/markdown/code.cinch), [links](src/maratus/markdown/links.cinch), [components](src/maratus/markdown/components.cinch), [untrusted](src/maratus/markdown/untrusted.cinch) |
+| slides | [maratus/decks](src/maratus/decks.cinch) | [player](src/maratus/decks/player.cinch) for the browser, [slides](src/maratus/decks/slides.cinch), [as-text](src/maratus/decks/as-text.cinch), [qr](src/maratus/qr.cinch) |
+| live pages | [maratus/live](src/maratus/live.cinch) | [serve](src/maratus/serve.cinch) and [program](src/maratus/program.cinch) for the server around them, [serve/folder](src/maratus/serve/folder.cinch), [action](src/maratus/live/action.cinch) for events with types, [uploads](src/maratus/uploads.cinch) |
+| databases | [maratus/data](src/maratus/data.cinch) | [open](src/maratus/data/open.cinch), [table](src/maratus/data/table.cinch) |
+| resources | [maratus/resource](src/maratus/resource.cinch) | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch), [visit](src/maratus/resource/visit.cinch), [look](src/maratus/resource/look.cinch) |
+| tests | [maratus/testing](src/maratus/testing.cinch) | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [data/testing](src/maratus/data/testing.cinch) |
 
 ## Limits
 
-Cinch is young and changes every day. This version of CinchWeb works with one
+Cinch is young and changes every day. This version of Maratus works with one
 revision of its compiler. Compiling the program of a small site takes half a
 minute, and that of an application with resources 50 to 70 seconds. Nobody has
 run it for the public yet. It has only been tested on Linux on x86-64.

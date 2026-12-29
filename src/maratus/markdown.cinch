@@ -1,0 +1,322 @@
+-- Markdown: CommonMark with GitHub's tables, footnotes, task lists, bare links and struck
+-- text, and the directives of remark-directive: `:::name[label]{attributes}` around blocks,
+-- and `::name[label]{attributes}` on a line of its own. cmark-gfm parses it, and the result is
+-- a tree that ordinary functions can change.
+import algebra/semigroup
+import data/bytes as bytes
+import data/machine
+import data/nat as nat
+import data/string as string
+import data/unicode as unicode
+import foreign/managed (with-alive)
+import text/scan as scan
+import text/strconv as strconv
+
+import maratus/markdown/cmark as cmark
+import maratus/markdown/directives (directive, extension)
+import maratus/markdown/tags (fields, put-back, taken)
+import maratus/markdown/tree (
+  AlignCentre, AlignLeft, AlignRight, Alignment, Block, Code, CodeText, Component, Document,
+  Emphasis, Heading, Html, HtmlText, Image, Inline, Item, Items, LineBreak, LineEnd, Link, Mark,
+  Node, Note, NoteMark, Paragraph, Quote, Rule, Strong, Struck, Table, Target, Text, Unaligned, Use
+)
+import maratus/memory (byte-at, int-at)
+import maratus/problem (Checked, Fine, Wrong, and-then, problem)
+import maratus/words (split, without-start)
+
+export Options (..), usual, read
+
+-- | How to read a text.
+data Options = {
+  -- | The number of the first line, if the text comes from the middle of a file.
+  first-line: Nat,
+  -- | Turn straight quotes, `--`, `---` and `...` into curly quotes, dashes and an ellipsis.
+  smart: Bool,
+  -- | Read tags with a capital letter as components, as in MDX, and `{/* … */}` as comments,
+  -- and leave out imports.
+  components: Bool,
+  -- | Whether there's more than CommonMark: what GitHub added, and directives.
+  additions: Bool,
+}
+
+-- | GitHub's additions, directives and curly quotes, without components.
+usual: Options
+usual = Options { first-line = 1, smart = True, components = False, additions = True }
+
+-- | Read a document. Any text is one, unless its blocks are nested hundreds deep. The tags of
+-- components can have mistakes.
+read: Options -> String -> [IO] Checked Document
+read options source =
+  if options.components then do
+    (marked, tags) <- taken options.first-line source
+    found <- parsed options marked
+    and-then (put-back tags) found
+  else parsed options source
+
+#[inline(never)]
+parsed: Options -> String -> [IO] Checked Document
+parsed options source = do
+  let input = string/to-bytes source
+  parser <- cmark/new-parser (flags options)
+  directives <- (if options.additions then with-additions parser else 0)
+  with-alive input (cmark/feed parser (bytes-data input) (bytes/len-i64 input))
+  document <- cmark/finish parser
+  first <- cmark/first-child document
+  fine <- fits 201 first
+  found <- (if fine then do
+      parts <- each (part (Reading { before = nat/saturating-sub options.first-line 1, smart = options.smart })) first []
+      Fine (Document { content = filter-map block-of parts, notes = numbered 1 (filter-map note-of parts) })
+    else Wrong [problem "" options.first-line "this is nested too deeply"])
+  cmark/free-node document
+  cmark/free-parser parser
+  (if directives == 0 then () else cmark/free-extension directives)
+  found
+
+-- | cmark's options: to replace what isn't UTF-8, and to know quotes and dashes, and footnotes.
+flags: Options -> I32
+flags options = wrapping-add-i32 512 (wrapping-add-i32 (if options.smart then 1024 else 0) (if options.additions then 8192 else 0))
+
+-- | Gives the extension for directives, which has to be freed after the document.
+with-additions: (parser: I64) -> [IO] I64
+with-additions parser = do
+  directives <- extension
+  cmark/attach parser directives
+  attach-named parser ["table", "strikethrough", "autolink", "tasklist"]
+  directives
+
+attach-named: (parser: I64) -> (names: List String) -> [IO] Unit
+attach-named parser names = case names of
+  [] -> ()
+  name : rest -> do
+    known <- cmark/extension-named name
+    cmark/attach parser known
+    attach-named parser rest
+
+-- | Whether nodes, from this one to the last of its siblings, are nested at most so deep.
+#[diverges]
+fits: (left: Nat) -> (node: I64) -> [IO] Bool
+fits left node =
+  if node == 0 then True else if left == 0 then False else do
+    child <- cmark/first-child node
+    inside <- fits (left - 1) child
+    next <- cmark/next node
+    if inside then fits left next else False
+
+-- | What a function makes of each node, from this one to the last of its siblings.
+#[diverges]
+each: forall a. ((node: I64) -> [IO] a) -> (node: I64) -> List a -> [IO] List a
+each make node found =
+  if node == 0 then reverse found else do
+    one <- make node
+    next <- cmark/next node
+    each make next (one : found)
+
+children: forall a. ((node: I64) -> [IO] a) -> (node: I64) -> [IO] List a
+children make node = do
+  first <- cmark/first-child node
+  each make first []
+
+count: I32 -> Nat
+count number = maybe 0 identity (nat/checked-from-i64 (i32-to-i64 number))
+
+-- What's on the top level: blocks, and after them the notes, in the order of their numbers
+data Part
+  | Shown Node
+  | Footnote Note
+
+block-of: Part -> Option Node
+block-of part = case part of
+  Shown node -> Some node
+  Footnote _ -> None
+
+note-of: Part -> Option Note
+note-of part = case part of
+  Shown _ -> None
+  Footnote note -> Some note
+
+numbered: Nat -> List Note -> List Note
+numbered next notes = case notes of
+  [] -> []
+  note : rest -> { ..note, number = next } : numbered (next + 1) rest
+
+data Reading = {
+  -- | How many lines are before the first one.
+  before: Nat,
+  smart: Bool,
+}
+
+part: Reading -> (node: I64) -> [IO] Part
+part reading node = do
+  kind <- cmark/kind-of node
+  if kind == "<unknown>" then do
+      name <- cmark/literal node
+      marks <- int-at node counted
+      content <- children (block reading) node
+      Footnote (Note { name, number = 0, marks = maybe 0 identity (nat/checked-from-i64 marks), content })
+    else do
+      shown <- block reading node
+      Shown shown
+
+-- | Where a node of cmark counts the marks of a footnote, and a mark those before it.
+counted: I64
+counted = 120
+
+#[diverges]
+block: Reading -> (node: I64) -> [IO] Node
+block reading node = do
+  kind <- cmark/kind-of node
+  start <- cmark/line-of node
+  let line = reading.before + count start
+  found <- (case kind of
+    "heading" -> do
+      level <- cmark/heading-level node
+      content <- inlines reading node
+      Heading (count level) None content
+    "code_block" -> do
+      info <- cmark/fence-info node
+      code <- cmark/literal node
+      Code info code
+    "block_quote" -> quote reading line node
+    "list" -> do
+      marker <- cmark/list-type node
+      first <- cmark/list-start node
+      tight <- cmark/is-tight node
+      items <- children (item reading) node
+      Items (if marker == 2 then Some (count first) else None) (tight /= 0) items
+    "thematic_break" -> Rule
+    "html_block" -> do
+      html <- cmark/literal node
+      Html html
+    "table" -> do
+      columns <- cmark/table-columns node
+      marks <- cmark/table-alignments node
+      aligned <- alignments marks (u16-to-nat columns)
+      rows <- children (children (inlines reading)) node
+      Table aligned rows
+    _ -> do
+      content <- inlines reading node
+      Paragraph content)
+  Node { line, block = found }
+
+-- | A quote, or a directive, which is one to cmark.
+#[diverges]
+quote: Reading -> (line: Nat) -> (node: I64) -> [IO] Block
+quote reading line node = do
+  content <- cmark/content node
+  first <- cmark/first-child node
+  case directive content of
+    None -> do
+      inside <- each (block reading) first []
+      Quote inside
+    Some found -> do
+      let labelled = is-some found.label
+      -- It's a paragraph without a line of its own.
+      label <- (if labelled then inlines ({ ..reading, before = line }) first else [])
+      rest <- (if labelled then cmark/next first else first)
+      inside <- each (block reading) rest []
+      Component (Use { name = found.name, label, given = fields line found.attributes, closed = found.closed, content = inside })
+
+#[diverges]
+item: Reading -> (node: I64) -> [IO] Item
+item reading node = do
+  kind <- cmark/kind-of node
+  done <- cmark/is-done node
+  content <- children (block reading) node
+  Item { task = if kind == "tasklist" then Some (done /= 0) else None, content }
+
+-- | One for each column, from the letters at an address.
+alignments: (address: I64) -> (columns: Nat) -> [IO] List Alignment
+alignments address columns =
+  if columns == 0 then [] else do
+    letter <- byte-at address 0
+    rest <- alignments (wrapping-add-i64 address 1) (columns - 1)
+    let one = case letter of
+          108 -> AlignLeft
+          99 -> AlignCentre
+          114 -> AlignRight
+          _ -> Unaligned
+    one : rest
+
+#[diverges]
+inlines: Reading -> (node: I64) -> [IO] List Inline
+inlines reading node = do
+  first <- cmark/first-child node
+  inlines-from reading first []
+
+#[diverges]
+inlines-from: Reading -> (node: I64) -> List Inline -> [IO] List Inline
+inlines-from reading node found =
+  if node == 0 then reverse found else do
+    one <- inline reading node
+    next <- cmark/next node
+    inlines-from reading next ((if reading.smart then after found one else one) : found)
+
+-- | A quote straight after code, emphasis or a link is an apostrophe, as in `cat`'s, and so is
+-- one before a year, as in '20. cmark opens a quotation there if the paragraph has another quote
+-- further on.
+after: List Inline -> Inline -> Inline
+after found one = case (found, one) of
+  (before : _, Text words) | is-word before -> Text (years (maybe words ("’" <> _) (without-start "‘" words)))
+  (_, Text words) -> Text (years words)
+  _ -> one
+
+years: String -> String
+years words = case split "‘" words of
+  start : quoted -> string/concat-all (start : map (\part -> (if is-year part then "’" else "‘") <> part) quoted)
+  [] -> words
+
+is-year: String -> Bool
+is-year words = string/length (scan/string-take-while unicode/is-digit (scan/string-take 3 words)) == 2
+
+is-word: Inline -> Bool
+is-word inline = case inline of
+  CodeText _ -> True
+  Emphasis _ -> True
+  Strong _ -> True
+  Link _ _ -> True
+  _ -> False
+
+#[diverges]
+inline: Reading -> (node: I64) -> [IO] Inline
+inline reading node = do
+  kind <- cmark/kind-of node
+  case kind of
+    "text" -> made Text node
+    "softbreak" -> LineEnd
+    "linebreak" -> LineBreak
+    "code" -> made CodeText node
+    "html_inline" -> made HtmlText node
+    "emph" -> around Emphasis reading node
+    "strong" -> around Strong reading node
+    "strikethrough" -> around Struck reading node
+    "link" -> to-target Link reading node
+    "image" -> to-target Image reading node
+    _ -> do
+      note <- cmark/note-of node
+      name <- cmark/literal note
+      number <- cmark/literal node
+      turn <- int-at node counted
+      NoteMark (Mark
+        { name
+        , number = maybe 0 identity (nat/checked-from-i64 (either (\_ -> 0) identity (strconv/atoi number)))
+        , turn = maybe 0 identity (nat/checked-from-i64 turn) })
+
+made: (String -> Inline) -> (node: I64) -> [IO] Inline
+made make node = do
+  words <- cmark/literal node
+  make words
+
+#[diverges]
+around: (List Inline -> Inline) -> Reading -> (node: I64) -> [IO] Inline
+around make reading node = do
+  content <- inlines reading node
+  make content
+
+#[diverges]
+to-target: (Target -> List Inline -> Inline) -> Reading -> (node: I64) -> [IO] Inline
+to-target make reading node = do
+  address <- cmark/address-of node
+  title <- cmark/title-of node
+  line <- cmark/line-of node
+  content <- inlines reading node
+  make (Target { address, title, line = reading.before + count line }) content

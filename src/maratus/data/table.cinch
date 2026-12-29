@@ -1,0 +1,462 @@
+-- Columns with types, conditions on them, and statements that were checked beforehand.
+--
+-- `maratus schema` writes a module `schema` from a project's migrations and statements.sql. For
+-- a table `person` it has
+--
+-- - the type `Person`, which only tells tables apart, as in `Id Person` and `Table Person`. One
+--   that Cinch has already gets another name: that of a table `option` is `OptionTable`
+-- - `person`, whose fields are the columns, as in `person.joined-on: Field Person (Option Date)`
+-- - `person-table`
+-- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type
+--   `PersonState` and the record `person-state`, as in `person-state.draft: Choice PersonState`
+--
+-- and `migrations`. A statement `people-of` is a `Lookup`, or a `Command` if it changes
+-- something. If it takes or gives several values, they're the records `PeopleOfParams` and
+-- `PeopleOfRow`.
+--
+-- So a column that the databases don't have doesn't compile, nor does one that's compared with
+-- a value of another type, or an id that belongs to another table. A condition is SQL, and only
+-- the database evaluates it. Lists, counts and changes use the same one.
+import data/list (nub)
+import data/string as string
+import data/time/date (Date)
+import data/time/date as date
+import data/time/timestamp (Timestamp)
+import data/time/timestamp as timestamp
+import data/unicode as unicode
+import effect/stm (STM)
+import text/json/types (FromJSON, ToJSON, parse-json, to-encoding, to-json)
+
+import maratus/data (
+  Cell, Day, Days, Empty, Failure, Fault, Flag, Flags, Kind, Moment, Moments, Piece, Put, Reads,
+  Say, Sql, Texts, Tx, Whole, Wholes, Words, change, rows, within
+)
+import maratus/words (split)
+
+export Id (..), Choice (..), same-id, same-choice
+export Held (..), whole, text, flag, day, moment, id, choice, optional
+export Table (..), Column (..), Field (..), field, with-default, one-of, not-null, place
+export Condition (..), is, equals, among, less, more, at-least, at-most, has-words
+export both, either-of, all-of, any-of, not-so, its, has, written
+export Reach (..), scoped, narrowed
+export Given (..), give, add-row, change-rows, remove-rows, count-rows, listed
+export Sees, no-policy, Lookup (..), look-up, Command (..), carry-out, put, cell-at, joined
+export Step (..), Migrations (..)
+
+-- Values
+
+-- | The number of a row in one table, which can't be taken for that of another.
+data Id r
+  | Id I64
+
+instance ToJSON_Id: forall r. ToJSON (Id r)
+  to-json (Id number) = to-json number
+  to-encoding (Id number) = to-encoding number
+
+instance FromJSON_Id: forall r. FromJSON (Id r)
+  parse-json value = map Id (parse-json value)
+
+-- | One of the texts that a column can hold. The module of the columns has them all, as in
+-- `person-state.draft`.
+data Choice c
+  | Choice String
+
+-- | Whether two ids are of the same row.
+same-id: forall r. Id r -> Id r -> Bool
+same-id (Id one) (Id other) = one == other
+
+-- | Whether two choices are the same text.
+same-choice: forall c. Choice c -> Choice c -> Bool
+same-choice (Choice one) (Choice other) = one == other
+
+-- | How a type is kept in a column. `rows` has compared the cells with `kind` before `get`
+-- sees one, so what `get` makes of any other cell doesn't matter.
+data Held a = { kind: Kind, is-optional: Bool, put: a -> Cell, get: Cell -> a }
+
+-- | For a column with whole numbers.
+whole: Held I64
+whole = Held
+  { kind = Wholes, is-optional = False
+  , put = \value -> Whole value
+  , get = \cell -> (case cell of
+      Whole value -> value
+      _ -> 0)
+  }
+
+-- | For a column with text.
+text: Held String
+text = Held
+  { kind = Texts, is-optional = False
+  , put = \value -> Words value
+  , get = \cell -> (case cell of
+      Words value -> value
+      _ -> "")
+  }
+
+-- | For a column with true or false.
+flag: Held Bool
+flag = Held
+  { kind = Flags, is-optional = False
+  , put = \value -> Flag value
+  , get = \cell -> (case cell of
+      Flag value -> value
+      _ -> False)
+  }
+
+-- | For a column with a day.
+day: Held Date
+day = Held
+  { kind = Days, is-optional = False
+  , put = \value -> Day value
+  , get = \cell -> (case cell of
+      Day value -> value
+      _ -> date/min)
+  }
+
+-- | For a column with a day and a time, to the microsecond.
+moment: Held Timestamp
+moment = Held
+  { kind = Moments, is-optional = False
+  , put = \value -> Moment (timestamp/to-unix-micros value)
+  , get = \cell -> (case cell of
+      Moment micros -> maybe timestamp/epoch identity (timestamp/from-unix-micros micros)
+      _ -> timestamp/epoch)
+  }
+
+-- | For a column with the number of a row, of its own table or of the one that it refers to.
+id: forall r. Held (Id r)
+id = Held
+  { kind = Wholes, is-optional = False
+  , put = \value -> (case value of
+      Id number -> Whole number)
+  , get = \cell -> (case cell of
+      Whole number -> Id number
+      _ -> Id 0)
+  }
+
+-- | For a column that can only hold a few texts.
+choice: forall c. Held (Choice c)
+choice = Held
+  { kind = Texts, is-optional = False
+  , put = \value -> (case value of
+      Choice label -> Words label)
+  , get = \cell -> (case cell of
+      Words label -> Choice label
+      _ -> Choice "")
+  }
+
+-- | The same for a column that can be NULL.
+optional: forall a. Held a -> Held (Option a)
+optional held = Held
+  { kind = held.kind, is-optional = True
+  , put = \value -> maybe (Empty held.kind) held.put value
+  , get = \cell -> (case cell of
+      Empty _ -> None
+      _ -> Some (held.get cell))
+  }
+
+-- Tables
+
+-- | What the migrations make. `rules` has the names of the constraints, each with the column
+-- that it's about.
+data Table r = { name: String, columns: List (Column r), rules: List (String, String) }
+
+-- | A column as the migrations made it.
+data Column r = {
+  table: String,
+  name: String,
+  kind: Kind,
+  is-optional: Bool,
+  -- | Whether a new row can leave it out.
+  has-default: Bool,
+  -- | The texts that it can hold, if the table says so.
+  options: List String,
+}
+
+-- | A column together with the type of its values.
+data Field r a = { column: Column r, held: Held a }
+
+-- | A column that a new row can't leave out, and that can have any value of its type.
+field: forall r a. (table: String) -> (name: String) -> Held a -> Field r a
+field table name held = Field
+  { column = Column { table, name, kind = held.kind, is-optional = held.is-optional, has-default = False, options = [] }
+  , held
+  }
+
+-- | The same for a column that a new row can leave out.
+with-default: forall r a. Field r a -> Field r a
+with-default field = Field { ..field, column = Column { ..field.column, has-default = True } }
+
+-- | The same for a column that can only hold these texts.
+one-of: forall r a. List String -> Field r a -> Field r a
+one-of options field = Field { ..field, column = Column { ..field.column, options } }
+
+-- | A reference that can be NULL as one that can't, for conditions and links that only look at
+-- the rows where there is one, such as `its event-table (not-null talk.event-id) …`.
+not-null: forall r t. Field r (Option (Id t)) -> Field r (Id t)
+not-null field = Field { column = field.column, held = id }
+
+-- | A column in SQL, where the statement calls the table `row`.
+place: forall r. (row: String) -> Column r -> String
+place row column = string/concat-all ["\"", row, "\".\"", column.name, "\""]
+
+-- Conditions
+
+-- | Something that's true or false of a row, and never NULL. Then `not-so` is always the
+-- opposite. The function gets the name that the statement has for the table.
+data Condition r
+  | Condition (String -> Sql)
+
+-- | The condition as SQL, in brackets, for a statement that calls the table `row`.
+written: forall r. Condition r -> (row: String) -> Sql
+written (Condition sql) row = sql row
+
+-- | With `None`, it's for the rows where the column is NULL.
+is: forall r a. Field r a -> a -> Condition r
+is field value = compared " = " field.column (field.held.put value)
+
+-- | For a column of which only the kind is known, as on a page that's made from a declaration.
+equals: forall r. Column r -> Cell -> Condition r
+equals = compared " = "
+
+-- | False where the column is NULL.
+less: forall r a. Field r a -> a -> Condition r
+less field value = compared " < " field.column (field.held.put value)
+
+-- | False where the column is NULL.
+more: forall r a. Field r a -> a -> Condition r
+more field value = compared " > " field.column (field.held.put value)
+
+-- | False where the column is NULL.
+at-least: forall r a. Field r a -> a -> Condition r
+at-least field value = compared " >= " field.column (field.held.put value)
+
+-- | False where the column is NULL.
+at-most: forall r a. Field r a -> a -> Condition r
+at-most field value = compared " <= " field.column (field.held.put value)
+
+compared: forall r. (sign: String) -> Column r -> Cell -> Condition r
+compared sign column cell = Condition (\row -> case cell of
+  Empty _ -> (if sign == " = " then [Say (string/concat-all ["(", place row column, " IS NULL)"])] else [Say "(1 = 0)"])
+  _ ->
+    if column.is-optional then [Say (string/concat-all ["(", place row column, " IS NOT NULL AND ", place row column, sign]), Put cell, Say ")"]
+      else [Say (string/concat-all ["(", place row column, sign]), Put cell, Say ")"])
+
+-- | Whether a column has one of these. For an empty list, it doesn't.
+among: forall r a. Field r a -> List a -> Condition r
+among field values = any-of (map (\value -> is field value) values)
+
+-- | Whether each word of a search is somewhere in these columns, in upper or lower case. The
+-- first 10 words count, with 100 characters each, because databases limit the size of a
+-- statement and of a pattern. Control characters separate words as spaces do.
+has-words: forall r. List (Column r) -> (search: String) -> Condition r
+has-words columns search =
+  let in-any = \word -> any-of (concat-map (\form -> map (\column -> has-word column form) columns) (forms-of word))
+  in all-of (map in-any (words-of search))
+
+words-of: String -> List String
+words-of search =
+  let spaced = string/pack (map (\letter -> if letter < ' ' then ' ' else letter) (string/unpack search))
+  in map (\word -> string/slice word 0 100) (take 10 (filter (\word -> word /= "") (split " " spaced)))
+
+-- | The ways to look for a word. SQLite's `lower` only changes the letters from A to Z, and so
+-- does PostgreSQL's in a database without a locale. So a word with other letters is also looked
+-- for in lower case, in upper case and with capitals, as in `Zoë-Élise`.
+forms-of: String -> List String
+forms-of word =
+  let
+    letters = string/unpack word
+    capital = \(is-inside, letter) -> if is-inside then unicode/to-lower letter else unicode/to-upper letter
+    capitals = map capital (zip (False : map unicode/is-letter letters) letters)
+    others = [map unicode/to-lower letters, map unicode/to-upper letters, capitals]
+  in if all (\letter -> letter < '\u{80}') letters then [word] else nub (word : map string/pack others)
+
+has-word: forall r. Column r -> String -> Condition r
+has-word column word = Condition (\row ->
+  [Say (string/concat-all ["(", place row column, " IS NOT NULL AND lower(", place row column, ") LIKE lower("])
+  , Put (Words (string/concat-all ["%", literal word, "%"])), Say ") ESCAPE '!')"])
+
+-- | A word for LIKE, in which `%` and `_` stand for themselves.
+literal: String -> String
+literal word = string/pack (concat-map (\c -> if c == '%' || c == '_' || c == '!' then ['!', c] else [c]) (string/unpack word))
+
+-- | The rows that meet both conditions.
+both: forall r. Condition r -> Condition r -> Condition r
+both one other = all-of [one, other]
+
+-- | The rows that meet at least one of two conditions.
+either-of: forall r. Condition r -> Condition r -> Condition r
+either-of one other = any-of [one, other]
+
+-- | Every row meets an empty list of conditions.
+all-of: forall r. List (Condition r) -> Condition r
+all-of conditions = Condition (\row -> together " AND " "(1 = 1)" (map (\one -> written one row) conditions))
+
+-- | No row meets an empty list of conditions.
+any-of: forall r. List (Condition r) -> Condition r
+any-of conditions = Condition (\row -> together " OR " "(1 = 0)" (map (\one -> written one row) conditions))
+
+together: (between: String) -> (none: String) -> List Sql -> Sql
+together between none all = case all of
+  [] -> [Say none]
+  [one] -> one
+  one : rest -> Say "(" : then-say (append one (concat-map (\other -> Say between : other) rest)) ")"
+
+-- | The rows that don't meet a condition.
+not-so: forall r. Condition r -> Condition r
+not-so condition = Condition (\row -> Say "(NOT " : then-say (written condition row) ")")
+
+then-say: Sql -> String -> Sql
+then-say sql words = append sql [Say words]
+
+-- | Whether the row that this one refers to meets a condition, such as
+-- `its account-table person.owner-id (is account.active True)`.
+its: forall r t. Table t -> Field r (Id t) -> Condition t -> Condition r
+its table field condition = Condition (\row ->
+  exists table.name (nested row table.name) (string/concat-all ["\"", nested row table.name, "\".\"id\" = ", place row field.column]) condition)
+
+-- | Whether there's a row that refers to this one and meets a condition, such as
+-- `has authorship-table authorship.publication-id (is authorship.person-id somebody)`.
+has: forall r t. Table t -> Field t (Id r) -> Condition t -> Condition r
+has table field condition = Condition (\row ->
+  exists table.name (nested row table.name) (string/concat-all [place (nested row table.name) field.column, " = \"", row, "\".\"id\""]) condition)
+
+-- | A name for the row of a subquery. It's longer than the one outside, so it's another one.
+nested: String -> String -> String
+nested row table = string/concat-all [row, "_", table]
+
+exists: forall t. (table: String) -> (row: String) -> (link: String) -> Condition t -> Sql
+exists table row link condition =
+  Say (string/concat-all ["(EXISTS (SELECT 1 FROM \"", table, "\" AS \"", row, "\" WHERE ", link, " AND "]) : then-say (written condition row) "))"
+
+-- Policies
+
+-- | Which rows somebody may see, or do something with.
+data Reach r
+  | Nothing
+  | Everything
+  | Only (Condition r)
+
+-- | The same rows as a condition.
+scoped: forall r. Reach r -> Condition r
+scoped reach = case reach of
+  Nothing -> any-of []
+  Everything -> all-of []
+  Only condition -> condition
+
+-- | The rows that are in both.
+narrowed: forall r. Reach r -> Reach r -> Reach r
+narrowed one other = case (one, other) of
+  (Nothing, _) -> Nothing
+  (_, Nothing) -> Nothing
+  (Everything, _) -> other
+  (_, Everything) -> one
+  (Only first, Only second) -> Only (both first second)
+
+-- Rows
+
+-- | A value for a column.
+data Given r = { column: Column r, cell: Cell }
+
+-- | A value for a column, in `add-row` or `change-rows`.
+give: forall r a. Field r a -> a -> Given r
+give field value = Given { column = field.column, cell = field.held.put value }
+
+-- | Add a row, and get its id.
+add-row: forall (r: Region) t. Tx r -> Table t -> List (Given t) -> [IO, STM] Result Failure (Id t)
+add-row tx table values = do
+  let
+    names = string/join (map (\one -> string/concat-all ["\"", one.column.name, "\""]) values) ", "
+    into = case values of
+      [] -> [Say (string/concat-all ["INSERT INTO \"", table.name, "\" DEFAULT VALUES RETURNING \"id\""])]
+      _ -> joined
+        [[Say (string/concat-all ["INSERT INTO \"", table.name, "\" (", names, ") VALUES ("])]
+        , listed (map (\one -> [Put one.cell]) values)
+        , [Say ") RETURNING \"id\""]
+        ]
+  added <- rows (within tx) [Wholes] into
+  case added of
+    Ok [[Whole number]] -> Ok (Id number)
+    Ok _ -> Err (Fault "an INSERT gave no id")
+    Err why -> Err why
+
+-- | Change the rows that meet a condition, and count them.
+change-rows: forall (r: Region) t. Tx r -> Table t -> List (Given t) -> Condition t -> [IO, STM] Result Failure I64
+change-rows tx table values condition = change tx (joined
+  [[Say (string/concat-all ["UPDATE \"", table.name, "\" SET "])]
+  , listed (map (\one -> [Say (string/concat-all ["\"", one.column.name, "\" = "]), Put one.cell]) values)
+  , [Say " WHERE "]
+  , written condition table.name
+  ])
+
+-- | Delete the rows that meet a condition, and count them.
+remove-rows: forall (r: Region) t. Tx r -> Table t -> Condition t -> [IO, STM] Result Failure I64
+remove-rows tx table condition =
+  change tx (Say (string/concat-all ["DELETE FROM \"", table.name, "\" WHERE "]) : written condition table.name)
+
+-- | How many rows of a table meet a condition.
+count-rows: forall (r: Region) t. Reads r -> Table t -> Condition t -> [IO, STM] Result Failure I64
+count-rows reads table condition = do
+  found <- rows reads [Wholes] (Say (string/concat-all ["SELECT count(*) FROM \"", table.name, "\" WHERE "]) : written condition table.name)
+  case found of
+    Ok [[Whole count]] -> Ok count
+    Ok _ -> Err (Fault "a count gave no number")
+    Err why -> Err why
+
+-- | Pieces with commas between them.
+listed: List Sql -> Sql
+listed all = case all of
+  [] -> []
+  [one] -> one
+  one : rest -> append one (Say ", " : listed rest)
+
+-- Statements of the project's own
+
+-- | Which rows of a table somebody may see, as SQL for a statement that calls it `row`. It
+-- takes the place of `may_see(…)`.
+type Sees = (table: String) -> (row: String) -> Sql
+
+-- | For statements that don't ask `may_see`. For one that does, there are no rows.
+no-policy: Sees
+no-policy = \_ _ -> [Say "FALSE"]
+
+-- | A statement that only reads.
+data Lookup p a = { kinds: List Kind, sql: Sees -> p -> Sql, read: List Cell -> a }
+
+-- | One that changes something.
+data Command p a = { returns: List Kind, does: Sees -> p -> Sql, gives: List Cell -> a }
+
+-- | Run a statement that reads. `sees` has the policies for its `may_see`.
+look-up: forall (r: Region) p a. Reads r -> Sees -> Lookup p a -> p -> [IO, STM] Result Failure (List a)
+look-up reads sees statement given = do
+  found <- rows reads statement.kinds (statement.sql sees given)
+  case found of
+    Ok all -> Ok (map (\row -> statement.read row) all)
+    Err why -> Err why
+
+-- | The same for a statement that changes something, which needs a transaction: `within tx`.
+carry-out: forall (r: Region) p a. Reads r -> Sees -> Command p a -> p -> [IO, STM] Result Failure (List a)
+carry-out reads sees statement given = look-up reads sees (Lookup { kinds = statement.returns, sql = statement.does, read = statement.gives }) given
+
+-- | A value in a statement.
+put: forall a. Held a -> a -> Sql
+put held value = [Put (held.put value)]
+
+-- | A value in a row that a statement gives. `rows` has checked that there are as many cells as
+-- kinds.
+cell-at: forall a. Held a -> (at: Nat) -> List Cell -> a
+cell-at held at cells = held.get (maybe (Empty held.kind) identity (nth at cells))
+
+-- | Parts of a statement, one after the other.
+joined: List Sql -> Sql
+joined all = concat-map identity all
+
+-- Migrations
+
+-- | A file of migrations. The checksum and the fingerprint are those of cinch-sqlite, and
+-- empty for PostgreSQL.
+data Step = { number: I64, name: String, checksum: String, fingerprint: String, sql: String }
+
+-- | `shape` is SQLite's schema after the last step, as cinch-sqlite describes it, with a line
+-- for each part.
+data Migrations = { sqlite: List Step, shape: String, postgres: List Step }

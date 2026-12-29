@@ -1,7 +1,7 @@
 #!/bin/sh
 # Check modules of the framework for mistakes, all of them if none is named:
 #
-#     tools/check.sh [cinchweb/theme]...
+#     tools/check.sh [maratus/theme]...
 #
 # `cinch check` alone doesn't find the syntax of html! and live! for a module in a folder.
 set -eu
@@ -17,13 +17,13 @@ if [ $# = 0 ]; then
         }
     done
 fi
-root=${CINCHWEB_CACHE:-$PWD/build}/check-$$
+root=${MARATUS_CACHE:-$PWD/build}/check-$$
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root"
 for entry in src/* ../upstream/cinch-web/src/* ../upstream/cinch-sqlite/src/* ../upstream/cinch-postgres/src/* ../upstream/cinch-postgres/snapshots; do
     ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
 done
-printf 'schema = 2\nname = "cinchweb/check"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
+printf 'schema = 2\nname = "maratus/check"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
 {
     for module in "$@"; do echo "import $module as $(echo "$module" | tr / -)"; done
     printf 'main: Int\nmain = 0\n'

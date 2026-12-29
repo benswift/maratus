@@ -35,12 +35,12 @@ finish() {
     return $failed
 }
 
-start schema cinchweb schema --check
-start suite cinchweb postgres run cinchweb test "$@"
-start build cinchweb build "$@"
+start schema maratus schema --check
+start suite maratus postgres run maratus test "$@"
+start build maratus build "$@"
 finish schema suite build
-start http cinchweb postgres run node tests/http.mjs
-start chrome cinchweb postgres run node tests/browser.mjs
-start firefox env BROWSER=firefox cinchweb postgres run node tests/browser.mjs
-start failures cinchweb postgres run node tests/failures.mjs
+start http maratus postgres run node tests/http.mjs
+start chrome maratus postgres run node tests/browser.mjs
+start firefox env BROWSER=firefox maratus postgres run node tests/browser.mjs
+start failures maratus postgres run node tests/failures.mjs
 finish http chrome firefox failures

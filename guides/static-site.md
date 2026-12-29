@@ -3,9 +3,9 @@
 A folder with a folder `content` in it is a site.
 
 ```sh
-cinchweb new garden
+maratus new garden
 cd garden
-cinchweb dev
+maratus dev
 ```
 
 This writes three files and shows them at `http://localhost:4000`. The page
@@ -50,7 +50,7 @@ The lines at the top are YAML, and all of them are optional:
 | `description` | shows up in lists, in feeds and for search engines |
 | `date` and `updated` | pages with a date are listed on the front page and in the feeds, newest first |
 | `tags` | each tag has a page with a list, at `/tags/soil/` |
-| `draft: true` | shows the page in `cinchweb dev` and nowhere else |
+| `draft: true` | shows the page in `maratus dev` and nowhere else |
 | `menu: false` | leaves the page out of the menu |
 | `unlisted: true` | leaves the page out of the menu, lists, feeds and search engines. Whoever has its address can open it |
 
@@ -78,14 +78,14 @@ language = "en"
 address = "https://garden.example.org"
 ```
 
-With an `address`, `cinchweb build` also makes feeds at `/feed.xml` (Atom) and
+With an `address`, `maratus build` also makes feeds at `/feed.xml` (Atom) and
 `/rss.xml`, and a `/sitemap.xml`. `zone` is the time zone of the dates in them,
 such as `"+11:00"`.
 
 ## Mistakes
 
 A link that leads nowhere, a wrong date or a misspelt line at the top stops the
-build. `cinchweb check` finds the same without writing anything:
+build. `maratus check` finds the same without writing anything:
 
 ```markdown title="content/posts/roses.md"
 ---
@@ -97,7 +97,7 @@ Like [compost](compots.md).
 ```
 
 ```sh fails
-cinchweb check
+maratus check
 ```
 
 ```text
@@ -105,7 +105,7 @@ content/posts/roses.md:3: "date" should be a date such as 2024-03-12, or …
 ```
 
 With the date right, the next one is `there's no file content/posts/compots.md for
-this link: compots.md`. While `cinchweb dev` runs, the page in the browser shows
+this link: compots.md`. While `maratus dev` runs, the page in the browser shows
 these too.
 
 ```sh
@@ -115,7 +115,7 @@ rm content/posts/roses.md
 ## Build it
 
 ```sh
-cinchweb build
+maratus build
 ```
 
 ```text
@@ -126,8 +126,8 @@ dist: … pages and … other files, … changed, … removed, in … ms
 `404.html` for addresses that don't exist. The links start with `/`, so the site
 has to be at the top of its address, not in a folder below it.
 
-`cinchweb build` only writes files that have changed, and removes those that
-aren't part of the site any more. `cinchweb serve` shows `dist` as it is.
+`maratus build` only writes files that have changed, and removes those that
+aren't part of the site any more. `maratus serve` shows `dist` as it is.
 
 ## The look
 

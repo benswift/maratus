@@ -40,7 +40,7 @@
     if (typeof this.tree.title === "string") document.title = this.aroundTitle.join(this.tree.title);
   };
 
-  const socket = new CinchLiveSocket("/_cinchweb/live", { hooks: globalThis.cinchwebHooks || {} });
+  const socket = new CinchLiveSocket("/_maratus/live", { hooks: globalThis.maratusHooks || {} });
   const root = document.documentElement;
   const mark = (state) => root.setAttribute("data-live", state);
   mark("connecting");
@@ -62,8 +62,8 @@
     }
     if (reason === "reload") {
       socket.disconnect();
-      const last = Number(sessionStorage.getItem("cinchweb-reload") || 0);
-      sessionStorage.setItem("cinchweb-reload", String(Date.now()));
+      const last = Number(sessionStorage.getItem("maratus-reload") || 0);
+      sessionStorage.setItem("maratus-reload", String(Date.now()));
       if (Date.now() - last > 5000) location.reload();
       else mark("refused");
     }
@@ -71,5 +71,5 @@
   const start = () => socket.connect();
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
   else start();
-  globalThis.cinchwebSocket = socket;
+  globalThis.maratusSocket = socket;
 })();

@@ -1,6 +1,6 @@
 // @ts-check
 // A clock that counts down, for something that everybody does on their own for a while.
-// `cinchweb/decks` writes it as
+// `maratus/decks` writes it as
 //
 //     <div class="deck-timer" data-deck-timer="600" role="timer">
 //       <span>10:00</span>

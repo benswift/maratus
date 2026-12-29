@@ -1,0 +1,539 @@
+-- The connections of a server that runs on one thread. The program gets the next event, and
+-- handles it before it gets another. Input is passed on as it arrives. Output waits here until
+-- the peer takes it, so a slow peer doesn't delay the others.
+import data/bytes as bytes
+import data/bytes/view as view
+import data/hash-map as table
+import data/nat as nat
+import effect/clock as clock
+import effect/file (File)
+import effect/file as file
+import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
+
+import maratus/serve/queue (Queue, and-last, in-front, in-order, next-of, none-waiting)
+import maratus/serve/sockets (
+  Buffer, End, Full, Input, Nobody, Reading, Silence, Socket, Somebody, Table, Writing
+)
+import maratus/serve/sockets as sockets
+
+export Loop, Bounds (..), Connection, number, Event (..)
+export start, next, send, send-file, keep, close, finish, part
+
+-- | How much the server does for its peers.
+data Bounds = {
+  -- | Bytes that may wait for one connection. A single piece of output may be bigger.
+  for-one: I64,
+  -- | Bytes that may wait for all connections, and as many again that the program may keep of
+  -- their input.
+  for-all: I64,
+  -- | How long a peer may take nothing of what waits for it, in milliseconds.
+  patience: I64,
+}
+
+-- | Everybody who is connected.
+data Loop = {
+  common: Common,
+  listener: Socket,
+  buffer: Buffer,
+  -- | The connections by their place in the table.
+  connected: table/HashMap Nat Connection,
+  -- | How many there have been.
+  count: Nat,
+  -- | The first place in the table that has never been used, and the end of the table.
+  used: I64,
+  places: I64,
+  -- | Places before that one which are free again.
+  vacant: List I64,
+  -- | The place to look at next for signs from the last wait.
+  at: I64,
+  -- | How many have connected since the last wait.
+  came: I64,
+  -- | When to let others connect again, after the system had no socket for them.
+  closed-until: I64,
+  -- | When the loop last looked for peers that take too long.
+  swept: I64,
+}
+
+-- | What each connection needs for its output.
+data Common = {
+  bounds: Bounds,
+  sockets: Table,
+  totals: TVar Totals,
+}
+
+data Totals = {
+  -- | Bytes of output that wait.
+  waiting: I64,
+  -- | Bytes of input that the program keeps.
+  kept: I64,
+}
+
+-- | One use of a socket. Its number never comes back for another, so a late message to a
+-- connection that's over reaches nobody.
+data Connection = {
+  id: Nat,
+  socket: Socket,
+  place: I64,
+  common: Common,
+  state: TVar State,
+}
+
+instance EqConnection: Eq Connection
+  (==) a b = a.id == b.id
+  (/=) a b = not (a == b)
+
+-- | A key for tables.
+number: Connection -> Nat
+number connection = connection.id
+
+data State = {
+  phase: Phase,
+  -- | Output that waits, and how many bytes of the first piece are sent.
+  output: Queue Piece,
+  sent: I64,
+  -- | How much of it is in memory.
+  waiting: I64,
+  -- | When output last moved, or when the connection began to linger, in milliseconds.
+  moved: I64,
+  -- | Bytes of input that the program keeps.
+  kept: I64,
+}
+
+data Phase
+  | Open
+  -- | It ends once all output is sent.
+  | Closing
+  -- | All output is sent, and the peer knows that nothing more comes. Whatever it still says is
+  -- read, until it closes the connection too. If a socket is closed with input that nobody has
+  -- read, the peer can lose what it was just sent.
+  | Lingering
+  -- | It's over, and the program is about to hear so.
+  | Over
+
+data Piece
+  | Ready Bytes
+  -- | The bytes of a file from one up to another, which are read when it's their turn.
+  | Stored File I64 I64
+
+data Event
+  -- | Nothing has happened for the time that `next` was given, or for a part of it.
+  | Tick
+  | Opened Connection
+  | Received Connection Bytes
+  -- | The connection is over, whoever ended it.
+  | Closed Connection
+  -- | The system has asked the program to stop, or waiting isn't possible.
+  | Stopped
+
+-- | As many connections as this at most. Each can need a file besides its socket.
+most: I64
+most = 4096
+
+-- | Files that the program can still open for itself, such as those of a database, when there are
+-- as many connections as possible.
+spare: I64
+spare = 64
+
+-- | Input that the program keeps counts for the limit from this size on. So small requests are
+-- always taken, also when others have used up the room for big ones.
+small: I64
+small = 16384
+
+-- | What a piece of output takes besides its bytes, more or less.
+around: I64
+around = 100
+
+-- | How much of a file is in memory at a time.
+portion: I64
+portion = 131072
+
+-- | How much one connection sends before it's the turn of the next.
+helping: I64
+helping = 1048576
+
+-- | How many can connect before it's the turn of those who are connected.
+in-a-row: I64
+in-a-row = 64
+
+-- | How long a peer has to close its side before it's left alone, in milliseconds.
+linger-time: I64
+linger-time = 2000
+
+-- | How long nobody can connect after the system had no socket for somebody, in milliseconds.
+pause: I64
+pause = 200
+
+-- | The place in the table for what says that the program should stop.
+for-stop: I64
+for-stop = 0
+
+for-listener: I64
+for-listener = 1
+
+-- | The connections are at the places from here on.
+first-place: I64
+first-place = 2
+
+-- | Listen on a port, or on any free one if it's zero, and give its number. Only this computer
+-- can connect unless `everywhere` is set.
+start: (port: I64) -> (everywhere: Bool) -> Bounds -> [IO, STM] Option (Loop, I64)
+start port everywhere bounds = do
+  stopping <- sockets/asked-to-stop
+  listening <- sockets/listen port everywhere
+  case (stopping, listening) of
+    (Some stop, Some (listener, found)) -> do
+      allowed <- sockets/files-allowed (wrapping-add-i64 (wrapping-mul-i64 most 2) spare)
+      let places = wrapping-add-i64 first-place (wrapping-shr-i64 (wrapping-sub-i64 allowed spare) 1)
+      all-sockets <- sockets/table places
+      buffer <- sockets/buffer
+      totals <- tvar-new-io (Totals { waiting = 0, kept = 0 })
+      sockets/watch all-sockets for-stop stop Reading
+      sockets/watch all-sockets for-listener listener Reading
+      Some (Loop
+        { common = Common { bounds, sockets = all-sockets, totals }
+        , listener
+        , buffer
+        , connected = table/empty
+        , count = 0
+        , used = first-place
+        , places
+        , vacant = []
+        , at = first-place
+        , came = 0
+        , closed-until = 0
+        , swept = 0
+        }, found)
+    _ -> None
+
+millis-now: [IO] I64
+millis-now = do
+  time <- clock/monotonic-ns
+  wrapping-u64-to-i64 (div-u64 time 1000000)
+
+-- | Wait up to this long for the next event.
+#[diverges]
+next: Loop -> (millis: I64) -> [IO, STM] (Event, Loop)
+next loop millis = do
+  (happened, after) <- step loop millis
+  case happened of
+    Some event -> (event, after)
+    None -> next after millis
+
+-- | Look at the next place with a sign, or wait for signs if there's none left.
+step: Loop -> (millis: I64) -> [IO, STM] (Option Event, Loop)
+step loop millis = do
+  place <- sockets/next-with-signs loop.common.sockets loop.at loop.used
+  let after = Loop { ..loop, at = wrapping-add-i64 place 1 }
+  case table/lookup-nat (key place) loop.connected of
+    _ | place >= loop.used -> wait loop millis
+    _ | place == for-stop -> (Some Stopped, after)
+    _ | place == for-listener -> welcome loop
+    Some connection -> attend after connection
+    None -> do
+      sockets/ignore loop.common.sockets place
+      (None, after)
+
+key: (place: I64) -> Nat
+key place = maybe 0 identity (nat/checked-from-i64 place)
+
+wait: Loop -> (millis: I64) -> [IO, STM] (Option Event, Loop)
+wait loop millis = do
+  now <- millis-now
+  let
+    is-sweeping = wrapping-sub-i64 now loop.swept >= 1000
+    is-closed = now < loop.closed-until
+    patience = if is-closed && pause < millis then pause else millis
+  if is-sweeping then leave-behind now (table/to-list loop.connected) else ()
+  if is-closed then sockets/ignore loop.common.sockets for-listener
+    else sockets/watch loop.common.sockets for-listener loop.listener Reading
+  found <- sockets/wait loop.common.sockets loop.used patience
+  let after = if is-sweeping then Loop { ..loop, swept = now } else loop
+  case found of
+    None -> (Some Stopped, after)
+    Some 0 -> (Some Tick, after)
+    Some _ -> (None, Loop { ..after, at = 0, came = 0 })
+
+-- | End connections whose peer takes too long. The next wait says so.
+leave-behind: (now: I64) -> List (Nat, Connection) -> [IO, STM] Unit
+leave-behind now listed = case listed of
+  [] -> ()
+  (_, connection) : rest -> do
+    state <- tvar-read-io connection.state
+    let
+      waited = wrapping-sub-i64 now state.moved
+      is-late = case state.phase of
+        Lingering -> waited >= linger-time
+        Over -> False
+        _ -> has-output state && waited >= connection.common.bounds.patience
+    if is-late then give-up connection state else ()
+    leave-behind now rest
+
+-- | Let the next one in who wants to connect.
+welcome: Loop -> [IO, STM] (Option Event, Loop)
+welcome loop = if loop.came >= in-a-row then (None, Loop { ..loop, at = first-place }) else do
+  arrival <- sockets/arrival loop.listener
+  let after = Loop { ..loop, came = wrapping-add-i64 loop.came 1 }
+  case arrival of
+    Nobody -> (None, Loop { ..loop, at = first-place })
+    Full -> do
+      now <- millis-now
+      (None, Loop { ..loop, at = first-place, closed-until = wrapping-add-i64 now pause })
+    Somebody socket -> case loop.vacant of
+      place : rest -> let-in (Loop { ..after, vacant = rest }) socket place
+      [] | loop.used < loop.places -> let-in (Loop { ..after, used = wrapping-add-i64 loop.used 1 }) socket loop.used
+      [] -> do
+        sockets/shut socket
+        (None, after)
+
+let-in: Loop -> Socket -> (place: I64) -> [IO, STM] (Option Event, Loop)
+let-in loop socket place = do
+  state <- tvar-new-io (State { phase = Open, output = none-waiting, sent = 0, waiting = 0, moved = 0, kept = 0 })
+  let connection = Connection { id = loop.count, socket, place, common = loop.common, state }
+  sockets/watch loop.common.sockets place socket Reading
+  (Some (Opened connection), Loop
+    { ..loop, connected = table/insert-nat (key place) connection loop.connected, count = loop.count + 1 })
+
+-- | Do what the sign of a connection asks for: send more, or take in what has arrived. While
+-- output waits nothing is read, so whoever doesn't take answers can't ask for more of them.
+attend: Loop -> Connection -> [IO, STM] (Option Event, Loop)
+attend loop connection = do
+  state <- tvar-read-io connection.state
+  case state.phase of
+    Over -> without connection state loop
+    _ | has-output state -> do
+      (is-there, after) <- send-more connection state
+      if is-there then (None, loop) else without connection after loop
+    phase -> do
+      input <- sockets/receive loop.buffer connection.socket
+      case (input, phase) of
+        (End, _) -> without connection state loop
+        (Input said, Open) -> (Some (Received connection said), loop)
+        _ -> (None, loop)
+
+has-output: State -> Bool
+has-output state = case next-of state.output of
+  Some _ -> True
+  None -> False
+
+without: Connection -> State -> Loop -> [IO, STM] (Option Event, Loop)
+without connection state loop = do
+  release connection state
+  (Some (Closed connection), Loop
+    { ..loop
+    , connected = table/delete-nat (key connection.place) loop.connected
+    , vacant = connection.place : loop.vacant
+    })
+
+-- | Give back everything that a connection has.
+release: Connection -> State -> [IO, STM] Unit
+release connection state = do
+  close-files (in-order state.output)
+  count connection.common (wrapping-neg-i64 state.waiting) (wrapping-neg-i64 (counted state.kept))
+  sockets/ignore connection.common.sockets connection.place
+  sockets/shut connection.socket
+  become connection (State { ..state, phase = Over, output = none-waiting, waiting = 0, kept = 0 })
+
+close-files: List Piece -> [IO] Unit
+close-files output = case output of
+  [] -> ()
+  Ready _ : rest -> close-files rest
+  Stored source _ _ : rest -> do
+    closed <- file/close source
+    ignore closed
+    close-files rest
+
+become: Connection -> State -> [STM] Unit
+become connection state = do
+  _ <- atomically (tvar-write connection.state state)
+  ()
+
+-- | Add to what waits for all connections, and to what the program keeps of their input.
+count: Common -> (waiting: I64) -> (kept: I64) -> [STM] Unit
+count common waiting kept = if waiting == 0 && kept == 0 then () else do
+  before <- tvar-read-io common.totals
+  _ <- atomically (tvar-write common.totals (Totals
+    { waiting = wrapping-add-i64 before.waiting waiting, kept = wrapping-add-i64 before.kept kept }))
+  ()
+
+counted: (size: I64) -> I64
+counted size = if size > small then size else 0
+
+-- Output
+
+-- | Send bytes, or keep them until the peer takes them. False means that the connection is over.
+send: Connection -> Bytes -> [IO, STM] Bool
+send connection output = do
+  state <- tvar-read-io connection.state
+  case state.phase of
+    Open | has-output state -> put-behind connection state output
+    Open -> do
+      sent <- sockets/push connection.socket output 0
+      case sent of
+        None -> do
+          give-up connection state
+          False
+        Some from | from >= bytes/len-i64 output -> True
+        Some from -> put-behind connection state (part output from (bytes/len-i64 output))
+    _ -> False
+
+-- | Keep output until the peer has taken what's before it, if there's room.
+put-behind: Connection -> State -> Bytes -> [IO, STM] Bool
+put-behind connection state output = do
+  let
+    common = connection.common
+    size = weight output
+    for-this-one = wrapping-sub-i64 (wrapping-add-i64 state.waiting size) state.sent
+  totals <- tvar-read-io common.totals
+  if (has-output state && for-this-one > common.bounds.for-one) || wrapping-add-i64 totals.waiting size > common.bounds.for-all then do
+      give-up connection state
+      False
+    else do
+      count common size 0
+      wait-for-turn connection (State { ..state, output = and-last state.output (Ready output), waiting = wrapping-add-i64 state.waiting size })
+      True
+
+weight: Bytes -> I64
+weight output = wrapping-add-i64 (bytes/len-i64 output) around
+
+-- | Send more once the peer takes it, which starts now if nothing has waited so far.
+wait-for-turn: Connection -> State -> [IO, STM] Unit
+wait-for-turn connection state = do
+  before <- tvar-read-io connection.state
+  now <- millis-now
+  become connection (if has-output before then state else State { ..state, moved = now })
+  sockets/watch connection.common.sockets connection.place connection.socket Writing
+
+-- | Send the bytes of a file from one up to another after what waits already, and close the file.
+-- They are read as fast as the peer takes them. False means that the connection is over.
+send-file: Connection -> File -> (from: I64) -> (to: I64) -> [IO, STM] Bool
+send-file connection source from to = do
+  state <- tvar-read-io connection.state
+  case state.phase of
+    Open -> do
+      wait-for-turn connection (State { ..state, output = and-last state.output (Stored source from to) })
+      True
+    _ -> do
+      closed <- file/close source
+      ignore closed
+      False
+
+-- | The connection is over, because the peer is gone or takes too long. The next wait has a sign
+-- for it, and then the program hears of it.
+give-up: Connection -> State -> [IO, STM] Unit
+give-up connection state = do
+  become connection (State { ..state, phase = Over })
+  sockets/hang-up connection.socket
+  sockets/watch connection.common.sockets connection.place connection.socket Reading
+
+-- | Send as much as the peer takes, up to one helping. False means that it's gone.
+send-more: Connection -> State -> [IO, STM] (Bool, State)
+send-more connection before = do
+  (is-there, after) <- sent-from connection.socket before helping
+  now <- millis-now
+  count connection.common (wrapping-sub-i64 after.waiting before.waiting) 0
+  let moved = State { ..after, moved = now }
+  case moved.phase of
+    _ | not is-there -> ()
+    _ | has-output moved -> become connection moved
+    Closing -> linger connection moved
+    _ -> do
+      become connection moved
+      sockets/watch connection.common.sockets connection.place connection.socket Reading
+  (is-there, moved)
+
+-- | What's left once the socket takes no more, or once this many bytes are sent.
+#[diverges]
+sent-from: Socket -> State -> (left: I64) -> [IO] (Bool, State)
+sent-from socket state left = case next-of state.output of
+  None -> (True, state)
+  Some (_, _) | left <= 0 -> (True, state)
+  Some (Ready output, rest) -> do
+    sent <- sockets/push socket output state.sent
+    case sent of
+      None -> (False, state)
+      Some from | from < bytes/len-i64 output -> (True, State { ..state, output = in-front rest (Ready output), sent = from })
+      Some from -> sent-from socket
+        (State { ..state, output = rest, sent = 0, waiting = wrapping-sub-i64 state.waiting (weight output) })
+        (wrapping-sub-i64 left (wrapping-sub-i64 from state.sent))
+  Some (Stored source from to, rest) -> do
+    let size = wrapping-sub-i64 to from
+    found <- file/read-at source (wrapping-i64-to-u64 from) (wrapping-i64-to-u64 (if size < portion then size else portion))
+    case found of
+      Ok output | bytes/len output > 0 -> do
+        sent <- sockets/push socket output 0
+        case sent of
+          None -> (False, state)
+          Some taken -> do
+            let
+              at = wrapping-add-i64 from taken
+              after = State { ..state, output = if at < to then in-front rest (Stored source at to) else rest }
+            if at < to then () else do
+              closed <- file/close source
+              ignore closed
+              ()
+            if taken < bytes/len-i64 output then (True, after) else sent-from socket after (wrapping-sub-i64 left taken)
+      -- The peer has been told how much comes, and the file doesn't have that any more.
+      _ -> (False, state)
+
+-- | Say that nothing more comes, and wait for the peer to close its side.
+linger: Connection -> State -> [IO, STM] Unit
+linger connection state = do
+  now <- millis-now
+  become connection (State { ..state, phase = Lingering, moved = now })
+  sockets/say-no-more connection.socket
+  sockets/watch connection.common.sockets connection.place connection.socket Reading
+
+-- Input
+
+-- | Say how many bytes of its input the program keeps for a connection, instead of those that
+-- it said before. False means that this is too much for all connections together.
+keep: Connection -> Nat -> [IO, STM] Bool
+keep connection size = do
+  state <- tvar-read-io connection.state
+  let
+    kept = maybe 0 identity (nat/checked-to-i64 size)
+    more = wrapping-sub-i64 (counted kept) (counted state.kept)
+  totals <- tvar-read-io connection.common.totals
+  if kept == state.kept then True
+    else if more > 0 && wrapping-add-i64 totals.kept more > connection.common.bounds.for-all then False
+    else do
+      count connection.common 0 more
+      become connection (State { ..state, kept })
+      True
+
+-- The end
+
+-- | Close a connection after what it still has to send.
+close: Connection -> [IO, STM] Unit
+close connection = do
+  _ <- keep connection 0
+  state <- tvar-read-io connection.state
+  case state.phase of
+    Open | has-output state -> become connection (State { ..state, phase = Closing })
+    Open -> linger connection state
+    _ -> ()
+
+-- | Close every connection, after what its peer still takes at once.
+finish: Loop -> [IO, STM] Unit
+finish loop = do
+  each-ends (table/to-list loop.connected)
+  sockets/shut loop.listener
+  sockets/let-go loop.buffer
+  sockets/forget loop.common.sockets
+
+each-ends: List (Nat, Connection) -> [IO, STM] Unit
+each-ends listed = case listed of
+  [] -> ()
+  (_, connection) : rest -> do
+    state <- tvar-read-io connection.state
+    (_, after) <- (case state.phase of
+      Over -> (False, state)
+      _ -> send-more connection state)
+    release connection after
+    each-ends rest
+
+-- | A copy of the bytes from one place up to another, or none if there's no such range.
+part: Bytes -> (from: I64) -> (to: I64) -> Bytes
+part input from to = case view/view-range input (wrapping-i64-to-u64 from) (wrapping-i64-to-u64 to) of
+  Ok found -> view/byte-view-snapshot found
+  Err _ -> bytes/new 0

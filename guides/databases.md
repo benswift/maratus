@@ -2,13 +2,13 @@
 
 An application with a database runs on SQLite and on PostgreSQL. You write the
 SQL: migrations make the tables, and statements read and change them.
-`cinchweb schema` tries all of it on both databases, and writes a Cinch module
+`maratus schema` tries all of it on both databases, and writes a Cinch module
 with a type for each table and statement.
 
 ```sh
-cinchweb new votes --data
+maratus new votes --data
 cd votes
-cinchweb dev
+maratus dev
 ```
 
 This is the poll from [A live application](live-application.md), but it keeps
@@ -18,7 +18,7 @@ its votes in `build/data.db`.
 | --- | --- |
 | `migrations/sqlite`, `migrations/postgres` | the steps that make the tables, in the order of their numbers |
 | `statements.sql` | the statements of the application, each with a name |
-| `src/schema.cinch` | what `cinchweb schema` makes of them. Keep it in git, and don't edit it. It can also be in a folder of `src` |
+| `src/schema.cinch` | what `maratus schema` makes of them. Keep it in git, and don't edit it. It can also be in a folder of `src` |
 
 ## More columns
 
@@ -39,7 +39,7 @@ ALTER TABLE choice ADD COLUMN is_fetched boolean NOT NULL DEFAULT false;
 The statements are written once, for both. A name after a colon is a parameter:
 
 ```sql title="statements.sql"
--- `cinchweb schema` runs these on both databases, and gives each one a type.
+-- `maratus schema` runs these on both databases, and gives each one a type.
 
 -- name: all-choices
 -- open: choice
@@ -60,7 +60,7 @@ UPDATE choice SET is_fetched = true WHERE id = :choice AND NOT is_fetched RETURN
 ```
 
 ```sh
-cinchweb schema
+maratus schema
 ```
 
 ```text
@@ -85,10 +85,10 @@ import text/strconv as strconv
 import web/live/template as Live
 import syntax web/live/template as live
 
-import cinchweb/data (Db, Failure, Taken, explain, reading, transaction, within)
-import cinchweb/data/table (Command, Id, carry-out, look-up, no-policy)
-import cinchweb/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
-import cinchweb/terminal (log)
+import maratus/data (Db, Failure, Taken, explain, reading, transaction, within)
+import maratus/data/table (Command, Id, carry-out, look-up, no-policy)
+import maratus/live (Event, Later, Page, Step, View, field, message, page, stay, tell)
+import maratus/terminal (log)
 
 import schema (AddChoiceParams, AllChoicesRow, Choice, add-choice, all-choices, fetch, vote-for)
 
@@ -252,7 +252,7 @@ that only works on one of them are found before the program is compiled:
 
 ```sh fails
 sed -i 's/SET votes = votes + 1/SET vote = votes + 1/' statements.sql
-cinchweb schema
+maratus schema
 ```
 
 ```text
@@ -261,7 +261,7 @@ statements.sql:9: vote-for: no such column: vote
 
 ```sh
 sed -i 's/SET vote = votes + 1/SET votes = votes + 1/' statements.sql
-cinchweb schema --check
+maratus schema --check
 ```
 
 `--check` writes nothing, and fails if `src/schema.cinch` isn't what the SQL
@@ -286,7 +286,7 @@ WHERE talk.event_id = :event AND may_see(talk.id)
 `may_see` has to be a condition that every row of its table has to pass. So it
 goes after `WHERE`, or after the `ON` of the join that adds the table, with
 `AND` between it and the rest. It's an error if a table has neither that nor an
-`-- open:` line. `cinchweb schema` takes the tables from the tree that PostgreSQL
+`-- open:` line. `maratus schema` takes the tables from the tree that PostgreSQL
 makes of a statement, so it also finds those in a subquery, and a table that's
 there twice. A view can only have the line.
 
@@ -298,7 +298,7 @@ function from the rules that they have anyway.
 
 Simple changes don't need SQL of their own. The module has every table and
 column as values too, and functions in
-[cinchweb/data/table](../src/cinchweb/data/table.cinch) add, change, remove and
+[maratus/data/table](../src/maratus/data/table.cinch) add, change, remove and
 count rows:
 
 ```cinch
@@ -323,20 +323,20 @@ so a text that the database would reject doesn't compile.
 | `Id Choice` | `INTEGER PRIMARY KEY AUTOINCREMENT`, or a reference to one | `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, or a reference to one |
 | a type of its own | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
 
-`cinchweb schema` reports any other type, and tables of SQLite that aren't
+`maratus schema` reports any other type, and tables of SQLite that aren't
 `STRICT`, because those would also take a text for a number. Constraints need
 the same names on both. The names that PostgreSQL gives by itself work, such as
 `choice_name_key` for the `UNIQUE` of the column `name`.
 
 ## PostgreSQL
 
-`cinchweb postgres` runs a server for development. It only listens on a socket
+`maratus postgres` runs a server for development. It only listens on a socket
 in the file system, and its user `admin` has no password:
 
 ```sh skip
-cinchweb postgres start build/postgres
-cinchweb dev --database "postgres:$PWD/build/postgres/.s.PGSQL.5432"
-cinchweb postgres stop build/postgres
+maratus postgres start build/postgres
+maratus dev --database "postgres:$PWD/build/postgres/.s.PGSQL.5432"
+maratus postgres stop build/postgres
 ```
 
 `with-database` in `src/main.cinch` opens the one that the option names. For
@@ -360,14 +360,14 @@ both. In the second story here, Edda offers to fetch the soup while Vera's page
 still has the button for it:
 
 ```cinch title="tests/poll.cinch"
--- Run this with `cinchweb postgres run cinchweb test`.
+-- Run this with `maratus postgres run maratus test`.
 import effect/stm (STM)
 
-import cinchweb/data/table (Id)
-import cinchweb/data/testing (explore-data, on-both)
-import cinchweb/testing (suite)
-import cinchweb/testing/explore (Exploration, usual)
-import cinchweb/testing/story (
+import maratus/data/table (Id)
+import maratus/data/testing (explore-data, on-both)
+import maratus/testing (suite)
+import maratus/testing/explore (Exploration, usual)
+import maratus/testing/story (
   beside, click, enter, fill, meanwhile, person, reads, sees, story, up-to-date, visit, within
 )
 
@@ -399,7 +399,7 @@ main = do
 ```
 
 ```sh
-cinchweb postgres run cinchweb test
+maratus postgres run maratus test
 ```
 
 ```text

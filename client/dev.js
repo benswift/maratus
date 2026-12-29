@@ -2,7 +2,7 @@
 // what's wrong when they can't be made.
 (() => {
   const here = (address) => decodeURI(new URL(address, location.href).pathname);
-  const source = new EventSource("/_cinchweb/changes");
+  const source = new EventSource("/_maratus/changes");
   let lost = false;
   source.onerror = () => { lost = true; };
   source.onopen = () => { if (lost) location.reload(); };
@@ -24,9 +24,9 @@
   });
 
   const show = (text) => {
-    document.querySelector("cinchweb-problems")?.remove();
+    document.querySelector("maratus-problems")?.remove();
     if (!text) return;
-    const box = document.createElement("cinchweb-problems");
+    const box = document.createElement("maratus-problems");
     const root = box.attachShadow({ mode: "open" });
     // A page can forbid styles that are written in it, but not these.
     const styles = new CSSStyleSheet();
@@ -40,5 +40,5 @@
     document.documentElement.append(box);
   };
   source.addEventListener("problems", (event) => show(JSON.parse(event.data)));
-  fetch("/_cinchweb/problems").then((answer) => answer.text()).then(show, () => {});
+  fetch("/_maratus/problems").then((answer) => answer.text()).then(show, () => {});
 })();

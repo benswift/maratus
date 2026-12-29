@@ -78,7 +78,7 @@ const modules = (existsSync("src") ? readdirSync("src", { recursive: true }) : [
   .map((name) => join("src", name))
   .filter((name) => basename(name) === "schema.cinch");
 const written = modules.filter((name) =>
-  readFileSync(name, "utf8").split("\n", 2).join("").includes("`cinchweb schema`"),
+  readFileSync(name, "utf8").split("\n", 2).join("").includes("`maratus schema`"),
 );
 const output = written[0] ?? "src/schema.cinch";
 if (written.length > 1)
@@ -291,7 +291,7 @@ const nameOf = (label, at, field) => {
   return keywords.has(name) ? `${field}-${name}` : name;
 };
 const tables = [...new Set(catalog.columns.map((column) => column.table_name))];
-const scratch = mkdtempSync(join(tmpdir(), "cinchweb-schema."));
+const scratch = mkdtempSync(join(tmpdir(), "maratus-schema."));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 
 // The checker follows a type from a column to the parameters and results of a statement. So it
@@ -743,7 +743,7 @@ finish();
 if (mode === "--check") {
   if (!existsSync(output) || readFileSync(output, "utf8") !== text) {
     console.error(
-      `${output} doesn't fit the migrations and statements any more. Run \`cinchweb schema\``,
+      `${output} doesn't fit the migrations and statements any more. Run \`maratus schema\``,
     );
     process.exit(1);
   }

@@ -13,7 +13,7 @@ process.on("exit", () => server.kill());
 const port = Number((await new Promise((ready) => server.stdout.once("data", (d) => ready(String(d))))).trim().split(":").pop());
 const origin = `http://127.0.0.1:${port}`;
 const page = async (path = "/") => (await (await fetch(origin + path)).text()).match(/data-phx-session="([^"]+)"/)[1];
-const connect = (headers = { Origin: origin }, path = "/_cinchweb/live") => new Promise((done) => {
+const connect = (headers = { Origin: origin }, path = "/_maratus/live") => new Promise((done) => {
   const s = net.connect(port, "127.0.0.1"); let held = Buffer.alloc(0), open = false; const frames = []; const waits = []; let status = null, code = null;
   const wake = () => { while (waits.length && (frames.length || s.closedByPeer)) waits.shift()(frames.shift() ?? null); };
   s.on("error", () => {}); s.on("close", () => { s.closedByPeer = true; wake(); if (!open) done({ status, closed: true }); });
@@ -101,13 +101,13 @@ check("origin that only starts like ours", (await connect({ Origin: origin + ".e
 { const get = (path) => fetch(origin + path, { redirect: "manual" }), broken = await get("/said?it=a%0d%0aX-Other:%20b"), alone = await get("/said?it=a%0ab"), whole = await get("/said?it=a%09b");
   check("a line break can't add a header", broken.status === 500 && !broken.headers.has("x-other") && !broken.headers.has("x-said") && alone.status === 500 && whole.status === 200 && whole.headers.get("x-said") === "a\tb", `${broken.status} ${[...broken.headers.keys()]}`);
   const sent = await get("/to?it=/%09/evil.example"), split = await get("/to?it=/a%0d%0aX-Other:%20b"); check("a redirect escapes its address", sent.status === 303 && sent.headers.get("location") === "/%09/evil.example" && split.status === 303 && !split.headers.has("x-other") && split.headers.get("location").startsWith("/a%0D%0AX-Other:"), sent.headers.get("location") + " " + split.headers.get("location")); }
-{ const get = (headers) => fetch(origin + "/_cinchweb/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
+{ const get = (headers) => fetch(origin + "/_maratus/live.js", { headers }), first = await get({}), tag = first.headers.get("etag"), text = await first.text();
   const again = await get({ "If-None-Match": tag }), other = await get({ "If-None-Match": '"1"' });
   check("a script that hasn't changed isn't sent again", first.status === 200 && text.length > 50000 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
   const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8"), wanted = { "live.js": file("../upstream/cinch-web/client/cinch-live.js") + "\n" + file("client/live.js") };
   for (const name of ["resources.js", "resources.css", "theme.css"]) wanted[name] = file(`client/${name}`);
-  const given = await Promise.all(Object.entries(wanted).map(async ([name, text]) => [name, (await (await fetch(`${origin}/_cinchweb/${name}`)).text()) === text]));
-  check("the server has its files as they are", given.every(([, same]) => same) && (await fetch(origin + "/_cinchweb/none.css")).status === 404, given.filter(([, same]) => !same).join()); }
+  const given = await Promise.all(Object.entries(wanted).map(async ([name, text]) => [name, (await (await fetch(`${origin}/_maratus/${name}`)).text()) === text]));
+  check("the server has its files as they are", given.every(([, same]) => same) && (await fetch(origin + "/_maratus/none.css")).status === 404, given.filter(([, same]) => !same).join()); }
 { const c = await connect(); c.send(event(1, "more")); check("event before joining", (await c.next()).text.includes("not_joined")); c.end(); }
 { const c = await connect(); c.send("hello", { mask: false }); const f = await c.next(); check("unmasked frame", f?.op === 8, `close ${c.code()}`); }
 { const c = await connect(); c.send("not json"); const f = await c.next(); check("not JSON", f?.op === 8, `close ${c.code()}`); }

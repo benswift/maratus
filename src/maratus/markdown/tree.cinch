@@ -1,0 +1,191 @@
+-- A Markdown document as a tree. `maratus/markdown` reads one and `maratus/markdown/html`
+-- writes it out. Whatever a site wants to do differently is a function from tree to tree in
+-- between.
+import data/string as string
+import web/types (SafeHtml)
+
+import maratus/yaml (Value)
+
+export Document (..), Node (..), Block (..), Item (..), Alignment (..), Note (..)
+export Inline (..), Target (..), Mark (..), Use (..)
+export plain-text, all-nodes, each-block, carry-blocks, each-inline, in-document
+
+-- | A text that has been read. Functions from `Document` to `Document` change it, and
+-- `markdown/html` shows it.
+data Document = {
+  content: List Node,
+  -- | The footnotes, in the order in which the text first mentions them.
+  notes: List Note,
+}
+
+-- | A block, and the line of the file that it starts on.
+data Node = { line: Nat, block: Block }
+
+-- | What stands on lines of its own.
+data Block
+  | Paragraph (List Inline)
+  -- | A level from 1 to 6, an id if it has one, and the text.
+  | Heading Nat (Option String) (List Inline)
+  -- | What follows the opening fence, such as `cinch`, and the code.
+  | Code String String
+  | Quote (List Node)
+  -- | The number of the first item, if they're numbered. A tight list has no blank lines
+  -- between its items, and shows their text without paragraphs.
+  | Items (Option Nat) Bool (List Item)
+  | Rule
+  -- | HTML as the author wrote it.
+  | Html String
+  -- | The first row has the headings.
+  | Table (List Alignment) (List (List (List Inline)))
+  -- | HTML that the program made.
+  | Made SafeHtml
+  -- | Something that the site shows in its own way. `maratus/markdown/components` does that.
+  | Component Use
+  -- | What `{/* … */}` says in a document with components. It shows nothing.
+  | Comment String
+
+-- | A component where a page uses it: `:::tip[Heads up]` with everything up to its `:::`, or
+-- `<Picture file="cat.webp" />`.
+data Use = {
+  name: String,
+  -- | What's in the brackets, or between two tags in the middle of a paragraph.
+  label: List Inline,
+  -- | Its attributes as fields, which a decoder from `maratus/decode` can read.
+  given: Value,
+  -- | Whether its end is there. Without one, everything that follows is in it.
+  closed: Bool,
+  content: List Node,
+}
+
+-- | `task` says whether a box in front of the item is ticked, if there is one.
+data Item = { task: Option Bool, content: List Node }
+
+-- | How a column of a table is aligned.
+data Alignment
+  | Unaligned
+  | AlignLeft
+  | AlignCentre
+  | AlignRight
+
+-- | `marks` counts the places that refer to this note.
+data Note = { name: String, number: Nat, marks: Nat, content: List Node }
+
+-- | What stands in a line of text.
+data Inline
+  | Text String
+  -- | The end of a line in the source, which shows as a space.
+  | LineEnd
+  | LineBreak
+  | CodeText String
+  | HtmlText String
+  | Emphasis (List Inline)
+  | Strong (List Inline)
+  | Struck (List Inline)
+  | Link Target (List Inline)
+  | Image Target (List Inline)
+  | NoteMark Mark
+  | MadeText SafeHtml
+  | ComponentText Use
+  | CommentText String
+
+-- | Where a link or a picture leads, and the line that it's in. The title is what shows when
+-- somebody points at it, or empty.
+data Target = { address: String, title: String, line: Nat }
+
+-- | A mention of a footnote. `turn` counts the mentions of the same one from 1.
+data Mark = { name: String, number: Nat, turn: Nat }
+
+-- | The words without any markup.
+plain-text: List Inline -> String
+plain-text content = string/concat-all (concat-map words content)
+
+words: Inline -> List String
+words inline = case inline of
+  Text text -> [text]
+  LineEnd -> [" "]
+  LineBreak -> [" "]
+  CodeText text -> [text]
+  HtmlText _ -> []
+  Emphasis content -> concat-map words content
+  Strong content -> concat-map words content
+  Struck content -> concat-map words content
+  Link _ content -> concat-map words content
+  Image _ content -> concat-map words content
+  NoteMark _ -> []
+  MadeText _ -> []
+  ComponentText use -> concat-map words use.label
+  CommentText _ -> []
+
+-- | Change each block, those inside others first. One can become several, or none: a frame
+-- around a table is `Made` HTML before it and after it.
+each-block: (Node -> List Node) -> List Node -> List Node
+each-block change nodes =
+  let (_, changed) = carry-blocks (\_ node -> ((), change node)) () nodes
+  in changed
+
+-- | The same with something to carry from each block to the next, such as a count.
+--
+-- These three end, because each step goes to a part of the node.
+-- workaround: tree-in-a-list-of-records
+#[diverges]
+carry-blocks: (s -> Node -> (s, List Node)) -> s -> List Node -> (s, List Node)
+carry-blocks change start nodes =
+  let (end, changed) = map-accum (carry-into change) start nodes
+  in (end, concat-map identity changed)
+
+#[diverges]
+carry-into: (s -> Node -> (s, List Node)) -> s -> Node -> (s, List Node)
+carry-into change before node = case node.block of
+  Quote content ->
+    let (after, inside) = carry-blocks change before content
+    in change after (Node { line = node.line, block = Quote inside })
+  Items first tight items ->
+    let (after, inside) = map-accum (carry-item change) before items
+    in change after (Node { line = node.line, block = Items first tight inside })
+  Component use ->
+    let (after, content) = carry-blocks change before use.content
+    in change after (Node { line = node.line, block = Component (Use { ..use, content }) })
+  _ -> change before node
+
+#[diverges]
+carry-item: (s -> Node -> (s, List Node)) -> s -> Item -> (s, Item)
+carry-item change before item =
+  let (after, content) = carry-blocks change before item.content
+  in (after, Item { task = item.task, content })
+
+-- | Change each piece of the text, those inside others first. A piece can become several, or
+-- none.
+each-inline: (Inline -> List Inline) -> List Node -> List Node
+each-inline change nodes = each-block (\node -> [Node { line = node.line, block = text-inside change node.block }]) nodes
+
+text-inside: (Inline -> List Inline) -> Block -> Block
+text-inside change block = case block of
+  Paragraph content -> Paragraph (concat-map (inline-within change) content)
+  Heading level id content -> Heading level id (concat-map (inline-within change) content)
+  Table alignments rows -> Table alignments (map (map (concat-map (inline-within change))) rows)
+  Component use -> Component (Use { ..use, label = concat-map (inline-within change) use.label })
+  _ -> block
+
+inline-within: (Inline -> List Inline) -> Inline -> List Inline
+inline-within change inline = change (case inline of
+  Emphasis content -> Emphasis (concat-map (inline-within change) content)
+  Strong content -> Strong (concat-map (inline-within change) content)
+  Struck content -> Struck (concat-map (inline-within change) content)
+  Link target content -> Link target (concat-map (inline-within change) content)
+  Image target content -> Image target (concat-map (inline-within change) content)
+  ComponentText use -> ComponentText (Use { ..use, label = concat-map (inline-within change) use.label })
+  _ -> inline)
+
+-- | The text, and then what's in its footnotes.
+all-nodes: Document -> List Node
+all-nodes document = append document.content (concat-map note-content document.notes)
+
+note-content: Note -> List Node
+note-content note = note.content
+
+-- | Do the same to the text and to its footnotes.
+in-document: (List Node -> List Node) -> Document -> Document
+in-document change document = Document
+  { content = change document.content
+  , notes = map (\note -> Note { ..note, content = change note.content }) document.notes
+  }

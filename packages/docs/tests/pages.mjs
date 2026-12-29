@@ -9,8 +9,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
-import { firefox, whichFirefox } from "../../../cinchweb/tests/tools/firefox.mjs";
+import { chrome, whichChrome } from "../../../maratus/tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../maratus/tests/tools/firefox.mjs";
 
 const program = resolve(process.argv[2]);
 const here = import.meta.dirname, home = process.env.CINCH_HOME;
@@ -465,7 +465,7 @@ if (!whichChrome()) {
 const browser = await chrome(), other = whichFirefox() && await firefox();
 if (!other) console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");
 // Ubuntu's Firefox is a snap, which can't see the system's folder for temporary files.
-const copy = mkdtempSync(join(process.env.CINCHWEB_CACHE || tmpdir(), "manual-"));
+const copy = mkdtempSync(join(process.env.MARATUS_CACHE || tmpdir(), "manual-"));
 process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
 cpSync(out, copy, { recursive: true });
 try {

@@ -1,0 +1,175 @@
+-- The page of an action that gives a row a picture, and the pictures themselves.
+--
+-- The script for live pages doesn't send files, so the form is always posted. The page is live
+-- all the same: the version and the picture that it shows follow what others do, and a file
+-- that somebody has chosen stays chosen.
+import algebra/semigroup
+import data/string as string
+import effect/stm (STM)
+import text/http (WireRequest)
+import text/strconv as strconv
+import web/live/template as Live
+import syntax web/live/template as live
+
+import maratus/data (Db, Empty, Texts, Words, explain, reading)
+import maratus/data/table (Given, Id)
+import maratus/live (Forbidden, Later, Message, NotFound, stay)
+import maratus/resource (Action, Input, Resource)
+import maratus/resource/addresses (
+  action-address, everything-address, picture-address, row-address, with-word
+)
+import maratus/resource/look (Bad, Notice, Quiet, gone, notice-part, nothing, part, shown-cell, titled)
+import maratus/resource/store (Asked, Chosen, Seen, act, cell-of, one, topic-of)
+import maratus/resource/visit (Inner, Visit, later, statically, trouble-text, with-actor)
+import maratus/serve (
+  Answer, Around, Reply, Telling, html-response, redirect, refusal-in, refusal-response
+)
+import maratus/terminal (log)
+import maratus/uploads (Part, fields, file-called, keep, kept, megabytes, picture, sent-parts)
+
+export Framed (..), picture-form, picture-posted, picture-answer
+
+-- | Bytes in a picture.
+most-bytes: Nat
+most-bytes = 2000000
+
+-- | Pixels on each side.
+most-pixels: Nat
+most-pixels = 4000
+
+-- | The page with the form for a picture, as the server keeps it.
+data Framed t = {
+  seen: Seen t,
+  -- | Whether the row has gone, or this person can't see it any more.
+  is-gone: Bool,
+  is-allowed: Bool,
+  notice: Notice,
+}
+
+-- | The page with the form. `column` is the one that has the picture's name.
+picture-form: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> (column: Input actor t) -> Id t -> Inner actor (Framed t)
+picture-form db about doing column id = Inner
+  { start = \actor -> do
+      found <- one (reading db) about actor id
+      case found of
+        Err why -> later why
+        Ok None -> Err NotFound
+        Ok (Some seen) -> if elem doing.name seen.may then Ok (Framed { seen, is-gone = False, is-allowed = True, notice = Quiet }) else Err Forbidden
+  , event = \_ _ state -> stay state
+  , news = \actor _ state -> do
+      found <- one (reading db) about actor id
+      case found of
+        Err why -> Err why
+        Ok None -> Ok ({ ..state, is-gone = True })
+        Ok (Some seen) -> Ok (Framed { seen, is-gone = False, is-allowed = elem doing.name seen.may, notice = Quiet })
+  , topics = \state -> [topic-of about.known.name (number-of state.seen.row.id)]
+  , title = \state -> titled state.notice (string/concat-all [doing.label, " of ", state.seen.title])
+  , show = \_ state -> show-form about doing column state
+  }
+
+number-of: forall t. Id t -> I64
+number-of (Id number) = number
+
+-- | Answer the posted form, with the same page if the file can't be taken.
+picture-posted: forall (r: Region) actor t. Db r -> Visit actor -> Resource actor t -> Action actor t -> (column: Input actor t) -> Id t -> Around -> WireRequest -> [IO, STM] Answer
+picture-posted db visit about doing column id around request = with-actor visit (\actor -> do
+  let form = picture-form db about doing column id
+  begun <- form.start actor
+  case begun of
+    Err refusal -> Reply (refusal-in around refusal)
+    Ok state -> do
+      outcome <- (case sent-parts request of
+        Err why -> Err why
+        Ok all -> do
+          file <- wanted visit.uploads column all
+          case file of
+            Err why -> Err why
+            Ok known -> given db about doing column actor (Chosen { id, version = version-in all }) known)
+      case outcome of
+        Ok news -> Telling news (redirect (with-word doing.name (row-address about.known.name (number-of id))))
+        Err why ->
+          let after = Framed { ..state, notice = Bad why }
+          in Reply (html-response 422 (around (form.title after) (statically form actor after))))
+
+version-in: List Part -> I64
+version-in all = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (lookup "form.version" (fields all))))
+
+-- | The name of the file that was sent, which is in the folder now. None if the picture is to
+-- be removed.
+wanted: forall actor t. (folder: String) -> Input actor t -> List Part -> [IO] Result String (Option String)
+wanted folder column all =
+  if lookup "form.do" (fields all) == Some "remove" then Ok None
+    else case file-called column.column.name all of
+      None -> Err "Choose a file first."
+      Some file -> case picture most-bytes most-pixels file.content of
+        Err why -> Err why
+        Ok ending -> do
+          done <- keep folder ending file.content
+          case done of
+            Ok name -> Ok (Some name)
+            Err why -> do
+              log why
+              Err "The picture can't be kept at the moment. Try again later."
+
+-- | Do the action, with this file as the value of its column.
+given: forall (r: Region) actor t. Db r -> Resource actor t -> Action actor t -> Input actor t -> actor -> Chosen t -> Option String -> [IO, STM] Result String (List Message)
+given db about doing column actor chosen file = do
+  let cell = maybe (Empty Texts) (\name -> Words name) file
+  outcome <- act db about (Action { ..doing, accepts = [], sets = \time who -> Given { column = column.column, cell } : doing.sets time who }) actor [chosen] (Asked { values = [], links = [] })
+  case outcome of
+    Ok done -> Ok done.news
+    Err trouble -> Err (trouble-text about trouble)
+
+-- | Answer with the picture of a row, if this person may see the row and it has this picture.
+picture-answer: forall (r: Region) actor t. Db r -> Visit actor -> Resource actor t -> (column: Input actor t) -> Id t -> (file: String) -> WireRequest -> [IO, STM] Answer
+picture-answer db visit about column id file request = with-actor visit (\actor -> do
+  found <- cell-of (reading db) about actor id column.column
+  case found of
+    Err why -> do
+      log (explain why)
+      Reply (refusal-response Later)
+    Ok cell ->
+      if cell /= Some (Words file) then Reply (refusal-response NotFound)
+        else do
+          answer <- kept visit.uploads file request
+          Reply (maybe (refusal-response NotFound) identity answer))
+
+-- Rendering
+
+show-form: forall actor t. Resource actor t -> Action actor t -> Input actor t -> Framed t -> Live/LiveNode
+show-form about doing column state =
+  let
+    seen = state.seen
+    id = number-of seen.row.id
+    name = column.column.name
+    back = row-address about.known.name id
+    has-one = maybe False (\cell -> cell /= Empty Texts) (lookup name seen.row.cells)
+    version = live!{<input type="hidden" name="form.version" value={string/from-i64 seen.row.version}>}
+  in live!{
+    <nav class="trail" aria-label="Back"><a href={everything-address about}>#{about.many}</a>{part (if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={back}>#{seen.title}</a>})}</nav>
+    {part (if state.is-gone then gone about.known.one else live!{
+      <h1>#{doing.label} of #{seen.title}</h1>
+      {notice-part state.notice}
+      {part (if has-one then live!{
+        <div class="now">
+          {part (shown-cell about.known.name column seen)}
+          {part (if state.is-allowed && column.column.is-optional then live!{
+            <form method="post" enctype="multipart/form-data" action={action-address about.known.name id doing.name}>
+              {part version}
+              <button class="danger" name="form.do" value="remove">Remove the picture</button>
+            </form>} else nothing)}
+        </div>} else nothing)}
+      {part (if state.is-allowed then live!{
+        <form id="edit" class="edit" method="post" enctype="multipart/form-data" action={action-address about.known.name id doing.name}>
+          {part version}
+          <div class="field">
+            <div class="name">
+              <label for="f-file">#{if has-one then "Another picture" else "Picture"}</label>
+              <p class="help" id="f-file-help">A PNG or a JPEG with up to #{megabytes most-bytes}, and up to #{string/from-nat most-pixels} pixels on each side.</p>
+            </div>
+            <div class="value"><input type="file" id="f-file" name={name} accept="image/png,image/jpeg" aria-describedby="f-file-help" required phx-hook="maratus-file" data-most={string/from-nat most-bytes}></div>
+          </div>
+          <p class="buttons"><button class="main">Save</button><a href={back}>Cancel</a></p>
+        </form>} else live!{<p class="notice bad">You can't do this any more.</p>})}
+    })}
+  }

@@ -1,0 +1,315 @@
+-- Files and folders, as far as a build needs them.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list (sort)
+import data/nat as nat
+import data/option as option
+import data/path as path
+import data/string as string
+import effect/file (
+  Stat, StatDir, StatFile, fs-readlink, fs-stat, fs-symlink, stat-kind, stat-mtime-ns, stat-size
+)
+import effect/file-utils as file-utils
+import effect/fs as fs
+import prim/sys as sys
+import text/scan (string-starts-with)
+import text/xx-hash (xxh64-seeded)
+
+import maratus/memory (free, set-word, text-at, with-text, zeroed)
+
+export File (..), below, marks, about, exists, read, read-text, write, write-open, copy, remove,
+  remove-empty, make-folder, link, link-target
+export folder-of
+
+-- | A file, by its name below the folder that was asked for.
+data File = {
+  name: String,
+  size: Nat,
+  -- | When it last changed, in nanoseconds.
+  changed: Nat,
+}
+
+foreign import ccall "opendir" open-folder: (name: I64) -> [IO] I64
+foreign import ccall "readdir" next-entry: (folder: I64) -> [IO] I64
+foreign import ccall "closedir" close-folder: (folder: I64) -> [IO] I32
+
+-- | Every file below a folder, however deep, sorted by name. Hidden files are left out, apart
+-- from `.well-known`. A folder that isn't there has none.
+below: (folder: String) -> [IO] List File
+below folder = do
+  found <- inside sort folder "" most-folders []
+  reverse found
+
+-- | How deep `below` looks. A link can lead to a folder that it's in.
+most-folders: Nat
+most-folders = 64
+
+inside: (order: List String -> List String) -> (folder: String) -> (start: String) -> (left: Nat) -> List File -> [IO] List File
+inside order folder start left found = do
+  names <- names-in folder
+  each-inside order folder start left (order names) found
+
+each-inside: (order: List String -> List String) -> (folder: String) -> (start: String) -> (left: Nat) -> List String -> List File -> [IO] List File
+each-inside order folder start left names found = case names of
+  [] -> found
+  one : rest -> do
+    let
+      name = start <> one
+      whole = folder <> "/" <> one
+    about <- fs-stat (path/from-string whole)
+    more <- (case about of
+      Ok stat -> case stat-kind stat of
+        StatFile -> (file name stat : found)
+        StatDir | left > 0 -> inside order whole (name <> "/") (left - 1) found
+        _ -> found
+      Err _ -> found)
+    each-inside order folder start left rest more
+
+file: (name: String) -> Stat -> File
+file name stat = File
+  { name
+  , size = u64-to-count (stat-size stat)
+  , changed = option/from 0 (nat/checked-from-i64 (stat-mtime-ns stat))
+  }
+
+-- | The names in a folder, in no order, without the hidden ones and those that aren't UTF-8. The
+-- library's `list` gives up at one of those, and takes long to sort thousands of names.
+names-in: (folder: String) -> [IO] List String
+names-in folder = do
+  opened <- with-text folder (\name -> open-folder name)
+  if opened == 0 then [] else do
+      names <- names-from opened []
+      _ <- close-folder opened
+      names
+
+#[diverges]
+names-from: (folder: I64) -> List String -> [IO] List String
+names-from folder found = do
+  entry <- next-entry folder
+  if entry == 0 then found else do
+      name <- text-at (wrapping-add-i64 entry before-name)
+      names-from folder (if is-hidden name then found else name : found)
+
+is-hidden: String -> Bool
+is-hidden name = name == "" || string-starts-with "." name && name /= ".well-known" && name /= ".nojekyll"
+
+-- | Where the name is in what `readdir` gives, which is a `struct dirent`.
+#[when(target/os == Linux)]
+before-name: I64
+#[when(target/os == Linux)]
+before-name = 19
+
+#[when(target/os == Darwin)]
+before-name: I64
+#[when(target/os == Darwin)]
+before-name = 21
+
+-- | A number for each of these files and folders, which is another one after a change.
+marks: List String -> [IO] List I64
+marks names = case names of
+  [] -> []
+  name : rest -> do
+    one <- mark name
+    others <- marks rest
+    one : others
+
+mark: String -> [IO] I64
+mark name = do
+  found <- inside identity name "" most-folders []
+  case found of
+    [] -> do
+      alone <- about name
+      maybe 0 (\one -> file-mark one) alone
+    _ -> foldl (\sum one -> wrapping-add-i64 sum (file-mark one)) 0 found
+
+file-mark: File -> I64
+file-mark one =
+  let seed = wrapping-add-i64 (wrapping-mul-i64 (word one.size) 1000003) (word one.changed)
+  in wrapping-u64-to-i64 (xxh64-seeded (wrapping-i64-to-u64 seed) (string/to-bytes one.name))
+
+-- | One file, or None if there's no file of this name.
+about: String -> [IO] Option File
+about name = do
+  found <- fs-stat (path/from-string name)
+  case found of
+    Err _ -> None
+    Ok stat -> case stat-kind stat of
+      StatFile -> Some (file name stat)
+      _ -> None
+
+-- | Whether there's a file or a folder with this name.
+exists: String -> [IO] Bool
+exists name = do
+  found <- fs/metadata (path/from-string name)
+  is-ok found
+
+-- | None if there's no such file, or if it can't be read.
+read: String -> [IO] Option Bytes
+read name = do
+  about <- fs/metadata (path/from-string name)
+  case about of
+    Ok found -> case fs/file-meta-kind found of
+      fs/IsFile -> do
+        content <- fs/read (path/from-string name)
+        to-option content
+      _ -> None
+    Err _ -> None
+
+-- | A file as UTF-8, without the mark that some editors put at the start.
+read-text: String -> [IO] Option String
+read-text name = do
+  content <- read name
+  case content of
+    None -> None
+    Some raw -> string/from-bytes (without-mark raw)
+
+without-mark: Bytes -> Bytes
+without-mark raw =
+  if bytes/len raw >= 3 && bytes/get raw 0 == 239 && bytes/get raw 1 == 187 && bytes/get raw 2 == 191
+    then string/to-bytes (string/slice-bytes (maybe "" identity (string/from-bytes raw)) 3 (bytes/len raw))
+    else raw
+
+-- | Write a file, and the folders above it. It appears complete or not at all.
+write: String -> Bytes -> [IO] Result String Unit
+write name content = do
+  made <- make-folder (folder-of name)
+  let part = name <> ".part"
+  written <- fs/write (path/from-string part) content
+  moved <- (case written of
+    Ok _ -> fs/rename (path/from-string part) (path/from-string name)
+    Err problem -> Err problem)
+  case moved of
+    Ok _ -> Ok ()
+    Err _ -> do
+      remove part
+      Err ("can't write " <> name)
+
+-- | Copy a file with the time of its last change. It appears complete or not at all.
+copy: (from: String) -> (to: String) -> [IO] Result String Unit
+copy from to = do
+  make-folder (folder-of to)
+  let part = to <> ".part"
+  copied <- copy-part from part
+  moved <- (if copied then fs/rename (path/from-string part) (path/from-string to) else Err fs/IoError)
+  case moved of
+    Ok _ -> Ok ()
+    Err _ -> do
+      remove part
+      Err ("can't copy " <> from <> " to " <> to)
+
+copy-part: (from: String) -> (part: String) -> [IO] Bool
+copy-part from part = do
+  original <- about from
+  case original of
+    None -> False
+    Some known -> do
+      source <- sys/open-read from
+      with-open source (\input -> do
+        target <- sys/create part
+        with-open target (\output -> do
+          copied <- copy-rest input output (bytes/new 65536)
+          timed <- set-time output known.changed
+          copied && timed))
+
+-- | Use an open file and close it. Says whether all of that worked.
+with-open: Result sys/Error I64 -> ((file: I64) -> [IO] Bool) -> [IO] Bool
+with-open opened use = case opened of
+  Err _ -> False
+  Ok file -> do
+    done <- use file
+    closed <- sys/close file
+    done && is-ok closed
+
+#[diverges]
+copy-rest: (from: I64) -> (to: I64) -> (room: Bytes) -> [IO] Bool
+copy-rest from to room = do
+  got <- sys/read from room 0 (bytes/len-i64 room)
+  case got of
+    Ok 0 -> True
+    Ok size -> do
+      written <- write-open to room size
+      if written then copy-rest from to room else False
+    Err _ -> False
+
+-- | Write as many bytes from the start of these to an open file, and say whether that worked.
+write-open: (file: I64) -> Bytes -> (size: I64) -> [IO] Bool
+write-open file content size = write-from file content 0 size
+
+#[diverges]
+write-from: (file: I64) -> Bytes -> (at: I64) -> (end: I64) -> [IO] Bool
+write-from file content at end = if at >= end then True else do
+  written <- sys/write file content at (wrapping-sub-i64 end at)
+  case written of
+    Ok size | size > 0 -> write-from file content (wrapping-add-i64 at size) end
+    _ -> False
+
+foreign import ccall "futimens" set-times: (file: I32) -> (times: I64) -> [IO] I32
+
+-- | Say when an open file was last used and changed, in nanoseconds since 1970.
+set-time: (file: I64) -> (at: Nat) -> [IO] Bool
+set-time file at = do
+  let
+    seconds = word (nat/div at 1000000000)
+    rest = word (nat/rem at 1000000000)
+  -- It takes two of C's `struct timespec`.
+  times <- zeroed 32
+  _ <- set-word times 0 seconds
+  _ <- set-word times 8 rest
+  _ <- set-word times 16 seconds
+  _ <- set-word times 24 rest
+  status <- set-times (wrapping-i64-to-i32 file) times
+  free times
+  status == 0
+
+-- | Remove a file, or a folder with all that's in it.
+remove: String -> [IO] Unit
+remove name = do
+  gone <- file-utils/rm-r (path/from-string name)
+  ignore gone
+  ()
+
+foreign import ccall "rmdir" remove-folder: (name: I64) -> [IO] I32
+
+-- | Remove a folder if nothing is in it, and say whether it was.
+remove-empty: String -> [IO] Bool
+remove-empty name = do
+  status <- with-text name (\place -> remove-folder place)
+  status == 0
+
+-- | Make a folder and those above it, unless they're there. It doesn't say so if that fails,
+-- but writing a file there does.
+make-folder: String -> [IO] Unit
+make-folder name = do
+  made <- file-utils/mkdir-p (path/from-string name)
+  ignore made
+  ()
+
+-- | Make a symbolic link, in place of whatever has that name.
+link: (target: String) -> (name: String) -> [IO] Result String Unit
+link target name = do
+  remove name
+  make-folder (folder-of name)
+  made <- fs-symlink (path/from-string target) (path/from-string name)
+  case made of
+    Ok _ -> Ok ()
+    Err _ -> Err ("can't make the link " <> name)
+
+-- | Where a link leads, or the name itself if it isn't one.
+link-target: String -> [IO] String
+link-target name = do
+  found <- fs-readlink (path/from-string name)
+  case found of
+    Ok real -> path/to-string real
+    Err _ -> name
+
+-- | The folder that a file is in, as `a/b` for `a/b/c.md`.
+folder-of: String -> String
+folder-of name = path/dirname (path/from-string name)
+
+word: Nat -> I64
+word number = maybe 0 identity (nat/checked-to-i64 number)
+
+u64-to-count: U64 -> Nat
+u64-to-count number = case checked-u64-to-i64 number of
+  Some whole -> option/from 0 (nat/checked-from-i64 whole)
+  None -> 0

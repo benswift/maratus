@@ -1,8 +1,8 @@
 #!/bin/sh
-# Check `cinchweb/data` on SQLite and on PostgreSQL, both at the same time.
+# Check `maratus/data` on SQLite and on PostgreSQL, both at the same time.
 set -eu
 cd "$(dirname "$0")"
-cinchweb build
+maratus build
 program=$PWD/build/dev/data-tests
 folder=$(mktemp -d build/run.XXXXXX)
 trap 'rm -rf "$folder"' EXIT

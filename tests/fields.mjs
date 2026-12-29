@@ -87,7 +87,7 @@ const optionsOf = (selector) =>
   Array.from(document.querySelector(selector).options, (option) => option.value);
 
 /** Gives the page four functions. `described` says what's in it, in the words of
- *  `cinchweb/testing/page` without the buttons. `waiting` says how many events have no answer,
+ *  `maratus/testing/page` without the buttons. `waiting` says how many events have no answer,
  *  `forget` drops those that were sent before the connection broke, and `isSettled` says that the
  *  page is connected and no form is on its way. */
 const prepare = () => {
@@ -105,7 +105,7 @@ const prepare = () => {
       })
       .concat(document.querySelector("output").textContent);
 
-  const [view] = cinchwebSocket.views.values(),
+  const [view] = maratusSocket.views.values(),
     { pushEvent } = view,
     pushes = new Set();
   view.pushEvent = function (...given) {
@@ -139,8 +139,8 @@ const visit = async (page, address) => {
 
 const cut = async (page) => {
   await page.run(() => {
-    cinchwebSocket.manualClose = true;
-    cinchwebSocket.conn.close();
+    maratusSocket.manualClose = true;
+    maratusSocket.conn.close();
   });
   await page.until(() => document.documentElement.dataset.live === "disconnected");
   await page.run(() => forget());
@@ -148,8 +148,8 @@ const cut = async (page) => {
 /** Connects the page again. If the server's messages are late, the answer to this is too. */
 const connect = async (page) => {
   const isLate = await page.run(() => {
-    cinchwebSocket.manualClose = false;
-    cinchwebSocket.connect();
+    maratusSocket.manualClose = false;
+    maratusSocket.connect();
     globalThis.slow?.();
     return Boolean(globalThis.slow);
   });
@@ -244,7 +244,7 @@ const delay = () => {
   const lines = () =>
     new Map(described().map((line) => [line.replace(/^.{3} | ".*"$/g, ""), line]));
   globalThis.slow = () => {
-    const { conn } = cinchwebSocket,
+    const { conn } = maratusSocket,
       { onmessage } = conn,
       queue = [];
     let due = 0;
@@ -257,13 +257,13 @@ const delay = () => {
           changes.push([before.get(label), after, event.data.includes('"rendered"')]);
     };
     catchUp = () => {
-      for (; due > 0 && !isHeld; due--) if (conn === cinchwebSocket.conn) arrive();
+      for (; due > 0 && !isHeld; due--) if (conn === maratusSocket.conn) arrive();
     };
     conn.onmessage = (event) => {
       queue.push(event);
       setTimeout(() => {
         due++;
-        if (conn === cinchwebSocket.conn) catchUp();
+        if (conn === maratusSocket.conn) catchUp();
       }, 100 * Math.random());
     };
   };
@@ -414,7 +414,7 @@ const early = async (browser, address, name, random) => {
 
 // Both browsers
 
-/** What the browser in `cinchweb/testing/story` has after each step. */
+/** What the browser in `maratus/testing/story` has after each step. */
 const replayed = (folder, all) => {
   const file = join(folder, "steps");
   writeFileSync(

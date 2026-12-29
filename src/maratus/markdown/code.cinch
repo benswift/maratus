@@ -1,0 +1,55 @@
+-- Colours the code in a document.
+import algebra/semigroup
+import data/string as string
+import text/html as html
+import text/scan as scan
+import web/types (SafeHtml, safe-html-raw, unsafe-raw-html)
+
+import maratus/highlight (highlight)
+import maratus/markdown/tree (
+  Code, Document, Made, Node, all-nodes, carry-blocks, each-block, in-document
+)
+import maratus/words (after, before, replace)
+
+export with-code, with-code-by, code-in
+
+-- | Mark the parts of each block of code in a language that `maratus/highlight` knows, and put
+-- a title above it if the fence has one, as in ```` ```cinch title="src/main.cinch" ````. The
+-- block can have the focus, because it may need to scroll.
+with-code: Document -> Document
+with-code document = with-code-by highlight document
+
+-- | The same with another function that marks the parts of some code, or gives `None` if it
+-- doesn't know the language. That's empty if the fence has none.
+with-code-by: (mark: (language: String) -> (code: String) -> Option SafeHtml) -> Document -> Document
+with-code-by mark document = in-document (each-block (\node -> case node.block of
+  Code info source ->
+    let
+      language = language-of info
+      name = if language == "" then "" else " class=\"language-" <> html/escape language <> "\""
+      shown = maybe (html/escape source) safe-html-raw (mark language source)
+      code = ["<pre tabindex=\"0\"><code", name, ">", shown, "</code></pre>"]
+      whole = case after "title=\"" info of
+        Some rest -> append ["<figure class=\"code\"><figcaption>", title (before "\"" rest), "</figcaption>"] (append code ["</figure>"])
+        None -> code
+    in [Node { line = node.line, block = Made (unsafe-raw-html (string/concat-all (append whole ["\n"]))) }]
+  _ -> [node])) document
+
+-- | The path of a file can break after each slash.
+title: String -> String
+title words = replace "/" "/<wbr>" (html/escape words)
+
+-- | Each block of code with its language, for a function that has to look at them first.
+code-in: Document -> List (String, String)
+code-in document =
+  let
+    found = \held node -> case node.block of
+      Code info source -> ((language-of info, source) : held, [node])
+      _ -> (held, [node])
+    (codes, _) = carry-blocks found [] (all-nodes document)
+  in codes
+
+language-of: (info: String) -> String
+language-of info = case head (scan/string-words info) of
+  Some first | not (scan/string-starts-with "title=" first) -> first
+  _ -> ""

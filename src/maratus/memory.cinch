@@ -1,0 +1,123 @@
+-- Memory that C owns, or that it changes. Nothing here is safe: a wrong address ends the
+-- program. An offset counts bytes from an address, as for a field in a record.
+import data/bytes as bytes
+import data/bytes/build as build
+import data/nat as nat
+import data/string as string
+import foreign/managed (with-alive)
+
+export byte-at, int-at, word-at, bytes-at, text-at
+export set-int, set-word
+export zeroed, free, shared, kept, with-text
+
+foreign import ccall "memmove" move: (to: I64) -> (from: I64) -> (size: I64) -> [IO] I64
+foreign import ccall "strlen" length-at: I64 -> [IO] I64
+foreign import ccall "calloc" allocate: (count: I64) -> (size: I64) -> [IO] I64
+
+-- | Give memory from `zeroed` back.
+foreign import ccall "free" free: (address: I64) -> [IO] Unit
+
+-- | As much memory as this, with zeros in it. It's there until somebody frees it.
+zeroed: (size: I64) -> [IO] I64
+zeroed size = allocate 1 size
+
+-- | The address of a word that's 0 when the program starts, and that all of it shares. A function
+-- that C calls for a signal can't find anything else. The one at offset 0 is for
+-- `maratus/process`, 8 is for `maratus/terminal`, and 16 for `maratus/serve/sockets`.
+prim shared: (offset: I64) -> [IO] I64
+  unsafe llvm {
+    %a = call i64 asm ".pushsection .bss.maratus_shared,\22aw\22,\40nobits\0A.balign 8\0A.ifndef maratus_shared\0Amaratus_shared: .zero 64\0A.endif\0A.popsection\0Aleaq maratus_shared(%rip), $0", "=r"()
+    %b = add i64 %a, %0
+    ret i64 %b
+  } when arch x86_64
+  unsafe llvm {
+    %a = call i64 asm ".pushsection .bss.maratus_shared,\22aw\22,\40nobits\0A.balign 8\0A.ifndef maratus_shared\0Amaratus_shared: .zero 64\0A.endif\0A.popsection\0Aadrp $0, maratus_shared\0Aadd $0, $0, :lo12:maratus_shared", "=r"()
+    %b = add i64 %a, %0
+    ret i64 %b
+  } when os linux when arch aarch64
+  unsafe llvm {
+    %a = call i64 asm ".pushsection __DATA,__data\0A.balign 8\0A.ifndef maratus_shared\0Amaratus_shared: .zero 64\0A.endif\0A.popsection\0Aadrp $0, maratus_shared\40PAGE\0Aadd $0, $0, maratus_shared\40PAGEOFF", "=r"()
+    %b = add i64 %a, %0
+    ret i64 %b
+  } when os darwin when arch aarch64
+
+-- | Memory that stays, for what one word can't hold. It has zeros in it the first time, and
+-- then what was left there. The word at this offset has its address.
+kept: (offset: I64) -> (size: I64) -> [IO] I64
+kept offset size = do
+  place <- shared offset
+  known <- word-at place 0
+  if known /= 0 then known else do
+      made <- zeroed size
+      set-word place 0 made
+
+-- | A byte, from 0 to 255.
+prim byte-at: (address: I64) -> (offset: I64) -> [IO] I64
+  unsafe llvm {
+    %a = add i64 %0, %1
+    %p = inttoptr i64 %a to ptr
+    %n = load i8, ptr %p, align 1
+    %v = zext i8 %n to i64
+    ret i64 %v
+  }
+
+-- | An `int` of C.
+prim int-at: (address: I64) -> (offset: I64) -> [IO] I64
+  unsafe llvm {
+    %a = add i64 %0, %1
+    %p = inttoptr i64 %a to ptr
+    %n = load i32, ptr %p, align 1
+    %v = sext i32 %n to i64
+    ret i64 %v
+  }
+
+-- | A `long` or a `size_t` of C, or an address.
+prim word-at: (address: I64) -> (offset: I64) -> [IO] I64
+  unsafe llvm {
+    %a = add i64 %0, %1
+    %p = inttoptr i64 %a to ptr
+    %v = load i64, ptr %p, align 1
+    ret i64 %v
+  }
+
+-- | Write an `int` of C.
+prim set-int: (address: I64) -> (offset: I64) -> I64 -> [IO] I64
+  unsafe llvm {
+    %a = add i64 %0, %1
+    %p = inttoptr i64 %a to ptr
+    %n = trunc i64 %2 to i32
+    store i32 %n, ptr %p, align 1
+    ret i64 %2
+  }
+
+-- | Write a `long` or a `size_t` of C, or an address.
+prim set-word: (address: I64) -> (offset: I64) -> I64 -> [IO] I64
+  unsafe llvm {
+    %a = add i64 %0, %1
+    %p = inttoptr i64 %a to ptr
+    store i64 %2, ptr %p, align 1
+    ret i64 %2
+  }
+
+-- | The text at an address, up to its final zero. It's empty if the address is 0, or if it
+-- isn't UTF-8.
+text-at: I64 -> [IO] String
+text-at address = if address == 0 then "" else do
+  size <- length-at address
+  found <- bytes-at address size
+  maybe "" identity (string/from-bytes found)
+
+-- | A copy of what's there.
+#[inline(never)]
+bytes-at: (address: I64) -> (size: I64) -> [IO] Bytes
+bytes-at address size = do
+  let copy = bytes/new (maybe 0 identity (nat/checked-from-i64 size))
+  _ <- with-alive copy (move (bytes-data copy) address (bytes/len-i64 copy))
+  copy
+
+-- | Call C with the address of a text that ends with a zero.
+#[inline(never)]
+with-text: forall a. String -> ((address: I64) -> [IO] a) -> [IO] a
+with-text words call = do
+  let ended = build/concat [string/to-bytes words, bytes/from-u8s [0]]
+  with-alive ended (call (bytes-data ended))

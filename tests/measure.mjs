@@ -1,6 +1,6 @@
 // Measures the framework: node measure.mjs COMMAND [PART]...
 //
-// COMMAND is cinchweb/bin/cinchweb. The parts are `site`, `server`, `compile` and `manual`, and all
+// COMMAND is maratus/bin/maratus. The parts are `site`, `server`, `compile` and `manual`, and all
 // of them take 12 minutes. Each line has the median, and in brackets the lowest and the highest
 // value and how many there are. Everything else on this computer makes the numbers worse.
 import net from "node:net";
@@ -19,7 +19,7 @@ import "./tools/stopped.mjs";
 
 const [command, ...words] = [resolve(process.argv[2]), ...process.argv.slice(3)];
 const root = resolve(import.meta.dirname, "../.."),
-  local = process.env.CINCHWEB_TESTS ?? join(root, ".local/build/tests");
+  local = process.env.MARATUS_TESTS ?? join(root, ".local/build/tests");
 mkdirSync(local, { recursive: true });
 const home = mkdtempSync(join(local, "measure-"));
 const running = new Set();
@@ -85,7 +85,7 @@ async function serving(program, folder, ...given) {
 
 /** Waits for news about changes, as an open page does. */
 async function follower(address) {
-  const reader = (await fetch(`${address}/_cinchweb/changes`)).body.getReader(),
+  const reader = (await fetch(`${address}/_maratus/changes`)).body.getReader(),
     text = new TextDecoder();
   let all = "",
     from = 0;
@@ -225,8 +225,8 @@ const parts = {
     execFileSync(
       "sh",
       [
-        join(root, "cinchweb/tools/build.sh"),
-        join(root, "cinchweb/tests/programs/counter.cinch"),
+        join(root, "maratus/tools/build.sh"),
+        join(root, "maratus/tests/programs/counter.cinch"),
         program,
       ],
       { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, RELEASE: "1" } },
@@ -319,7 +319,7 @@ const parts = {
     const out = join(home, "manuals");
     for (const [name, folder] of [
       ["cinch-sqlite, 24 modules", "upstream/cinch-sqlite"],
-      ["the framework itself", "cinchweb"],
+      ["the framework itself", "maratus"],
     ]) {
       say(
         `the manual of ${name}`,

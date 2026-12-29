@@ -46,7 +46,7 @@ process.once("exit", () => {
 /** One process, and a way to send it commands. `pages` are those that are open. */
 async function start() {
   // Ubuntu's Firefox is a snap, which can't see a profile in the system's folder for such files.
-  const folder = process.env.CINCHWEB_CACHE || join(import.meta.dirname, "../../build");
+  const folder = process.env.MARATUS_CACHE || join(import.meta.dirname, "../../build");
   mkdirSync(folder, { recursive: true });
   const profile = mkdtempSync(join(folder, "firefox-"));
   writeFileSync(join(profile, "user.js"), Object.entries(settings).map((one) => `user_pref(${one.map((part) => JSON.stringify(part)).join(", ")});\n`).join(""));

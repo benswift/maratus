@@ -3,17 +3,17 @@
 This application keeps the people, publications, events, talks, projects and
 tags of an invented school, in SQLite or PostgreSQL. Its lists, forms and pages
 come from the framework, which makes them from a declaration for each table.
-[Resources](../../cinchweb/guides/resources.md) explains how.
+[Resources](../../maratus/guides/resources.md) explains how.
 
 In this folder:
 
 ```sh
-. ../../env.sh                             # puts cinchweb on the path
-cinchweb dev                               # with a new SQLite file and invented people
+. ../../env.sh                             # puts maratus on the path
+maratus dev                               # with a new SQLite file and invented people
 
-cinchweb postgres start build/postgres     # starts PostgreSQL, and prints its SOCKET
-cinchweb dev --database postgres:SOCKET    # the same on PostgreSQL
-cinchweb postgres stop build/postgres
+maratus postgres start build/postgres     # starts PostgreSQL, and prints its SOCKET
+maratus dev --database postgres:SOCKET    # the same on PostgreSQL
+maratus postgres stop build/postgres
 ```
 
 Both show the application at `http://localhost:4000`. The SQLite file is
@@ -43,7 +43,7 @@ the application over TLS with `Secure` on the cookie.
 ## Where things are
 
 - `migrations/sqlite` and `migrations/postgres` have the tables. After a change
-  there or in `statements.sql`, `cinchweb schema` compares both databases,
+  there or in `statements.sql`, `maratus schema` compares both databases,
   checks the statements on both, and writes `src/admin/schema.cinch`
 - `src/admin/resources.cinch` declares what the tables don't say: labels,
   checks, links between tables, what a list shows, and the actions
@@ -63,16 +63,16 @@ in `each-resource`. Projects came last, and took 32 lines of Cinch.
 
 `mise run test:admin` runs all of these on both databases, in two to three
 minutes. With `--release` after it, they run against optimised builds. After
-`cinchweb build`, each also runs by itself. A WORD picks the parts that have it
+`maratus build`, each also runs by itself. A WORD picks the parts that have it
 in their name:
 
 ```sh
-cinchweb postgres run cinchweb test                      # policies and actions, without a server
-cinchweb postgres run node tests/http.mjs [WORD]...      # what each role gets, and forged requests
-cinchweb postgres run node tests/browser.mjs [WORD]...   # several people in Chrome
-cinchweb postgres run node tests/failures.mjs [WORD]...  # databases and disks that fail
+maratus postgres run maratus test                      # policies and actions, without a server
+maratus postgres run node tests/http.mjs [WORD]...      # what each role gets, and forged requests
+maratus postgres run node tests/browser.mjs [WORD]...   # several people in Chrome
+maratus postgres run node tests/failures.mjs [WORD]...  # databases and disks that fail
 ```
 
-`BROWSER=firefox` before `cinchweb` takes Firefox instead of Chrome.
+`BROWSER=firefox` before `maratus` takes Firefox instead of Chrome.
 `mise run measure:admin` measures times, sizes and memory, and
 `mise run soak:admin` uses the application like 200 people for 10 minutes.

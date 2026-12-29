@@ -1,7 +1,7 @@
 // Uses the admin without a browser, on SQLite and on PostgreSQL: who can open and change what,
 // requests and events that no page would send, and what reaches whom.
 //
-//     cinchweb postgres run node tests/http.mjs [WORD]...
+//     maratus postgres run node tests/http.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
 import { pause } from "./tools/admin.mjs";

@@ -1,0 +1,147 @@
+-- Folders of Markdown files as typed values. The first lines of a file say things about it in
+-- YAML, between two lines of `---`, and a decoder from `maratus/decode` gives them a type.
+import algebra/semigroup
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+
+import maratus/decode (Decoder)
+import maratus/files as files
+import maratus/markdown (read, usual)
+import maratus/markdown as markdown
+import maratus/markdown/tree (Document)
+import maratus/problem (Checked, Fine, Wrong, all-of, both, in-file, problem)
+import maratus/project (under)
+import maratus/words (split, without-end)
+import maratus/yaml (Fields, Nothing, Value)
+import maratus/yaml as yaml
+
+export Entry (..), Source (..), folder, is-page, is-deck, is-part, is-markdown, entries, entry,
+  source, address-of
+
+-- | A Markdown file. `front` is what a decoder made of the lines at its top.
+data Entry a = {
+  file: String,
+  -- | The path below its folder, without the end: `2024/hello` for `posts/2024/hello.md`.
+  name: String,
+  front: a,
+  -- | The text without its first lines.
+  text: String,
+  body: Document,
+}
+
+-- | Every page in a folder and below it, sorted by name. `is-page` says which files are one.
+-- Those that end in `.mdx` can have components.
+folder: Decoder a -> (folder: String) -> [IO] Checked (List (Entry a))
+folder decoder place = do
+  found <- files/below place
+  entries decoder place (filter-map (\file -> if is-page file.name then Some file.name else None) found)
+
+-- | Whether a file below a folder is Markdown, and neither slides nor a part of others.
+is-page: (file: String) -> Bool
+is-page file = is-markdown file && not (is-deck file) && not (is-part file)
+
+-- | Whether it's a deck of slides, which `maratus/decks` reads. Its name ends in `.deck.mdx`.
+is-deck: (file: String) -> Bool
+is-deck file = is-some (without-end ".deck.mdx" file)
+
+-- | Whether its name, or that of a folder on the way, starts with `_`. Such a file is there for
+-- others that include it.
+is-part: (file: String) -> Bool
+is-part file = any (\name -> scan/string-starts-with "_" name) (split "/" file)
+
+-- | Whether a file is Markdown, by its name.
+is-markdown: (file: String) -> Bool
+is-markdown file = is-some (without-end ".md" file) || is-some (without-end ".mdx" file)
+
+-- | These files of a folder.
+entries: Decoder a -> (folder: String) -> (names: List String) -> [IO] Checked (List (Entry a))
+entries decoder place names = do
+  read <- each-of decoder place names []
+  all-of read
+
+each-of: Decoder a -> String -> List String -> List (Checked (Entry a)) -> [IO] List (Checked (Entry a))
+each-of decoder place names found = case names of
+  [] -> reverse found
+  name : rest -> do
+    one <- entry decoder place name
+    each-of decoder place rest (one : found)
+
+-- | Read one file, by its name below a folder.
+entry: Decoder a -> (folder: String) -> (file: String) -> [IO] Checked (Entry a)
+entry decoder place name = do
+  let file = under place name
+  given <- source file
+  case given of
+    Wrong problems -> Wrong problems
+    Fine parts -> do
+      body <- read (markdown/Options { ..usual, first-line = parts.line, components = is-some (without-end ".mdx" name) }) parts.text
+      in-file file (both (map (\front document -> Entry { file, name = without-kind name, front, text = parts.text, body = document })
+        (decoder.run parts.front)) body)
+
+without-kind: String -> String
+without-kind name = case scan/string-split-on "." name of
+  [] -> name
+  parts -> case last parts of
+    Some kind -> maybe name identity (without-end ("." <> kind) name)
+    None -> name
+
+-- | A file in two parts.
+data Source = {
+  front: Value,
+  text: String,
+  -- | The number of the line on which the text starts.
+  line: Nat,
+}
+
+-- | Read a file. One that doesn't start with `---` is all text.
+source: (file: String) -> [IO] Checked Source
+source file = do
+  given <- files/read-text file
+  case given of
+    None -> Wrong [problem file 0 "this can't be read. It has to be a file in UTF-8"]
+    Some whole ->
+      let
+        size = string/byte-length whole
+        first = line-end whole 0
+      in if trimmed (string/slice-bytes whole 0 first) /= "---" then
+          Fine (Source { front = Value { line = 1, content = Nothing }, text = whole, line = 1 })
+        else case closing whole (first + 1) 2 of
+          None -> Wrong [problem file 1 "nothing closes these lines. They need another line of ---"]
+          Some (from, to, line) -> do
+            front <- yaml/read 2 (string/slice-bytes whole (first + 1) from)
+            case front of
+              Err mistake -> Wrong [problem file mistake.at mistake.what]
+              Ok value -> case value.content of
+                Fields _ -> Fine (Source { front = value, text = string/slice-bytes whole to size, line = line + 1 })
+                Nothing -> Fine (Source { front = Value { line = 1, content = Nothing }, text = string/slice-bytes whole to size, line = line + 1 })
+                _ -> Wrong [problem file 2 "these lines should have names and values, such as title: Hello"]
+
+trimmed: String -> String
+trimmed line = scan/string-rstrip line
+
+-- | Where a line ends.
+line-end: String -> Nat -> Nat
+line-end whole from =
+  let size = string/byte-length whole
+  in case (nat/checked-to-i64 from, nat/checked-to-i64 size) of
+    (Some start, Some end) -> maybe size identity (nat/checked-from-i64 (string/find-byte-from whole start end 10))
+    _ -> size
+
+-- | The next line of `---`: where it starts, where the one after it does, and its number.
+#[diverges]
+closing: String -> Nat -> Nat -> Option (Nat, Nat, Nat)
+closing whole from line =
+  if from >= string/byte-length whole then None
+    else
+      let end = line-end whole from
+      in if trimmed (string/slice-bytes whole from end) == "---" then Some (from, end + 1, line)
+        else closing whole (end + 1) (line + 1)
+
+-- | The usual address of a file: `/posts/hello/` for `posts/hello`, and that of its folder for
+-- `posts/index`.
+address-of: (name: String) -> String
+address-of name = case () of
+  _ | name == "index" -> "/"
+  _ | is-some (without-end "/index" name) -> "/" <> maybe "" identity (without-end "/index" name) <> "/"
+  _ -> "/" <> name <> "/"

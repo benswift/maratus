@@ -2,9 +2,9 @@
 //
 //     node tests/guides.mjs COMMAND FOLDER [GUIDE]...
 //
-// COMMAND is cinchweb. The blocks of code in a guide are taken like this:
+// COMMAND is maratus. The blocks of code in a guide are taken like this:
 //
-// - `sh` runs line by line. `cinchweb dev` and `cinchweb serve` keep running until the next
+// - `sh` runs line by line. `maratus dev` and `maratus serve` keep running until the next
 //   one, or until the guide ends. With `fails` after `sh`, the last line has to
 // - `text` is a part of what the commands before it wrote, with … for anything
 // - a block with title="FILE" is a whole file, which is written there
@@ -141,10 +141,10 @@ function* files(folder) {
   }
 }
 const places = [
-  "cinchweb/src",
-  "cinchweb/templates",
-  "cinchweb/command",
-  "cinchweb/tests/programs",
+  "maratus/src",
+  "maratus/templates",
+  "maratus/command",
+  "maratus/tests/programs",
   "pilots/admin",
   "pilots/benswift.me",
   "pilots/package-docs",
@@ -191,7 +191,7 @@ async function follow(name, home) {
         for (const line of block.lines) {
           const to = /^cd (\S+)$/.exec(line);
           if (to) folder = join(folder, to[1]);
-          else if (/^cinchweb (dev|serve)\b/.test(line)) {
+          else if (/^maratus (dev|serve)\b/.test(line)) {
             await server?.stop();
             server = await serve(line, folder);
           } else if (line) {
@@ -239,7 +239,7 @@ const goesOn = { testing: "live-application/lunch" };
 
 let browser;
 const open = async (address) => (await (browser ??= chrome())).open(address);
-/** Waits until `cinchweb dev` has what was just written. It looks a few times a second. */
+/** Waits until `maratus dev` has what was just written. It looks a few times a second. */
 async function served(address) {
   const end = performance.now() + 10_000;
   while (!(await fetch(address)).ok) {
@@ -328,11 +328,11 @@ const checks = {
     const connected = () => document.documentElement.dataset.live === "connected";
     // The server has compiled what the guide wrote, and the pages have come back.
     for (const page of [vera, edda])
-      await page.until(() => document.querySelector("form") && globalThis.cinchwebHooks?.count, { limit: 90_000 });
+      await page.until(() => document.querySelector("form") && globalThis.maratusHooks?.count, { limit: 90_000 });
     await vera.until(connected);
     await vera.run(() => {
       globalThis.heard = [];
-      const { conn } = cinchwebSocket, hear = conn.onmessage;
+      const { conn } = maratusSocket, hear = conn.onmessage;
       conn.onmessage = (event) => (globalThis.heard.push(event.data), hear(event));
     });
     await vera.click("li button");

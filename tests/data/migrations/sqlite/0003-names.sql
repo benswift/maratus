@@ -1,4 +1,4 @@
--- Tables with names that Cinch or cinchweb/data/table use for something else.
+-- Tables with names that Cinch or maratus/data/table use for something else.
 
 CREATE TABLE field (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

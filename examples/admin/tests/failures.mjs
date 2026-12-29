@@ -1,7 +1,7 @@
 // What people see when the database is locked, gone or hanging or the disk is full, and what's
 // left when the program is killed:
 //
-//     cinchweb build && cinchweb postgres run node tests/failures.mjs [PART]...
+//     maratus build && maratus postgres run node tests/failures.mjs [PART]...
 //
 // It stops and starts that PostgreSQL, so nothing else should use it.
 import { execFileSync, spawn } from "node:child_process";
@@ -164,8 +164,8 @@ const parts = {
     // Break the connection of a save that waits for a lock.
     const release = await lock[name](server), before = person(server, 5);
     const saving = save(form, { name: "Cut off" });
-    await until(() => server.sql("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'cinchweb' AND wait_event_type = 'Lock'")[0][0] === "1");
-    server.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'cinchweb'");
+    await until(() => server.sql("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'maratus' AND wait_event_type = 'Lock'")[0][0] === "1");
+    server.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'maratus'");
     const [cut, took] = await timed(saving);
     await release();
     check(`${name}: a save whose connection breaks changes nothing`, says(cut, "nothing has changed") && person(server, 5) === before && took < 500, `${took} ms ${JSON.stringify(cut).slice(0, 300)}`);
@@ -182,7 +182,7 @@ const parts = {
     check(`${name}: a request gives up after three seconds`, first.status === 503 && long < 4000, long);
     const waits = [];
     for (const end = performance.now() + 6000; performance.now() < end;) {
-      const [page, took] = await timed(fetch(`${server.address}/_cinchweb/theme.css`));
+      const [page, took] = await timed(fetch(`${server.address}/_maratus/theme.css`));
       const [, other] = await timed(vera.request("GET", "/people"));
       waits.push(took, other);
       await pause(50);

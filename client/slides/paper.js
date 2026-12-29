@@ -1,4 +1,4 @@
-// `cinchweb slides print` runs this in the print view of a deck, which has a page for each slide.
+// `maratus slides print` runs this in the print view of a deck, which has a page for each slide.
 // It counts the pages once everything is in its place, or the slides on a handout.
 //
 // Chrome puts a JPEG into a PDF as it is, and any other picture without compressing it much, so

@@ -9,7 +9,7 @@ say things about the page:
 
 - `title`, `description` and `date`
 - `tags`, each of which gets a page of its own
-- `draft: true`, which keeps a page out of `cinchweb build`
+- `draft: true`, which keeps a page out of `maratus build`
 
 ## Code
 

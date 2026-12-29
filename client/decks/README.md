@@ -5,12 +5,12 @@ adds the rest: a whiteboard (`board.js`, and `ink.js` for what's drawn on it), a
 clock, a timer, and a note for somebody's first visit. `deck.css` says where
 things are, and leaves colours, fonts and the classes of slides to the style
 that comes after it. `look.css` is the usual one. Their rules are in the cascade
-layers `cinchweb.deck` and `cinchweb.look`, except for those that change Reveal.
+layers `maratus.deck` and `maratus.look`, except for those that change Reveal.
 
 It does what Ben's package astromotion does for a deck, in the framework's own
 code.
 
-They're modules that browsers can load as they are. `cinchweb/decks/player` puts
+They're modules that browsers can load as they are. `maratus/decks/player` puts
 all of these files into a site, and a program that imports it has them inside.
 `tools/made.sh` takes every file here, apart from this one and the `.d.ts`. A
 site that bundles its scripts with Vite can import them from here, as

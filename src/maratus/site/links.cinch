@@ -1,0 +1,85 @@
+-- Finds links that lead nowhere in a finished site.
+import algebra/semigroup
+import data/hash-map as table
+import text/scan as scan
+import web/types (safe-html-raw)
+
+import maratus/addresses (absolute, attributes, decoded, ids, parts, shown-in)
+import maratus/content (Entry)
+import maratus/markdown/links (targets)
+import maratus/markdown/tree (Document)
+import maratus/problem (Checked, Fine, Problem, Wrong, problem)
+import maratus/site/output (Output, Page, address-of, file-name)
+import maratus/words (without-start)
+
+export Broken (..), Origin (..), broken, check-links, origins
+
+-- | An address on a page that leads nowhere, and what's wrong with it.
+data Broken = { page: String, address: String, what: String }
+
+-- | A dead link as a problem of the page that it's on.
+problem-of: Broken -> Problem
+problem-of one = problem one.page 0 (one.what <> ": " <> one.address)
+
+-- | Where a page comes from: its address, and the file with its text.
+data Origin = { page: String, file: String, text: Document }
+
+-- | Where the pages of these entries come from. The function gives the address of each.
+origins: (Entry a -> String) -> List (Entry a) -> List Origin
+origins address entries = map (\one -> Origin { page = address one, file = one.file, text = one.body }) entries
+
+-- | The same with the line in the file, if the page comes from one of these.
+problem-in: List Origin -> Broken -> Problem
+problem-in from one = case find (\origin -> origin.page == one.page) from of
+  None -> problem-of one
+  Some origin ->
+    let line = maybe 0 (\target -> target.line) (find (\target -> target.address == one.address) (targets origin.text))
+    in Problem { ..problem-of one, file = origin.file, line }
+
+-- | The same outputs, or a problem for each link and picture that leads nowhere in the site.
+-- It names the file and the line for pages that come from one of these.
+check-links: List Origin -> List Output -> Checked (List Output)
+check-links from outputs = case broken outputs of
+  [] -> Fine outputs
+  found -> Wrong (map (problem-in from) found)
+
+-- | The links and pictures on these pages that lead nowhere in the site.
+broken: List Output -> List Broken
+broken outputs =
+  let
+    pages = filter-map (\one -> case one of
+      Page address content ->
+        let
+          source = safe-html-raw content
+          found = attributes source
+        in Some (address, shown-in source found, ids source found)
+      _ -> None) outputs
+    files = table/from-pairs (map (\one -> (file-name (address-of one), ())) outputs)
+    marks = table/from-pairs (map (\(address, _, ids) -> (file-name address, table/from-pairs (map (\id -> (id, ())) ids))) pages)
+    -- What starts with `/` means the same on every page, and most pages have the same ones.
+    shared = table/from-pairs (concat-map (\(_, shown, _) -> map (\address -> (address, ())) (filter is-whole shown)) pages)
+    known = table/from-pairs (map (\(address, _) -> (address, wrong-with files marks "/" address)) (table/to-list shared))
+    wrong = \page address -> if is-whole address then maybe None identity (table/lookup-str address known) else wrong-with files marks page address
+  in concat-map (\(page, shown, _) -> filter-map (\address -> map (\what -> Broken { page, address, what }) (wrong page address)) shown) pages
+
+is-whole: String -> Bool
+is-whole address = scan/string-starts-with "/" address
+
+-- | What's wrong with an address on a page.
+wrong-with: table/HashMap String Unit -> table/HashMap String (table/HashMap String Unit) -> (page: String) -> (address: String) -> Option String
+wrong-with files marks page address =
+  let whole = absolute "" page address
+  in if scan/string-starts-with "//" address || not (is-whole whole) then None else
+    let
+      (plain, end) = parts whole
+      file = file-name (decoded plain)
+    in if is-none (table/lookup-str file files) then Some "a link leads nowhere"
+      else case (without-start "#" end, table/lookup-str file marks) of
+        (Some mark, Some there) | names-a-part mark && is-none (table/lookup-str (decoded mark) there) ->
+          Some "a link leads to a part that its page doesn't have"
+        _ -> None
+
+-- | Whether what follows the `#` is an id. `:~:` starts some words to look for, and a script
+-- reads what starts with `/`, such as the number of a slide.
+names-a-part: String -> Bool
+names-a-part mark = mark /= "" && mark /= "top" && not (scan/string-starts-with ":~:" mark) && not (scan/string-starts-with "/" mark)

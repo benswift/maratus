@@ -1,7 +1,7 @@
 # Resources
 
 A resource says what a table's columns are called, who may see its rows, and
-what people can do with them. CinchWeb makes the pages from that: a list with a
+what people can do with them. Maratus makes the pages from that: a list with a
 search, a page for each row, and forms. An application can use resources for
 some of its tables and write the pages for others itself.
 
@@ -10,7 +10,7 @@ database, without its poll. See [Databases](databases.md) for migrations and
 statements.
 
 ```sh
-cinchweb new shelf --data
+maratus new shelf --data
 cd shelf
 rm migrations/*/0001-choices.sql statements.sql src/poll.cinch tests/poll.cinch
 ```
@@ -44,7 +44,7 @@ CREATE TABLE book (
 ```
 
 ```sh
-cinchweb schema
+maratus schema
 ```
 
 A resource needs an `id`, a `version` and a text that serves as the title of a
@@ -57,8 +57,8 @@ one.
 
 ```cinch title="src/books.cinch"
 -- The books: what the pages call their columns, and what people can do with them.
-import cinchweb/data/table (Everything, Only, give, is)
-import cinchweb/resource (
+import maratus/data/table (Everything, Only, give, is)
+import maratus/resource (
   Action, Markdown, Resource, Subject, adding, changing, input, needed, removing, resource, shaped,
   subject, up-to
 )
@@ -144,14 +144,14 @@ import web/html as Html
 import web/types (SafeHtml)
 import syntax web/html as html
 
-import cinchweb/data (Db)
-import cinchweb/live (NotFound)
-import cinchweb/resource/pages (pages)
-import cinchweb/resource/record (nothing-more)
-import cinchweb/resource/visit (anybody)
-import cinchweb/serve (Answer, Reply, redirect, refusal-in)
-import cinchweb/serve/folder (from-folder)
-import cinchweb/words (split)
+import maratus/data (Db)
+import maratus/live (NotFound)
+import maratus/resource/pages (pages)
+import maratus/resource/record (nothing-more)
+import maratus/resource/visit (anybody)
+import maratus/serve (Answer, Reply, redirect, refusal-in)
+import maratus/serve/folder (from-folder)
+import maratus/words (split)
 
 import books (books)
 
@@ -173,10 +173,10 @@ layout title content = Html/render-html-document (html!{
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>{title}</title>
       <link rel="icon" href="data:,">
-      <link rel="stylesheet" href="/_cinchweb/theme.css">
-      <link rel="stylesheet" href="/_cinchweb/resources.css">
-      <script defer src="/_cinchweb/resources.js"></script>
-      <script defer src="/_cinchweb/live.js"></script>
+      <link rel="stylesheet" href="/_maratus/theme.css">
+      <link rel="stylesheet" href="/_maratus/resources.css">
+      <script defer src="/_maratus/resources.js"></script>
+      <script defer src="/_maratus/live.js"></script>
     </head>
     <body><main>{content}</main></body>
   </html>
@@ -188,7 +188,7 @@ The links on these pages start with the first parameter of `subject`, so
 `live.js`, which looks for the functions in it when it starts.
 
 ```sh
-cinchweb dev
+maratus dev
 ```
 
 | Address | Page |
@@ -248,7 +248,7 @@ visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [ac
 `follows` has the topics of messages that are about the reader. When the program
 changes somebody's role, it sends one, and their open pages ask again.
 
-CinchWeb has no accounts or passwords. The admin's
+Maratus has no accounts or passwords. The admin's
 [session.cinch](../../pilots/admin/src/admin/session.cinch) keeps sessions in
 the database, and its page for signing in only has a button for each invented
 person.
@@ -350,7 +350,7 @@ whoever is signed in.
 
 ## From a program
 
-`act` in [cinchweb/resource/store](../src/cinchweb/resource/store.cinch) does an
+`act` in [maratus/resource/store](../src/maratus/resource/store.cinch) does an
 action without any page, with the same checks. This is how the admin publishes
 its invented entries:
 
@@ -370,14 +370,14 @@ with `tell` from a live page.
 without a column that it needs. Stories use the pages like people do:
 
 ```cinch title="tests/books.cinch"
--- Run this with `cinchweb postgres run cinchweb test`.
+-- Run this with `maratus postgres run maratus test`.
 import effect/stm (STM)
 import effect/test (assert)
 
-import cinchweb/data/testing (on-both)
-import cinchweb/resource (gaps)
-import cinchweb/testing (suite)
-import cinchweb/testing/story (
+import maratus/data/testing (on-both)
+import maratus/resource (gaps)
+import maratus/testing (suite)
+import maratus/testing/story (
   Step, choose, click, fill, person, sees, sees-no, story, visit, within
 )
 
@@ -408,7 +408,7 @@ added title = [visit "/books/new", fill "Title" title, fill "Author" "George Eli
 ```
 
 ```sh
-cinchweb postgres run cinchweb test
+maratus postgres run maratus test
 ```
 
 ```text

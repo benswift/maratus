@@ -8,7 +8,7 @@ and change how it looks. It can also make a site of its own from the start.
 These two files give a site a program:
 
 ```sh
-cinchweb new kitchen
+maratus new kitchen
 cd kitchen
 ```
 
@@ -19,17 +19,17 @@ version = "0.1.0"
 modules = [{ name = "main", path = "src/main.cinch" }]
 
 [dependencies]
-"benswift/cinchweb" = "0.1.0"
+"benswift/maratus" = "0.1.0"
 
-[cinchweb]
+[maratus]
 main = "src/main.cinch"
 ```
 
 ```cinch title="src/main.cinch"
 -- The site from the folder, as it is without a program.
-import cinchweb/plain (plain)
-import cinchweb/serve (Program)
-import cinchweb/site (program)
+import maratus/plain (plain)
+import maratus/serve (Program)
+import maratus/site (program)
 
 main: Program Int
 main = program plain
@@ -67,8 +67,8 @@ import text/show (nat-to-string)
 import web/html as Html
 import syntax web/html as html
 
-import cinchweb/decode (Decoder, checked, one-of, required, whole)
-import cinchweb/plain (Kind, Look, kind, link, usual-look)
+import maratus/decode (Decoder, checked, one-of, required, whole)
+import maratus/plain (Kind, Look, kind, link, usual-look)
 
 export recipes
 
@@ -110,10 +110,10 @@ The program takes the usual site, and changes one thing in it:
 
 ```cinch title="src/main.cinch"
 -- The site from the folder, with recipes.
-import cinchweb/plain (Changes, plain-with, unchanged)
-import cinchweb/problem (Fine)
-import cinchweb/serve (Program)
-import cinchweb/site (program)
+import maratus/plain (Changes, plain-with, unchanged)
+import maratus/problem (Fine)
+import maratus/serve (Program)
+import maratus/site (program)
 
 import recipes (recipes)
 
@@ -122,7 +122,7 @@ main = program (plain-with (\_ -> Fine (Changes { ..unchanged, kinds = [recipes]
 ```
 
 ```sh
-cinchweb build
+maratus build
 ```
 
 ```text
@@ -136,8 +136,8 @@ after the text of `content/recipes/index.md` if there is one. All three get the
 recipes with the newest first. `neighbours` finds the ones before and after a
 recipe in such a list.
 
-[cinchweb/decode](../src/cinchweb/decode.cinch) has the other decoders.
-`shown-date` and `shown-number` from [cinchweb/theme](../src/cinchweb/theme.cinch)
+[maratus/decode](../src/maratus/decode.cinch) has the other decoders.
+`shown-date` and `shown-number` from [maratus/theme](../src/maratus/theme.cinch)
 write a date and a number with a fraction for people.
 
 ## Mistakes
@@ -153,7 +153,7 @@ effort: heroic
 ```
 
 ```sh fails
-cinchweb check
+maratus check
 ```
 
 ```text
@@ -178,8 +178,8 @@ import web/html as Html
 import web/types (SafeHtml)
 import syntax web/html as html
 
-import cinchweb/addresses (link-to)
-import cinchweb/theme (Frame)
+import maratus/addresses (link-to)
+import maratus/theme (Frame)
 
 export look
 
@@ -223,10 +223,10 @@ import text/show (nat-to-string)
 import web/html as Html
 import syntax web/html as html
 
-import cinchweb/plain (Changes, plain-with, unchanged)
-import cinchweb/problem (Fine)
-import cinchweb/serve (Program)
-import cinchweb/site (program)
+import maratus/plain (Changes, plain-with, unchanged)
+import maratus/problem (Fine)
+import maratus/serve (Program)
+import maratus/site (program)
 
 import look (look)
 import recipes (recipes)
@@ -250,7 +250,7 @@ measure count = html!{<li>{nat-to-string count} cups are {nat-to-string (count *
 ```
 
 ```sh
-cinchweb build
+maratus build
 ```
 
 The function that `plain-with` takes runs for every build. It can read files or a
@@ -264,9 +264,9 @@ one has a layout, a style sheet and posts, and nothing of the usual site:
 
 ```sh
 cd ..
-cinchweb new club --code
+maratus new club --code
 cd club
-cinchweb build
+maratus build
 ```
 
 `src/pages.cinch` says what's on its pages, and `src/main.cinch` which there are:
@@ -299,7 +299,7 @@ everything public files posts = assets/address "site.css" files |> and-then (\st
 ```
 
 The rest of this guide is about the parts of such a site. The usual one is
-[cinchweb/plain](../src/cinchweb/plain.cinch), which only uses modules that every
+[maratus/plain](../src/maratus/plain.cinch), which only uses modules that every
 site can use, so it's a place to copy from.
 
 ## Links between files
@@ -322,7 +322,7 @@ usual site does it:
 
 `others` comes from `beside "content" "/"`. The result has the same entries with
 their new links, and the pictures that they use, as outputs for the site. See
-[cinchweb/content/links](../src/cinchweb/content/links.cinch).
+[maratus/content/links](../src/maratus/content/links.cinch).
 
 ## Code, callouts and components
 
@@ -336,11 +336,11 @@ their new links, and the pictures that they use, as outputs for the site. See
 `with-ids` gives the headings ids, `with-code` colours the code, `with-anchors`
 puts a link beside each heading, and `with-wide-tables` lets tables scroll.
 `place usual`, from
-[cinchweb/markdown/components](../src/cinchweb/markdown/components.cinch), shows
+[maratus/markdown/components](../src/maratus/markdown/components.cinch), shows
 `:::tip` and the like. `place` with a function of your own shows components, such
 as `<Picture file="cat.webp" />` in a file that ends in `.mdx`.
 
-[cinchweb/markdown/source](../src/cinchweb/markdown/source.cinch) writes a
+[maratus/markdown/source](../src/maratus/markdown/source.cinch) writes a
 `Document` as Markdown again, for a site that also has its pages as text.
 
 ## Styles, pictures and fonts
@@ -351,7 +351,7 @@ can keep them for as long as they like. `assets/address "site.css"` gives the
 address, and a wrong name is a problem like any other. `as-they-are "public"`
 gives the files of a folder that keep their names.
 
-For scripts that Vite puts together, there's [cinchweb/vite](../src/cinchweb/vite.cinch).
+For scripts that Vite puts together, there's [maratus/vite](../src/maratus/vite.cinch).
 [JavaScript and WebAssembly](javascript.md) has more about that.
 
 ## Feeds and other files
@@ -365,8 +365,8 @@ An `Output` is one of these:
 | `Copy ADDRESS FILE` | a copy of a file |
 | `Moved ADDRESS OTHER` | a page that sends people from an old address to a new one |
 
-`atom` and `rss` from [cinchweb/feed](../src/cinchweb/feed.cinch) make the bytes
-of a feed, and `sitemap` from [cinchweb/sitemap](../src/cinchweb/sitemap.cinch)
+`atom` and `rss` from [maratus/feed](../src/maratus/feed.cinch) make the bytes
+of a feed, and `sitemap` from [maratus/sitemap](../src/maratus/sitemap.cinch)
 those of a sitemap:
 
 ```cinch
@@ -375,10 +375,10 @@ those of a sitemap:
 
 ## Other folders
 
-`cinchweb dev` makes the site again when something changes in `content`,
+`maratus dev` makes the site again when something changes in `content`,
 `assets`, `public`, `data` or `site.toml`. `site` and `plain-with` give a record,
 so a program can watch other folders, or do something in the finished folder at
-the end. The import from `cinchweb/site` needs `Site` for this, the type of the
+the end. The import from `maratus/site` needs `Site` for this, the type of the
 record:
 
 ```cinch
@@ -390,10 +390,10 @@ main = program (
 
 ## Tests
 
-`cinchweb test` compiles and runs the programs in `tests`. The one that's in this
+`maratus test` compiles and runs the programs in `tests`. The one that's in this
 project reads the real posts, and looks for them in the list on the front page.
 See [Testing](testing.md).
 
 ```sh
-cinchweb test
+maratus test
 ```

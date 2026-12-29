@@ -2,7 +2,7 @@
 // breaks, an editor for Markdown, and times in the reader's time zone. The pages also work
 // without this script. It runs before the script of live pages.
 (function () {
-  const hooks = (globalThis.cinchwebHooks ||= {});
+  const hooks = (globalThis.maratusHooks ||= {});
 
   const fields = (form) => {
     const texts = {};
@@ -14,7 +14,7 @@
     return texts;
   };
 
-  // The same as `checksum` in cinchweb/resource/form: 32 bits of FNV-1a.
+  // The same as `checksum` in maratus/resource/form: 32 bits of FNV-1a.
   const checksum = (text) => {
     let sum = 0x811c9dc5;
     for (const byte of new TextEncoder().encode(text)) sum = Math.imul(sum ^ byte, 0x01000193);
@@ -44,11 +44,11 @@
   // Somebody can type while an update is on its way. So the texts in the browser stay as they
   // are, unless `data-turn` has changed and names the text that's in the field, and the one
   // that it started from. Whenever a field changes, by typing or by an update, the hook reports
-  // it as it is then. cinchweb/resource/form has the server's side.
+  // it as it is then. maratus/resource/form has the server's side.
   //
   // The server drops the form when the connection ends. So after a reconnection the hook
   // sends everything that was in the form before.
-  hooks["cinchweb-form"] = {
+  hooks["maratus-form"] = {
     mounted() {
       this.isCut = true;
       this.isTyped = false;
@@ -156,7 +156,7 @@
   };
 
   // Without this, a file with too many bytes is only rejected after the browser has sent it.
-  hooks["cinchweb-file"] = {
+  hooks["maratus-file"] = {
     mounted() {
       const input = this.el, most = Number(input.dataset.most), megabytes = (bytes) => Math.ceil(bytes / 1e5) / 10;
       input.addEventListener("change", () => {
@@ -169,7 +169,7 @@
 
   // The address has the name of the action that was just done, as in `?did=edit`. The hook
   // removes it once the page has shown the message, so that a reload doesn't show it again.
-  hooks["cinchweb-notices"] = {
+  hooks["maratus-notices"] = {
     reconnected() {
       const address = new URL(location.href);
       if (!address.searchParams.has("did")) return;

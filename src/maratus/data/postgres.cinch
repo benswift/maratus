@@ -1,0 +1,470 @@
+-- PostgreSQL behind `maratus/data`, through the `postgres` package of Cinch.
+--
+-- There's one connection, because the server has one thread and waits for every statement. So
+-- PostgreSQL ends a statement that takes too long, and if no answer arrives at all, this
+-- closes the connection. The next statement connects again, unless it's in a transaction,
+-- which is lost then.
+--
+-- The package has no TLS, so this only talks to a server on the same computer.
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/list as list
+import data/string as string
+import data/time/date as date
+import effect/clock as clock
+import effect/net as net
+import effect/sql/backend (
+  BadConn, Cancelled, ColumnOutOfBounds, DecodeError, DecodeFailed, Error, MalformedPayload,
+  ProtocolError, RowDecoder, ServerError, decode-nullable-col, run-decoder
+)
+import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
+import postgres/conn (
+  Conn, Param, ReadWrite, close-pg, connect-pg-rw, exec, null-param, param, query, raw, simple-exec,
+  v17
+)
+import postgres/io (ByteStream, ConnectConfig, UnixEndpoint, default-pg-config, raw-conn-is-broken)
+import postgres/migrate (mk-migration, run-pg-migrations)
+import postgres/types (
+  Postgres, Timestamptz, empty-oid-registry, timestamptz-from-unix-micros,
+  timestamptz-to-unix-micros
+)
+import postgres/types as types
+import postgres/wire (ServerError as PgError)
+import text/show (show)
+
+import maratus/data (
+  Away, Busy, Cell, Dangling, Day, Days, Db, Empty, Engine, Failure, Fault, Flag, Flags, Kind,
+  Moment, Moments, PostgreSQL, Taken, Texts, Unfit, Unsure, Whole, Wholes, Words, changed-migration,
+  lend
+)
+
+import maratus/data/table (Migrations)
+import maratus/signals (on-signal)
+import maratus/words (before, without-start)
+
+export Server (..), with-server, migrate
+
+-- | Where a PostgreSQL server is, and who asks.
+data Server = {
+  -- | The file of its socket, such as `/run/postgresql/.s.PGSQL.5432`.
+  socket: String,
+  user: String,
+  password: String,
+  database: String,
+}
+
+-- | The connection to a server.
+data Link (r: Region) = {
+  server: Server,
+  -- | None before the first statement, and after the connection has broken.
+  held: TVar (Option (Conn r v17 ReadWrite)),
+  -- | Whether a transaction is under way.
+  inside: TVar Bool,
+  -- | When to try to connect again after that has failed, on the monotonic clock, and why it
+  -- has failed.
+  again: TVar (U64, Failure),
+}
+
+-- | What each connection starts with. A statement outside a transaction can only read.
+session: String
+session = string/concat-all
+  ["SET client_min_messages = warning; SET timezone = 'UTC'; "
+  , "SET statement_timeout = 2000; SET lock_timeout = 1000; "
+  , "SET idle_in_transaction_session_timeout = 10000; "
+  , "SET default_transaction_read_only = on"
+  ]
+
+-- | How long PostgreSQL may take to answer, in milliseconds. It's more than the limit for a
+-- statement, so it only counts if the server hangs.
+answer-limit: U64
+answer-limit = 3000
+
+-- | The same for a new connection.
+connect-limit: U64
+connect-limit = 1000
+
+-- | The same while the database gets ready. A migration can take long.
+ready-limit: U64
+ready-limit = 600000
+
+-- | How long to wait after a failed try to connect, as a multiple of the time that it took.
+-- Everyone waits during a try, so with a server that hangs it's at most a tenth of the time.
+rest: U64
+rest = 10
+
+-- | Use a server. The first function gets the database ready on a connection of its own, which
+-- is where migrations run.
+with-server: forall a. Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> (forall (r: Region). Db r -> [IO, MVar, STM] a) -> [IO, MVar, STM] Result Failure a
+with-server server prepare use = do
+  -- Without this, SIGPIPE ends the program when it writes to a server that has hung up.
+  on-signal 13 1
+  ready <- get-ready server prepare
+  case ready of
+    Err why -> Err why
+    Ok _ -> do
+      held <- tvar-new-io None
+      inside <- tvar-new-io False
+      again <- tvar-new-io (0, Away "")
+      let link = Link { server, held, inside, again }
+      outcome <- use (lend (engine link))
+      hang-up link
+      Ok outcome
+
+-- | Run the migrations that a database lacks, each in a transaction. A lock keeps two programs
+-- from doing it at the same time. It fails if a migration has changed since the database ran
+-- it, or if the database has some that this program doesn't know.
+migrate: forall (s: Region). Migrations -> Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit
+migrate wanted conn = do
+  let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
+  report <- run-pg-migrations "maratus" conn steps
+  case report of
+    Err why -> Err why
+    Ok _ -> do
+      known <- query conn "SELECT name FROM _cinch_schema_migrations ORDER BY version" [] (row-of [Texts])
+      case known of
+        Err why -> Err why
+        Ok names -> case drop (list/length-nat steps) names of
+          [Words newer] : _ -> Err (ProtocolError ("a newer version of this program has used the database, and it has run the migration " <> newer))
+          _ -> Ok ()
+
+get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
+get-ready server prepare = do
+  limit <- tvar-new-io ready-limit
+  made <- connect server limit
+  case made of
+    Err why -> Err why
+    Ok conn -> do
+      outcome <- prepare conn
+      closed <- close-pg conn
+      ignore closed
+      case outcome of
+        Ok _ -> Ok ()
+        Err problem -> Err (failure problem)
+
+engine: forall (r: Region). Link r -> Engine r
+engine link = Engine
+  { dialect = PostgreSQL
+  , query = \kinds sql given -> ask link (\conn -> query conn sql (map parameter given) (row-of kinds))
+  , execute = \sql given -> execute link sql given
+  , begin = \_ -> begin link
+  , commit = \_ -> commit link
+  , rollback = \_ -> rollback link
+  }
+
+execute: forall (r: Region). Link r -> String -> List Cell -> [IO, STM] Result Failure I64
+execute link sql given = do
+  done <- ask link (\conn -> exec conn sql (map parameter given))
+  case done of
+    Ok summary -> Ok (wrapping-u64-to-i64 summary.rows-affected)
+    Err why -> Err why
+
+begin: forall (r: Region). Link r -> [IO, STM] Result Failure Unit
+begin link = do
+  begun <- twice link (\conn -> simple-exec conn "BEGIN READ WRITE")
+  case begun of
+    Err why -> Err why
+    Ok _ -> do
+      _ <- atomically (tvar-write link.inside True)
+      Ok ()
+
+commit: forall (r: Region). Link r -> [IO, STM] Result Failure Unit
+commit link = do
+  outcome <- once link (\conn -> simple-exec conn "COMMIT")
+  _ <- atomically (tvar-write link.inside False)
+  case outcome of
+    -- After an error, COMMIT succeeds too, and then its answer is ROLLBACK.
+    Done summary -> if summary.command-tag == "COMMIT" then Ok ()
+      else Err (Fault "PostgreSQL has undone the transaction, because a statement in it failed")
+    Lost why _ -> Err (Unsure why)
+    Failing why -> Err why
+
+rollback: forall (r: Region). Link r -> [IO, STM] Unit
+rollback link = do
+  held <- tvar-read-io link.held
+  (case held of
+    None -> ()
+    Some _ -> do
+      outcome <- once link (\conn -> simple-exec conn "ROLLBACK")
+      case outcome of
+        Done _ -> ()
+        -- The server undoes the transaction of a connection that ends.
+        _ -> hang-up link)
+  _ <- atomically (tvar-write link.inside False)
+  ()
+
+-- The connection
+
+data Outcome a
+  | Done a
+  -- | The connection has broken, and whether that took no time, so that it's worth another try.
+  | Lost String Bool
+  | Failing Failure
+
+ask: forall (r: Region) a. Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
+ask link act = do
+  inside <- tvar-read-io link.inside
+  if not inside then twice link act else do
+    outcome <- once link act
+    case outcome of
+      Done value -> Ok value
+      Lost why _ -> Err (Away why)
+      Failing why -> Err why
+
+-- | Do something that can be done twice, such as a read. If the server has restarted since
+-- the last statement, that only turns out now, and a new connection helps.
+twice: forall (r: Region) a. Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
+twice link act = do
+  first <- once link act
+  case first of
+    Done value -> Ok value
+    Failing why -> Err why
+    Lost why False -> Err (Away why)
+    Lost _ True -> do
+      second <- once link act
+      case second of
+        Done value -> Ok value
+        Failing why -> Err why
+        Lost why _ -> Err (Away why)
+
+once: forall (r: Region) a. Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Outcome a
+once link act = do
+  found <- connected link
+  case found of
+    Err why -> Failing why
+    Ok conn -> do
+      outcome <- act conn
+      case outcome of
+        Ok value -> Done value
+        Err problem -> do
+          broken <- raw-conn-is-broken (raw conn)
+          if not broken then Failing (failure problem) else do
+            hang-up link
+            case problem of
+              BadConn why -> Lost why True
+              Cancelled -> Lost "PostgreSQL doesn't answer" False
+              _ -> Lost (show-problem problem) False
+
+connected: forall (r: Region). Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+connected link = do
+  held <- tvar-read-io link.held
+  inside <- tvar-read-io link.inside
+  case held of
+    Some conn -> Ok conn
+    None ->
+      -- On a new connection, the rest of a transaction would be outside it.
+      if inside then Err (Away "the connection broke during the transaction") else reconnect link
+
+reconnect: forall (r: Region). Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+reconnect link = do
+  now <- clock/monotonic-ns
+  (again, reason) <- tvar-read-io link.again
+  if lt-u64 now again then Err reason else do
+    made <- start link.server
+    case made of
+      Ok conn -> do
+        _ <- atomically (tvar-write link.held (Some conn))
+        Ok conn
+      Err why -> do
+        later <- clock/monotonic-ns
+        let took = saturating-sub-u64 later now
+        _ <- atomically (tvar-write link.again (wrapping-add-u64 later (wrapping-mul-u64 took rest), why))
+        Err why
+
+start: forall (r: Region). Server -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+start server = do
+  limit <- tvar-new-io connect-limit
+  made <- connect server limit
+  case made of
+    Err why -> Err why
+    Ok conn -> do
+      set <- simple-exec conn session
+      case set of
+        Ok _ -> do
+          _ <- atomically (tvar-write limit answer-limit)
+          Ok conn
+        Err problem -> do
+          closed <- close-pg conn
+          ignore closed
+          Err (failure problem)
+
+connect: forall (r: Region). Server -> (limit: TVar U64) -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
+connect server limit = do
+  opened <- net/unix-connect server.socket
+  case opened of
+    Err _ -> Err (Away ("nothing listens at " <> server.socket))
+    Ok socket -> do
+      ends <- tvar-new-io 0
+      let base = default-pg-config server.user server.password server.database
+      made <- connect-pg-rw v17 (ConnectConfig { ..base, endpoint = UnixEndpoint server.socket, application-name = "maratus" }) (Some (timed socket ends limit))
+      case made of
+        Ok (conn, _) -> Ok conn
+        Err problem -> Err (failure problem)
+
+hang-up: forall (r: Region). Link r -> [IO, STM] Unit
+hang-up link = do
+  held <- tvar-read-io link.held
+  _ <- atomically (tvar-write link.held None)
+  case held of
+    None -> ()
+    Some conn -> do
+      closed <- close-pg conn
+      ignore closed
+
+-- | A socket for the package, with a time limit for each answer. All of an answer has to
+-- arrive within that time after the last request. The system's own limits are for a single
+-- read, and a server could send a byte in each.
+timed: forall (r: Region). net/Socket -> (ends: TVar U64) -> (limit: TVar U64) -> ByteStream r
+timed socket ends limit = ByteStream
+  { read-chunk = \_ -> read-in-time socket ends
+  , write-all = \packet -> do
+      most <- tvar-read-io limit
+      write-in-time socket ends most packet
+  , close-raw = \_ -> do
+      closed <- net/close socket
+      ignore closed
+  , tls-channel-binding = None
+  }
+
+read-in-time: net/Socket -> TVar U64 -> [IO, STM] Result (Error PgError) Bytes
+read-in-time socket ends = do
+  end <- tvar-read-io ends
+  left <- milliseconds-until end
+  -- For the system, zero is no limit at all.
+  if left == 0 then Err Cancelled else do
+    set <- net/set-read-timeout socket left
+    got <- net/read socket 16384
+    case (set, got) of
+      (Ok _, Ok chunk) -> Ok chunk
+      _ -> do
+        after <- milliseconds-until end
+        if after == 0 then Err Cancelled else Err (BadConn "PostgreSQL has hung up")
+
+write-in-time: net/Socket -> TVar U64 -> (limit: U64) -> Bytes -> [IO, STM] Result (Error PgError) Unit
+write-in-time socket ends limit packet = do
+  now <- clock/monotonic-ns
+  let end = wrapping-add-u64 now (wrapping-mul-u64 limit 1000000)
+  _ <- atomically (tvar-write ends end)
+  set <- net/set-write-timeout socket limit
+  wrote <- net/write socket packet
+  case (set, wrote) of
+    (Ok _, Ok _) -> Ok ()
+    _ -> do
+      after <- milliseconds-until end
+      if after == 0 then Err Cancelled else Err (BadConn "PostgreSQL has hung up")
+
+milliseconds-until: (end: U64) -> [IO] U64
+milliseconds-until end = do
+  now <- clock/monotonic-ns
+  div-u64 (saturating-sub-u64 end now) 1000000
+
+-- Values
+
+parameter: Cell -> Param
+parameter cell = case cell of
+  Whole number -> param empty-oid-registry number
+  Words words -> param empty-oid-registry words
+  Flag on -> param empty-oid-registry on
+  Day day -> param empty-oid-registry (to-date day)
+  Moment micros -> param empty-oid-registry (timestamptz-from-unix-micros micros)
+  Empty kind -> missing kind
+
+missing: Kind -> Param
+missing kind = case kind of
+  Wholes -> null-param empty-oid-registry (0: I64)
+  Texts -> null-param empty-oid-registry ("": String)
+  Flags -> null-param empty-oid-registry False
+  Days -> null-param empty-oid-registry (types/Date { days-since-pg-epoch = 0 })
+  Moments -> null-param empty-oid-registry (timestamptz-from-unix-micros 0)
+
+-- | The days from 1970-01-01 to 2000-01-01, where PostgreSQL starts to count.
+start-of-count: I64
+start-of-count = 10957
+
+to-date: date/Date -> types/Date
+to-date day = types/Date { days-since-pg-epoch = wrapping-i64-to-i32 (wrapping-sub-i64 (date/to-epoch-days day) start-of-count) }
+
+-- | A cell for each kind. It's an error if the statement has fewer columns, or more.
+row-of: List Kind -> RowDecoder Postgres (List Cell)
+row-of kinds = RowDecoder { decode = \dialect row ->
+  let wanted = foldl (\count _ -> wrapping-add-u64 count 1) 0 kinds
+  in if row.width == wanted then run-decoder (cells-from kinds 0) dialect row
+    else Err (ColumnOutOfBounds wanted row.width) }
+
+cells-from: List Kind -> U64 -> RowDecoder Postgres (List Cell)
+cells-from kinds at = case kinds of
+  [] -> RowDecoder { decode = \_ _ -> Ok [] }
+  kind : others -> (\here more -> here : more) <$> column kind at <*> cells-from others (wrapping-add-u64 at 1)
+
+column: Kind -> U64 -> RowDecoder Postgres Cell
+column kind at = case kind of
+  Wholes -> whole <$> decode-nullable-col at
+  Texts -> words <$> decode-nullable-col at
+  Flags -> flag <$> decode-nullable-col at
+  Moments -> moment <$> decode-nullable-col at
+  Days -> RowDecoder { decode = \dialect row -> case run-decoder (decode-nullable-col at) dialect row of
+    Ok found -> day at found
+    Err problem -> Err problem }
+
+whole: Option I64 -> Cell
+whole found = maybe (Empty Wholes) (\number -> Whole number) found
+
+words: Option String -> Cell
+words found = maybe (Empty Texts) (\text -> Words text) found
+
+flag: Option Bool -> Cell
+flag found = maybe (Empty Flags) (\on -> Flag on) found
+
+moment: Option Timestamptz -> Cell
+moment found = maybe (Empty Moments) (\known -> Moment (timestamptz-to-unix-micros known)) found
+
+day: U64 -> Option types/Date -> Result DecodeError Cell
+day at found = case found of
+  None -> Ok (Empty Days)
+  Some known -> case date/from-epoch-days (wrapping-add-i64 (i32-to-i64 known.days-since-pg-epoch) start-of-count) of
+    Some real -> Ok (Day real)
+    None -> Err (MalformedPayload at "a day outside the years -9999 to 9999")
+
+-- Failures
+
+failure: Error PgError -> Failure
+failure problem = case problem of
+  ServerError said -> from-server said
+  BadConn why -> Away why
+  Cancelled -> Away "PostgreSQL doesn't answer"
+  ProtocolError why -> case without-start "pg migration checksum mismatch on version " why of
+    Some rest -> changed-migration (before ":" rest)
+    None -> Fault why
+  _ -> Fault (show-problem problem)
+
+show-problem: Error PgError -> String
+show-problem problem = case problem of
+  ServerError said -> show said
+  DecodeFailed why -> show why
+  ProtocolError why -> why
+  BadConn why -> why
+  _ -> "an unexpected error of the postgres package"
+
+-- | PostgreSQL's codes are in appendix A of its manual.
+from-server: PgError -> Failure
+from-server said = case said.sqlstate of
+  "23505" -> Taken (named said.constraint-name)
+  "23503" -> Dangling (named said.constraint-name)
+  "23514" -> Unfit (named said.constraint-name)
+  "23P01" -> Unfit (named said.constraint-name)
+  "P0001" -> Unfit said.message
+  "23502" -> Unfit (string/concat-all [named said.table-name, ".", named said.column-name])
+  "40001" -> Busy said.message
+  "40P01" -> Busy said.message
+  "55P03" -> Busy said.message
+  "57014" -> Busy said.message
+  "53100" -> Away said.message
+  "53200" -> Away said.message
+  "53300" -> Away said.message
+  "57P01" -> Away said.message
+  "57P02" -> Away said.message
+  "57P03" -> Away said.message
+  _ -> Fault (show said)
+
+named: Option String -> String
+named name = maybe "" identity name

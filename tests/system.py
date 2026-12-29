@@ -250,7 +250,7 @@ def lines() -> None:
     check("after ten seconds it's written again", said == "one\n(1 more like this)\none\n", said)
 
 
-with tempfile.TemporaryDirectory(prefix="cinchweb-system-") as place, ThreadPoolExecutor() as pool:
+with tempfile.TemporaryDirectory(prefix="maratus-system-") as place, ThreadPoolExecutor() as pool:
     parts = []
     for test in (listing, copies, programs, signals, stops, replaced):
         home = Path(place) / test.__name__

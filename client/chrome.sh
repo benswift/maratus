@@ -5,7 +5,7 @@
 #
 #     chrome.sh [OPTION]...
 #
-# Ends with 127 if there's no Chrome. It's part of programs that import cinchweb/chrome.
+# Ends with 127 if there's no Chrome. It's part of programs that import maratus/chrome.
 set -eu
 export TMPDIR="${TMPDIR:-/tmp}"
 

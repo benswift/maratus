@@ -1,0 +1,121 @@
+-- What a program says to somebody at a terminal, and how it's told what to do.
+import algebra/semigroup
+import data/bytes as bytes
+import data/string as string
+import effect/clock (monotonic-ns)
+import effect/process as process
+import text/scan as scan
+import text/xx-hash (xxh64)
+
+import maratus/files (write-open)
+import maratus/memory (kept, set-word, word-at)
+import maratus/problem (Problem, describe)
+import maratus/process (leave)
+import maratus/words (after, before, without-start)
+
+export say, complain, complain-of, log, arguments, Words (..), Known, sorted, understood, misused,
+  option, has
+
+-- | Write a line.
+say: String -> [IO] Unit
+say line = write 1 (line <> "\n")
+
+-- | Write a line about something that's wrong.
+complain: String -> [IO] Unit
+complain line = write 2 (line <> "\n")
+
+write: (output: I64) -> String -> [IO] Unit
+write output words = do
+  let content = string/to-bytes words
+  _ <- write-open output content (bytes/len-i64 content)
+  ()
+
+-- | Write a line about something that's wrong in a program that goes on, such as a server. If
+-- the same line comes again within ten seconds, it's only counted, because a thousand open pages
+-- can have the same trouble.
+log: String -> [IO] Unit
+log line = do
+  -- The last line, as a number that no other line has, then when it was and how often it came since.
+  last <- kept 8 24
+  now <- monotonic-ns
+  let
+    seconds = wrapping-u64-to-i64 (div-u64 now 1000000000)
+    this = wrapping-u64-to-i64 (xxh64 (string/to-bytes line))
+  before <- word-at last 0
+  since <- word-at last 8
+  more <- word-at last 16
+  if this == before && wrapping-sub-i64 seconds since < 10 then do
+      _ <- set-word last 16 (wrapping-add-i64 more 1)
+      ()
+    else do
+      if more > 0 then complain ("(" <> string/from-i64 more <> " more like this)") else ()
+      _ <- set-word last 0 this
+      _ <- set-word last 8 seconds
+      _ <- set-word last 16 0
+      complain line
+
+-- | Write problems to standard error, each on a line that starts with its place.
+complain-of: List Problem -> [IO] Unit
+complain-of problems = complain (scan/join "\n" (map describe problems))
+
+-- | The words after the name of the program.
+arguments: [IO] List String
+arguments = do
+  given <- process/args
+  maybe [] identity (to-option given)
+
+-- | What somebody asked for, as in `build pages --port 4000 --drafts`.
+data Words = { plain: List String, options: List (String, String) }
+
+-- | Options with a word for what comes after them, as in `("port", "NUMBER")`, or with nothing
+-- there if they stand alone.
+type Known = List (String, String)
+
+-- | Sort out options from other words, or say what's wrong with them.
+sorted: Known -> List String -> Result String Words
+sorted known words = sorted-from known words [] []
+
+sorted-from: Known -> List String -> List String -> List (String, String) -> Result String Words
+sorted-from known words plain options = case words of
+  [] -> Ok (Words { plain = reverse plain, options = reverse options })
+  word : rest -> case without-start "--" word of
+    None -> sorted-from known rest (word : plain) options
+    Some text ->
+      let name = before "=" text
+      in case (lookup name known, after "=" text, rest) of
+        (None, _, _) -> Err ("There's no option --" <> name <> " here" <> (if is-empty known then "" else ", only " <> listed known))
+        (Some "", None, _) -> sorted-from known rest plain ((name, "") : options)
+        (Some "", Some _, _) -> Err ("--" <> name <> " stands alone")
+        (Some _, Some value, _) -> sorted-from known rest plain ((name, value) : options)
+        (Some _, None, value : others) | not (scan/string-starts-with "--" value) -> sorted-from known others plain ((name, value) : options)
+        (Some what, None, _) -> Err ("Say more: --" <> name <> " " <> what)
+
+listed: Known -> String
+listed known = scan/join ", " (map (\(name, value) -> if value == "" then "--" <> name else "--" <> name <> " " <> value) known)
+
+-- | The same, but the program ends here if it can't go on: with what's wrong, or with a list
+-- of the options for `--help`.
+understood: Known -> List String -> [IO] Words
+understood known words =
+  if elem "--help" words then do
+      say (if is-empty known then "There are no options here" else "Options: " <> listed known)
+      leave 0
+      Words { plain = [], options = [] }
+    else case sorted known words of
+      Ok asked -> asked
+      Err what -> do
+        complain what
+        leave 64
+        Words { plain = [], options = [] }
+
+-- | What a program ends with if it can't make sense of what it was asked for.
+misused: Int
+misused = 64
+
+-- | The value of an option, such as `4000` for `--port 4000` and `port`.
+option: (name: String) -> Words -> Option String
+option name words = lookup name words.options
+
+-- | Whether an option was given, with a value or without one.
+has: (name: String) -> Words -> Bool
+has name words = is-some (option name words)

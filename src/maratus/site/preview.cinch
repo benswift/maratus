@@ -1,0 +1,129 @@
+-- Shows the pages of a static site as they are while somebody works on them.
+import algebra/semigroup
+import data/bytes as bytes
+import data/hash-map as table
+import data/string as string
+import text/http (WireRequest)
+import text/http as http
+import text/scan as scan
+import text/show (nat-to-string)
+import web/types (safe-html-raw)
+
+import maratus/addresses (encoded, link-to)
+import maratus/develop (changed, problems)
+import maratus/develop/watch (Watch, look, watching)
+import maratus/files as files
+import maratus/live (Message)
+import maratus/media (content-type)
+import maratus/problem (Checked, Fine, Wrong, describe)
+import maratus/serve (Answer, Reply)
+import maratus/serve/folder (wanted, with-file)
+import maratus/site/output (Copy, File, Moved, Output, Page, address-of, faults, file-name)
+import maratus/terminal (complain-of, say)
+
+export Preview, first, answer, renew
+
+data Preview = {
+  -- | The files that pages are made from.
+  watch: Watch,
+  -- | What's in the site, by the name of its file.
+  outputs: table/HashMap String Output,
+  -- | Whether something was wrong when a file last changed.
+  is-broken: Bool,
+  -- | What browsers haven't heard yet.
+  news: List Message,
+}
+
+type Make = Unit -> [IO] Checked (List Output)
+
+-- | The site as it is now. If it can't be made, there's nothing in it yet but the news why.
+first: (watches: List String) -> Make -> [IO] Preview
+first watches make = do
+  now <- look-again make (Preview { watch = watching watches, outputs = table/empty, is-broken = False, news = [] })
+  if now.is-broken then now else Preview { ..now, news = [] }
+
+-- | Make the site again if a file has changed, and tell the browser what's different.
+renew: Make -> Preview -> [IO] (Preview, List Message)
+renew make preview = do
+  now <- look-again make preview
+  (Preview { ..now, news = [] }, now.news)
+
+look-again: Make -> Preview -> [IO] Preview
+look-again make preview = do
+  seen <- look preview.watch
+  case seen of
+    None -> preview
+    Some (watch, touched) -> do
+      made <- make ()
+      case checked made of
+        Wrong found -> do
+          complain-of found
+          Preview { ..preview, watch, is-broken = True, news = [problems (scan/join "\n" (map describe found))] }
+        Fine outputs -> do
+          let
+            now = by-name outputs
+            different = changes touched preview.outputs now
+          if table/size preview.outputs > 0 && not (is-empty different) then say ("changed " <> summary different)
+            else if preview.is-broken then say "nothing is wrong any more"
+            else ()
+          Preview { watch, outputs = now, is-broken = False, news = [problems "", changed different] }
+
+checked: Checked (List Output) -> Checked (List Output)
+checked made = case made of
+  Wrong found -> Wrong found
+  Fine outputs -> case faults outputs of
+    [] -> Fine outputs
+    found -> Wrong found
+
+summary: List String -> String
+summary addresses = case addresses of
+  one : two : three : four : rest -> scan/join ", " [one, two, three] <> " and " <> nat-to-string (list-size (four : rest)) <> " more"
+  few -> scan/join ", " few
+
+list-size: List a -> Nat
+list-size values = foldl (\count _ -> count + 1) 0 values
+
+by-name: List Output -> table/HashMap String Output
+by-name outputs = table/from-pairs (map (\one -> (file-name (address-of one), one)) outputs)
+
+-- | The addresses whose content isn't what it was.
+changes: List String -> table/HashMap String Output -> table/HashMap String Output -> List String
+changes touched old new = append
+  (filter-map (\(name, output) -> case table/lookup-str name old of
+    Some before | is-same touched before output -> None
+    _ -> Some (address-of output)) (table/to-list new))
+  (filter-map (\(name, output) -> if is-some (table/lookup-str name new) then None else Some (address-of output)) (table/to-list old))
+
+is-same: List String -> Output -> Output -> Bool
+is-same touched before now = case (before, now) of
+  (Page _ one, Page _ other) -> safe-html-raw one == safe-html-raw other
+  (File _ one, File _ other) -> one == other
+  (Copy _ one, Copy _ other) -> one == other && not (elem other touched)
+  (Moved _ one, Moved _ other) -> one == other
+  _ -> False
+
+-- | What a browser gets for an address while somebody works on the site.
+answer: Preview -> WireRequest -> [IO] Answer
+answer preview request = case wanted request of
+  Err refused -> Reply refused
+  Ok address -> case table/lookup-str (file-name address) preview.outputs of
+    Some output -> shown 200 output
+    None | is-some (table/lookup-str (file-name (address <> "/")) preview.outputs) ->
+      Reply (http/response-redirect 302 (link-to (address <> "/")))
+    None -> case table/lookup-str "404.html" preview.outputs of
+      Some output -> shown 404 output
+      None ->
+        let (title, words) = if preview.is-broken then ("Not yet", "The site can't be made yet. What's wrong with it comes up below.") else ("Not found", "There's no such page.")
+        in Reply (http/response-bytes 404 "text/html; charset=utf-8" (string/to-bytes (string/concat-all ["<!DOCTYPE html>\n<title>", title, "</title>\n<p>", words, "</p>\n"])))
+
+shown: Nat -> Output -> [IO] Answer
+shown status output = case output of
+  Page _ content -> Reply (http/response-bytes status "text/html; charset=utf-8" (string/to-bytes (safe-html-raw content)))
+  File address content -> Reply (http/response-bytes status (content-type (file-name address)) content)
+  Moved _ to -> Reply (http/response-redirect 302 (encoded to))
+  Copy address from -> do
+    known <- files/about from
+    found <- (case known of
+      Some there -> with-file there (http/response-bytes status (content-type address) (bytes/new 0))
+      None -> None)
+    maybe (Reply (http/response-text 404 "Not found")) identity found

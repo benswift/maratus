@@ -1,0 +1,210 @@
+-- What a static site consists of, and the folder that it's written to.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (length-nat)
+import data/string as string
+import text/html as html
+import text/scan as scan
+import web/types (SafeHtml, safe-html-raw)
+
+import maratus/addresses (encoded)
+import maratus/files as files
+import maratus/problem (Checked, Fine, Problem, Wrong, problem)
+import maratus/project (under)
+import maratus/words (split)
+
+export Output (..), address-of, file-name, is-safe, distinct, faults, redirect-page
+export Written (..), write-all
+
+-- | An address starts with `/`. One that ends with `/` is the file `index.html` in a folder.
+data Output
+  | Page String SafeHtml
+  | File String Bytes
+  -- | A file as it is, from a place on the disk.
+  | Copy String String
+  -- | An old address, and the one that readers should go to.
+  | Moved String String
+
+-- | Where it's on the site.
+address-of: Output -> String
+address-of output = case output of
+  Page address _ -> address
+  File address _ -> address
+  Copy address _ -> address
+  Moved address _ -> address
+
+-- | The file for an address, below the folder of the site.
+file-name: (address: String) -> String
+file-name address =
+  let inner = string/slice-bytes address 1 (string/byte-length address)
+  in if scan/string-ends-with "/" address then inner <> "index.html" else inner
+
+-- | The same without a second copy of a file to one address. There can be one for each text that
+-- shows a picture.
+distinct: List Output -> List Output
+distinct outputs =
+  let (_, kept) = foldl (\(copied, kept) output -> case output of
+        Copy address from | table/lookup-str address copied == Some from -> (copied, kept)
+        Copy address from -> (table/insert-str address from copied, output : kept)
+        _ -> (copied, output : kept)) (table/empty, []) outputs
+  in reverse kept
+
+-- | Addresses that can't be written, or that two things have.
+faults: List Output -> List Problem
+faults outputs = reverse (faults-in outputs table/empty [])
+
+-- The table has what's at an address already, or nothing once that's a problem.
+faults-in: List Output -> table/HashMap String (Option Output) -> List Problem -> List Problem
+faults-in outputs seen found = case outputs of
+  [] -> found
+  output : rest ->
+    let
+      address = address-of output
+      name = file-name address
+    in if not (is-safe address) then faults-in rest seen (problem "" 0 ("\"" <> address <> "\" can't be an address in the site") : found)
+      else case table/lookup-str name seen of
+        None -> faults-in rest (table/insert-str name (Some output) seen) found
+        Some None -> faults-in rest seen found
+        Some (Some other) -> faults-in rest (table/insert-str name None seen) (problem "" 0 (shared address other output) : found)
+
+shared: (address: String) -> Output -> Output -> String
+shared address one other = case (one, other) of
+  (Page _ _, Page _ _) -> "two pages have the address " <> address
+  _ -> string/concat-all ["two things have the address ", address, ": ", shown one, " and ", shown other]
+
+shown: Output -> String
+shown output = case output of
+  Page _ _ -> "a page"
+  File _ _ -> "a file"
+  Copy _ from -> from
+  Moved _ to -> "what leads to " <> to
+
+-- | Whether an address stays inside the site.
+is-safe: String -> Bool
+is-safe address = case split "/" address of
+  "" : parts -> all is-name (init-of parts) && (scan/string-ends-with "/" address || is-name (last-of parts))
+  _ -> False
+
+is-name: String -> Bool
+is-name part = part /= "" && part /= "." && part /= ".." && not (scan/string-contains "\\" part) && not (scan/string-contains "\u{0}" part)
+
+init-of: List a -> List a
+init-of parts = maybe [] identity (init parts)
+
+last-of: List String -> String
+last-of parts = maybe "" identity (last parts)
+
+-- | A page that sends a browser on, for hosts that only have files.
+redirect-page: (to: String) -> String
+redirect-page to =
+  let safe = html/escape (encoded to)
+  in string/concat-all
+    ["<!DOCTYPE html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>Moved to ", safe
+    , "</title>\n<meta http-equiv=\"refresh\" content=\"0;url=", safe
+    , "\">\n<meta name=\"robots\" content=\"noindex\">\n<link rel=\"canonical\" href=\"", safe
+    , "\">\n<p>This page has moved to <a href=\"", safe, "\">", safe, "</a>.\n</html>\n"
+    ]
+
+-- Writing
+
+-- | What a build has done with the folder of the finished site.
+data Written = {
+  pages: Nat,
+  others: Nat,
+  -- | How many files are new or different.
+  changed: Nat,
+  -- | How many files that an earlier build wrote are gone.
+  removed: Nat,
+}
+
+-- | The names of all that a build wrote, in the folder of the site. Only those are ever
+-- removed again.
+record-name: String
+record-name = ".maratus"
+
+-- | Make a folder hold exactly this. Files that are already right stay as they are.
+write-all: (folder: String) -> List Output -> [IO] Checked Written
+write-all folder outputs = case faults outputs of
+  first : rest -> Wrong (first : rest)
+  [] -> do
+    record <- files/read-text (under folder record-name)
+    there <- files/below folder
+    case (record, there) of
+      (None, _ : _) -> Wrong [problem folder 0 "this has files that no build has written. Remove the folder, or choose another with --out"]
+      _ -> do
+        let now = table/from-pairs (map (\file -> (file.name, file)) there)
+        result <- write-each folder now outputs 0
+        case result of
+          Err what -> Wrong [problem "" 0 what]
+          Ok changed -> do
+            let
+              names = map (\output -> file-name (address-of output)) outputs
+              wanted = table/from-pairs (map (\name -> (name, ())) names)
+              stale = filter (\name -> name /= "" && is-none (table/lookup-str name wanted)) (maybe [] scan/string-lines record)
+            removed <- remove-each folder now stale 0
+            noted <- files/write (under folder record-name) (string/to-bytes (scan/join "\n" names))
+            case noted of
+              Err what -> Wrong [problem "" 0 what]
+              Ok _ ->
+                let pages = length-nat (filter is-page outputs)
+                in Fine (Written { pages, others = length-nat (filter (\one -> not (is-page one)) outputs), changed, removed })
+
+is-page: Output -> Bool
+is-page output = case output of
+  Page _ _ -> True
+  _ -> False
+
+write-each: String -> table/HashMap String files/File -> List Output -> Nat -> [IO] Result String Nat
+write-each folder now outputs changed = case outputs of
+  [] -> Ok changed
+  output : rest -> do
+    let name = file-name (address-of output)
+    done <- (case output of
+      Page _ content -> put (under folder name) (string/to-bytes (safe-html-raw content))
+      File _ content -> put (under folder name) content
+      Moved _ to -> put (under folder name) (string/to-bytes (redirect-page to))
+      Copy _ from -> copy-newer from (under folder name) (table/lookup-str name now))
+    case done of
+      Err what -> Err what
+      Ok wrote -> write-each folder now rest (if wrote then changed + 1 else changed)
+
+-- | Whether it had to be written.
+put: String -> Bytes -> [IO] Result String Bool
+put name content = do
+  there <- files/read name
+  if there == Some content then Ok False
+    else do
+      done <- files/write name content
+      case done of
+        Ok _ -> Ok True
+        Err what -> Err what
+
+copy-newer: (from: String) -> (to: String) -> Option files/File -> [IO] Result String Bool
+copy-newer from to there = do
+  source <- files/about from
+  case (source, there) of
+    (None, _) -> Err ("there's no file " <> from)
+    (Some one, Some other) | one.size == other.size && one.changed == other.changed -> Ok False
+    _ -> do
+      done <- files/copy from to
+      case done of
+        Ok _ -> Ok True
+        Err what -> Err what
+
+remove-each: String -> table/HashMap String files/File -> List String -> Nat -> [IO] Nat
+remove-each folder now names removed = case names of
+  [] -> removed
+  name : rest | is-none (table/lookup-str name now) -> remove-each folder now rest removed
+  name : rest -> do
+    files/remove (under folder name)
+    remove-folders folder (reverse (init-of (split "/" name)))
+    remove-each folder now rest (removed + 1)
+
+-- | Remove a folder that has nothing in it any more, and those above it. The names of the
+-- innermost ones come first.
+remove-folders: String -> List String -> [IO] Unit
+remove-folders folder names = case names of
+  [] -> ()
+  _ : above -> do
+    was-empty <- files/remove-empty (under folder (scan/join "/" (reverse names)))
+    if was-empty then remove-folders folder above else ()

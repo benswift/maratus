@@ -14,7 +14,7 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 const repeat = (count, make) => Array.from({ length: count }, (_, i) => make(i));
 const digest = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 
-const folder = fs.mkdtempSync(path.join(os.tmpdir(), "cinchweb-downloads-"));
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), "maratus-downloads-"));
 const big = crypto.randomBytes(30_000_000), small = crypto.randomBytes(100_000);
 fs.writeFileSync(path.join(folder, "big.bin"), big);
 fs.writeFileSync(path.join(folder, "small.bin"), small);

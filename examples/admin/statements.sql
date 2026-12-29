@@ -1,4 +1,4 @@
--- Statements of the admin's own, for what its resources don't cover. `cinchweb schema` checks
+-- Statements of the admin's own, for what its resources don't cover. `maratus schema` checks
 -- them on both databases. `may_see(talk.id)` stands for the policy of whoever asks.
 
 -- The programme of an event has its talks by day, with a row for each speaker of a talk.

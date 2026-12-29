@@ -241,7 +241,7 @@ def main() -> int:
     print(f"1 MB of awkward text: slowest {slowest[0]:.2f} s ({slowest[1]}, {slowest[2]!r})")
     for language, unit in [("rust", "let x = f(1, \"a\"); // c "), ("json", '{"a":1,"b":"c"},'), ("html", "<p class=a>é &amp; </p>")]:
         print(f"1 MB on one line of {language}: {timed(language, unit, 1_000_000):.2f} s")
-    source = Path(__file__).resolve().parents[1] / "src/cinchweb/highlight.cinch"
+    source = Path(__file__).resolve().parents[1] / "src/maratus/highlight.cinch"
     print(f"1 MB of ordinary Cinch (this module, repeated): {timed('cinch', source.read_text(), 1_000_000):.2f} s")
 
     if content.is_dir():

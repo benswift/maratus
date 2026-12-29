@@ -1,8 +1,8 @@
 // Uses the admin like many people at once for a while, on SQLite and on PostgreSQL at the same
 // time, and looks at whether its memory, its open files or its answers get worse:
 //
-//     cinchweb build --release
-//     ADMIN=build/release/admin cinchweb postgres run node tests/soak.mjs [MINUTES]
+//     maratus build --release
+//     ADMIN=build/release/admin maratus postgres run node tests/soak.mjs [MINUTES]
 //
 // It writes a line for each minute, and fails if the last ones are worse than the second.
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";

@@ -1,4 +1,4 @@
--- `cinchweb schema` runs these on both databases, and gives each one a type.
+-- `maratus schema` runs these on both databases, and gives each one a type.
 
 -- name: all-choices
 -- open: choice

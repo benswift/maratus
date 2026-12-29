@@ -3,7 +3,7 @@
 //
 //     node tests/browser.mjs COMMAND COUNTER
 //
-// COMMAND is cinchweb, and COUNTER is tests/programs/counter.cinch, built.
+// COMMAND is maratus, and COUNTER is tests/programs/counter.cinch, built.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +43,7 @@ async function start(program, words, options = {}) {
 }
 
 const text = (selector, wanted) => document.querySelector(selector)?.textContent.includes(wanted);
-const complaint = (wanted) => document.querySelector("cinchweb-problems")?.shadowRoot.textContent.includes(wanted);
+const complaint = (wanted) => document.querySelector("maratus-problems")?.shadowRoot.textContent.includes(wanted);
 
 async function developing(browser, folder) {
   await new Promise((done) => spawn(command, ["new", "garden"], { cwd: folder }).once("exit", done));
@@ -69,7 +69,7 @@ async function developing(browser, folder) {
   check("dev: on every page", true);
   writeFileSync(hello, source.replace(/^title: .*$/m, "title: Another title"));
   await post.until(text, { given: ["h1", "Another title"] });
-  await post.until(() => !document.querySelector("cinchweb-problems"));
+  await post.until(() => !document.querySelector("maratus-problems"));
   await front.until(text, { given: ["main", "Another title"] });
   check("dev: and goes when it's right again, and the list has the new title", true);
 
@@ -151,7 +151,7 @@ async function living(browser) {
   // tests/programs/connection.cinch is a model of these two.
   const before = await ada.run(() => Number(document.querySelector("#count").textContent));
   await ada.run(() => {
-    const socket = window.cinchwebSocket, hear = socket.conn.onmessage;
+    const socket = window.maratusSocket, hear = socket.conn.onmessage;
     for (const one of socket.channels) one.timeout = 50;
     socket.conn.onmessage = (event) => setTimeout(() => hear(event), 400);
   });
@@ -160,18 +160,18 @@ async function living(browser) {
   check("live: an answer that comes too late still counts", await ada.run((count) => document.querySelector("#count").textContent === String(count + 2), before),
     await ada.run(() => document.querySelector("#count").textContent));
   const heard = await ada.run(() => {
-    const change = (join) => window.cinchwebSocket._onMessage(JSON.stringify([join, null, "lv:live", "diff", { 1: "99" }]));
+    const change = (join) => window.maratusSocket._onMessage(JSON.stringify([join, null, "lv:live", "diff", { 1: "99" }]));
     const now = () => document.querySelector("#heard").textContent;
     change("0");
     const old = now();
-    change(window.cinchwebSocket.channels[0].joinRef());
+    change(window.maratusSocket.channels[0].joinRef());
     return [old, now()];
   });
   check("live: news for an earlier connection doesn't", heard.join() === "2,99", heard.join());
   await second.stop();
 }
 
-const folder = mkdtempSync(join(tmpdir(), "cinchweb-"));
+const folder = mkdtempSync(join(tmpdir(), "maratus-"));
 const browsers = { Chrome: chrome };
 if (whichFirefox()) browsers.Firefox = firefox;
 else console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Write the files that programs have inside, such as those for browsers, into Cinch modules:
-# src/cinchweb/made/client.cinch and src/cinchweb/made/decks.cinch. Every build calls this, and so
+# src/maratus/made/client.cinch and src/maratus/made/decks.cinch. Every build calls this, and so
 # does check.sh. If no file has changed, there's nothing to do.
 set -eu
 cd "$(dirname "$0")/.."
@@ -33,11 +33,11 @@ literal() {
 
 # module NAME FOLDER FILE...
 module() {
-    made=src/cinchweb/made/$1.cinch folder=$2
+    made=src/maratus/made/$1.cinch folder=$2
     shift 2
     stamp=$(cksum tools/made.sh "$@" | cksum | cut -d ' ' -f 1)
     [ "$(head -n 1 "$made" 2>/dev/null)" != "-- $stamp" ] || return 0
-    mkdir -p build src/cinchweb/made
+    mkdir -p build src/maratus/made
     {
         printf -- '-- %s\n-- The files of %s. tools/made.sh writes this, so change them there.\n\n' "$stamp" "$folder"
         printf 'export stamp, files'

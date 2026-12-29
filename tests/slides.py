@@ -4,11 +4,11 @@
 # dependencies = ["pillow", "pypdf", "pypdfium2"]
 # ///
 """Look for slides that are too full, print slides and get their text, as somebody does with
-`cinchweb slides`.
+`maratus slides`.
 
     tests/slides.py COMMAND
 
-COMMAND is cinchweb, with cinchweb-slides beside it. Ends with 77 if there's no Chrome."""
+COMMAND is maratus, with maratus-slides beside it. Ends with 77 if there's no Chrome."""
 
 from __future__ import annotations
 
@@ -598,20 +598,20 @@ def mistakes(site: Site, home: Path) -> None:
             site,
             ["check", "--out", "site"],
             1,
-            "There's no finished site in site. `cinchweb build` makes it\n",
+            "There's no finished site in site. `maratus build` makes it\n",
         ),
         (empty, ["check"], 1, "There are no slides in dist\n"),
         (
             site,
             ["print"],
             64,
-            f"Say which slides: cinchweb slides print ADDRESS. There are some at {decks}\n",
+            f"Say which slides: maratus slides print ADDRESS. There are some at {decks}\n",
         ),
         (
             site,
             ["print", "full", "a.pdf", "b.pdf"],
             64,
-            "That's too much: cinchweb slides print ADDRESS FILE\n",
+            "That's too much: maratus slides print ADDRESS FILE\n",
         ),
         (
             site,
@@ -629,13 +629,13 @@ def mistakes(site: Site, home: Path) -> None:
             site,
             [],
             64,
-            "Say what to do with the slides: cinchweb slides check, cinchweb slides print or cinchweb slides text\n",
+            "Say what to do with the slides: maratus slides check, maratus slides print or maratus slides text\n",
         ),
         (
             site,
             ["text"],
             64,
-            "Say which deck: cinchweb slides text FILE, such as talk.deck.mdx\n",
+            "Say which deck: maratus slides text FILE, such as talk.deck.mdx\n",
         ),
         (
             site,
@@ -675,7 +675,7 @@ def mistakes(site: Site, home: Path) -> None:
         "--help: it explains all three",
         code == 0
         and all(
-            f"cinchweb slides {word}" in said for word in ("check", "print", "text")
+            f"maratus slides {word}" in said for word in ("check", "print", "text")
         ),
         said,
     )
@@ -697,7 +697,7 @@ def while_developing(site: Site) -> None:
         )
         got = site.run("slides", "check", f"{address}/2026/new/")
         check(
-            "check: a draft, where `cinchweb dev` shows it",
+            "check: a draft, where `maratus dev` shows it",
             got == (0, f"{address}/2026/new/: 1 slide, and everything fits\n"),
             got,
         )

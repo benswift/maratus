@@ -1,0 +1,238 @@
+-- Pages that a server keeps up to date. A view has functions that make its state, change it
+-- after an event or a message, and show it. They can read and write, because they have `IO`,
+-- and `STM` for the databases of `maratus/data`. The server runs them one at a time.
+--
+-- The markup, the comparison of two versions and what goes over the wire come from
+-- `web/live/template` and its browser client.
+import algebra/semigroup
+import data/json
+import data/nat as nat
+import effect/stm (STM)
+import text/strconv as strconv
+import web/live/template (
+  LiveNode, LiveTree, compute-live-diff, live-diff-to-json, live-tree-to-json,
+  render-live-initial-tree, render-live-tree-html
+)
+import web/types (SafeHtml)
+
+export Event (..), field, number-field, fields, submission
+export Message (..), message, soon
+export Refusal (..)
+export Step (..), Next (..), stay, tell, go
+export View (..)
+export Page, page, refused
+export Session, begin, html, title, rendered, topics, Reaction (..), react, hear
+
+-- Events
+
+-- | Something that a person did. `name` is what the markup calls it, as in
+-- `phx-click="delete"`, `kind` is the browser's event, such as `click`, and `value` has the
+-- fields of the form, or the `phx-value-` attributes.
+data Event = { name: String, kind: String, value: Json }
+
+-- | A field of the form, or the attribute `phx-value-NAME`, if it's a text.
+field: (name: String) -> Event -> Option String
+field name event = in-object name event.value
+
+in-object: String -> Json -> Option String
+in-object name value = case value of
+  JObj key found rest ->
+    if key == name then case found of
+        JStr text -> Some text
+        _ -> None
+      else in-object name rest
+  _ -> None
+
+-- | All fields with their texts, in order. A name that ends in `[]` can come more than once.
+-- `_target` is the name of the field that has just changed. After a new connection, a page
+-- sends forms again without it.
+fields: Event -> List (String, String)
+fields event = pairs event.value
+
+pairs: Json -> List (String, String)
+pairs value = case value of
+  JObj name found rest -> append (texts-of name found) (pairs rest)
+  _ -> []
+
+-- | The browser sends `tags[]` as a list called `tags`.
+texts-of: String -> Json -> List (String, String)
+texts-of name found = case found of
+  JStr text -> [(name, text)]
+  JArr _ _ -> if name == "_target" then take 1 (items name found) else items (name <> "[]") found
+  _ -> []
+
+items: String -> Json -> List (String, String)
+items name list = case list of
+  JArr (JStr text) rest -> (name, text) : items name rest
+  JArr _ rest -> items name rest
+  _ -> []
+
+-- | A form as an event, with these names and texts. `fields` gives them back.
+submission: (name: String) -> List (String, String) -> Event
+submission name given = Event
+  { name, kind = "submit", value = foldr (\(field, text) rest -> JObj field (JStr text) rest) JObjEnd given }
+
+-- | A field with a whole number that isn't negative.
+number-field: (name: String) -> Event -> Option Nat
+number-field name event = do
+  text <-? field name event
+  number <-? to-option (strconv/atoi text)
+  nat/checked-from-i64 number
+
+-- Messages
+
+-- | News for the open pages that follow one of its topics. Each page gets it once, however
+-- many of them it follows. It says what changed and not what it is now, because those who
+-- follow a topic may not see the same things. Each page reads again what its own reader may
+-- see.
+data Message = {
+  topic: String,
+  -- | Further topics, such as those of the rows that a change is about.
+  also: List String,
+  body: Json,
+}
+
+-- | News for the pages that follow this topic.
+message: (topic: String) -> Json -> Message
+message topic body = Message { topic, also = [], body }
+
+-- | A topic with a message from the server every few seconds. A page can follow it for as long
+-- as it has to try something again.
+soon: String
+soon = "soon"
+
+-- Views
+
+-- | Why there's nothing to show.
+data Refusal
+  | NotFound
+  | Forbidden
+  -- | The reader has to go to another address first, such as the one for signing in.
+  | Elsewhere String
+  -- | It can't be shown now, such as when the database doesn't answer. Pages that are open
+  -- wait and try again.
+  | Later
+
+-- | Whether the page stays, or leaves for another address of this site.
+data Next
+  | Stay
+  | Go String
+
+-- | What an event leads to. The server sends the messages once the function has returned, so
+-- a function that changes a database returns them after the transaction.
+data Step s = { state: s, messages: List Message, next: Next }
+
+-- | Only the state changes.
+stay: forall s. s -> Step s
+stay state = Step { state, messages = [], next = Stay }
+
+-- | The state changes, and other pages get these messages.
+tell: forall s. List Message -> s -> Step s
+tell messages state = Step { state, messages, next = Stay }
+
+-- | Leave for another address of this site.
+go: forall s. String -> List Message -> s -> Step s
+go address messages state = Step { state, messages, next = Go address }
+
+-- | A page whose state has the type `s`. The server makes the state twice: for the HTML that
+-- answers the request, and again once the browser has connected. It doesn't keep the first.
+data View s = {
+  start: Unit -> [IO, STM] Result Refusal s,
+  event: Event -> s -> [IO, STM] Step s,
+  -- | What to do about messages, oldest first. There's more than one if others came while the
+  -- server was busy, so that a page reads again once for all of them.
+  news: List Message -> s -> [IO, STM] s,
+  topics: s -> List String,
+  -- | The title of the page.
+  title: s -> String,
+  show: s -> LiveNode,
+}
+
+-- | A view without the type of its state, so that one function can choose between views.
+data Page
+  | Page (Unit -> [IO, STM] Result Refusal Session)
+
+-- | A view as something that a site can answer with.
+page: forall s. View s -> Page
+page view = Page (\_ -> do
+  found <- view.start ()
+  case found of
+    Err refusal -> Err refusal
+    Ok state -> Ok (session view state))
+
+-- | A page that can't be shown, for this reason.
+refused: Refusal -> Page
+refused refusal = Page (\_ -> Err refusal)
+
+-- | A page that's open, as it was last shown.
+data Session = {
+  tree: LiveTree,
+  title: String,
+  follows: List String,
+  on-event: Event -> [IO, STM] Reaction,
+  on-news: List Message -> [IO, STM] Session,
+}
+
+-- | What an event has led to: the page after it, messages for others, and where to go.
+data Reaction = { session: Session, messages: List Message, next: Next }
+
+#[diverges]
+session: forall s. View s -> s -> Session
+session view state = Session
+  { tree = render-live-initial-tree (view.show state)
+  , title = view.title state
+  , follows = view.topics state
+  , on-event = \event -> do
+      step <- view.event event state
+      Reaction { session = session view step.state, messages = step.messages, next = step.next }
+  , on-news = \news -> do
+      after <- view.news news state
+      session view after
+  }
+
+-- | Open a page. This is for servers, and for tests without one.
+begin: Page -> [IO, STM] Result Refusal Session
+begin (Page start) = start ()
+
+-- | The markup of a page, without the layout around it.
+html: Session -> SafeHtml
+html now = render-live-tree-html now.tree
+
+-- | What the page is called at the moment.
+title: Session -> String
+title now = now.title
+
+-- | The whole page, for a browser that has just connected.
+rendered: Session -> Json
+rendered now = entitled now.title (live-tree-to-json now.tree)
+
+-- | The browser's client takes the title from the tree, or from a change to it.
+entitled: String -> Json -> Json
+entitled words tree = case tree of
+  JObj _ _ _ -> JObj "title" (JStr words) tree
+  JObjEnd -> JObj "title" (JStr words) tree
+  _ -> tree
+
+-- | What the browser has to change to get from one version of a page to the next.
+changes: Session -> Session -> Json
+changes before after =
+  let diff = live-diff-to-json (compute-live-diff before.tree after.tree)
+  in if after.title == before.title then diff else entitled after.title diff
+
+-- | The topics whose news the page gets.
+topics: Session -> List String
+topics now = now.follows
+
+-- | Pass on an event, and give what the browser has to change.
+react: Session -> Event -> [IO, STM] (Reaction, Json)
+react before event = do
+  reaction <- before.on-event event
+  (reaction, changes before reaction.session)
+
+-- | Pass on messages, oldest first, and give what the browser has to change, if anything.
+hear: Session -> List Message -> [IO, STM] (Session, Option Json)
+hear before news = do
+  after <- before.on-news news
+  (after, case changes before after of
+    JObjEnd -> None
+    some -> Some some)

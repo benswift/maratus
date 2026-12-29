@@ -2,14 +2,14 @@
 // on the same pages, conflicts, lists and bulk actions, the Markdown editor, and restarts of the
 // server.
 //
-//     cinchweb postgres run node tests/browser.mjs [WORD]...
-//     BROWSER=firefox cinchweb postgres run node tests/browser.mjs [WORD]...
+//     maratus postgres run node tests/browser.mjs [WORD]...
+//     BROWSER=firefox maratus postgres run node tests/browser.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chrome, whichChrome } from "../../../cinchweb/tests/tools/chrome.mjs";
-import { firefox, whichFirefox } from "../../../cinchweb/tests/tools/firefox.mjs";
+import { chrome, whichChrome } from "../../../maratus/tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../maratus/tests/tools/firefox.mjs";
 import { pause } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
 import { picture } from "./tools/picture.mjs";
@@ -353,7 +353,7 @@ const parts = {
   async "a slow connection"(browser, server, name) {
     const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
     const slowly = (page) => page.run(() => {
-      const { conn } = cinchwebSocket, hear = conn.onmessage;
+      const { conn } = maratusSocket, hear = conn.onmessage;
       conn.onmessage = (event) => setTimeout(() => hear.call(conn, event), 300);
     });
     await edda.visit("/people");
@@ -666,8 +666,8 @@ const parts = {
     await tick(ada, 2);
     await ada.says("main", "2 chosen");
     await ada.run(() => {
-      cinchwebSocket.manualClose = true;
-      cinchwebSocket.conn.close();
+      maratusSocket.manualClose = true;
+      maratusSocket.conn.close();
     });
     await ada.until(() => document.documentElement.dataset.live === "disconnected");
     const other = await ada.another("/tags");
@@ -678,8 +678,8 @@ const parts = {
     await other.says(".notices", "Deleted: 1.");
     await other.close();
     await ada.run(() => {
-      cinchwebSocket.manualClose = false;
-      cinchwebSocket.connect();
+      maratusSocket.manualClose = false;
+      maratusSocket.connect();
     });
     await ada.until(() => document.documentElement.dataset.live === "connected" && !document.querySelector("#row-2"));
     await pause(100);

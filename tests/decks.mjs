@@ -59,9 +59,9 @@ async function openDeck(browser, path, { at = address, greeted = true, media = {
     Object.defineProperty(navigator, "webdriver", { value: false });
     // Firefox also runs this in the empty page that a window starts with.
     if (greeted && location.host)
-      sessionStorage.setItem(`cinchweb:greeted:${location.pathname}`, "yes");
+      sessionStorage.setItem(`maratus:greeted:${location.pathname}`, "yes");
     globalThis.heard = [];
-    document.addEventListener("cinchweb:slide", ({ detail }) => globalThis.heard.push(detail));
+    document.addEventListener("maratus:slide", ({ detail }) => globalThis.heard.push(detail));
   }, greeted);
   if (page.send) {
     page.saves = mkdtempSync(join(folder, "saved-"));

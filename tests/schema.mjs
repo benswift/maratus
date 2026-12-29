@@ -1,4 +1,4 @@
-// What `cinchweb schema` says about migrations and statements that are wrong. Each case makes
+// What `maratus schema` says about migrations and statements that are wrong. Each case makes
 // one change to those of tests/data, and names what the tool has to say about it. Then there's
 // where it writes the module, and how that's laid out.
 import assert from 'node:assert/strict'
@@ -24,13 +24,13 @@ const made = 'src/schema.cinch'
 const instead = (sql) => [own, 'SELECT max(lent_at) AS latest FROM loan WHERE may_see(loan.id);', sql]
 const view = ['sqlite', 'postgres'].map((engine) => [`migrations/${engine}/0005-view.sql`, null, 'CREATE VIEW named AS SELECT id, name FROM thing;\n'])
 // A changed statement that's right only makes the module out of date.
-const fine = /^src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `cinchweb schema`\s*$/
+const fine = /^src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `maratus schema`\s*$/
 
 const cases = [
   ['nothing changed', [], null],
-  ['a module that is out of date', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,'], [postgres, 'email text,', 'email text, phone text,']], /src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `cinchweb schema`/],
-  ['a module that somebody has written', [[made, 'cinchweb schema', 'hand']], /src\/schema\.cinch isn't from this command, which would replace it/],
-  ['two modules', [['src/other/schema.cinch', null, '-- `cinchweb schema` writes this']], /src\/(other\/)?schema\.cinch and src\/(other\/)?schema\.cinch are both from this command/],
+  ['a module that is out of date', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,'], [postgres, 'email text,', 'email text, phone text,']], /src\/schema\.cinch doesn't fit the migrations and statements any more\. Run `maratus schema`/],
+  ['a module that somebody has written', [[made, 'maratus schema', 'hand']], /src\/schema\.cinch isn't from this command, which would replace it/],
+  ['two modules', [['src/other/schema.cinch', null, '-- `maratus schema` writes this']], /src\/(other\/)?schema\.cinch and src\/(other\/)?schema\.cinch are both from this command/],
   ['a column that only SQLite has', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,']], /there's no thing\.phone, which SQLite has/],
   ['a column that only PostgreSQL has', [[postgres, 'email text,', 'email text, phone text,']], /there's no thing\.phone, which PostgreSQL has/],
   ['another type', [[postgres, 'code text UNIQUE', 'code bigint UNIQUE']], /thing\.code is bigint on PostgreSQL, and TEXT on SQLite/],
@@ -101,7 +101,7 @@ async function check([name, edits, wanted], number) {
 async function places() {
   const [first, moved] = [copied('first'), copied('moved')]
   mkdirSync(join(moved, 'src/shop'))
-  writeFileSync(join(moved, 'src/shop/schema.cinch'), '-- `cinchweb schema` writes this\n')
+  writeFileSync(join(moved, 'src/shop/schema.cinch'), '-- `maratus schema` writes this\n')
   await Promise.all([first, moved].map((folder) => run('sh', [tool], { cwd: folder })))
   const wanted = readFileSync(join(base, made), 'utf8')
   assert.equal(readFileSync(join(first, made), 'utf8'), wanted)
@@ -109,7 +109,7 @@ async function places() {
   assert(!existsSync(join(moved, made)), 'there are two modules')
 }
 
-// The module of `cinchweb new --data` is up to date.
+// The module of `maratus new --data` is up to date.
 const template = join(here, '../templates/data')
 const fresh = () => run('sh', [tool, '--check'], { cwd: template })
 

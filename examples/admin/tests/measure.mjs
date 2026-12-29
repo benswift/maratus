@@ -1,8 +1,8 @@
 // Measures the admin on SQLite and then on PostgreSQL: how long pages take, how much goes over
 // the wire, and what thousands of open pages cost.
 //
-//     cinchweb build --release
-//     ADMIN=build/release/admin cinchweb postgres run node tests/measure.mjs
+//     maratus build --release
+//     ADMIN=build/release/admin maratus postgres run node tests/measure.mjs
 //
 // It fails if one of the numbers with a limit is over it.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";

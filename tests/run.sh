@@ -9,15 +9,15 @@
 # there's one.
 set -eu
 cd "$(dirname "$0")/.."
-bin=${CINCHWEB_CACHE:-$PWD/build}/tests
+bin=${MARATUS_CACHE:-$PWD/build}/tests
 mkdir -p "$bin"
 
 program() { sh tools/build.sh "tests/programs/$1.cinch" "$bin/$1"; }
 
 run() {
     case "$1" in
-        command) sh tools/build.sh command/main.cinch bin/cinchweb ;;
-        cinchweb-slides) sh tools/build.sh command/slides.cinch bin/cinchweb-slides ;;
+        command) sh tools/build.sh command/main.cinch bin/maratus ;;
+        maratus-slides) sh tools/build.sh command/slides.cinch bin/maratus-slides ;;
         parts) program parts && "$bin/parts" ;;
         system) program system && uv run tests/system.py "$bin/system" ;;
         arriving) program arriving && "$bin/arriving" ;;
@@ -34,14 +34,14 @@ run() {
         live) built counter && node tests/live.mjs "$bin/counter" ;;
         floods) built counter && node tests/floods.mjs "$bin/counter" ;;
         downloads) program downloads && node tests/downloads.mjs "$bin/downloads" ;;
-        site) built command && uv run tests/site.py bin/cinchweb plain ;;
-        code) built command && uv run tests/site.py bin/cinchweb code ;;
-        browser) built command && built counter && node tests/browser.mjs bin/cinchweb "$bin/counter" ;;
-        slides) built command && built cinchweb-slides && uv run tests/slides.py bin/cinchweb ;;
+        site) built command && uv run tests/site.py bin/maratus plain ;;
+        code) built command && uv run tests/site.py bin/maratus code ;;
+        browser) built command && built counter && node tests/browser.mjs bin/maratus "$bin/counter" ;;
+        slides) built command && built maratus-slides && uv run tests/slides.py bin/maratus ;;
         data) built command && sh tests/data/run.sh ;;
-        refuse) built command && (cd tests/refuse && cinchweb build) ;;
+        refuse) built command && (cd tests/refuse && maratus build) ;;
         schema) node tests/schema.mjs ;;
-        guides) built command && built cinchweb-slides && node tests/guides.mjs bin/cinchweb "$bin/guides" ;;
+        guides) built command && built maratus-slides && node tests/guides.mjs bin/maratus "$bin/guides" ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
@@ -62,9 +62,9 @@ start() {
 }
 
 [ $# -gt 0 ] || set -- parts system arriving markdown decks highlight form uploads story fields connection assets live floods downloads site code browser slides data refuse schema
-rm -f "$bin/command.result" "$bin/cinchweb-slides.result" "$bin/counter.result"
+rm -f "$bin/command.result" "$bin/maratus-slides.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" guides "*) start command ;; esac
-case " $* " in *" slides "* | *" guides "*) start cinchweb-slides ;; esac
+case " $* " in *" slides "* | *" guides "*) start maratus-slides ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they build at the same time.
 for name in "$@"; do start "$name"; done
@@ -78,10 +78,10 @@ for name in "$@"; do
 done
 if [ "${RELEASE:-}" = 1 ]; then
     # A write to a constant ends a program, and the tests only see that if they get there.
-    set -- "$@" counter cinchweb cinchweb-slides
+    set -- "$@" counter maratus maratus-slides
     for name; do
         shift
-        program=${CINCHWEB_CACHE:-build}/$name/$name.ll
+        program=${MARATUS_CACHE:-build}/$name/$name.ll
         [ ! -f "$program" ] || set -- "$@" "$program"
     done
     uv run tools/constants.py "$@" || failed=1

@@ -26,7 +26,7 @@ function differences() {
     if (some.length !== others.length) found.push(`${path}: ${some.length} nodes, not ${others.length}`);
     else some.forEach((one, at) => compare(one, others[at], path));
   };
-  for (const view of globalThis.cinchwebSocket?.views.values() ?? []) {
+  for (const view of globalThis.maratusSocket?.views.values() ?? []) {
     if (!view.tree) continue;
     const template = document.createElement("template");
     template.innerHTML = CinchLive.renderTree(view.tree, view.components);

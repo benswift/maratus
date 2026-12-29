@@ -1,10 +1,10 @@
 // @ts-check
-// What every deck runs. The page has its slides in `.reveal > .slides`, as `cinchweb/decks` writes
+// What every deck runs. The page has its slides in `.reveal > .slides`, as `maratus/decks` writes
 // them. Reveal shows them, and the other files here add a whiteboard, a clock, timers, and a note
 // for whoever opens a deck for the first time.
 //
 // Another script can follow the deck without knowing Reveal. The document gets the event
-// `cinchweb:slide` for the first slide and for each one after it, with these details:
+// `maratus:slide` for the first slide and for each one after it, with these details:
 // `{ index, total, id, title }`. The first slide has the index 1, as in its address.
 
 import { board } from "./board.js";
@@ -69,7 +69,7 @@ function tell() {
     id: slide.id || undefined,
     title: heading.textContent.replaceAll(/\s+/g, " ").trim() || undefined,
   };
-  document.dispatchEvent(new CustomEvent("cinchweb:slide", { detail }));
+  document.dispatchEvent(new CustomEvent("maratus:slide", { detail }));
 }
 
 // A screen that goes dark is no use in the middle of a talk. Browsers let go of it when the page

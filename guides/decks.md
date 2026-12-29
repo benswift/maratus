@@ -3,11 +3,11 @@
 A file whose name ends in `.deck.mdx` is a deck of slides.
 [Reveal](https://revealjs.com/) shows it in the browser, with a whiteboard,
 timers and a window with notes for the speaker. All of this is a part of
-CinchWeb, so it needs no Node or npm. A talk from your own computer needs no
+Maratus, so it needs no Node or npm. A talk from your own computer needs no
 network either.
 
 ```sh
-cinchweb new lectures
+maratus new lectures
 cd lectures
 ```
 
@@ -36,7 +36,7 @@ Flour, water and salt. Nobody adds the yeast.
 ```
 
 ```sh
-cinchweb dev
+maratus dev
 ```
 
 This deck is at `http://localhost:4000/sourdough/`. It's in the lists and tags of
@@ -251,7 +251,7 @@ see its own tab, because a script can't copy a slide in any other way.
 
 ## Too much on a slide
 
-`cinchweb slides check` opens every slide of the finished site, and says what
+`maratus slides check` opens every slide of the finished site, and says what
 doesn't fit. A long line of code is easily too much:
 
 ````mdx title="content/prices.deck.mdx"
@@ -263,8 +263,8 @@ curl --silent https://example.org/prices/flour-by-the-tonne.csv | sort --numeric
 ````
 
 ```sh fails
-cinchweb build
-cinchweb slides check
+maratus build
+maratus slides check
 ```
 
 ```text
@@ -272,14 +272,14 @@ cinchweb slides check
 /prices/: 1 slide, and one thing doesn't fit
 ```
 
-`cinchweb slides check short` only looks at one deck, and
-`cinchweb slides check http://localhost:4000/short/` at what `cinchweb dev` shows.
+`maratus slides check short` only looks at one deck, and
+`maratus slides check http://localhost:4000/short/` at what `maratus dev` shows.
 
 ## On paper
 
 ```sh
-cinchweb slides print everything
-cinchweb slides print everything --handout
+maratus slides print everything
+maratus slides print everything --handout
 ```
 
 ```text
@@ -293,7 +293,7 @@ everything-handout.pdf: 10 slides, … kB
 | `--notes` | the same, with a page for the notes after each slide that has some |
 | `--handout` | three slides on a sheet of A4, with their notes beside them |
 
-`cinchweb slides print everything talk.pdf` gives the file another name. Links
+`maratus slides print everything talk.pdf` gives the file another name. Links
 work in it, headings are its outline, and large photos become smaller ones.
 
 These commands need Chrome or Chromium. If it isn't where they look, `CHROME` can
@@ -306,7 +306,7 @@ A deck can be plain Markdown as well, for somebody who'd rather read it, or for
 another program:
 
 ```sh
-cinchweb slides text content/short.deck.mdx
+maratus slides text content/short.deck.mdx
 ```
 
 ```text
@@ -362,8 +362,8 @@ this in `deck.css` needs `grid-area: auto` too.
 ## In a site with a program
 
 A program that starts from `plain-with` has decks already. In any other,
-[cinchweb/decks](../src/cinchweb/decks.cinch) reads them and makes their pages,
-and [cinchweb/decks/player](../src/cinchweb/decks/player.cinch) has the files
+[maratus/decks](../src/maratus/decks.cinch) reads them and makes their pages,
+and [maratus/decks/player](../src/maratus/decks/player.cinch) has the files
 for the browser. This is how the usual site does it:
 
 ```cinch
@@ -387,7 +387,7 @@ the site as well. `site.changes.shows` is the function that shows
 `speaker-script` is what the notes need in its `script-src`, and the fonts need
 `'self'` in `font-src`.
 
-[cinchweb/decks/as-text](../src/cinchweb/decks/as-text.cinch) makes the text of a
+[maratus/decks/as-text](../src/maratus/decks/as-text.cinch) makes the text of a
 deck, for a file beside its page.
 
 A deck without `loaded.look` has no colours or fonts, for a look that starts

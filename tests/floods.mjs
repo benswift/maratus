@@ -57,7 +57,7 @@ async function live(server) {
   socket.on("data", (data) => { page.bytes += data.length; wake(); });
   socket.on("close", () => { page.closed = true; wake(); });
   const opened = page.next();
-  socket.write(`GET /_cinchweb/live HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${server.address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n\r\n`);
+  socket.write(`GET /_maratus/live HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${server.address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n\r\n`);
   await opened;
   page.join = async () => {
     const joined = page.next();
@@ -168,7 +168,7 @@ const attacks = {
     const sockets = await Promise.all(repeat(100, () => open(server)));
     for (const socket of sockets) {
       socket.pause();
-      socket.write("GET /_cinchweb/live.js HTTP/1.1\r\nHost: x\r\n\r\n".repeat(150));
+      socket.write("GET /_maratus/live.js HTTP/1.1\r\nHost: x\r\n\r\n".repeat(150));
     }
     await pause(1500);
     for (const socket of sockets) socket.destroy();

@@ -83,7 +83,7 @@ class Server:
 
     def listen(self) -> None:
         wire = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
-        wire.request("GET", "/_cinchweb/changes")
+        wire.request("GET", "/_maratus/changes")
         answer = wire.getresponse()
 
         def follow() -> None:
@@ -115,7 +115,7 @@ class Server:
 
 def plain(home: Path) -> None:
     code, said = run(home, "new", "garden")
-    check("new", code == 0 and "cinchweb dev" in said, said)
+    check("new", code == 0 and "maratus dev" in said, said)
     check("new doesn't replace a project", run(home, "new", "garden")[0] == 1)
     # The clocks of these two places never show the same date
     for zone, ahead in (("EAST-14", 14), ("WEST12", -12)):
@@ -234,7 +234,7 @@ tags: [first]
 
     before = {name: (dist / name).stat().st_mtime_ns for name in made}
     code, said = run(site, "build")
-    check("a build with no changes writes nothing", " 0 changed" in said and all((dist / name).stat().st_mtime_ns == at for name, at in before.items() if name != ".cinchweb"), said)
+    check("a build with no changes writes nothing", " 0 changed" in said and all((dist / name).stat().st_mtime_ns == at for name, at in before.items() if name != ".maratus"), said)
     code, said = run(site, "build", "--drafts", "--out", "with-drafts")
     check("drafts on request", (site / "with-drafts/posts/draft/index.html").exists() and (site / "with-drafts/posts/hidden.svg").exists(), said)
     (posts / "für dich.md").rename(posts / "for you.md")
@@ -289,8 +289,8 @@ tags: [first]
     server = Server(site, "dev")
     server.listen()
     status, headers, body = server.get("/posts/hello/")
-    check("dev: a page", status == 200 and "/_cinchweb/dev.js" in body and headers["content-type"].startswith("text/html"), headers)
-    check("dev: the script for changes", server.get("/_cinchweb/dev.js")[2] == (Path(__file__).parent.parent / "client/dev.js").read_text())
+    check("dev: a page", status == 200 and "/_maratus/dev.js" in body and headers["content-type"].startswith("text/html"), headers)
+    check("dev: the script for changes", server.get("/_maratus/dev.js")[2] == (Path(__file__).parent.parent / "client/dev.js").read_text())
     check("dev: drafts", server.get("/posts/draft/")[0] == 200 and "Hidden words" in server.get("/")[2])
     check("dev: names with accents and spaces", server.get("/posts/for%20you/")[0] == 200)
     names_of = {host: server.get("/", Host=host)[0] for host in ("localhost:1", "127.0.0.1", "[::1]:80", "a.localhost", "evil.example", "localhost.evil.example", "[::1].evil.example", "")}
@@ -340,11 +340,11 @@ tags: [first]
     server.listen()
     time.sleep(0.5)
     page = server.get("/")
-    check("dev: a mistake that's there from the start", page[0] == 404 and "can't be made yet" in page[2] and "/_cinchweb/dev.js" in page[2] and "content/posts/hello.md:3: " in server.get("/_cinchweb/problems")[2], page)
+    check("dev: a mistake that's there from the start", page[0] == 404 and "can't be made yet" in page[2] and "/_maratus/dev.js" in page[2] and "content/posts/hello.md:3: " in server.get("/_maratus/problems")[2], page)
     at = time.monotonic()
     write(posts / "hello.md", hello)
     found = server.next("changed", at)
-    check("dev: the site comes once it's gone", found and "/" in found[0] and server.get("/")[0] == 200 and server.get("/_cinchweb/problems")[2] == "", found)
+    check("dev: the site comes once it's gone", found and "/" in found[0] and server.get("/")[0] == 200 and server.get("/_maratus/problems")[2] == "", found)
     server.stop()
 
     check("the last build", run(site, "build")[0] == 0)
@@ -371,7 +371,7 @@ tags: [first]
     check("serve: kinds of files", server.get("/theme.css")[1]["content-type"].startswith("text/css") and server.get("/posts/my%20picture.svg")[1]["content-type"].startswith("image/svg+xml"))
     check("serve: HEAD", server.get("/", "HEAD")[0] == 200 and server.get("/", "HEAD")[2] == "")
     check("serve: other methods", server.get("/", "POST")[0] == 405, server.get("/", "POST"))
-    outside = ["/../site.toml", "/%2e%2e/site.toml", "/..%2fsite.toml", "/posts/../../site.toml", "//etc/passwd", "/%2fetc/passwd", "/.cinchweb", "/posts/hello/%00", "/\\..\\site.toml", "/%ff"]
+    outside = ["/../site.toml", "/%2e%2e/site.toml", "/..%2fsite.toml", "/posts/../../site.toml", "//etc/passwd", "/%2fetc/passwd", "/.maratus", "/posts/hello/%00", "/\\..\\site.toml", "/%ff"]
     answers = {one: server.get(one)[0] for one in outside}
     check("serve: nothing from outside", all(status in (400, 404) for status in answers.values()), answers)
     write(dist / ".well-known/thing", "yes\n")
@@ -382,10 +382,10 @@ tags: [first]
     server = Server(site, "serve", "--out", "with-drafts")
     check("serve: another folder", server.get("/posts/draft/")[0] == 200)
     check("a command that ends", server.stop() is not None)
-    check("no project", "cinchweb new" in run(home, "build")[1])
+    check("no project", "maratus new" in run(home, "build")[1])
 
     helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test")}
-    check("help", all(code == 0 and said.startswith(f"cinchweb {name}") for name, (code, said) in helps.items()), helps)
+    check("help", all(code == 0 and said.startswith(f"maratus {name}") for name, (code, said) in helps.items()), helps)
     wrong = {
         ("build", "--nonsense"): "There's no option --nonsense here, only --port NUMBER, ",
         ("build", "--drafts=3"): "--drafts stands alone",
@@ -487,9 +487,9 @@ tags: [first]
     server.stop()
 
 
-CRASH = """import cinchweb/memory (word-at)
-import cinchweb/serve (Program)
-import cinchweb/terminal (say)
+CRASH = """import maratus/memory (word-at)
+import maratus/serve (Program)
+import maratus/terminal (say)
 
 main: Program Int
 main = do
@@ -503,13 +503,13 @@ CLUB = """import text/show (nat-to-string)
 import web/html as Html
 import syntax web/html as html
 
-import cinchweb/decode (number, required, text)
-import cinchweb/markdown/components (usual)
-import cinchweb/plain (Changes, Kind, Look, kind, link, neighbours, plain-with, unchanged, usual-look)
-import cinchweb/problem (Fine)
-import cinchweb/serve (Program)
-import cinchweb/site (Copy, program)
-import cinchweb/theme (Frame, frame, shown-number)
+import maratus/decode (number, required, text)
+import maratus/markdown/components (usual)
+import maratus/plain (Changes, Kind, Look, kind, link, neighbours, plain-with, unchanged, usual-look)
+import maratus/problem (Fine)
+import maratus/serve (Program)
+import maratus/site (Copy, program)
+import maratus/theme (Frame, frame, shown-number)
 
 main: Program Int
 main = program (plain-with (\\setting -> Fine (Changes
@@ -593,12 +593,12 @@ def code(home: Path) -> None:
     source = (site / "src/pages.cinch").read_text()
     main = site / "src/main.cinch"
     write(main, main.read_text()
-        .replace("import cinchweb/site (Output,", "import cinchweb/sitemap (sitemap-index)\nimport cinchweb/site (File, Output,")
+        .replace("import maratus/site (Output,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (File, Output,")
         .replace('[Page "/"', '[File "/sitemap-index.xml" (sitemap-index ["https://example.org/a&b.xml"]), Page "/"'))
     mistakes = {
         "a mistake in a template": (source.replace("{shown-date entry", "{shown-day entry"), "shown-day", source.split("{shown-date entry")[0].count("\n") + 1),
         "a field that isn't there": (source.replace("entry.front.title}</a>", "entry.front.titel}</a>"), "titel", source.split("entry.front.title}</a>")[0].count("\n") + 1),
-        "a missing module": (source.replace("import cinchweb/theme", "import cinchweb/themes"), "no module called cinchweb/themes", source.split("import cinchweb/theme")[0].count("\n") + 1),
+        "a missing module": (source.replace("import maratus/theme", "import maratus/themes"), "no module called maratus/themes", source.split("import maratus/theme")[0].count("\n") + 1),
         "a mistake in the syntax": (source + "\nx = (1 +\n", "", source.count("\n") + 3),
     }
     # Compiling is slow, so everything that can happens at the same time.
@@ -610,9 +610,9 @@ def code(home: Path) -> None:
         crashed = pool.submit(run, home / "crashed", "test", "crash")
         changed = pool.submit(kinds, home)
         run(home, "new", "lunch", "--live")
-        # It can name a package that CinchWeb brings along, and gets the same one.
+        # It can name a package that Maratus brings along, and gets the same one.
         manifest = home / "lunch/package.toml"
-        ours = '"benswift/cinchweb" = "0.1.0"\n'
+        ours = '"benswift/maratus" = "0.1.0"\n'
         write(manifest, manifest.read_text().replace(ours, ours + '"cinch/web" = "0.1.0"\n'))
         shutil.copytree(home / "lunch", home / "lunch-tested")
         live = pool.submit(run, home / "lunch", "build")
@@ -667,7 +667,7 @@ def code(home: Path) -> None:
 
     server = Server(home / "lunch", "serve")
     page = server.get("/")[2]
-    check("a live application: its page", "data-phx-session" in page and ">Salad</button>" in page and "_cinchweb/dev.js" not in page, page)
+    check("a live application: its page", "data-phx-session" in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
     style = home / "lunch/public/app.css"
     check("a live application: its own files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
     server.stop()
@@ -717,7 +717,7 @@ def code(home: Path) -> None:
     check("nothing keeps running", not left, left)
 
 
-with tempfile.TemporaryDirectory(prefix="cinchweb-site-") as place:
+with tempfile.TemporaryDirectory(prefix="maratus-site-") as place:
     kind = sys.argv[2] if len(sys.argv) > 2 else "plain"
     for test in (code,) if kind == "code" else (plain, slides):
         test(Path(place))

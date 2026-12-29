@@ -2,10 +2,10 @@
 # Write a Cinch module with the tables and statements of a project: schema.sh [--check]
 #
 # In the project's folder it reads migrations/sqlite, migrations/postgres and statements.sql,
-# and writes src/schema.cinch. schema.mjs says how. `cinchweb schema` runs this.
+# and writes src/schema.cinch. schema.mjs says how. `maratus schema` runs this.
 set -eu
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-cache=${CINCHWEB_CACHE:-$here/../build}
+cache=${MARATUS_CACHE:-$here/../build}
 clang=$CINCH_HOME/../llvm/bin/clang
 [ -x "$clang" ] || clang=clang
 

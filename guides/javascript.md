@@ -28,11 +28,11 @@ the project still needs neither. The plugin also needs `wasm-ld`, which Ubuntu
 has in the package `lld`.
 
 ```sh
-cinchweb new garden
+maratus new garden
 cd garden
 mkdir client
 cd client
-pnpm add --save-dev vite@8 "vite-plugin-cinch@link:$CINCHWEB_WORK/tools/vite-plugin-cinch"
+pnpm add --save-dev vite@8 "vite-plugin-cinch@link:$MARATUS_WORK/tools/vite-plugin-cinch"
 cd ..
 ```
 
@@ -162,7 +162,7 @@ After two weeks with −8 °C, the frost is about 60 cm deep.
 cd client
 pnpm exec vite build
 cd ..
-cinchweb dev
+maratus dev
 ```
 
 `http://localhost:4000/posts/frost/` has the slider now. The module has 1.3 kB.
@@ -187,7 +187,7 @@ in TypeScript.
 
 ## While you work on it
 
-Vite can make the files again after each change. `cinchweb dev` in another
+Vite can make the files again after each change. `maratus dev` in another
 terminal then loads the page again:
 
 ```sh skip
@@ -200,7 +200,7 @@ A change in `soil.cinch` is in the open page after about three seconds.
 
 There, Vite can put a hash into every name, so that browsers may keep the files.
 With `build.manifest` in its settings, it writes a list of them, and
-[cinchweb/vite](../src/cinchweb/vite.cinch) reads that. The pilot does it like
+[maratus/vite](../src/maratus/vite.cinch) reads that. The pilot does it like
 this:
 
 ```cinch

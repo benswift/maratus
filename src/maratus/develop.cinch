@@ -1,0 +1,138 @@
+-- Adds to a program what helps somebody who's working on it: its pages load again when they
+-- have changed, and show what's wrong when they can't be made.
+import algebra/semigroup
+import data/json
+import data/string as string
+import effect/stm (STM)
+import text/http (WireRequest, WireResponse)
+import text/http as http
+import text/scan as scan
+import web/types (safe-html-raw, unsafe-raw-html)
+
+import maratus/develop/watch (Watch, look, watching)
+import maratus/files as files
+import maratus/live (Message, message)
+import maratus/made/client (dev-js)
+import maratus/serve (Answer, App, FromFile, Live, News, Reply, Telling)
+import maratus/words (after, before, replace, split, without-start)
+
+export Working, develop, changed, problems
+
+data Working s = {
+  state: s,
+  -- | What's wrong with the program, as `maratus dev` last wrote it to a file.
+  program: String,
+  -- | What's wrong with the pages.
+  pages: String,
+  -- | The files that the program gives to browsers as they are.
+  public: Watch,
+}
+
+-- | News for the browser: these addresses have changed.
+changed: List String -> Message
+changed addresses = message "changed" (foldr (\one rest -> JArr (JStr one) rest) JArrEnd addresses)
+
+-- | News for the browser: this is wrong, or nothing is, if it's empty.
+problems: String -> Message
+problems text = message "problems" (JStr text)
+
+-- | The same program with these helpers. The file has what's wrong with the program itself.
+-- Pages also hear of changes in the folders, whose files are at addresses such as `/app.css`.
+develop: (file: String) -> (public: List String) -> App s -> App (Working s)
+develop file public app = App
+  { port = app.port
+  , everywhere = app.everywhere
+  , secret = app.secret
+  , cookie = app.cookie
+  , origins = app.origins
+  , limits = app.limits
+  , state = Working { state = app.state, program = "", pages = "", public = watching public }
+  , answer = \working request -> if app.everywhere || is-local (http/req-host request) then helped app.answer working request
+      else Reply (http/response-text 403 "While you work on this, it only answers to localhost, or to any name with --everywhere")
+  , pace = 200
+  , every = \working -> watched file public app.every working
+  }
+
+-- | Whether a browser asked for this computer by a name that nobody else can have. The name of
+-- another site can lead here too, and then its pages could read what's here.
+is-local: (host: String) -> Bool
+is-local host =
+  let name = before ":" host
+  in elem name ["localhost", "127.0.0.1"] || scan/string-ends-with ".localhost" name || host == "[::1]" || scan/string-starts-with "[::1]:" host
+
+helped: (s -> WireRequest -> [IO, STM] Answer) -> Working s -> WireRequest -> [IO, STM] Answer
+helped answer working request = case http/req-path request of
+  "/_maratus/changes" -> News ["changed", "problems"]
+  "/_maratus/problems" -> Reply (http/resp-with-header (http/response-text 200 (wrong working)) "Cache-Control" "no-store")
+  "/_maratus/dev.js" -> Reply (http/resp-with-header (http/response-bytes 200 "text/javascript; charset=utf-8" (string/to-bytes dev-js)) "Cache-Control" "no-store")
+  _ -> do
+    found <- answer working.state request
+    case found of
+      News topics -> News topics
+      Live page around -> Live page (\title inner -> unsafe-raw-html (with-helper (safe-html-raw (around title inner))))
+      Telling news response -> Telling news (if is-page response then page-with-helper response else response)
+      Reply response -> Reply (if is-page response then page-with-helper response else response)
+      FromFile name response | is-page response -> do
+        page <- files/read name
+        Reply (maybe response (\content -> page-with-helper (http/resp-with-body response content)) page)
+      FromFile name response -> FromFile name response
+
+is-page: WireResponse -> Bool
+is-page response = maybe False (scan/string-starts-with "text/html") (http/resp-header response "Content-Type")
+
+page-with-helper: WireResponse -> WireResponse
+page-with-helper response = case string/from-bytes (http/resp-body response) of
+  Some page -> http/resp-with-header (http/resp-with-body response (string/to-bytes (with-helper page))) "Cache-Control" "no-store"
+  None -> response
+
+-- | Browsers put what follows the end of a page into its body.
+with-helper: String -> String
+with-helper page = with-policy page <> "<script src=\"/_maratus/dev.js\"></script>\n"
+
+-- | A page that says which addresses it uses has to let the helper use this server.
+with-policy: String -> String
+with-policy page =
+  let mark = "http-equiv=\"Content-Security-Policy\" content=\""
+  in case after mark page of
+    None -> page
+    Some rest ->
+      let
+        policy = before "\"" rest
+        others = string/slice-bytes rest (string/byte-length policy) (string/byte-length rest)
+        given = filter (_ /= "") (map scan/string-strip (split ";" (replace "&#39;" "'" policy)))
+      in before mark page <> mark <> scan/join "; " (with-self "connect-src" (with-self "script-src" given)) <> others
+
+-- | What a policy doesn't name follows its `default-src`, if it has that.
+with-self: (name: String) -> List String -> List String
+with-self name given =
+  let sources = \kind -> map (\one -> maybe "" identity (after " " one)) (find (\one -> before " " one == kind) given)
+  in case first-of (sources name) (sources "default-src") of
+    None -> given
+    Some allowed -> (name <> " 'self' " <> allowed) : filter (\one -> before " " one /= name) given
+
+first-of: Option a -> Option a -> Option a
+first-of one other = if is-some one then one else other
+
+wrong: Working s -> String
+wrong working = if working.program /= "" then working.program else working.pages
+
+watched: (file: String) -> (folders: List String) -> (s -> [IO, STM] (s, List Message)) -> Working s -> [IO, STM] (Working s, List Message)
+watched file folders every working = do
+  (state, news) <- every working.state
+  now <- files/read-text file
+  seen <- look working.public
+  let
+    program = maybe "" identity now
+    pages = last-problems working.pages news
+    public = maybe working.public (\(watch, _) -> watch) seen
+    touched = concat-map (\name -> filter-map (\folder -> without-start folder name) folders) (maybe [] (\(_, names) -> names) seen)
+    after = Working { state, program, pages, public }
+    others = append (filter (\one -> one.topic /= "problems") news) (if is-empty touched then [] else [changed touched])
+  (after, if wrong after == wrong working then others else append others [problems (wrong after)])
+
+last-problems: String -> List Message -> String
+last-problems before news = case news of
+  [] -> before
+  one : rest -> last-problems (case one.body of
+    JStr text | one.topic == "problems" -> text
+    _ -> before) rest

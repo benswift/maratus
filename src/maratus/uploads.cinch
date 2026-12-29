@@ -1,0 +1,173 @@
+-- Files that people send with a form, and a folder that keeps them.
+--
+-- A form with a file input has `enctype="multipart/form-data"`. It's always posted, because the
+-- script for live pages leaves files out of its events.
+--
+-- A file is kept under the SHA-256 digest of its bytes, with its kind at the end, such as
+-- `9f…3a.png`. So a name from a form never becomes a name in the folder, and a kept file never
+-- changes. Files aren't deleted here, because several rows and databases can refer to one. They
+-- aren't flushed to the disk either, so the last ones can be missing after a power failure.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes/view (Pattern, View, compile-pattern)
+import data/bytes/view as view
+import data/nat as nat
+import data/string as string
+import data/unicode as unicode
+import effect/random (hex-of-bytes)
+import image/decode as decode
+import text/http (WireRequest, WireResponse)
+import text/http as http
+import text/mime as mime
+
+import maratus/files as files
+import maratus/words (before, split, without-start)
+
+export Part (..), parts, sent-parts, fields, file-called
+export picture, megabytes
+export keep, kept
+
+-- | What a form sends for one of its inputs.
+data Part = {
+  name: String,
+  -- | The name that a file has where it comes from. None for the text of a field.
+  file: Option String,
+  content: Bytes,
+}
+
+-- | The parts of a posted form. The error says what's wrong with it.
+sent-parts: WireRequest -> Result String (List Part)
+sent-parts request = parts (maybe "" identity (http/req-header request "Content-Type")) (http/req-body request)
+
+-- | The parts of a form, from the value of its `Content-Type` and its body.
+parts: (kind: String) -> (body: Bytes) -> Result String (List Part)
+parts kind body = case boundary-in kind of
+  None -> Err "This isn't a form with files."
+  Some boundary -> case view/byte-cut-prefix (view/view body) (string/to-bytes ("--" <> boundary)) of
+    None -> Err broken
+    Some rest -> next-parts 1000 (compile-pattern (string/to-bytes ("\r\n--" <> boundary))) rest []
+
+broken: String
+broken = "This form didn't arrive as a whole."
+
+-- | The text between the parts. A browser makes it up, and it isn't in any part.
+boundary-in: (kind: String) -> Option String
+boundary-in kind =
+  let known = mime/parse-media-type (string/to-bytes kind)
+  in if mime/media-base known /= "multipart/form-data" then None
+    else maybe None (\found -> if found == "" || string/byte-length found > 70 then None else Some found) (parameter "boundary" known)
+
+parameter: (name: String) -> mime/MediaResult -> Option String
+parameter name known = do
+  all <-? mime/media-parameters known
+  value <-? mime/parameter-find (string/to-bytes name) all
+  string/from-bytes value
+
+-- | Go on after a boundary. Two hyphens there end the form, and a line break starts a part.
+next-parts: (left: Nat) -> (mark: Pattern) -> View -> List Part -> Result String (List Part)
+next-parts left mark rest found =
+  if view/byte-has-prefix rest (string/to-bytes "--") then Ok (reverse found)
+    else if left == 0 then Err "This form has too many parts."
+    else if not (view/byte-has-prefix rest (string/to-bytes "\r\n")) then Err broken
+    else case view/byte-cut rest (string/to-bytes "\r\n\r\n") of
+      None -> Err broken
+      Some (head, body) -> case (names-in head, view/cut-pattern body mark) of
+        (Some (name, file), Some (content, others)) ->
+          next-parts (left - 1) mark others (Part { name, file, content = view/byte-view-snapshot content } : found)
+        _ -> Err broken
+
+-- | The name of the input, and of the file if it's one, from the lines above a part.
+names-in: View -> Option (String, Option String)
+names-in head = do
+  text <-? string/from-bytes (view/byte-view-snapshot head)
+  about <-? find (\line -> string/pack (map unicode/to-lower (string/unpack (before ":" line))) == "content-disposition") (split "\r\n" text)
+  value <-? without-start (before ":" about <> ":") about
+  let known = mime/parse-media-type (string/to-bytes value)
+  name <-? if mime/media-base known == "form-data" then parameter "name" known else None
+  Some (name, parameter "filename" known)
+
+-- | The names and texts of the fields, without those that aren't UTF-8.
+fields: List Part -> List (String, String)
+fields all = filter-map (\part -> (case part.file of
+  None -> map (\text -> (part.name, text)) (string/from-bytes part.content)
+  Some _ -> None)) all
+
+-- | The file of an input. A browser sends an empty one without a name if nobody chose any.
+file-called: (name: String) -> List Part -> Option Part
+file-called name all = find (\part -> part.name == name && (case part.file of
+  Some file -> file /= "" || bytes/len part.content > 0
+  None -> False)) all
+
+-- | The ending for a PNG or a JPEG of at most this many bytes, and pixels on each side. The
+-- error says what's wrong with it. This only reads the start of the picture, so a browser can
+-- still fail to show the rest.
+picture: (most: Nat) -> (side: Nat) -> Bytes -> Result String String
+picture most side content =
+  if bytes/len content > most
+    then Err (string/concat-all ["This file has ", megabytes (bytes/len content), ". Use one with up to ", megabytes most, "."])
+    else case decode/decode-config content of
+      Ok found ->
+        let
+          width = decode/config-width found
+          height = decode/config-height found
+          ending = case decode/config-format found of
+            "png" -> Some "png"
+            "jpeg" -> Some "jpg"
+            _ -> None
+        in case ending of
+          None -> Err "Use a PNG or a JPEG."
+          Some known ->
+            if width == 0 || height == 0 then Err "This picture is empty."
+              else if width > side || height > side
+                then Err (string/concat-all ["This picture has ", string/from-nat width, " by ", string/from-nat height, " pixels. Use one with up to ", string/from-nat side, " on each side."])
+                else Ok known
+      Err _ -> Err "Use a PNG or a JPEG."
+
+-- | A number of bytes as `1.4 MB`, rounded up.
+megabytes: Nat -> String
+megabytes size =
+  let tenths = nat/div (size + 99999) 100000
+  in string/concat-all [string/from-nat (nat/div tenths 10), if nat/rem tenths 10 == 0 then "" else "." <> string/from-nat (nat/rem tenths 10), " MB"]
+
+-- | Keep a file, and give the name that it has in the folder.
+keep: (folder: String) -> (ending: String) -> Bytes -> [IO] Result String String
+keep folder ending content = do
+  let
+    name = string/concat-all [hex-of-bytes (bytes/sha256-bytes content), ".", ending]
+    place = string/concat-all [folder, "/", name]
+  is-there <- files/exists place
+  written <- (if is-there then Ok () else files/write place content)
+  case written of
+    Ok _ -> Ok name
+    Err why -> Err why
+
+-- | Answer a request with a kept file. None if the name isn't one that `keep` gives, or if the
+-- file is gone. The browser asks each time, so that somebody who can't see it any more doesn't
+-- get it, and has a 304 if it still has the file.
+kept: (folder: String) -> (name: String) -> WireRequest -> [IO] Option WireResponse
+kept folder name request = case kind-of name of
+  None -> None
+  Some kind ->
+    let
+      tag = string/concat-all ["\"", name, "\""]
+      answer = \status content -> foldl (\response (header, value) -> http/resp-with-header response header value)
+        (http/response-bytes status kind content)
+        [("ETag", tag), ("Cache-Control", "private, no-cache"), ("X-Content-Type-Options", "nosniff")
+        , ("Content-Security-Policy", "default-src 'none'; sandbox"), ("Cross-Origin-Resource-Policy", "same-origin")
+        ]
+    in if http/req-header request "If-None-Match" == Some tag then Some (answer 304 (bytes/new 0))
+      else do
+        found <- files/read (string/concat-all [folder, "/", name])
+        map (\content -> answer 200 content) found
+
+-- | The media type of a name that `keep` has given.
+kind-of: (name: String) -> Option String
+kind-of name = case split "." name of
+  [digest, ending] | string/byte-length digest == 64 && all is-hex (string/unpack digest) -> (case ending of
+    "png" -> Some "image/png"
+    "jpg" -> Some "image/jpeg"
+    _ -> None)
+  _ -> None
+
+is-hex: Char -> Bool
+is-hex letter = (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'f')

@@ -34,7 +34,7 @@ export async function visitor(server, account) {
       const { status, text } = await me.request("GET", path);
       const session = /data-phx-session="([^"]+)"/.exec(text)?.[1];
       if (!session) throw new Error(`${path} isn't a live page: ${status} ${text.slice(0, 200)}`);
-      const socket = new WebSocket(server.address.replace("http", "ws") + "/_cinchweb/live", { headers: { cookie, origin: server.address } });
+      const socket = new WebSocket(server.address.replace("http", "ws") + "/_maratus/live", { headers: { cookie, origin: server.address } });
       const answers = new Map(), pushes = [];
       let last = 0, closed = null;
       socket.addEventListener("message", ({ data }) => {
