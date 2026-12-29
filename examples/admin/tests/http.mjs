@@ -4,7 +4,7 @@
 //     maratus postgres run node tests/http.mjs [WORD]...
 //
 // With words, only the parts whose names have one of them run.
-import { pause } from "./tools/admin.mjs";
+import { pause, until } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
 import { picture } from "./tools/picture.mjs";
 import { visitor } from "./tools/visitor.mjs";
@@ -395,12 +395,13 @@ const parts = {
         deleted.status === 303 && count() === before && (await get("Edda", row)).status === 404,
         deleted.status,
       );
-      await pause(50);
-      const news = JSON.stringify(list.pushes);
+      const news = () => JSON.stringify(list.pushes),
+        says = "The list has changed since you opened it.";
+      await until(() => news().includes(says));
       expect(
         "an open list says that it has changed",
-        news.includes("The list has changed since you opened it.") && !news.includes("Fresh"),
-        news,
+        news().includes(says) && !news().includes("Fresh"),
+        news(),
       );
       list.close();
       check(
@@ -645,7 +646,7 @@ const parts = {
     const page = await people.Vera.open("/people/10"),
       form = { "form.version": version(10), "form.do": "save" };
     const taken = await people.Edda.request("POST", "/people/10/unpublish", { form });
-    await pause(50);
+    await until(() => JSON.stringify(page.pushes).includes("Not here any more"));
     const again = await people.Vera.request("GET", "/people/10");
     check(
       `${name}: a page that's open doesn't keep a row that's hidden now`,
@@ -730,6 +731,8 @@ const parts = {
     await change("/publications/4/edit", { "authors[]": person });
     await change(`/people/${person}/edit`, { name: `${secret} again` });
     await change(`/events/${event}/edit`, { place: `${secret} elsewhere` });
+    const adas = () => JSON.stringify(pages.Ada.map((page) => page.pushes));
+    await until(() => adas().includes(`${secret} elsewhere`));
     await pause(100);
     for (const path of paths)
       for (const one of ["Vera", "Eno"]) await people[one].request("GET", path);
@@ -750,7 +753,7 @@ const parts = {
     );
     check(
       `${name}: an admin's open pages show it`,
-      JSON.stringify(pages.Ada.map((page) => page.pushes)).includes(secret),
+      adas().includes(secret),
     );
     const news = pages.Vera.concat(pages.Eno).flatMap((page) => page.pushes);
     check(
@@ -763,7 +766,7 @@ const parts = {
     );
 
     await change(`/people/${person}/publish`);
-    await pause(100);
+    await until(() => told("Vera") && told("Eno"));
     check(
       `${name}: once it's published, open pages show it to everybody`,
       told("Vera") && told("Eno"),
@@ -924,7 +927,7 @@ const parts = {
     const off = await ada.request("POST", "/accounts/3/edit", {
       form: { ...form, "active[]": "" },
     });
-    await pause(100);
+    await until(() => JSON.stringify(open.pushes).includes("signed out"));
     check(
       `${name}: an account that isn't active any more loses its open pages`,
       off.status === 303 &&

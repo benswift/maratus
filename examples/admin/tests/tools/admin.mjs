@@ -6,6 +6,12 @@ import { resolve } from "node:path";
 const program = resolve(process.env.ADMIN ?? "build/dev/admin");
 export const pause = (time) => new Promise((done) => setTimeout(done, time));
 
+/** Waits until something is so, for up to 10 seconds. */
+export async function until(isSo) {
+  const end = Date.now() + 10_000;
+  while (!isSo() && Date.now() < end) await pause(5);
+}
+
 const ended = (child) => new Promise((done) => child.once("exit", done));
 
 /** Runs the program once, and returns its exit status. */
