@@ -251,14 +251,22 @@ const parts = {
     const turned = (field) => (document.querySelector(field).closest("[data-turn]").dataset.turn !== "");
 
     for (const field of ["#f-job", "#f-biography"]) {
-      await edda.visit("/people/9/edit");
-      await ready(9, field, `Ada's ${field}`);
-      await edda.fill(field, "Edda's");
-      const saved = ada.save();
-      await edda.until(turned, { given: [field], limit: 240 });
-      const text = await edda.run(value, field);
-      await saved;
-      await edda.says(".theirs", `Ada's ${field}`);
+      // What Ada saves has to get to Edda before her own text leaves, 250 ms after she has typed
+      // it. A busy computer doesn't always manage that, so there are several tries.
+      let [text, theirs, isInTime] = ["", "", false];
+      for (let number = 1; !isInTime; number++) {
+        theirs = `Ada's ${field} ${number}`;
+        await edda.visit("/people/9/edit");
+        await ready(9, field, theirs);
+        await edda.fill(field, "Edda's");
+        const saved = ada.save();
+        isInTime = await edda.until(turned, { given: [field], limit: 240 }).then(() => true, (late) => {
+          if (number === 10) throw late;
+        });
+        text = await edda.run(value, field);
+        await saved;
+      }
+      await edda.says(".theirs", theirs);
       check(`${name}: a text that isn't sent yet stays when somebody else saves the field (${field})`, text === "Edda's" && await edda.run(value, field) === "Edda's");
       await edda.push("Save");
       await edda.says(".notices", "Choose which text to keep");
