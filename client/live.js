@@ -80,7 +80,7 @@
   const holdFocus = () => {
     const element = document.activeElement;
     if (!element || !root.contains(element)) return () => {};
-    const [id, name] = ["id", "name"].map((one) => element.getAttribute(one));
+    const id = element.getAttribute("id"), name = (isTypedIn(element) || element.options) && element.getAttribute("name");
     const { selectionStart: from, selectionEnd: to, selectionDirection: way } = element;
     // Asking for these makes the browser lay out the page.
     const { scrollTop, scrollLeft } = typeof from === "number" ? element : {};
@@ -107,7 +107,8 @@
     const returnFocus = holdFocus();
     const before = new Map(fields().map((field) => [field, noteOf(field)]));
     fill(root, version.content);
-    for (const field of fields()) if (!field.closest(ignored)) settle(field, before.get(field), isAnswer);
+    const open = fields().filter((field) => unanswered.has(field) && field.type !== "hidden" && bound(field, "change"));
+    for (const field of fields()) if (!field.closest(ignored)) settle(field, before.get(field), isAnswer, open);
     for (const [element, hook] of old) {
       if (root.contains(element)) call(hook, "updated");
       else {
@@ -131,7 +132,8 @@
   const own = new WeakSet();
   /** Fields in which somebody has typed since they came to them. */
   const typed = new WeakSet();
-  /** What was in a field when the browser last said `input`. */
+  /** What was in a field when the browser last said `input`, or when an update changed it after
+   *  that. */
   const reported = new WeakMap();
 
   const fields = () => [...root.querySelectorAll("input, select, textarea")];
@@ -149,6 +151,8 @@
 
   /** What would be in it if it was new. */
   const contentOfNew = (field) => {
+    // What's in a hidden field is its attribute. One that a script has added is the script's.
+    if (field.type === "hidden") return given.has(field) ? (given.get(field).getAttribute("value") ?? "") : field.value;
     if (isBox(field)) return String(field.defaultChecked);
     if (field.options) {
       const options = [...field.options], marked = options.filter((option) => option.defaultSelected);
@@ -175,6 +179,8 @@
     if (isBox(field)) field.checked = content === "true";
     else if (field.options) for (const option of field.options) option.selected = JSON.parse(content).includes(option.value);
     else field.value = content;
+    // Otherwise the browser's `change`, when somebody leaves the field, would count as theirs.
+    if (reported.has(field)) reported.set(field, contentOf(field));
   };
 
   /** Shows what the server has. What's in an `<input>` without a `value` belongs to the browser. */
@@ -190,30 +196,35 @@
    *  it was there. The update can be older than what somebody has changed, because the answer to
    *  an event arrives after they have gone on. And without a `phx-change`, the server only gets
    *  the change with the form. Until then, the field only changes if the server gives it something
-   *  else than before. */
-  const settle = (field, before, isAnswer) => {
+   *  else than before.
+   *
+   *  A hidden field can say something about the others in the element around it, such as which
+   *  version of a text somebody has changed. So it stays as it is while one of these is `open`,
+   *  with a change that the server hasn't answered. */
+  const settle = (field, before, isAnswer, open) => {
     if (!before) return isAnswer && own.add(field);
-    const after = noteOf(field);
+    const after = noteOf(field), isHidden = field.type === "hidden";
     // In a list without keys, a box can become the one of another row.
     const isSameField = ["name", "type", "value"].every((what) => before[what] === after[what]);
     const isSame = isSameField && before.given === after.given;
-    // What's in a hidden field is its attribute.
-    if (unanswered.has(field) && field.type !== "hidden" && (isSame || (isSameField && bound(field, "change")))) {
+    if (unanswered.has(field) && !isHidden && (isSame || (isSameField && bound(field, "change")))) {
       const isThere = !field.options || JSON.parse(before.content).every((value) => [...field.options].some((option) => option.value === value));
       return isThere ? put(field, before.content) : showGiven(field);
     }
     if (!isSame) for (const one of together(field)) isSameField && isAnswer ? own.add(one) : own.delete(one);
-    if (typed.has(field) && field === document.activeElement) return;
+    if (isHidden && isSameField && open.some((one) => field.parentElement.contains(one))) return put(field, before.content);
+    // While somebody types, a text only changes if it was the server's.
+    if (typed.has(field) && field === document.activeElement && before.content !== before.given) return;
     showGiven(field);
   };
 
   /** The server has answered an event with what was in these fields when it was sent. After the
    *  answer to a form, the field that somebody is in shows what the server has too, unless they
    *  have gone on typing. */
-  const answered = ({ about, until, isForm }) => {
+  const answered = ({ about, until, isSubmit }) => {
     for (const field of about) {
       if (unanswered.get(field) <= until) unanswered.delete(field);
-      if (isForm && !unanswered.has(field)) typed.delete(field);
+      if (isSubmit && !unanswered.has(field)) typed.delete(field);
     }
   };
 
@@ -232,6 +243,14 @@
   /** The names and texts that a form has, with the button that was pressed. */
   const textsOf = (form, button) => textsIn(new FormData(form, button));
 
+  /** The same, and the names of the fields with a change that the server hasn't answered yet, in
+   *  the order of these changes. The other texts can be older than what the server has. */
+  const contentOfForm = (form, button) => {
+    const changed = fieldsOf(form).filter((field) => unanswered.get(field) && bound(field, "change") === form)
+      .sort((one, other) => unanswered.get(one) - unanswered.get(other)).map((field) => field.getAttribute("name") ?? "");
+    return [...textsOf(form, button), ...[...new Set(changed)].map((name) => ["_target", name])];
+  };
+
   /** The same for one field, as if it was in a form. */
   const textsOfField = (field) => {
     if (!field.name || field.type === "file" || (isBox(field) && !field.checked)) return [];
@@ -244,11 +263,12 @@
   // It could also be `encodeURIComponent`, but that makes most languages three times as long.
   const escaped = (text) => String(text).replace(/[%&+=?]/g, encodeURIComponent);
 
-  /** Tells the server about something. `about` are the fields that have their content in it.
-   *  Without a connection, it waits for one for ten seconds. */
+  /** Tells the server about something. `about` are the fields that it gets the content of, and
+   *  `form` is the one that's in it as a whole. Without a connection, it waits for one for ten
+   *  seconds. */
   const send = (name, texts, { about = [], button, ...more } = {}) => {
     if (busy.has(button)) return;
-    const event = { about, button, until: changes, ...more,
+    const event = { about, button, until: changes, focus: document.activeElement, ...more,
       words: `${escaped(name)}?${texts.map((pair) => pair.map(escaped).join("=")).join("&")}` };
     if (button?.hasAttribute("phx-disable-with")) hold(button);
     if (isConnected) return post(event);
@@ -274,14 +294,18 @@
     busy.delete(button);
   };
 
+  /** Sends all of a form with a `phx-change`, or what's in one field that has its own. */
   const sendChange = (element, texts, target) => {
-    const isForm = element.localName === "form";
-    send(element.getAttribute("phx-change"), [...extras(element), ...texts],
-      { about: isForm ? fieldsOf(element) : together(target), form: isForm ? element : null, isChange: true });
+    const form = element.localName === "form" ? element : null;
+    send(element.getAttribute("phx-change"), [...extras(element), ...texts], { about: form ? fieldsOf(form) : together(target), form, isChange: true });
   };
 
-  /** Changes that wait until nobody has typed for a while, by their field. */
+  /** Changes that wait until nobody has typed for a while: what sends them, by their field. */
   const pending = new Map();
+  const dropPending = (field) => {
+    clearTimeout(pending.get(field)?.timer);
+    pending.delete(field);
+  };
 
   const changed = (field) => {
     changes += 1;
@@ -292,15 +316,15 @@
     const element = bound(field, "change");
     if (!element) return;
     const report = () => {
-      pending.delete(field);
+      dropPending(field);
       if (!element.isConnected) return;
-      const form = element.localName === "form" ? element : field.form;
-      const name = field.getAttribute("name") ?? "";
-      sendChange(element, [...(form ? textsOf(form) : textsOfField(field)), ["_target", name]], field);
+      if (element.localName === "form") return sendChange(element, contentOfForm(element));
+      const texts = field.form ? textsOf(field.form) : textsOfField(field);
+      sendChange(element, [...texts, ["_target", field.getAttribute("name") ?? ""]], field);
     };
-    clearTimeout(pending.get(field));
+    dropPending(field);
     const pause = Number(field.closest("[phx-debounce]")?.getAttribute("phx-debounce"));
-    if (pause) pending.set(field, setTimeout(report, pause));
+    if (pause) pending.set(field, { report, timer: setTimeout(report, pause) });
     else report();
   };
 
@@ -318,11 +342,8 @@
       event.preventDefault();
       if (busy.has(button)) return;
       // The form has these changes too.
-      for (const [field, timer] of pending) if (field.form === form) {
-        clearTimeout(timer);
-        pending.delete(field);
-      }
-      send(form.getAttribute("phx-submit"), [...extras(form), ...textsOf(form, button)], { about: fieldsOf(form), button, isForm: true });
+      for (const field of pending.keys()) if (field.form === form) dropPending(field);
+      send(form.getAttribute("phx-submit"), [...extras(form), ...contentOfForm(form, button)], { about: fieldsOf(form), form, button, isSubmit: true });
     });
 
     root.addEventListener("input", ({ target }) => {
@@ -338,8 +359,10 @@
     });
 
     const tell = (what, { target }, more = []) => {
-      const element = bound(target, what);
-      if (element) send(element.getAttribute(`phx-${what}`), [...extras(element), ...textsOfField(target), ...more], { about: [target] });
+      const element = bound(target, what), name = target.getAttribute("name");
+      // With a `phx-change`, the server gets the text with that event.
+      const about = bound(target, "change") ? [] : [target];
+      if (element) send(element.getAttribute(`phx-${what}`), [...extras(element), ...textsOfField(target), ...(name ? [["_target", name]] : []), ...more], { about });
     };
 
     root.addEventListener("focusin", (event) => isDrawing || tell("focus", event));
@@ -348,8 +371,9 @@
     // spaces around it, is only there once they have left.
     root.addEventListener("focusout", (event) => {
       if (isDrawing) return;
-      tell("blur", event);
       const { target } = event;
+      pending.get(target)?.report();
+      tell("blur", event);
       if (typed.delete(target) && !unanswered.has(target) && !target.closest(ignored)) showGiven(target);
     });
 
@@ -358,7 +382,30 @@
       for (const element of root.querySelectorAll("[phx-window-keydown]"))
         send(element.getAttribute("phx-window-keydown"), [...extras(element), ["key", key]]);
     });
+
+    // A click needs the same element under the pointer when it's pressed and when it's released.
+    // On a touchscreen, it comes a little after the release.
+    const pressable = "a, button, input:not([type=range]), label, summary, [phx-click]";
+    const hearIn = (time) => {
+      if (!held) return;
+      clearTimeout(releasing);
+      releasing = setTimeout(hearHeld, time);
+    };
+    addEventListener("pointerdown", ({ target }) => {
+      if (!root.contains(target) || !target.closest(pressable)) return;
+      held ??= [];
+      hearIn(1000);
+    }, { capture: true });
+    for (const [type, time] of [["pointerup", 50], ["pointercancel", 50], ["click", 0]]) addEventListener(type, () => hearIn(time), { capture: true });
+
+    addEventListener("beforeunload", (event) => {
+      const isOpen = (form) => isUnsaved(form) || fieldsOf(form).some((field) => unanswered.has(field));
+      if ([...root.querySelectorAll("form[phx-unsaved]")].some(isOpen)) event.preventDefault();
+    });
   };
+
+  /** Whether the server says that a form has something that isn't saved. */
+  const isUnsaved = (form) => form.getAttribute("phx-unsaved") === "yes";
 
   /** Somebody can change a field before this script is there. After a reload, or when they come
    *  back to a page, the browser may have put back what was in it then, and that can be older than
@@ -443,10 +490,19 @@
     socket?.close();
     const address = new URL(location.href), mine = new WebSocket(Object.assign(address, { hash: "" }));
     socket = mine;
-    mine.onmessage = ({ data }) => { if (mine === socket) hear(data); };
+    mine.onmessage = ({ data }) => { if (mine === socket) held ? held.push(data) : hear(data); };
     mine.onclose = ({ code }) => { if (mine === socket) lose(code); };
     // If the network has just changed, nobody may ever answer this.
     silence = setTimeout(lose, 30_000);
+  };
+
+  /** What the server has said while somebody presses something, because an update could move that
+   *  away. It waits for the click, but not longer than a second. */
+  let held = null, releasing;
+  const hearHeld = () => {
+    const messages = held, mine = socket;
+    held = null;
+    for (const data of messages) if (mine === socket) hear(data);
   };
 
   const hear = (data) => {
@@ -458,15 +514,16 @@
     // the page.
     tries = 0;
     if (!data) return;
-    if (answer) {
-      const event = sent.shift();
-      release(event.button);
-      // Otherwise the fields keep what somebody has put in them, for the next try.
-      if (!failed) answered(event);
-    }
+    const event = answer && sent.shift(), isDone = Boolean(answer) && !failed;
+    if (event) release(event.button);
+    // Otherwise the fields keep what somebody has put in them, for the next try.
+    if (isDone) answered(event);
     for (const [at, gone, come] of answer ?? news) html = html.slice(0, at) + come + html.slice(at + gone);
     if (title !== undefined) document.title = around.join(title);
-    draw(Boolean(answer) && !failed);
+    // The answer to a form can say where in it to go on, unless somebody has already done that.
+    const form = isDone && event.isSubmit && event.focus === document.activeElement ? event.form : null;
+    draw(isDone);
+    form?.querySelector("[autofocus]")?.focus();
     if (go) location.assign(go);
   };
 
@@ -501,22 +558,27 @@
     }
     return [...root.querySelectorAll("form[phx-change]")].map((form) => ({
       form,
-      texts: textsOf(form),
+      isWhole: isUnsaved(form),
+      texts: contentOfForm(form),
       theirs: fieldsOf(form).filter((field) => own.has(field) && bound(field, "change") === form).map((field) => [field, contentOf(field)]),
     }));
   };
 
   /** Tells the server what somebody has put in these forms, if it has something else. */
   const sendAgain = (forms) => {
-    for (const { form, texts, theirs } of forms) {
-      // A change that waits for the connection has the whole form.
-      if (waiting.some((event) => event.isChange && event.form === form)) continue;
+    for (const { form, isWhole, texts, theirs } of forms) {
+      // An event that waits for the connection has the whole form.
+      if (waiting.some((event) => event.form === form)) continue;
       // The new version may not have a line that somebody has added, or the options that go with
-      // another choice. Then the server gets the form as it was.
-      const isLost = theirs.some(([field, content]) => !field.isConnected || contentOf(field) !== content);
+      // another choice. Then the server gets the form as it was, and also if it knew that something
+      // in it isn't saved, because that can be a line that somebody has removed.
+      const isLost = isWhole || theirs.some(([field, content]) => !field.isConnected || contentOf(field) !== content);
       const isDifferent = theirs.some(([field]) => contentOf(field) !== contentOfNew(field));
-      if (form.isConnected && (isLost || isDifferent)) sendChange(form, isLost ? texts : textsOf(form));
-      else for (const [field] of theirs) unanswered.delete(field);
+      if (form.isConnected && (isLost || isDifferent)) sendChange(form, isLost ? texts : contentOfForm(form));
+      else for (const field of fieldsOf(form)) if (bound(field, "change") === form) {
+        unanswered.delete(field);
+        if (field.type === "hidden") showGiven(field);
+      }
     }
   };
 
@@ -545,6 +607,7 @@
     isConnected = false;
     for (const { button } of sent) release(button);
     sent = [];
+    if (held) held = [];
   };
 
   const reload = () => {
@@ -552,8 +615,9 @@
     if (socket) leave();
     const last = Number(sessionStorage.getItem("maratus-reload"));
     sessionStorage.setItem("maratus-reload", String(Date.now()));
+    // Somebody can keep the page as well, if it has something that isn't saved.
+    mark("refused");
     if (Date.now() - last > 5000) location.reload();
-    else mark("refused");
   };
 
   // A connection can be gone without a word, and then `close` takes minutes to say so.

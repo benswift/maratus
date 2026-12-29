@@ -1,16 +1,19 @@
 -- What happens to the text in a form while somebody types, others save and connections break.
 import algebra/semigroup
+import data/hash-map as table
+import data/list (nub, sort)
+import data/nat as nat
 import data/string as string
 import effect/stm (STM)
-import effect/test (Check, assert-eq)
+import effect/test (Check, assert, assert-eq)
+import text/show (nat-to-string)
 
 import maratus/resource/form (
-  Add, Another, Drop, Entry, Form, Keep, Lower, Press, Raise, Save, Sent, Show, Take, Turn,
-  as-picked, bases-text, blamed, checked, checksum, conflicts, entry-called, left, merged, mistakes,
-  opened, press-of, press-text, pressed, sent, text-of, theirs-in, turn-text, typed-into
+  Add, Another, Drop, Entry, Form, Keep, Lower, Press, Raise, Save, Sent, Show, Take, as-picked,
+  blamed, changed, checked, checksum, conflicts, left, merged, mistakes, opened, press-of,
+  press-text, pressed, sent, text-of, theirs-in, typed-into
 )
 import maratus/testing (suite)
-import maratus/words (split)
 
 main: [IO, MVar, STM] Int
 main = suite
@@ -18,7 +21,7 @@ main = suite
   , ("others save", others-save)
   , ("both save the same field", both-save)
   , ("events that were on their way when others saved", on-its-way)
-  , ("a form after a reconnection", reconnected)
+  , ("a form that's sent again", reconnected)
   , ("a new row", new-row)
   , ("messages that cross, in every order", crossings)
   , ("rows of a link", links)
@@ -33,31 +36,29 @@ rule name text = if name == "name" && text == "" then "Fill this in." else ""
 greta: Form
 greta = opened 3 [("name", "Greta"), ("job", "Reader"), ("tags", "4,7")] |> as-picked ["tags"]
 
--- | What a browser sends that has the bases of this form.
-from-browser: Form -> List (String, String) -> Sent
-from-browser form texts = sent (append
-  [("form.version", string/from-i64 form.version), ("form.round", string/from-i64 form.round)
-  , ("form.base", bases-text form), ("form.base.tags", maybe "" (\one -> one.base) (entry-called "tags" form))
-  ] texts)
+-- | What a browser sends that has this form on its page: all of it, or after a change of the
+-- field with this name.
+whole: Form -> List (String, String) -> Sent
+whole form texts = sent (concat-map identity [[("form.version", string/from-i64 form.version)], map (\one -> ("form.was." <> one.name, one.base)) form.entries, texts])
 
-types: List (String, String) -> Form -> Form
-types texts form = typed-into rule (from-browser form texts) form
+after-change: (name: String) -> Form -> List (String, String) -> Sent
+after-change name form texts = whole form (append texts [("_target", name)])
+
+-- | Somebody types this into a field.
+types: (name: String) -> String -> Form -> Form
+types name text form = typed-into rule (after-change name form (("name", text-of "name" form) : ("job", text-of "job" form) : [(name, text)])) form
 
 -- | A form in one line: each text, with what others have saved after `!`, and `?` if
 -- something's wrong.
 line: Form -> String
 line form = string/join (map (\one -> one.typed <> maybe "" (\theirs -> "!" <> theirs) (theirs-in one) <> (if one.problem == "" then "" else "?")) form.entries) " | "
 
--- | The texts that the browser has to show by itself, with the number of turns.
-turns: Form -> String
-turns form = string/join (map (\one -> maybe "-" (\turn -> string/from-i64 turn.number <> " " <> turn.text) one.turn) form.entries) " | "
-
 typing: List Check
 typing =
   let
-    typed = types [("name", ""), ("job", "Professor"), ("tags[]", "4"), ("tags[]", "7")] greta
+    typed = greta |> types "name" "" |> types "job" "Professor"
     after = left rule "name" typed
-    better = types [("name", "Greta L.")] after
+    better = types "name" "Greta L." after
     tried = checked rule typed
   in
     [assert-eq "no errors while somebody types" " | Professor | 4,7" (line typed)
@@ -65,44 +66,41 @@ typing =
     , assert-eq "no error once it's corrected" "Greta L. | Professor | 4,7" (line better)
     , assert-eq "an error after a try to save" "? | Professor | 4,7" (line tried)
     , assert-eq "one mistake" 1 (count (mistakes tried))
-    , assert-eq "typing makes no turns" "- | - | -" (turns better)
     ]
 
 others-save: List Check
 others-save =
   let
-    typed = types [("name", "Greta L."), ("job", "Reader")] greta
+    typed = types "name" "Greta L." greta
     after = merged rule 4 [("name", "Greta"), ("job", "Professor"), ("tags", "4,7,9")] typed
     again = merged rule 4 [("name", "Greta"), ("job", "Lecturer"), ("tags", "")] after
-    undone = types [("job", "Reader")] (types [("job", "Read")] greta)
+    undone = types "job" "Reader" (types "job" "Read" greta)
   in
     [assert-eq "untouched fields show the new texts" "Greta L. | Professor | 4,7,9" (line after)
     , assert-eq "without a new version, only links change" "Greta L. | Professor | " (line again)
     , assert-eq "no conflicts" 0 (count (conflicts after))
-    , assert-eq "a turn for each new text" "- | 1 Professor | 1 4,7,9" (turns after)
     , assert-eq "typed and undone counts as untouched" "Greta | Dean | 4,7" (line (merged rule 4 [("job", "Dean")] undone))
     ]
 
 both-save: List Check
 both-save =
   let
-    typed = types [("name", "Greta L.")] greta
+    typed = types "name" "Greta L." greta
     after = merged rule 4 [("name", "Margareta"), ("job", "Reader"), ("tags", "4,7")] typed
-    take = pressed rule (Take "name") (from-browser after []) after
-    keep = pressed rule (Keep "name") (from-browser after []) after
+    press = \what form -> pressed rule what (whole form []) form
     third = merged rule 5 [("name", "Greta"), ("job", "Reader"), ("tags", "4,7")] after
     elsewhere = merged rule 5 [("name", "Margareta"), ("job", "Dean"), ("tags", "4,7")] after
     equal = merged rule 4 [("name", "Greta L."), ("job", "Reader"), ("tags", "4,7")] typed
+    newer = merged rule 5 [("name", "Gretel"), ("job", "Reader"), ("tags", "4,7")] after
   in
     [assert-eq "a conflict has both texts" "Greta L.!Margareta | Reader | 4,7" (line after)
-    , assert-eq "it stays while somebody types on" "Greta Li!Margareta | Reader | 4,7" (line (types [("name", "Greta Li")] after))
+    , assert-eq "it stays while somebody types on" "Greta Li!Margareta | Reader | 4,7" (line (types "name" "Greta Li" after))
     , assert-eq "it stays when another field changes" "Greta L.!Margareta | Dean | 4,7" (line elsewhere)
-    , assert-eq "typing the other text ends it" "Margareta | Reader | 4,7" (line (types [("name", "Margareta")] after))
-    , assert-eq "typing the first text again ends it" "Margareta | Reader | 4,7" (line (types [("name", "Greta")] after))
-    , assert-eq "Use theirs" "Margareta | Reader | 4,7" (line take)
-    , assert-eq "Use theirs makes a turn" "1 Margareta | - | -" (turns take)
-    , assert-eq "Keep mine" "Greta L. | Reader | 4,7" (line keep)
-    , assert-eq "Keep mine only changes the base in the browser" "1 Greta L. | - | -" (turns keep)
+    , assert-eq "typing the other text ends it" "Margareta | Reader | 4,7" (line (types "name" "Margareta" after))
+    , assert-eq "typing the first text again doesn't" "Greta!Margareta | Reader | 4,7" (line (types "name" "Greta" after))
+    , assert-eq "Use theirs" "Margareta | Reader | 4,7" (line (press (Take "name") after))
+    , assert-eq "Keep mine" "Greta L. | Reader | 4,7" (line (press (Keep "name" (checksum "Margareta")) after))
+    , assert-eq "Keep mine is about the text that somebody has seen" "Greta L.!Gretel | Reader | 4,7" (line (press (Keep "name" (checksum "Margareta")) newer))
     , assert-eq "no conflict if they change it back" "Greta L. | Reader | 4,7" (line third)
     , assert-eq "no conflict if both typed the same" "Greta L. | Reader | 4,7" (line equal)
     ]
@@ -110,11 +108,14 @@ both-save =
 on-its-way: List Check
 on-its-way =
   let
-    after = merged rule 4 [("name", "Greta"), ("job", "Professor"), ("tags", "4")] greta
-    late = \texts -> typed-into rule (from-browser greta texts) after
+    heard = typed-into rule (whole greta []) greta
+    after = merged rule 4 [("name", "Greta"), ("job", "Professor"), ("tags", "4")] heard
+    all = [("name", "Greta L."), ("job", "Reader"), ("tags[]", "4"), ("tags[]", "7")]
   in
-    [assert-eq "an untouched field keeps their change" "Greta L. | Professor | 4" (line (late [("name", "Greta L."), ("job", "Reader"), ("tags[]", "4"), ("tags[]", "7")]))
-    , assert-eq "a changed one is a conflict" "Greta | Dean!Professor | 4" (line (late [("name", "Greta"), ("job", "Dean")]))
+    [assert-eq "a change of one field leaves the others alone" "Greta L. | Professor | 4" (line (typed-into rule (after-change "name" greta all) after))
+    , assert-eq "a form with older texts too, if it's the first event" "Greta L. | Professor | 4" (line (typed-into rule (whole greta all) (as-picked ["tags"] (opened 4 [("name", "Greta"), ("job", "Professor"), ("tags", "4")]))))
+    , assert-eq "a field that both have changed is a conflict" "Greta | Dean!Professor | 4" (line (typed-into rule (after-change "job" greta [("name", "Greta"), ("job", "Dean")]) after))
+    , assert-eq "a text without a checksum counts as typed over the server's" "Greta | Dean | 4" (line (typed-into rule (sent [("job", "Dean"), ("_target", "job")]) after))
     ]
 
 -- | The server has made the form again, and the browser sends what it still has.
@@ -122,33 +123,34 @@ reconnected: List Check
 reconnected =
   let
     held = [("name", "Greta L."), ("job", "Reader"), ("tags[]", "7")]
-    back = \now -> typed-into rule (from-browser greta held) now
+    back = \now -> typed-into rule (whole greta held) now
     newer = opened 5 [("name", "Greta"), ("job", "Dean"), ("tags", "4,7")] |> as-picked ["tags"]
     clash = opened 5 [("name", "Margareta"), ("job", "Reader"), ("tags", "9")] |> as-picked ["tags"]
   in
     [assert-eq "the texts are back" "Greta L. | Reader | 7" (line (back greta))
     , assert-eq "an untouched field shows what others saved meanwhile" "Greta L. | Dean | 7" (line (back newer))
-    , assert-eq "and the browser gets that text" "- | 1 Dean | -" (turns (back newer))
     , assert-eq "a changed field is a conflict if others changed it too" "Greta L.!Margareta | Reader | 7!9" (line (back clash))
+    , assert-eq "a change that has waited brings the whole form" "Greta L. | Dean | 7" (line (typed-into rule (after-change "name" greta held) newer))
     ]
 
 new-row: List Check
 new-row =
   let form = opened 0 [("name", ""), ("job", "Reader")]
   in
-    [assert-eq "a text stays, whatever its base" "Hedda | " (line (typed-into rule (sent [("name", "Hedda"), ("job", ""), ("form.base", "name:1 job:2")]) form))]
+    [assert-eq "what somebody types stays, and so does an empty text" "Hedda | " (line (form |> types "name" "Hedda" |> types "job" ""))]
 
 links: List Check
 links =
   let
     press = \what form -> pressed rule what (sent [("form.add.tags", "9")]) form
-    more = press (Add "tags") greta
-    late = typed-into rule (from-browser greta [("tags[]", "4"), ("tags[]", "7")]) more
+    more = press (Add "tags") (typed-into rule (whole greta []) greta)
+    late = typed-into rule (whole greta [("tags[]", "4"), ("tags[]", "7")]) more
     after = merged rule 4 [("name", "Greta"), ("job", "Reader"), ("tags", "4,7,8")] more
     without = merged rule 3 [("tags", "7")] more
-    older = typed-into rule (from-browser more [("tags[]", "4"), ("tags[]", "7"), ("tags[]", "9")]) without
+    older = typed-into rule (whole more [("tags[]", "4"), ("tags[]", "7"), ("tags[]", "9")]) without
     there = merged rule 3 [("tags", "4,7")] (merged rule 3 [("tags", "7")] greta)
     other-one = merged rule 4 [("name", "Greta"), ("job", "Reader"), ("tags", "7,8")] more
+    again = typed-into rule (whole more [("tags[]", ""), ("tags[]", "4"), ("tags[]", "7"), ("tags[]", "9")]) greta
   in
     [assert-eq "add" "4,7,9" (tags more)
     , assert-eq "add the same again" "4,7,9" (tags (press (Add "tags") more))
@@ -158,14 +160,15 @@ links =
     , assert-eq "down" "7,4,9" (tags (press (Lower "tags" 4) more))
     , assert-eq "the last can't go down" "4,7,9" (tags (press (Lower "tags" 9) more))
     , assert-eq "an event from before a press doesn't undo it" "4,7,9" (tags late)
+    , assert-eq "the rows are back after a new connection" "4,7,9" (tags again)
     , assert-eq "others can change them too" "4,7,9!4,7,8" (tags after)
     , assert-eq "a row that's gone goes here too, and an added one stays" "7,9" (tags without)
     , assert-eq "an event from before that doesn't bring it back" "7,9" (tags older)
     , assert-eq "it can come back" "4,7" (tags there)
     , assert-eq "another order without a new version is no change" "4,7,9" (tags (merged rule 3 [("tags", "7,4")] more))
     , assert-eq "one that others have added is still a conflict" "7,9!7,8" (tags other-one)
-    , assert-eq "buttons" "take:a keep:a add:a drop:a:1 raise:a:2 lower:a:3 show:a another save"
-        (string/join (map (\what -> press-text (press-of (press-text what))) [Take "a", Keep "a", Add "a", Drop "a" 1, Raise "a" 2, Lower "a" 3, Show "a", Another, Save]) " ")
+    , assert-eq "buttons" "take:a keep:a:5 add:a drop:a:1 raise:a:2 lower:a:3 show:a another save"
+        (string/join (map (\what -> press-text (press-of (press-text what))) [Take "a", Keep "a" "5", Add "a", Drop "a" 1, Raise "a" 2, Lower "a" 3, Show "a", Another, Save]) " ")
     , assert-eq "unknown buttons" "save show:a" (string/join (map (\what -> press-text (press-of what)) ["explode", "drop:a:x"]) " ")
     ]
 
@@ -175,14 +178,15 @@ tags form = maybe "" (\one -> line ({ ..form, entries = [one] })) (find (\one ->
 sending: List Check
 sending =
   let
-    given = sent [("form.version", "12"), ("form.round", "2"), ("form.find.tags", "wor"), ("active", "no"), ("active", "yes"), ("text", "a\r\nb"), ("tags[]", ""), ("tags[]", "4"), ("tags[]", "7"), ("none[]", "")]
+    given = sent [("form.version", "12"), ("form.was.text", "1"), ("form.find.tags", "wor"), ("active", "no"), ("active", "yes"), ("text", "a\r\nb"), ("tags[]", ""), ("tags[]", "4"), ("tags[]", "7"), ("none[]", ""), ("_target", "text"), ("_target", "tags[]")]
+    pairs = \all -> string/join (map (\(name, text) -> name <> "=" <> text) all) " "
   in
-    [assert-eq "texts" "active=yes text=a\nb tags=4,7 none=" (string/join (map (\(name, text) -> name <> "=" <> text) given.texts) " ")
-    , assert-eq "the rest" "version=12 round=2 find.tags=wor" (string/join (map (\(name, text) -> name <> "=" <> text) given.others) " ")
-    , assert-eq "the version and the round" "12 2" (string/from-i64 given.version <> " " <> string/from-i64 given.round)
+    [assert-eq "texts" "active=yes text=a\nb tags=4,7 none=" (pairs given.texts)
+    , assert-eq "the rest" "version=12 was.text=1 find.tags=wor" (pairs given.others)
+    , assert-eq "the version" "12" (string/from-i64 given.version)
+    , assert-eq "the fields that have changed" "text tags" (string/join given.targets " ")
     , assert-eq "a version that isn't a number" "0" (string/from-i64 (sent [("form.version", "x")]).version)
-    , assert-eq "bases" "tags=3 text=1 active=2" (string/join (map (\(name, base) -> name <> "=" <> base) (sent [("form.base", "text:1 active:2 x"), ("form.base.tags", "3")]).bases) " ")
-    , assert-eq "checksums, as in client/resources.js" "2166136261 3826002220 3265445340" (string/join (map checksum ["", "a", "Zoë"]) " ")
+    , assert-eq "a checksum" "2166136261 3826002220 3265445340" (string/join (map checksum ["", "a", "Zoë"]) " ")
     ]
 
 from-action: List Check
@@ -195,133 +199,315 @@ from-action =
 
 -- Messages that cross
 
--- | One field in a browser and on the server, and the messages between them. The browser's part
--- is the one of client/resources.js.
+-- | One field of a page and of the server's form for it, and the messages between them. The
+-- form has another field as well, called name, that only this person changes, from n to x. The
+-- browser's part goes by the rules of client/live.js.
+-- So the hidden checksum beside the field stays the same while the field has a change without
+-- an answer, and the version stays while any field of the form has one.
 data Crossing = {
+  row: Row,
   form: Form,
-  -- | What the browser has: the text, its base, and the last turn.
-  text: String,
-  base: String,
-  seen: String,
-  -- | Whether the browser has to report the field.
-  is-due: Bool,
+  -- | While there's no connection, reports wait for one.
+  is-cut: Bool,
   to-server: List Report,
   to-browser: List Update,
-  -- | The saved text that this person has seen last.
-  known: String,
-  -- | Whether something that this person typed was replaced without a click on Use theirs.
-  is-lost: Bool,
+  -- | What the server has last given the page, and what's in the hidden fields and the field.
+  given: Given,
+  hidden: Hidden,
+  text: String,
+  -- | How often this person has changed something, and the last time for the field and for the
+  -- other one if there's no answer yet.
+  changes: Nat,
+  unanswered: Option Nat,
+  elsewhere: Option Nat,
+  -- | Whether a change waits until nobody has typed for a while.
+  is-due: Bool,
+  -- | Whether what's in the field and in the other one is this person's.
+  is-own: Bool,
+  has-more: Bool,
+  -- | Whether they have typed in the field since they came to it.
+  is-typing: Bool,
+  -- | Whether the text in the field is one that they have typed, and not one from the server.
+  is-typed: Bool,
+  -- | What they may take for the saved text now, all the saved texts that they've seen, and
+  -- those that they had seen when they typed the last one.
+  known: List String,
+  seen: List String,
+  over: List String,
+  -- | The text that they want to save, and whether others have saved the same meanwhile.
+  mine: Option String,
+  is-there: Bool,
+  -- | Whether they have ever typed in the field.
+  is-touched: Bool,
+  -- | What was so on the page when it sent the newest report that the server has heard.
+  newest: Moment,
+  is-saved: Bool,
+  wrong: List String,
 }
 
-data Report = { text: String, base: String, press: Press }
+data Row = { version: I64, text: String }
 
-data Update = { turn: String, text: String, saved: String, is-taken: Bool }
+data Hidden = { was: String, version: I64 }
+
+data Given = { text: String, hidden: Hidden, now: String, theirs: Option String, is-unsaved: Bool }
+
+data Report = { texts: List (String, String), press: Option Press, moment: Moment }
+
+-- | How many changes there were when a report was sent, what somebody knew by then, and what
+-- they wanted to save.
+data Moment = { until: Nat, over: List String, mine: Option String }
+
+-- | News, or an answer to a report with the changes until this one.
+data Update = { answer: Option Answer, given: Given }
+
+data Answer = { until: Nat, is-form: Bool }
 
 data Move
   | Types String
-  | Presses Press
-  | Reports
-  | Saves String
+  -- | Nobody has typed for a while.
+  | Waits
+  | Leaves
+  | Types-elsewhere
+  | Enters
+  | Takes
+  | Keeps
+  | Clicks-save
+  | Others String
   | Server
   | Browser
-
-crossing: Crossing
-crossing =
-  let form = opened 1 [("job", "a")]
-  in Crossing { form, text = "a", base = checksum "a", seen = "", is-due = False, to-server = [], to-browser = [], known = "a", is-lost = False }
+  | Cuts
+  | Mends
 
 moves: List Move
 moves =
-  [Types "a", Types "b", Types "c", Reports, Presses (Keep "job"), Presses (Take "job"), Presses (Show "job")
-  , Saves "a", Saves "b", Saves "c", Server, Browser]
+  [Types "a", Types "b", Types "c", Waits, Leaves, Types-elsewhere, Enters, Takes, Keeps, Clicks-save
+  , Others "a", Others "b", Others "c", Server, Browser, Cuts, Mends]
 
 move-text: Move -> String
 move-text move = case move of
   Types text -> "types " <> text
-  Presses press -> "presses " <> press-text press
-  Reports -> "reports"
-  Saves text -> "others save " <> text
-  Server -> "server"
-  Browser -> "browser"
+  Waits -> "waits"
+  Leaves -> "leaves the field"
+  Types-elsewhere -> "types in another field"
+  Enters -> "presses Enter"
+  Takes -> "presses Use theirs"
+  Keeps -> "presses Keep mine"
+  Clicks-save -> "clicks on Save"
+  Others text -> "others save " <> text
+  Server -> "the server hears"
+  Browser -> "the browser hears"
+  Cuts -> "the connection breaks"
+  Mends -> "it's back"
 
--- | None if there's nothing to do.
+started: Crossing
+started =
+  let
+    form = opened 1 [("job", "a"), ("name", "n")]
+    given = given-by form
+  in Crossing
+    { row = Row { version = 1, text = "a" }, form, is-cut = False, to-server = [], to-browser = [], given, hidden = given.hidden, text = "a"
+    , changes = 0, unanswered = None, elsewhere = None, is-due = False, is-own = False, has-more = False, is-typing = False, is-typed = False
+    , known = ["a"], seen = ["a"], over = ["a"], mine = None, is-there = False, is-touched = False, newest = Moment { until = 0, over = [], mine = None }, is-saved = False, wrong = [] }
+
+given-by: Form -> Given
+given-by form =
+  case form.entries of
+    one : _ -> Given { text = one.typed, hidden = Hidden { was = one.base, version = form.version }, now = one.now, theirs = theirs-in one, is-unsaved = not (is-empty (changed form)) }
+    [] -> Given { text = "", hidden = Hidden { was = "", version = 0 }, now = "", theirs = None, is-unsaved = False }
+
+-- | None if it isn't possible now.
 after-move: Crossing -> Move -> Option Crossing
 after-move now move = case move of
-  Types text -> if text == now.text then None else Some ({ ..now, text, is-due = True })
-  Presses press -> Some (reported press now)
-  Reports -> if now.is-due then Some (reported Save now) else None
-  Saves text -> Some (answered False ({ ..now, form = merged rule (wrapping-add-i64 now.form.version 1) [("job", text)] now.form }))
+  _ | now.is-saved -> None
+  Types text -> if text == now.text then None else
+    let changes = now.changes + 1
+    in Some (looked ({ ..now, text, changes, unanswered = Some changes, is-due = True, is-own = True, is-typing = True, is-typed = True, is-touched = True
+      , mine = if elem text now.known then None else Some text, is-there = False, over = now.seen }))
+  Waits -> if now.is-due then Some (told now) else None
+  Leaves -> if now.is-typing then Some (left-field now) else None
+  Types-elsewhere ->
+    let
+      before = left-field now
+      changes = before.changes + 1
+    in Some (reported None ({ ..before, changes, elsewhere = Some changes, has-more = True }))
+  Enters -> if now.is-typing then Some (submitted Save now) else None
+  Clicks-save -> Some (submitted Save (left-field now))
+  Takes -> map (\_ -> submitted (Take "job") ({ ..left-field now, mine = None })) now.given.theirs
+  Keeps -> map (\theirs -> submitted (Keep "job" (checksum theirs)) ({ ..left-field now, over = theirs : now.over })) now.given.theirs
+  Others text -> if text == now.row.text then None else
+    let row = Row { version = wrapping-add-i64 now.row.version 1, text }
+    in Some (if now.is-cut then { ..now, row } else shown-to-browser None ({ ..now, row, form = merged rule row.version [("job", text), ("name", "n")] now.form }))
   Server -> case now.to-server of
-    report : rest ->
-      let given = sent [("job", report.text), ("form.base", "job:" <> report.base)]
-      in Some (answered (report.press |> is-take) ({ ..now, to-server = rest, form = pressed rule report.press given (typed-into rule given now.form) }))
-    [] -> None
+    report : rest | not now.is-cut -> Some (heard report ({ ..now, to-server = rest }))
+    _ -> None
   Browser -> case now.to-browser of
-    update : rest -> Some (updated update ({ ..now, to-browser = rest }))
+    update : rest -> Some (drawn update ({ ..now, to-browser = rest }))
     [] -> None
+  Cuts -> if now.is-cut then None else Some ({ ..now, is-cut = True, to-server = [], to-browser = [] })
+  Mends -> if now.is-cut then Some (mended now) else None
 
-is-take: Press -> Bool
-is-take press = case press of
-  Take _ -> True
-  _ -> False
+-- The server
 
-reported: Press -> Crossing -> Crossing
-reported press now =
-  let report = Report { text = now.text, base = now.base, press }
-  in { ..now, is-due = False, to-server = append now.to-server [report] }
-
-answered: (is-taken: Bool) -> Crossing -> Crossing
-answered is-taken now = case entry-called "job" now.form of
-  Some one ->
-    let update = Update { turn = turn-text one, text = one.typed, saved = one.now, is-taken }
-    in { ..now, to-browser = append now.to-browser [update] }
-  None -> now
-
-updated: Update -> Crossing -> Crossing
-updated update now = case split " " update.turn of
-  [_, over, from, base] | update.turn /= now.seen && over == checksum now.text && from == now.base ->
-    let is-replaced = now.text /= now.known && now.text /= update.text && not update.is-taken
-    in { ..now, seen = update.turn, text = update.text, base, is-due = True, known = update.saved, is-lost = now.is-lost || is-replaced }
-  _ -> { ..now, seen = update.turn }
-
--- | Everything that's on its way arrives, and the browser reports what's due.
-finished: Crossing -> Crossing
-finished now =
+heard: Report -> Crossing -> Crossing
+heard report before =
   let
-    step = \before move -> maybe before identity (after-move before move)
-    all-of = \before -> foldl step before (concat-map (\_ -> [Reports, Server, Browser]) (append before.to-browser (map (\_ -> Update { turn = "", text = "", saved = "", is-taken = False }) before.to-server)))
-  in foldl step (all-of now) (concat-map (\_ -> [Reports, Server, Browser, Browser]) moves)
+    now = if report.moment.until >= before.newest.until then { ..before, newest = report.moment } else before
+    given = sent report.texts
+    typed = typed-into rule given now.form
+    form = maybe typed (\press -> pressed rule press given typed) report.press
+    is-older = given.version /= now.form.version
+    text = text-of "job" form
+    unseen = if text /= now.row.text && not (elem now.row.text now.newest.over) then ["saving replaces a text that this person hasn't seen"] else []
+    lost = if maybe False (\mine -> mine /= text) now.newest.mine then ["saving leaves out what this person has typed"] else []
+  in case report.press of
+    Some Save | is-empty (conflicts form) && not is-older -> { ..now, form, is-saved = True, wrong = append unseen lost }
+    _ -> shown-to-browser (Some (Answer { until = report.moment.until, is-form = is-some report.press })) ({ ..now, form })
+
+shown-to-browser: Option Answer -> Crossing -> Crossing
+shown-to-browser answer now = { ..now, to-browser = append now.to-browser [Update { answer, given = given-by now.form }] }
+
+-- The browser
+
+reported: Option Press -> Crossing -> Crossing
+reported press now = { ..now, is-due = False, to-server = append now.to-server [report-of press now] }
+
+-- | The form says which fields have a change that the server hasn't answered.
+report-of: Option Press -> Crossing -> Report
+report-of press now =
+  let target = \name change -> if maybe False (\number -> number > 0) change then [("_target", name)] else []
+  in Report
+    { texts = concat-map identity [[("job", now.text), ("form.was.job", now.hidden.was), ("name", if now.has-more then "x" else "n"), ("form.was.name", checksum "n"), ("form.version", string/from-i64 now.hidden.version)], target "job" now.unanswered, target "name" now.elsewhere]
+    , press, moment = Moment { until = now.changes, over = now.over, mine = if now.is-there then None else now.mine } }
+
+-- | A change goes to the server before its pause is over.
+told: Crossing -> Crossing
+told now = if now.is-due then reported None now else now
+
+submitted: Press -> Crossing -> Crossing
+submitted press now = reported (Some press) now
+
+left-field: Crossing -> Crossing
+left-field before =
+  let now = told before
+  in with-text (if now.is-typing && is-none now.unanswered then now.given.text else now.text) ({ ..now, is-typing = False })
+
+-- | The page has this text in the field now, and this person looks at it.
+with-text: String -> Crossing -> Crossing
+with-text text now = looked ({ ..now, text, is-typed = now.is-typed && text == now.text })
+
+drawn: Update -> Crossing -> Crossing
+drawn update before =
+  let
+    left-of = \change -> (case change of
+      Some number | not (maybe False (\one -> number <= one.until) update.answer) -> Some number
+      _ -> None)
+    unanswered = left-of before.unanswered
+    elsewhere = left-of before.elsewhere
+    is-typing = before.is-typing && not (is-none unanswered && maybe False (\one -> one.is-form) update.answer)
+    is-kept = is-some unanswered || (is-typing && before.text /= before.given.text)
+    is-same = is-some unanswered || before.given.text == update.given.text
+  in with-text (if is-kept then before.text else update.given.text)
+    ({ ..before, unanswered, elsewhere, is-typing, given = update.given, is-own = if is-same then before.is-own else is-some update.answer
+    , hidden = Hidden
+        { was = if is-some unanswered then before.hidden.was else update.given.hidden.was
+        , version = update.given.hidden.version } })
+
+-- | This person sees the saved text beside the field if they've changed it, and in it otherwise.
+-- If it's the same as the one that they've typed themselves, they can't tell.
+looked: Crossing -> Crossing
+looked now =
+  let known = known-after now
+  in { ..now, is-there = now.is-there || now.mine == Some now.given.now, known, seen = nub (append known now.seen) }
+
+known-after: Crossing -> List String
+known-after now = case now.given.theirs of
+  Some theirs -> [theirs]
+  None | now.text /= now.given.now -> now.known
+  None -> if now.is-typed then nub (now.text : now.known) else [now.text]
+
+-- | The server starts from the row again, and what this person has changed stays. The page sends
+-- the form if it has something else in it than the server. If the server knew that something in it
+-- isn't saved, it gets all of it as it was. A report that has waited has all of the form too.
+mended: Crossing -> Crossing
+mended before =
+  let
+    form = opened before.row.version [("job", before.row.text), ("name", "n")]
+    kept = \is-own change -> if is-own then Some (maybe 0 identity change) else None
+    first = drawn (Update { answer = None, given = given-by form })
+      ({ ..before, is-cut = False, form, to-browser = [], unanswered = kept before.is-own before.unanswered, elsewhere = kept before.has-more before.elsewhere })
+  in case () of
+    _ | not (is-empty before.to-server) -> first
+    _ | before.given.is-unsaved -> { ..first, to-server = report-of None ({ ..first, text = before.text, hidden = before.hidden }) : first.to-server }
+    _ | first.has-more || (first.is-own && first.text /= first.given.text) -> { ..first, to-server = report-of None first : first.to-server }
+    _ -> { ..first, unanswered = None, elsewhere = None, hidden = first.given.hidden }
+
+-- What has to be so
+
+-- | Everything that's on its way arrives, and this person leaves the field.
+finished: (left: Nat) -> Crossing -> Crossing
+finished left now =
+  let step = \before move -> maybe before identity (after-move before move)
+  in if left == 0 then now else finished (left - 1) (foldl step now [Mends, Waits, Server, Browser, Leaves])
 
 faults: Crossing -> List String
 faults now =
-  let end = finished now
-  in case entry-called "job" end.form of
-    None -> ["the field is gone"]
-    Some one -> concat-map identity
-      [(if not (is-empty end.to-server) || not (is-empty end.to-browser) || end.is-due then ["it doesn't come to an end"] else [])
-      , (if end.is-lost then ["a typed text is lost"] else [])
-      , (if one.typed /= end.text then ["the server has another text than the browser"] else [])
-      , (if one.base /= end.base then ["the server has another base than the browser"] else [])
-      , (if one.typed /= one.now && is-empty (conflicts end.form) && end.known /= one.now then ["saving would undo a change that this person hasn't seen"] else [])
-      ]
+  let
+    end = finished 12 now
+    there = given-by end.form
+    is-at-rest = is-empty end.to-server && is-empty end.to-browser && not end.is-due && is-none end.unanswered && is-none end.elsewhere
+  in if end.is-saved then end.wrong else concat-map (\(is-wrong, words) -> if is-wrong then [words] else [])
+    [(not is-at-rest, "it doesn't come to an end")
+    , (there.text /= end.text || there.text /= end.given.text, "the server has another text than the browser")
+    , (there.hidden.was /= end.hidden.was || there.hidden.version /= end.hidden.version, "the server has other hidden fields than the browser")
+    , (maybe False (\mine -> mine /= end.text) end.mine && not end.is-there, "a typed text is lost")
+    , (there.text /= there.now && is-none there.theirs && not (elem there.now end.over), "saving would replace a text that this person hasn't seen")
+    , (is-some there.theirs && not end.is-touched, "somebody has to choose a text for a field that they haven't touched")
+    ]
 
--- | Every order of so many moves: how many there are, and the first that goes wrong.
+-- | What makes two states the same. Numbers only count by their distance.
+key: Crossing -> String
+key now =
+  let
+    ago = \number -> nat-to-string (nat/saturating-sub now.changes number)
+    old = \version -> string/from-i64 (wrapping-sub-i64 now.row.version version)
+    option = \given -> maybe "-" identity given
+    flag = \is-so -> if is-so then "1" else "0"
+    page = \given -> string/join [given.text, given.hidden.was, old given.hidden.version, given.now, option given.theirs, flag given.is-unsaved] " "
+    entries = map (\one -> one.now <> " " <> one.typed <> " " <> one.base) now.form.entries
+    moment = \one -> string/join [ago one.until, string/join (sort one.over) " ", option one.mine] " "
+    reports = map (\report -> string/join (append (map (\(name, text) -> if name == "form.version" then old (sent report.texts).version else text) report.texts) [maybe "-" press-text report.press, moment report.moment]) " ") now.to-server
+    updates = map (\update -> page update.given <> maybe " news" (\one -> " " <> ago one.until <> flag one.is-form) update.answer) now.to-browser
+  in string/join (concat-map identity
+    [[now.row.text, old now.form.version, flag now.form.is-heard], entries, ["|"], reports, ["|"], updates
+    , ["|", page now.given, now.hidden.was, old now.hidden.version, now.text, maybe "-" ago now.unanswered, maybe "-" ago now.elsewhere
+      , string/concat-all (map flag [now.is-cut, now.is-due, now.is-own, now.has-more, now.is-typing, now.is-typed, now.is-there, now.is-touched, now.is-saved]), string/join now.known " ", string/join (sort now.seen) " ", string/join (sort now.over) " ", option now.mine, moment now.newest]
+    ]) ","
+
+-- | Go on from each of these states, a move further each time. It gives the number of states
+-- and the first way to something wrong.
 #[diverges]
-explored: (depth: Nat) -> List Move -> Crossing -> (Nat, List String)
-explored depth path now = case faults now of
-  [] -> if depth == 0 then (1, []) else foldl (\(total, wrong) move -> (case after-move now move of
-    Some next | is-empty wrong ->
-      let (more, found) = explored (depth - 1) (move : path) next
-      in (total + more, found)
-    _ -> (total, wrong))) (1, []) moves
-  why -> (1, append why (map move-text (reverse path)))
+explored: (left: Nat) -> List (List Move, Crossing) -> table/HashMap String Unit -> (count: Nat) -> (Nat, List String)
+explored left states known count = if left == 0 || is-empty states then (count, []) else
+  case foldl further (Found { known, next = [], count, wrong = [] }) states of
+    found -> if is-empty found.wrong then explored (left - 1) (reverse found.next) found.known found.count else (found.count, found.wrong)
+
+data Found = { known: table/HashMap String Unit, next: List (List Move, Crossing), count: Nat, wrong: List String }
+
+further: Found -> (List Move, Crossing) -> Found
+further found (path, now) = foldl (\before move -> if not (is-empty before.wrong) then before else (case after-move now move of
+  None -> before
+  Some after ->
+    let name = key after
+    in if is-some (table/lookup-str name before.known) then before else (case faults after of
+      [] -> Found { ..before, known = table/insert-str name () before.known, next = (move : path, after) : before.next, count = before.count + 1 }
+      why -> Found { ..before, wrong = append why (map move-text (reverse (move : path))) }))) found moves
 
 crossings: List Check
 crossings =
-  let (total, wrong) = explored 5 [] crossing
+  let (total, wrong) = explored 6 [([], started)] table/empty 0
   in
     [assert-eq "nothing goes wrong" "" (string/join wrong ", ")
-    , assert-eq "all of them ran" True (total > 50000)
+    , assert ("there were enough of them: " <> nat-to-string total) (total > 10000)
     ]
 
 count: List a -> Nat

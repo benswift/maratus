@@ -1,13 +1,13 @@
 -- A form as one person sees it: what they have typed, and what others have saved meanwhile.
 --
 -- Everything in it is text, as in a browser, and these functions are pure. The same ones run
--- for a page that's connected, for one that has reconnected, and for a browser without scripts.
+-- for a page that's connected, for one that has connected again, and for a browser without
+-- scripts.
 --
--- A person can type while a change by somebody else is on its way, so the texts in the browser
--- and on the server can differ. Two checksums keep them from replacing each other by mistake.
--- The browser sends the checksum of the text that each field started from, which shows whether
--- somebody else has changed it since. A `Turn` names the text that it replaces and what that
--- one started from, and the browser ignores it if the field has others by then.
+-- Each text has a checksum of the one that was saved when this person started from it. The
+-- page has it in a hidden field beside the text and sends both. So the server can tell what
+-- somebody has changed, even if it doesn't know the page any more, and whether others have
+-- saved the same field since.
 import algebra/semigroup
 import data/machine (u32-to-i64)
 import data/string as string
@@ -18,9 +18,8 @@ import text/strconv as strconv
 import maratus/resource (ids-in, ids-text)
 import maratus/words (split, without-end, without-start)
 
-export Entry (..), Turn (..), Form (..), Check, opened, as-picked
-export entry-called, text-of, is-changed, changed, theirs-in, conflicts, mistakes, checksum,
-  bases-text, turn-text
+export Entry (..), Form (..), Check, opened, as-picked, another
+export entry-called, text-of, is-changed, changed, theirs-in, conflicts, mistakes, checksum
 export Sent (..), sent, other, typed-into, left, checked, blamed
 export Press (..), press-of, press-text, pressed
 export merged, same-row
@@ -33,33 +32,23 @@ data Entry = {
   -- | What was in the database when it was last read.
   now: String,
   typed: String,
-  -- | The checksum of the text that this person started from.
+  -- | The checksum of the saved text that this person started from.
   base: String,
-  -- | Whether only buttons change it. The browser then sends back the text that it was given.
+  -- | Whether only buttons change it, as in a link.
   is-picked: Bool,
   -- | Whether to show what's wrong. It starts when somebody leaves the field or tries to save.
   is-checked: Bool,
   problem: String,
-  turn: Option Turn,
-}
-
--- | The last time that the server changed what's in a field. The browser does the same if the
--- field has a text with the checksum `over`, and `from` as its base.
-data Turn = {
-  -- | Goes up with each turn.
-  number: I64,
-  over: String,
-  from: String,
-  base: String,
-  text: String,
 }
 
 -- | A form as the server keeps it, without anything about how it looks.
 data Form = {
-  -- | The version of the row that the form is about, or 0 for a new row.
+  -- | The version of the row that the form is about. For a new row it's 0, and one less for each
+  -- that the page has added before.
   version: I64,
-  -- | How often the server has changed the entries that only buttons change.
-  round: I64,
+  -- | Whether the page has sent the form since it connected. The first time, the server doesn't
+  -- know yet what this person has changed before.
+  is-heard: Bool,
   entries: List Entry,
 }
 
@@ -70,21 +59,24 @@ type Check = String -> String -> String
 opened: (version: I64) -> List (String, String) -> Form
 opened version texts = Form
   { version
-  , round = 0
+  , is-heard = False
   , entries = map (\(name, text) ->
       let now = scan/string-normalize-newlines text
-      in Entry
-        { name, now, typed = now, base = checksum now, is-picked = False, is-checked = False
-        , problem = "", turn = None }) texts
+      in Entry { name, now, typed = now, base = checksum now, is-picked = False, is-checked = False, problem = "" }) texts
   }
 
--- | The same as `checksum` in client/resources.js: 32 bits of FNV-1a.
+-- | 32 bits of FNV-1a.
 checksum: String -> String
 checksum text = string/from-i64 (u32-to-i64 (fnv32a (string/to-bytes text)))
 
 -- | Say which entries only buttons change.
 as-picked: List String -> Form -> Form
 as-picked names form = each-entry (\one -> Entry { ..one, is-picked = elem one.name names }) form
+
+-- | The form for another new row, after this one is saved. If its button was pressed twice, the
+-- second press still comes with the version of this one.
+another: (before: Form) -> Form -> Form
+another before next = { ..next, version = wrapping-sub-i64 before.version 1, is-heard = True }
 
 each-entry: (Entry -> Entry) -> Form -> Form
 each-entry change form = { ..form, entries = map change form.entries }
@@ -123,10 +115,9 @@ mistakes form = filter (\one -> one.problem /= "") form.entries
 -- | What a browser sends of a form.
 data Sent = {
   version: I64,
-  round: I64,
   texts: List (String, String),
-  -- | The checksums of the texts that this person started from, by the names of the fields.
-  bases: List (String, String),
+  -- | The fields with a change that the server hasn't answered yet, if the page is connected.
+  targets: List String,
   -- | What isn't an entry, such as `find.authors` for the words to look for authors with.
   others: List (String, String),
 }
@@ -137,33 +128,13 @@ sent: List (String, String) -> Sent
 sent pairs =
   let
     texts = foldl grouped [] pairs
-    others = named-after "form." texts
-    number = \name -> either (\_ -> 0) identity (strconv/atoi (maybe "" identity (lookup name others)))
+    others = filter-map (\(name, text) -> map (\rest -> (rest, text)) (without-start "form." name)) texts
   in Sent
-    { version = number "version"
-    , round = number "round"
-    , texts = filter (\(name, _) -> not (scan/string-starts-with "form." name)) texts
-    , bases = append (named-after "base." others) (bases-in (maybe "" identity (lookup "base" others)))
+    { version = either (\_ -> 0) identity (strconv/atoi (maybe "" identity (lookup "version" others)))
+    , texts = filter (\(name, _) -> not (scan/string-starts-with "form." name) && name /= "_target") texts
+    , targets = filter-map (\(name, text) -> if name == "_target" then Some (maybe text identity (without-end "[]" text)) else None) pairs
     , others
     }
-
--- | Those whose names start with this, under the rest of the name.
-named-after: String -> List (String, String) -> List (String, String)
-named-after start pairs = filter-map (\(name, text) -> (case without-start start name of
-  Some rest -> Some (rest, text)
-  None -> None)) pairs
-
--- | One text with the bases of all fields that people type in, such as `name:3254 job:9917`.
-bases-text: Form -> String
-bases-text form = string/join (filter-map base-text form.entries) " "
-
-base-text: Entry -> Option String
-base-text one = if one.is-picked then None else Some (string/concat-all [one.name, ":", one.base])
-
-bases-in: String -> List (String, String)
-bases-in text = filter-map (\one -> (case split ":" one of
-  [name, base] -> Some (name, base)
-  _ -> None)) (split " " text)
 
 -- | One of the `others`, or an empty text.
 other: String -> Sent -> String
@@ -185,34 +156,31 @@ with-text name change found =
     then map (\(one, text) -> if one == name then (one, change text) else (one, text)) found
     else append found [(name, change "")]
 
--- | Take the texts of the fields from the browser. A text without a base counts as typed over
--- the one that the server has. Nobody else can change a new row, so it needs no bases.
+-- | Take the texts from the browser that this person has changed. The page sends the others
+-- too, and these can be older than what the server has. If the page has already added rows, and
+-- the server doesn't know that any more, the version says so.
 typed-into: Check -> Sent -> Form -> Form
-typed-into check given form = each-entry (\one -> case lookup one.name given.texts of
-  Some text | not (one.is-picked && given.round < form.round) ->
-    let base = if form.version == 0 then one.base else maybe one.base identity (lookup one.name given.bases)
-    in rechecked check one (settled (text, base) (Entry { ..one, typed = text, base }))
-  _ -> one) form
+typed-into check given form =
+  { ..each-entry (\one ->
+      let was = maybe one.base identity (lookup (string/concat "was." one.name) given.others)
+      in case lookup one.name given.texts of
+        Some text | elem one.name given.targets || (not form.is-heard && checksum text /= was) -> rechecked check one (with-sent text was one)
+        _ -> one) form, is-heard = True, version = if form.version < 1 && given.version < form.version then given.version else form.version }
 
--- | A field after a change on either side. It shows what's in the database, unless this person
--- has typed something else. The browser has the text and the base in `shown`, and needs a turn
--- if they're different now.
-settled: (shown: (String, String)) -> Entry -> Entry
-settled shown one =
-  let is-mine = is-changed one && checksum one.typed /= one.base
-  in turned shown (if is-mine then one else Entry { ..one, typed = one.now, base = checksum one.now })
+-- | A field with the text from the browser, and the checksum of the one that it started from. If
+-- somebody types that one again, while others have saved another, no checksum fits any more.
+with-sent: (text: String) -> (was: String) -> Entry -> Entry
+with-sent text was one =
+  let base = if is-changed one then one.base else was
+  in settled ({ ..one, typed = text, base = if checksum text == base then "" else base })
 
-turned: (shown: (String, String)) -> Entry -> Entry
-turned shown one =
-  let (text, base) = shown
-  in if one.typed == text && one.base == base then one
-    else
-      let turn = Turn { number = wrapping-add-i64 (maybe 0 (\last -> last.number) one.turn) 1, over = checksum text, from = base, base = one.base, text = one.typed }
-      in { ..one, turn = Some turn }
+-- | A field with the text that's saved isn't changed, whoever has typed that.
+settled: Entry -> Entry
+settled one = if is-changed one then one else as-saved one
 
--- | A turn as an attribute: its number and the three checksums. It's empty before the first.
-turn-text: Entry -> String
-turn-text one = maybe "" (\turn -> string/join [string/from-i64 turn.number, turn.over, turn.from, turn.base] " ") one.turn
+-- | What's in the database counts, and not what this person has typed.
+as-saved: Entry -> Entry
+as-saved one = { ..one, typed = one.now, base = checksum one.now }
 
 -- | Check a new text if it's time for that. A problem that an action has found stays until the
 -- text changes.
@@ -247,21 +215,23 @@ data Press
   | Another
   -- | Only show the form again, such as with other choices, or with a preview of a field.
   | Show String
-  -- | Use what others have saved in a field, or keep what this person has typed.
+  -- | Use what others have saved in a field.
   | Take String
-  | Keep String
+  -- | Keep what this person has typed in a field, instead of the saved text with this checksum.
+  | Keep String String
   -- | Change the rows of a link: add the one that's chosen beside the button, remove one, or
   -- move it by a place.
   | Add String
   | Drop String I64
   | Raise String I64
   | Lower String I64
+  deriving (Eq)
 
 -- | What a button called `form.do` says.
 press-of: String -> Press
 press-of text = case split ":" text of
   ["take", name] -> Take name
-  ["keep", name] -> Keep name
+  ["keep", name, over] -> Keep name over
   ["add", name] -> Add name
   ["drop", name, id] -> either (\_ -> Show name) (\number -> Drop name number) (strconv/atoi id)
   ["raise", name, id] -> either (\_ -> Show name) (\number -> Raise name number) (strconv/atoi id)
@@ -277,7 +247,7 @@ press-text press = case press of
   Another -> "another"
   Show name -> string/concat "show:" name
   Take name -> string/concat "take:" name
-  Keep name -> string/concat "keep:" name
+  Keep name over -> string/concat-all ["keep:", name, ":", over]
   Add name -> string/concat "add:" name
   Drop name id -> string/concat-all ["drop:", name, ":", string/from-i64 id]
   Raise name id -> string/concat-all ["raise:", name, ":", string/from-i64 id]
@@ -286,8 +256,8 @@ press-text press = case press of
 -- | What a button does to the form itself.
 pressed: Check -> Press -> Sent -> Form -> Form
 pressed check press given form = case press of
-  Take name -> decided check name (\one -> Entry { ..one, typed = one.now, base = checksum one.now }) form
-  Keep name -> decided check name (\one -> Entry { ..one, base = checksum one.now }) form
+  Take name -> one-entry name (\one -> rechecked check one (as-saved one)) form
+  Keep name over -> one-entry name (\one -> Entry { ..one, base = over }) form
   Add name -> case strconv/atoi (other (string/concat "add." name) given) of
     Ok id -> with-ids name (\ids -> if elem id ids then ids else append ids [id]) form
     Err _ -> form
@@ -296,14 +266,8 @@ pressed check press given form = case press of
   Lower name id -> with-ids name (\ids -> reverse (raised id (reverse ids))) form
   _ -> form
 
-decided: Check -> String -> (Entry -> Entry) -> Form -> Form
-decided check name change form = next-round (one-entry name (\one -> rechecked check one (turned (one.typed, one.base) (change one))) form)
-
-next-round: Form -> Form
-next-round form = { ..form, round = wrapping-add-i64 form.round 1 }
-
 with-ids: String -> (List I64 -> List I64) -> Form -> Form
-with-ids name change form = next-round (one-entry name (\one -> Entry { ..one, typed = ids-text (change (ids-in one.typed)), problem = "" }) form)
+with-ids name change form = one-entry name (\one -> Entry { ..one, typed = ids-text (change (ids-in one.typed)), problem = "" } |> settled) form
 
 -- | Change places with the one before.
 raised: I64 -> List I64 -> List I64
@@ -318,13 +282,10 @@ raised id ids = case ids of
 -- Their order doesn't count then: it changes with a title if the link has no order of its own.
 merged: Check -> (version: I64) -> List (String, String) -> Form -> Form
 merged check version texts form =
-  let
-    is-new = version /= form.version
-    after = each-entry (\one -> case lookup one.name texts of
-      Some text | is-new || (one.is-picked && not (same-ids one.now text)) -> rechecked check one (with-theirs (scan/string-normalize-newlines text) one)
-      _ -> one) form
-    is-moved = any (\one -> one.is-picked && one.typed /= text-of one.name form) after.entries
-  in { ..after, version, round = if is-moved then wrapping-add-i64 form.round 1 else form.round }
+  let is-new = version /= form.version
+  in { ..each-entry (\one -> (case lookup one.name texts of
+    Some text | is-new || (one.is-picked && not (same-ids one.now text)) -> rechecked check one (with-theirs (scan/string-normalize-newlines text) one)
+    _ -> one)) form, version }
 
 -- | Whether two forms have the same version of a row, and the same texts from it.
 same-row: Form -> Form -> Bool
@@ -339,9 +300,10 @@ same-ids one another =
   in all (\id -> elem id second) first && all (\id -> elem id first) second
 
 with-theirs: (now: String) -> Entry -> Entry
-with-theirs now one =
-  let mine = if one.is-picked then without-gone (ids-in now) one else one
-  in settled (one.typed, one.base) (Entry { ..mine, now })
+with-theirs now one = case () of
+  _ | not (is-changed one) -> as-saved ({ ..one, now })
+  _ | one.is-picked -> settled ({ ..without-gone (ids-in now) one, now })
+  _ -> settled ({ ..one, now })
 
 -- | A link without the rows that it had and that aren't among these any more. Those that this
 -- person has added stay.

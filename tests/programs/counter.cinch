@@ -69,8 +69,11 @@ notes: Page
 notes = page (View
   { ..view "Notes" (\_ -> Ok (Notes { all = [], rows = ["a", "b", "c"] })) show-notes
   , event = \event now -> stay (if event.name == "turn" then { ..now, rows = reverse now.rows }
-      else { ..now, all = append now.all [string/join (event.name : map (\(name, text) -> name <> "=" <> text) event.fields) " "] })
+      else { ..now, all = append now.all [as-words event] })
   })
+
+as-words: Event -> String
+as-words event = string/join (event.name : map (\(name, text) -> name <> "=" <> text) event.fields) " "
 
 show-notes: Notes -> Live/LiveNode
 show-notes now =
@@ -92,6 +95,52 @@ show-notes now =
     <div id="bad" phx-hook="bad"></div>
     @if {count == 0} {<div id="gone" phx-hook="good"></div>}
   }
+
+-- | A form for two texts that others save too, as with `/save?name=title&text=Soup`. Each has a
+-- hidden field with the version that it's from. It writes down every event too.
+data Card = { version: Nat, title: Text, note: Text, is-changed: Bool, wrong: Bool, goes-to: String, all: List String }
+
+data Text = { now: String, from: Nat }
+
+card: Page
+card = page (View
+  { ..view "Card" (\_ -> Ok (Card { version = 1, title = Text { now = "Ada", from = 1 }, note = Text { now = "", from = 1 }, is-changed = False, wrong = False, goes-to = "", all = [] })) show-card
+  , event = \event before ->
+      let
+        texts = \old name -> Text { ..old, now = maybe old.now identity (field name event) }
+        now = Card { ..before, all = append before.all [as-words event], goes-to = "" }
+      in case event.name of
+        "typed" -> stay (Card { ..now, title = texts now.title "title", note = texts now.note "note", is-changed = True })
+        "left" -> stay (Card { ..now, wrong = now.title.now == "" })
+        "save" ->
+          let after = Card { ..now, title = texts now.title "title", note = texts now.note "note" }
+          in stay (if after.title.now == "" then Card { ..after, wrong = True, goes-to = "title" } else Card { ..after, is-changed = False, wrong = False })
+        _ -> stay now
+  , news = \messages now -> Ok (foldl heard-of now messages)
+  , topics = \_ -> ["card"]
+  })
+
+heard-of: Card -> Message -> Card
+heard-of now said =
+  let
+    version = now.version + 1
+    text = \words -> Text { now = words, from = version }
+  in case said.body of
+    JObj "title" (JStr words) _ -> Card { ..now, version, title = text words }
+    JObj "note" (JStr words) _ -> Card { ..now, version, note = text words }
+    _ -> now
+
+show-card: Card -> Live/LiveNode
+show-card now = live!{
+  <p id="notes">{string/join now.all "; "}</p>
+  <form id="card" phx-change="typed" phx-debounce="1000" phx-blur="left" phx-submit="save" phx-unsaved={if now.is-changed then "yes" else "no"}>
+    <input type="hidden" id="version" name="version" value={now.version}>
+    <p><input id="title" name="title" value={now.title.now} autofocus={now.goes-to == "title"}><input type="hidden" id="title-from" value={now.title.from}></p>
+    @if {now.wrong} {<p id="wrong">It needs a title.</p>}
+    <p><input id="note" name="note" value={now.note.now}><input type="hidden" id="note-from" value={now.note.from}></p>
+    <button id="save">Save</button>
+  </form>
+}
 
 -- | It's called again every few seconds until it has been twice.
 patient: Page
@@ -122,7 +171,7 @@ failure-called name = lookup name
 layout: (title: String) -> SafeHtml -> SafeHtml
 layout title inner = Html/render-html-document (html!{
   <html lang="en">
-    <head><meta charset="utf-8"><title>{title}</title><script defer src="/_maratus/live.js"></script></head>
+    <head><meta charset="utf-8"><title>{title}</title><link rel="icon" href="data:,"><script defer src="/_maratus/live.js"></script></head>
     <body>{inner}</body>
   </html>
 })
@@ -134,6 +183,10 @@ answer calls request = case http/req-path request of
   -- For half a second it's there, and for the next it isn't.
   "/flicker" -> LivePage (if maybe 0 identity (checked-rem calls 10) < 5 then counter else refused (Away "a test")) layout
   "/notes" -> LivePage notes layout
+  "/card" -> LivePage card layout
+  "/save" ->
+    let given = \name -> maybe "" identity (http/req-query-param request name)
+    in Telling [Message { topics = ["card"], body = JObj (given "name") (JStr (given "text")) JObjEnd }] (redirect "/")
   "/patient" -> LivePage patient layout
   "/moody" | http/req-method request == "POST" -> do
     after <- posted moody (maybe "" identity (http/req-query-param request "event")) layout request

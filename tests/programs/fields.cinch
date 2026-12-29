@@ -62,7 +62,9 @@ data State = {
   heard: Fields,
   reason: String,
   lines: List String,
+  -- | What the hidden fields had with the last event about the lines
   marks: Nat,
+  turns: List String,
   place: (String, String),
   kept: List String,
   filter: String,
@@ -76,7 +78,7 @@ fields: TVar (List (String, Nat)) -> (story: String) -> Page
 fields turns name = page (View
   { start = \_ -> do
       turn <- turn-of turns name
-      Ok (after-others turn (State { heard = Fields { ..nothing, way = "b" }, reason = "", lines = ["first"], marks = 0, place = ("one", "one 1"), kept = [], filter = "", solo = "", alone = False, turn, count = 0 }))
+      Ok (after-others turn (State { heard = Fields { ..nothing, way = "b" }, reason = "", lines = ["first"], marks = 0, turns = [], place = ("one", "one 1"), kept = [], filter = "", solo = "", alone = False, turn, count = 0 }))
   , event = \event before -> if any (\(_, text) -> text == "no") event.fields then Err (Rejected "There's a no in it.") else do
       let
         now = State { ..before, count = before.count + (if event.name == "typing" && field "_target" event == None then 100 else 1) }
@@ -84,12 +86,13 @@ fields turns name = page (View
       case event.name of
         "typing" -> stay (State { ..now, heard = heard-in event, reason = text "reason" })
         "send" -> stay (State { ..now, heard = nothing, reason = "" })
-        "lining" -> stay (State { ..now, lines = texts-in "lines[]" event, marks = string/length (text "marks") })
+        _ | event.name == "lining" || event.name == "lined" -> stay (State { ..now, lines = texts-in "lines[]" event, marks = string/length (text "marks"), turns = texts-in "turns[]" event })
         "add" -> stay (State { ..now, lines = take 3 (append now.lines [""]) })
+        "drop" -> stay (State { ..now, lines = reverse (drop 1 (reverse now.lines)) })
         "mark" -> stay (State { ..now, marks = now.marks + 1 })
         "placing" -> stay (State { ..now, place = placed (text "land") (text "town") })
         "keeping" -> stay (State { ..now, kept = texts-in "kept[]" event })
-        "filter" -> stay (State { ..now, filter = text "filter" })
+        _ | event.name == "filter" || event.name == "search" -> stay (State { ..now, filter = text "filter" })
         "solo" -> stay (State { ..now, solo = maybe "" identity (field "solo" event) })
         "alone" -> stay (State { ..now, alone = field "alone" event == Some "yes" })
         "give" -> do
@@ -157,13 +160,13 @@ show-fields now = live!{
   <form phx-change="keeping">
     @for one in {rows now.turn} {<p id={"kept-" <> one}>{box ("Kept " <> one) "kept[]" one (elem one now.kept) []}</p>}
   </form>
-  <form phx-change="filter" phx-submit="filter">
+  <form phx-change="filter" phx-submit="search">
     <p><label>Filter <input name="filter" value={now.filter}></label></p>
   </form>
-  <form phx-change="lining" phx-submit="lining">
-    @for (number, line) in {zip ["1", "2", "3"] now.lines} {<p><label>Line {number} <input name="lines[]" value={line}></label></p>}
+  <form phx-change="lining" phx-submit="lined" phx-unsaved={if is-empty now.lines then "yes" else "no"}>
+    @for (number, line) in {zip ["1", "2", "3"] now.lines} {<p><label>Line {number} <input name="lines[]" value={line}></label><input type="hidden" name="turns[]" value={now.turn}></p>}
     <input type="hidden" name="marks" value={string/concat-all (replicate now.marks "x")}>
-    <button type="button" phx-click="add">Add</button> <button type="button" phx-click="mark">Mark</button>
+    <button type="button" phx-click="add">Add</button> <button type="button" phx-click="drop">Drop</button> <button type="button" phx-click="mark">Mark</button>
   </form>
   <form phx-change="placing">
     <p><label>Land <select name="land">{option "one" (land-of now)}{option "two" (land-of now)}</select></label></p>
@@ -171,7 +174,7 @@ show-fields now = live!{
   </form>
   <p>{box "Alone" "alone" "yes" now.alone [Live/live-attr "phx-change" "alone"]}</p>
   <button phx-click="give">Give</button> <button phx-click="nothing">Nothing</button>
-  <output>{now.count} events, {now.marks} marks</output>
+  <output>{now.count} events, {now.marks} marks, turns {string/join now.turns " "}.</output>
 }
 
 land-of: State -> String

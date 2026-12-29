@@ -50,10 +50,11 @@ async function sizes(server, vera, edda) {
   say("the page that it gets when it connects", size(list.page), "bytes");
   say("a form as HTML", size(form.html), "bytes");
   say("the page that it gets when it connects", size(form.page), "bytes");
-  const version = versionIn(form.html), typed = (round, fields) => form.event("typed", { "form.version": version, "form.round": String(round), ...fields });
-  say("the answer to a typed text", size(await typed(1, { job: "Reader in Loops" })), "bytes", 1000);
-  say("the answer to one that's too long", size(await typed(2, { job: "x".repeat(300), left: "job" })), "bytes", 1000);
-  say("the answer to the same again", size(await typed(3, {})), "bytes", 200);
+  const version = versionIn(form.html), about = (name, job) => form.event(name, { "form.version": version, job, _target: "job" });
+  say("the answer to a typed text", size(await about("typed", "Reader in Loops")), "bytes", 1000);
+  await about("typed", "x".repeat(300));
+  say("the answer when somebody leaves one that's too long", size(await about("left", "x".repeat(300))), "bytes", 1000);
+  say("the answer when nothing is different", size(await about("left", "x".repeat(300))), "bytes", 200);
   await edda.request("POST", "/people/2/edit", { form: { "form.version": version, "form.do": "save", job: "Reader in Loops" } });
   await until(() => list.news.length && form.news.length);
   say("a changed row, for a list", size(list.news[0]), "bytes", 1000);

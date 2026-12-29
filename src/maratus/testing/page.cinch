@@ -21,7 +21,8 @@ export given, has, is-seen, is-off, name-of, called, usable, fields, labelled, o
 export form-of, form-fields, together, default-button, form-data, field-data, missing, nearest,
   emptied
 export typed, ticked, picked, awaiting, answered, form-answered, focused, unfocused, focus-mark
-export patched, Spot, spot, at-spot, rejoined, unsent, joined-words, value, is-ticked
+export patched, with-hidden, Spot, spot, at-spot, rejoined, unsent, targets, joined-words, value,
+  is-ticked
 export is-same-choice, is-line, raw-text
 
 -- | An element, and those around it from the inside out. `at` is its number on the page.
@@ -43,7 +44,8 @@ ticked-mark: String
 ticked-mark = " ticked"
 
 -- On what somebody has changed, until the server has answered an event with it. If that event
--- waits for a connection, this says which one it is.
+-- waits for a connection, this says which one it is. It's "0" if the server had answered it, and
+-- gets it again after a new connection.
 new-mark: String
 new-mark = " new"
 
@@ -188,6 +190,7 @@ described nodes = case described-from nodes (writing []) of
   written -> reverse (ended written).lines
 
 -- | Everything about the page, with what's typed and ticked, to tell whether two are the same.
+-- It makes no difference whether somebody has typed what the server has.
 exact: Node -> String
 exact nodes = string/concat-all (reverse (exact-pieces nodes []))
 
@@ -195,7 +198,9 @@ exact-pieces: Node -> List String -> List String
 exact-pieces nodes found = case nodes of
   HtmlElement name attributes inside next ->
     let
-      marks = filter-map (\mark -> map (\state -> (mark, state)) (lookup mark attributes)) [typed-mark, ticked-mark, new-mark, own-mark, focus-mark]
+      one = Element { at = 0, name, attributes, inside, around = [] }
+      is-theirs = (has typed-mark one || has ticked-mark one) && content one /= content (without-marks one)
+      marks = filter-map (\mark -> map (\state -> (mark, state)) (lookup mark attributes)) (append (if is-theirs then [typed-mark, ticked-mark] else []) [new-mark, own-mark, focus-mark])
       others = filter (\(other, _) -> not (among other [number-mark, typed-mark, ticked-mark, new-mark, own-mark, focus-mark])) attributes
       opened = foldl (\before (other, state) -> state : "\u{1}" : other : "\u{1}" : before) (name : "\u{2}" : found) (append marks others)
     in exact-pieces next ("\u{4}" : exact-pieces inside ("\u{3}" : opened))
@@ -492,6 +497,15 @@ sent button name one = case (one.name, kind one) of
   ("input", _) -> [(name, value one)]
   _ -> []
 
+-- | What a form with a `phx-change` says in an event as well: the names of the fields with a
+-- change that the server hasn't answered, and the one that has just changed at the end.
+targets: List Element -> (form: Element) -> (last: Option String) -> List (String, String)
+targets all form last =
+  let
+    is-open = \one -> maybe False (\mark -> mark /= "0") (given new-mark one) && maybe False (\bound -> bound.at == form.at) (nearest (has "phx-change") one)
+    names = nub (filter-map (\one -> if is-open one then Some (maybe "" identity (given "name" one)) else None) (form-fields all form))
+  in map (\name -> ("_target", name)) (append (filter (\name -> Some name /= last) names) (maybe [] (\name -> [name]) last))
+
 -- | The names of fields that are still empty, and without which the browser doesn't send the
 -- form.
 missing: List Element -> (form: Element) -> List String
@@ -611,16 +625,17 @@ changed at change nodes = case nodes of
 -- | The new version of a page, with what stays from the one before, going by the rules of
 -- `client/live.js`. What somebody has changed stays until the server has answered an event with
 -- it. Without a `phx-change`, it also goes when the server gives the field another value than
--- before. After that, a text stays while somebody is in the field and hasn't sent its form, or
--- if the new version has no `value` for it. An element with `phx-update="ignore"` stays as it
--- is. The new version is the answer to an event of this page, or it's there because of news.
+-- before. After that, a text that isn't the server's stays while somebody is in the field and
+-- hasn't sent its form, or if the new version has no `value` for it. An element with
+-- `phx-update="ignore"` stays as it is. The new version is the answer to an event of this page,
+-- or it's there because of news.
 patched: (is-answer: Bool) -> (before: Node) -> (after: Node) -> Node
 patched is-answer before after =
   let
     olds = elements before
     is-marked = \one -> any (\mark -> has mark one) [typed-mark, ticked-mark, focus-mark]
     kept = filter (\one -> is-marked one || given "phx-update" one == Some "ignore") olds
-  in with-own is-answer olds (foldl (\tree old -> carried olds old tree) after kept)
+  in with-hidden olds (with-own is-answer olds (foldl (\tree old -> carried olds old tree) after kept))
 
 carried: (olds: List Element) -> Element -> Node -> Node
 carried olds old tree =
@@ -630,7 +645,7 @@ carried olds old tree =
     Some new -> if given "phx-update" old == Some "ignore" then page-again (swapped new.at old tree)
       else
         let
-          is-typing = given focus-mark old == Some ""
+          is-typing = given focus-mark old == Some "" && content old /= content (without-marks old)
           keeps-text = is-text old && (is-typing || not (has-given new))
           is-heard = is-some (nearest (has "phx-change") new)
           is-new = has new-mark old && can-keep old new && (keeps-text || is-heard || is-same olds old news new)
@@ -656,6 +671,22 @@ with-own is-answer olds tree =
   in case filter is-theirs now of
     [] -> tree
     some -> marked own-mark (map (\one -> one.at) some) tree
+
+-- | A hidden field stays as it is while one of the others in the element around it has a change
+-- that the server hasn't answered. Otherwise it has what the server says.
+with-hidden: (olds: List Element) -> Node -> Node
+with-hidden olds tree =
+  let
+    news = elements tree
+    open = concat-map (\one -> map (\each -> each.at) one.around) (filter (\one -> is-field one && has new-mark one && is-some (nearest (has "phx-change") one)) news)
+    is-open = \one -> maybe False (\parent -> elem parent.at open) (head one.around)
+  in foldl (\now one -> case () of
+    _ | is-open one -> maybe now (\old -> if can-keep old one then changed one.at (with-attribute typed-mark (value old)) now else now) (counterpart news one olds)
+    _ | has typed-mark one -> changed one.at (\attributes -> filter (\(name, _) -> name /= typed-mark) attributes) now
+    _ -> now) tree (filter is-hidden-field news)
+
+is-hidden-field: Element -> Bool
+is-hidden-field one = one.name == "input" && kind one == "hidden"
 
 -- | How to find an element again in another version of the page. Several can have the same
 -- place, and then the first is still the first.
@@ -687,16 +718,17 @@ rejoined coming before after =
     olds = elements before
     bound = filter (\one -> is-some (nearest (has "phx-change") one)) olds
     first = patched False (answered [] bound before) after
-  in foldl (\tree old -> case counterpart olds old (elements tree) of
+    is-kept = \one -> has own-mark one && (is-sent-again one || any (\other -> other.at == one.at) coming)
+  in with-hidden olds (foldl (\tree old -> case counterpart olds old (elements tree) of
     Some new | can-keep old new ->
-      changed new.at (\attributes -> append (if is-field old && can-have old new then content-marks old else [(own-mark, "")]) attributes) tree
-    _ -> tree) first (filter (\one -> has own-mark one && (is-sent-again one || any (\other -> other.at == one.at) coming)) bound)
+      changed new.at (\attributes -> append (if is-field old && can-have old new then content-marks old else if has own-mark old then [(own-mark, "")] else []) attributes) tree
+    _ -> tree) first (filter is-kept bound))
 
 -- Whether the server gets this field again after a new connection. A hidden one can come from an
--- event too, though the browser never keeps what's in it.
+-- event too.
 is-sent-again: Element -> Bool
 is-sent-again one =
-  (is-field one || (one.name == "input" && kind one == "hidden"))
+  (is-field one || is-hidden-field one)
     && maybe False is-recovered (nearest (has "phx-change") one)
 
 is-recovered: (form: Element) -> Bool
@@ -708,13 +740,12 @@ can-have old new = old.name /= "select" || is-empty (filter (\one -> not (among 
 
 content-marks: Element -> List (String, String)
 content-marks one =
-  [(if is-box one then ticked-mark else typed-mark, string/concat-all (content one))
-  , (new-mark, maybe "" identity (given new-mark one)), (own-mark, "")]
+  append [(if is-box one then ticked-mark else typed-mark, string/concat-all (content one)), (new-mark, maybe "0" identity (given new-mark one))] (mark-of own-mark one)
 
 -- | What a page sends again after a new connection: each form of the version before for which the
 -- server has something else, the same form now, and its fields. They're those of the version
 -- before if the new one can't have all of them, such as a line that somebody has added, or the
--- options that go with another choice.
+-- options that go with another choice, and if the server knew that something isn't saved.
 unsent: (before: Node) -> (now: Node) -> List (Element, Element, List (String, String))
 unsent before now =
   let
@@ -724,9 +755,11 @@ unsent before now =
     is-different = \old -> maybe False (\new -> content new /= content (without-marks new)) (counterpart olds old news)
   in filter-map (\form -> do
     there <-? counterpart olds form news
-    let theirs = filter (\one -> has own-mark one && is-sent-again one && belongs olds form one) olds
-    if any is-lost theirs then Some (form, there, form-data olds form None)
-      else if any is-different theirs then Some (form, there, form-data news there None)
+    let
+      theirs = filter (\one -> has own-mark one && is-sent-again one && belongs olds form one) olds
+      with-targets = \found -> append found (targets olds form None)
+    if given "phx-unsaved" form == Some "yes" || any is-lost theirs then Some (form, there, with-targets (form-data olds form None))
+      else if any is-different theirs then Some (form, there, with-targets (form-data news there None))
       else None) (filter is-recovered olds)
 
 -- What the server has given.

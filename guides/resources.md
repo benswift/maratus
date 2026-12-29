@@ -167,7 +167,8 @@ shows it as it is now.
 
 If two people edit the same book, each sees what the other has saved in the
 fields that they haven't changed themselves. If both have changed the same
-field, they choose which text to keep.
+field, they choose which text to keep. That also works without scripts, and
+after a lost connection.
 
 In the list, people can tick several books and lend or delete them at once.
 Books that can't be lent are left out, and the page says how many that were. If

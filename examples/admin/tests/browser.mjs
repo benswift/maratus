@@ -146,8 +146,9 @@ const parts = {
     await edda.push("Save");
     await edda.says(".notices", "Choose which text to keep");
     check(`${name}: saving fails until one of them is chosen`, await edda.run(() => location.pathname.endsWith("/edit")));
+    check(`${name}: and leads to that choice`, await edda.run(() => document.activeElement === document.querySelector(".theirs button")));
     await edda.push("Keep mine");
-    await edda.until(() => !document.querySelector(".theirs"));
+    await edda.until(() => !document.querySelector(".theirs") && document.activeElement.id === "f-job");
     await edda.push("Save");
     await edda.says(".facts", "What Edda wants");
     check(`${name}: after Keep mine, saving works`, true);
@@ -177,7 +178,7 @@ const parts = {
     await eno.says(".notices", "Published.");
     await edda.visit(`/publications/${paper}/edit`);
     await edda.click("#f-authors li:last-child button[value^='drop:']");
-    await edda.until((before) => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join() === before, { given: [before] });
+    await edda.until((before) => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join() === before && document.activeElement.id === "f-authors-add", { given: [before] });
     await edda.save();
     await Promise.all([edda.close(), eno.close()]);
   },
@@ -248,7 +249,7 @@ const parts = {
       await ada.fill(field, text);
       await pause(400);
     };
-    const turned = (field) => (document.querySelector(field).closest("[data-turn]").dataset.turn !== "");
+    const told = () => document.querySelector(".notices").innerText.includes("Somebody else has just changed this.");
 
     for (const field of ["#f-job", "#f-biography"]) {
       // What Ada saves has to get to Edda before her own text leaves, 250 ms after she has typed
@@ -260,7 +261,7 @@ const parts = {
         await ready(9, field, theirs);
         await edda.fill(field, "Edda's");
         const saved = ada.save();
-        isInTime = await edda.until(turned, { given: [field], limit: 240 }).then(() => true, (late) => {
+        isInTime = await edda.until(told, { limit: 240 }).then(() => true, (late) => {
           if (number === 10) throw late;
         });
         text = await edda.run(value, field);
@@ -419,7 +420,7 @@ const parts = {
     await edda.push("Publish");
     await edda.says(".notices", "Published: 2.");
     await edda.visit("/people/12/edit");
-    await edda.until(() => document.querySelector("form[data-changed]").dataset.changed === "yes");
+    await edda.until(() => document.querySelector("#edit").getAttribute("phx-unsaved") === "yes");
     check(`${name}: a form asks before somebody leaves what they typed before the script`, true);
     await edda.save();
     const saved = await edda.run(() => document.querySelector("main").innerText);
@@ -481,7 +482,7 @@ const parts = {
     await eno.fill("#f-title", "First of two");
     await eno.push("Add and start another");
     await eno.says(".notices", "Added.");
-    check(`${name}: another talk starts with the same event`, await eno.run(() => document.querySelector("#f-event_id").value === "1" && document.querySelector("#f-title").value === ""));
+    check(`${name}: another talk starts with the same event, in the first field`, await eno.run(() => document.querySelector("#f-event_id").value === "1" && document.querySelector("#f-title").value === "" && document.activeElement.id === "f-title"));
 
     await eno.visit("/events/1/programme");
     await eno.push("Publish all drafts");
@@ -532,8 +533,6 @@ const parts = {
     await edda.visit("/people/6/edit");
     await edda.run(() => {
       window.inside = document.querySelector("#f-biography");
-      window.heard = [];
-      for (const type of ["click", "keydown", "focusin", "input"]) document.addEventListener(type, (event) => event.target.closest?.("markdown-editor") && window.heard.push(type));
       window.moved = 0;
       new MutationObserver((changes) => changes.forEach(({ addedNodes, removedNodes }) => { for (const node of [...addedNodes, ...removedNodes]) if (node.matches?.("markdown-editor, markdown-editor *") || node.querySelector?.("markdown-editor")) window.moved++; })).observe(document.body, { childList: true, subtree: true });
       inside.focus();
@@ -548,7 +547,6 @@ const parts = {
     await edda.until(() => document.querySelector("#f-name").value === "Kofi B. Asante");
     const kept = await edda.run(() => ({ same: document.querySelector("#f-biography") === inside, focus: document.activeElement === inside, from: inside.selectionStart, to: inside.selectionEnd, text: inside.value.slice(0, 8), bar: document.querySelectorAll("markdown-editor [role=toolbar] button").length, moved }));
     check(`${name}: an update keeps the editor's elements, focus and selection`, JSON.stringify(kept) === JSON.stringify({ same: true, focus: true, from: 3, to: 7, text: "**Kofi**", bar: 5, moved: 0 }), JSON.stringify(kept));
-    check(`${name}: only the events in data-sends leave the editor`, await edda.run(() => heard.includes("input") && !heard.includes("click") && !heard.includes("keydown") && !heard.includes("focusin")));
     await ada.visit("/people/6/edit");
     await ada.fill("#f-biography", "Ada's text");
     await ada.save();
@@ -556,7 +554,7 @@ const parts = {
     check(`${name}: a conflict leaves the text as it is`, (await edda.run(() => inside.value)).startsWith("**Kofi**"));
     await edda.push("Use theirs");
     await edda.until(() => inside.value === "Ada's text");
-    check(`${name}: Use theirs changes an attribute, and the editor shows that text`, await edda.run(() => document.querySelector("markdown-editor").dataset.text === "Ada's text" && document.querySelector("#f-biography") === inside && moved === 0));
+    check(`${name}: Use theirs shows that text in the same editor, and goes on there`, await edda.run(() => document.querySelector("#f-biography") === inside && document.activeElement === inside && moved === 0));
     await edda.push("Preview");
     await edda.says(".preview", "text");
     await edda.fill("#f-biography", "# Hello\n\n<script>window.bad = 1</script><img src=x onerror='window.bad = 2'>\n\n[a](javascript:window.bad=3) *yes*");

@@ -120,7 +120,7 @@ async function soak(name, database, folder) {
     always(100, async () => {
       const page = one(pages);
       if (page.html.includes('name="form.version"'))
-        await page.event("typed", { "form.round": "1", job: "Reader" });
+        await page.event("typed", { job: "Reader", _target: "job" });
       page.news.length = 0;
     }),
     always(100, async () => {

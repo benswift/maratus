@@ -8,7 +8,6 @@ import algebra/semigroup
 import data/list (nub)
 import data/string as string
 import effect/stm (STM)
-import text/strconv as strconv
 import web/types (SafeHtml)
 
 import maratus/data (Db, Failure, Id, explain, what-to-say)
@@ -24,9 +23,9 @@ import maratus/resource/addresses (
   action-address, everything-address, new-address, row-address, with-word
 )
 import maratus/resource/form (
-  Another, Entry, Form, Press, Save, Sent, Show, as-picked, bases-text, blamed, changed, checked, conflicts,
-  entry-called, left, merged, mistakes, opened, other, press-of, pressed, same-row, sent, text-of, theirs-in,
-  typed-into
+  Add, Another, Drop, Entry, Form, Keep, Press, Save, Sent, Show, Take, another, as-picked, blamed, changed, checked,
+  conflicts, entry-called, left, merged, mistakes, opened, other, press-of, pressed, same-row, sent, text-of,
+  theirs-in, typed-into
 )
 import maratus/resource/look (
   Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer, nothing,
@@ -36,7 +35,7 @@ import maratus/resource/record (rendered)
 import maratus/resource/store (Chosen, act, choices, one, titles, topic-of)
 import maratus/resource/visit (trouble-text)
 import maratus/terminal (log)
-import maratus/words (split, with-article)
+import maratus/words (with-article)
 
 export Editing (..), editing, After (..), submitted
 
@@ -49,16 +48,13 @@ data Editing t = {
   starts: List (String, String),
   -- | What there is to choose from, by the name of the input.
   offers: List (String, Offer),
-  -- | The texts that the fields had when the page began, and their checksums.
-  began: List (String, String),
-  bases: String,
   -- | The open previews of Markdown fields, by name.
   previews: List (String, SafeHtml),
   notice: Notice,
-  -- | How often saving has failed. The browser focuses the first problem when this goes up.
-  tries: I64,
-  -- | How many rows this page has added. The browser empties the form when this goes up.
-  added: I64,
+  -- | Whether somebody has tried to save, and couldn't. The page then lists what's wrong.
+  is-tried: Bool,
+  -- | The name of the field that they go on with after the answer to a button, or an empty text.
+  next: String,
   -- | Whether the row isn't there any more.
   is-gone: Bool,
   -- | Whether this person may still do it.
@@ -110,8 +106,8 @@ begun db about doing id starts said actor = do
     texts = maybe (map (\one -> (one.name, maybe one.starts identity (lookup one.name starts))) asked) (texts-of about doing) seen
     form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked (links-of about doing)
     state = Editing
-      { seen, form, starts = filter (\(name, _) -> any (\one -> one.name == name) asked) starts, offers = [], began = texts, bases = bases-text form, previews = [], notice = if said == "" then Quiet else Good said
-      , tries = 0, added = 0, is-gone = False, is-allowed = True, is-done = False }
+      { seen, form, starts = filter (\(name, _) -> any (\one -> one.name == name) asked) starts, offers = [], previews = [], notice = if said == "" then Quiet else Good said
+      , is-tried = False, next = "", is-gone = False, is-allowed = True, is-done = False }
   with-offers db actor (offered about doing) state
 
 -- | The names of the links that the action asks for.
@@ -129,10 +125,10 @@ loaded: Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] R
 loaded db actor wanted state = case wanted of
   [] -> Ok state.offers
   (name, to) : rest -> do
-    let search = maybe "" (\before -> before.search) (lookup name state.offers)
-    found <-? choices db to actor search (wrapping-add-i64 most-choices 1)
+    let before = maybe no-offer identity (lookup name state.offers)
+    found <-? choices db to actor before.search (wrapping-add-i64 most-choices 1)
     names <-? titles db to actor (nub (maybe [] (\entry -> concat-map ids-in [entry.typed, entry.now]) (entry-called name state.form)))
-    let offer = Offer { choices = take 50 found, has-more = not (is-empty (drop 50 found)), search, names }
+    let offer = Offer { ..before, choices = take 50 found, has-more = not (is-empty (drop 50 found)), names }
     loaded db actor rest ({ ..state, offers = with-offer name offer state.offers })
 
 with-offer: String -> Offer -> List (String, Offer) -> List (String, Offer)
@@ -155,53 +151,16 @@ offers-again db actor wanted state = do
       log (explain why)
       { ..state, notice = Bad "The database isn't answering, so the lists to choose from may be out of date." }
 
-searching: String -> (search: String) -> List (String, Offer) -> List (String, Offer)
-searching name search offers = map (\(one, offer) -> if one == name then (one, Offer { ..offer, search }) else (one, offer)) offers
+-- | The same after an event, with the open previews and the choices for the texts and searches
+-- that are different now.
+renewed: Db r -> Resource actor t -> Action actor t -> actor -> (before: Editing t) -> Editing t -> [IO, STM] Editing t
+renewed db about doing actor before after = do
+  previews <- previewed before.form after.form after.previews
+  let is-different = \(name, _) -> text-of name before.form /= text-of name after.form || search-of name before /= search-of name after
+  offers-again db actor (filter is-different (offered about doing)) ({ ..after, previews })
 
--- Events
-
-happened: Db r -> Resource actor t -> Action actor t -> actor -> Event -> Editing t -> [IO, STM] Result Failure (Step (Editing t))
-happened db about doing actor event state = case event.name of
-  "typed" -> do
-    let given = sent event.fields
-    after <- as-sent db about doing actor given state
-    let
-      check = check-for about doing
-      form = foldl (\before name -> left check name before) after.form (split " " (other "left" given))
-    stay (Editing { ..after, form = if other "tried" given == "yes" then checked check form else form })
-  "save" -> do
-    let given = sent event.fields
-    -- Somebody can press a button twice while the connection is down.
-    if state.is-done || added-in given < state.added then stay state
-      else do
-        after <- submitted db about doing actor given state
-        Ok (case after of
-          Saved address news -> Step { state = Editing { ..state, is-done = True }, messages = news, next = Go address }
-          Again next news -> Step { state = next, messages = news, next = Stay })
-  _ -> stay state
-
-added-in: Sent -> I64
-added-in given = either (\_ -> 0) identity (strconv/atoi (other "added" given))
-
--- | Take the texts of fields from the browser: those that have changed, or all of them when it
--- sends the form or has reconnected, because the server drops the form when the connection ends.
-as-sent: Db r -> Resource actor t -> Action actor t -> actor -> Sent -> Editing t -> [IO, STM] Editing t
-as-sent db about doing actor given state = do
-  let
-    wanted = filter (\(name, _) -> is-some (lookup name given.texts) || is-some (search-in name given)) (offered about doing)
-    offers = foldl (\before (name, _) -> maybe before (\search -> searching name search before) (search-in name given)) state.offers wanted
-  changed-state <- with-form (typed-into (check-for about doing) given state.form) ({ ..state, offers })
-  offers-again db actor wanted changed-state
-
--- | The words in the search beside a field, if the browser has sent them.
-search-in: (name: String) -> Sent -> Option String
-search-in name given = lookup (string/concat "find." name) given.others
-
--- | A new state of the form, with the open previews of the texts that are different.
-with-form: Form -> Editing t -> [IO] Editing t
-with-form form state = do
-  previews <- previewed state.form form state.previews
-  { ..state, form, previews }
+search-of: (name: String) -> Editing t -> String
+search-of name state = maybe "" (\offer -> offer.search) (lookup name state.offers)
 
 previewed: (before: Form) -> (after: Form) -> List (String, SafeHtml) -> [IO] List (String, SafeHtml)
 previewed before after previews = case previews of
@@ -211,6 +170,36 @@ previewed before after previews = case previews of
     now <- (if text == text-of name before then html else rendered text)
     others <- previewed before after rest
     (name, now) : others
+
+-- Events
+
+happened: Db r -> Resource actor t -> Action actor t -> actor -> Event -> Editing t -> [IO, STM] Result Failure (Step (Editing t))
+happened db about doing actor event state =
+  let given = sent event.fields
+  in case event.name of
+    "typed" -> do
+      after <- as-sent db about doing actor given state
+      stay after
+    "left" -> stay ({ ..state, form = foldl (\form name -> left (check-for about doing) name form) state.form given.targets })
+    -- Somebody can press a button twice before the answer is there.
+    "save" | state.is-done || (is-none state.seen && given.version > state.form.version) -> stay state
+    "save" -> do
+      after <- submitted db about doing actor given state
+      Ok (case after of
+        Saved address news -> Step { state = Editing { ..state, is-done = True }, messages = news, next = Go address }
+        Again next news -> Step { state = next, messages = news, next = Stay })
+    _ -> stay state
+
+-- | Take what this person has changed from the browser: the texts of the form, the words to
+-- search with and the choice beside an Add button.
+as-sent: Db r -> Resource actor t -> Action actor t -> actor -> Sent -> Editing t -> [IO, STM] Editing t
+as-sent db about doing actor given state =
+  let
+    taken = \name before -> (case lookup name given.others of
+      Some text | not state.form.is-heard || elem ("form." <> name) given.targets -> text
+      _ -> before)
+    offers = map (\(name, offer) -> (name, Offer { ..offer, search = taken ("find." <> name) offer.search, picked = taken ("add." <> name) offer.picked })) state.offers
+  in renewed db about doing actor state ({ ..state, form = typed-into (check-for about doing) given state.form, offers, next = "" })
 
 -- | What sending a form has led to.
 data After t
@@ -226,17 +215,25 @@ submitted db about doing actor given before = do
     check = check-for about doing
     press = press-of (other "do" given)
     is-older = is-some before.seen && given.version /= before.form.version
-  sent-state <- as-sent db about doing actor given ({ ..before, notice = Quiet })
+  now <- as-sent db about doing actor given ({ ..before, notice = Quiet })
   case press of
-    Save -> tried db about doing actor press is-older sent-state
-    Another -> tried db about doing actor press is-older sent-state
+    Save -> tried db about doing actor press is-older now
+    Another -> tried db about doing actor press is-older now
     Show name -> do
-      after <- shown-or-not about name sent-state
+      after <- shown-or-not about name now
       Again after []
     _ -> do
-      pressed-state <- with-form (pressed check press given sent-state.form) sent-state
-      after <- offers-again db actor (offered about doing) pressed-state
+      let offers = map (\(name, offer) -> (name, if press == Add name then Offer { ..offer, picked = "" } else offer)) now.offers
+      after <- renewed db about doing actor now ({ ..now, form = pressed check press given now.form, offers, next = after-press press })
       Again after []
+
+-- | Where to go on if the button is gone afterwards.
+after-press: Press -> String
+after-press press = case press of
+  Take name -> name
+  Keep name _ -> name
+  Drop name _ -> name
+  _ -> ""
 
 -- | Open the preview of a field, or close it.
 shown-or-not: Resource actor t -> (name: String) -> Editing t -> [IO] Editing t
@@ -252,8 +249,14 @@ is-markdown input = case input.source of
   In _ Markdown -> True
   _ -> False
 
+-- | It isn't saved, and this person goes on with the first field that has something wrong.
 failed: (why: String) -> Editing t -> After t
-failed why state = Again ({ ..state, notice = Bad why, tries = wrapping-add-i64 state.tries 1 }) []
+failed why state =
+  let wrong = filter (\one -> one.problem /= "" || is-some (theirs-in one)) state.form.entries
+  in Again ({ ..state, notice = Bad why, is-tried = True, next = first-of wrong }) []
+
+first-of: List Entry -> String
+first-of entries = maybe "" (\one -> one.name) (head entries)
 
 correct-this: String
 correct-this = "This isn't saved yet, because something has to be corrected."
@@ -300,7 +303,7 @@ after-that db about doing actor press ids news state = case (press, doing.does, 
   (Another, Adds, _) -> do
     next <- begun db about doing None state.starts doing.done actor
     case next of
-      Ok fresh -> Again ({ ..fresh, added = wrapping-add-i64 state.added 1 }) news
+      Ok fresh -> Again ({ ..fresh, form = another state.form fresh.form, next = first-of fresh.form.entries }) news
       Err _ -> Saved (with-word doing.name (everything-address about)) news
   (_, Removes, _) -> Saved (with-word doing.name (everything-address about)) news
   (_, _, id : _) -> do
@@ -338,10 +341,10 @@ reread db about doing actor state = case state.seen of
           fresh = { ..state, seen = Some seen, is-allowed = elem doing.name seen.may }
         if same-row form state.form then Ok fresh
           else do
+            previews <- previewed state.form form state.previews
             let notice = if is-empty (conflicts form) then Good "Somebody else has just changed this. Their changes are in the form now, and what you've typed is still there."
                   else Bad "Somebody else has just changed a field that you changed too. Choose which text to keep."
-            after <- with-form form ({ ..fresh, notice })
-            with-offers db actor (offered about doing) after
+            with-offers db actor (offered about doing) ({ ..fresh, form, previews, notice })
 
 -- Rendering
 
@@ -361,6 +364,9 @@ show-editing about doing state =
     </div>
   }
 
+-- | The version has an element of its own. The page keeps what's hidden right beside a field for
+-- as long as the field has a change that the server hasn't answered, and the version is always the
+-- one that the page shows.
 form-node: Resource actor t -> Action actor t -> (back: String) -> Editing t -> Live/LiveNode
 form-node about doing back state =
   let
@@ -370,13 +376,10 @@ form-node about doing back state =
   in live!{
     <h1>{heading-of about doing state}</h1>
     {notice-part state.notice}
-    {if state.tries > 0 then problems about form else nothing}
+    {if state.is-tried then problems about form else nothing}
     @if {doing.asks /= ""} {<p>{doing.asks}</p>}
-    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-submit="save" phx-hook="maratus-form" data-added={state.added} data-tries={state.tries} data-changed={if is-empty (changed form) || state.is-done then "no" else "yes"}>
-      <input type="hidden" name="form.version" value={form.version}>
-      <input type="hidden" name="form.round" value={form.round}>
-      <input type="hidden" name="form.added" value={state.added}>
-      <input type="hidden" name="form.base" value={state.bases} id="edit-bases" phx-update="ignore">
+    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.is-done then "no" else "yes"}>
+      <div hidden><input type="hidden" name="form.version" value={form.version}></div>
       {first-button}
       {map (\one -> field-node one state) (inputs-of about doing)}
       {if state.is-allowed then save-buttons doing label back else live!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>}}
@@ -396,7 +399,7 @@ field-node input state =
     name = input.name
     more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup name seen.links) state.seen)
   in if more > 0 then live!{<div class="field"><p class="name">{input.label}</p><p class="value quiet">These are too many to change here.</p></div>}
-    else maybe nothing (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (maybe "" identity (lookup name state.began))) (entry-called name state.form)
+    else maybe nothing (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (state.next == name)) (entry-called name state.form)
 
 -- | The errors of the form in the order of its fields, with links to them.
 problems: Resource actor t -> Form -> Live/LiveNode

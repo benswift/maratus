@@ -52,6 +52,7 @@ const selectors = {
   Land: "[name=land]",
   Town: "[name=town]",
   Add: "[phx-click=add]",
+  Drop: "[phx-click=drop]",
   Mark: "[phx-click=mark]",
   Give: "[phx-click=give]",
   Nothing: "[phx-click=nothing]",
@@ -74,7 +75,9 @@ for (const number of [1, 2, 3])
 const isText = (label) => /Text|Long|Bare|Solo|Reason|Filter|Line/.test(label),
   isPick = (label) => /Pick|Land|Town/.test(label),
   isWay = (label) => label.includes("Way");
-const isButton = (label) => ["Send", "Keep", "Add", "Mark", "Give", "Nothing"].includes(label);
+/** Enter in one of these presses Send. */
+const isSent = (label) => /^(Text|Reason)$/.test(label);
+const isButton = (label) => ["Send", "Keep", "Add", "Drop", "Mark", "Give", "Nothing"].includes(label);
 /** The server doesn't take an event with a "no" in it. */
 const words = ["one", " two ", "given", "a line", "x", "no"];
 
@@ -107,12 +110,11 @@ const prepare = () => {
 
 const isAnswered = () =>
   document.documentElement.dataset.live === "connected" && !line.asked.length;
-/** The page is connected, and no form is on its way. */
+/** The page is connected, and nothing is on its way that it wouldn't send again: only a change in
+ *  a form. */
 const isSettled = () =>
   document.documentElement.dataset.live === "connected" &&
-  !line.asked.some(
-    (words) => /^(send|keep|filter|lining)\?/.test(words) && !words.includes("_target="),
-  );
+  !line.asked.some((words) => /^(send|keep|search|lined|solo|alone)\?/.test(words));
 
 /** Opens a window that's taller than the page. In a smaller one, Firefox can scroll between
  *  pressing the mouse and releasing it, when rows further up have gone and come back. */
@@ -185,15 +187,48 @@ const everything = Object.keys(selectors);
 /** A few of these for one story, so that several of its steps are about the same field. */
 const few = (labels, random) => labels.filter(() => random.below(5) === 0);
 
-/** `name` is the story's own, because the server keeps what the others have done in it. */
-const compared = async (page, address, name, random) => {
+/** Stories that random steps seldom make: hidden fields while a change around them has no answer,
+ *  and a line that somebody has removed. */
+const written = [
+  [
+    ["fill", "Line 1", "no"],
+    ["others"],
+    ["fill", "Line 1", "x"],
+    ["others"],
+    ["fill", "Line 1", "one"],
+  ],
+  [
+    ["click", "Add"],
+    ["fill", "Line 2", "no"],
+    ["others"],
+    ["fill", "Line 1", "x"],
+    ["fill", "Line 2", "x"],
+    ["disconnect"],
+    ["others"],
+    ["reconnect"],
+    ["fill", "Line 1", "one"],
+  ],
+  [["click", "Drop"], ["disconnect"], ["reconnect"], ["click", "Add"], ["fill", "Line 1", "x"]],
+  [
+    ["fill", "Line 1", "first"],
+    ["disconnect"],
+    ["others"],
+    ["reconnect"],
+    ["fill", "Line 1", "x"],
+  ],
+];
+
+/** Takes these steps, or random ones. `name` is the story's own, because the server keeps what the
+ *  others have done in it. */
+const compared = async (page, address, name, random, given = []) => {
   await visit(page, `${address}/?${name}`);
   const story = [],
     labels = few(everything, random);
   let turn = 0,
     isOn = true;
-  while (story.length < steps) {
+  while (story.length < (given.length || steps)) {
     const step =
+      given[story.length] ??
       [["others"], [isOn ? "disconnect" : "reconnect"]][random.below(isOn ? 9 : 5)] ??
       (await nextStep(page, story.at(-1)?.step, labels, random));
     // Stories have no clicks while the page isn't connected.
@@ -238,7 +273,7 @@ const isFine = (story) => {
     story.some(
       ([verb, label], at) =>
         label === name ||
-        (verb === "enter" && (story[at - 1][1] === "Text" ? "Send" : "Keep") === name),
+        (verb === "enter" && (isSent(story[at - 1][1]) ? "Send" : "Keep") === name),
     );
   return ([before, after, isStart]) => {
     if (
@@ -257,11 +292,12 @@ const isFine = (story) => {
 
 const late = async (page, address, name, number, random) => {
   // The others give the second form something else, and then it matters who was first. And a
-  // change that comes before the answer to Add, Mark or Land doesn't have what they've changed.
+  // change that comes before the answer to Add, Drop, Mark or Land doesn't have what they've
+  // changed.
   const labels = few(
     everything.filter(
       (label) =>
-        !/^(Give|Add|Mark|Line|Land|Town)/.test(label) &&
+        !/^(Give|Add|Drop|Mark|Line|Land|Town)/.test(label) &&
         (number % 2 || !["Send", "Keep"].includes(label)),
     ),
     random,
@@ -282,8 +318,11 @@ const late = async (page, address, name, number, random) => {
     const isFit =
       step &&
       (isOn || !(step[0] === "enter" || isButton(step[1]))) &&
-      // A story has the answer to a form, or to a new connection, before the connection breaks.
-      (step[0] !== "disconnect" || (await page.run(isSettled))) &&
+      // A story has the answers to these, and to a new connection, before the connection breaks.
+      // With a "no" in the form, the server doesn't take the changes before it either.
+      (step[0] !== "disconnect" ||
+        (await page.run(story.some((one) => one.includes("no")) ? isAnswered : isSettled))) &&
+      !(step[2] === "no" && !isOn) &&
       !(step[0] === "enter" && number % 2 === 0) &&
       !(step[1] === "Way a" && last("Way")?.[1] === "Way c") &&
       !(step[1] === "Reason" && last("Pick")?.[2] !== "three");
@@ -295,7 +334,7 @@ const late = async (page, address, name, number, random) => {
     await page.run(() => line.hold(false));
     if (!isFit) continue;
     // A change comes with the whole form. So one right after Send would have what was just sent.
-    if (step[1] === "Send" || (step[0] === "enter" && story.at(-2)[1] === "Text"))
+    if (step[1] === "Send" || (step[0] === "enter" && isSent(story.at(-2)[1])))
       await page.until(isAnswered);
     await pause(random.below(60));
   }
@@ -390,7 +429,7 @@ const replayed = (folder, all) => {
           line
             .split("\t")
             .map((part) => part.trim())
-            .filter((part) => !/^\[(Send|Keep|Add)\]( \[Mark\])?$/.test(part))
+            .filter((part) => !/^\[(Send|Keep|Add)\]( \[Drop\] \[Mark\])?$/.test(part))
             .map((part) => part.replace(/^\[Give\] \[Nothing\] /, "")),
         ),
     );
@@ -429,7 +468,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
       const page = await open(browser);
       for (let number = lane; number < stories; number += lanes) {
         const random = randomFrom(seed * 100_000 + number);
-        same[number] = await compared(page, address, `${name}${number}`, random);
+        same[number] = await compared(page, address, `${name}${number}`, random, written[number]);
         if (number % 4 === 0)
           slow[number / 4] = await late(page, address, `${name}-late${number}`, number / 4, random);
         if (number % 12 === 0)
@@ -452,7 +491,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     same.map((story) => story.map(({ step }) => step)),
   );
   report(
-    `${name}: the same as in ${same.length} random stories with ${same.flat().length} steps`,
+    `${name}: the same as in ${same.length} stories with ${same.flat().length} steps`,
     same,
     same.flatMap((story, number) => {
       const at = story.findIndex(({ shown }, n) => shown.join() !== there[number]?.[n]?.join());

@@ -619,7 +619,8 @@ const parts = {
       ["act", { "form.do[]": "sure:delete", "rows[]": second }],
       ["act", { "form.do": "sure:delete", rows: second, "rows[0]": second, "rows[][]": second }],
       ["act", [["form.do", "unpublish"], ...odd.map((row) => ["rows[]", row])]],
-      ["tick", { "form.all": "", "rows[]": "x" }],
+      ["tick", { "form.all": "yes", "rows[]": "x" }],
+      ["all", { "rows[]": second }],
       ["act", { "form.do": "unpublish" }],
     ]);
     await unchanged("nor do they in a form", "Ada", "/people/2/edit", [
@@ -629,12 +630,14 @@ const parts = {
         [
           ["name", "a"],
           ["name", "b"],
-          ["form.base", "7"],
-          ["form.round", "x"],
+          ["form.was.name", "7"],
+          ["_target", "form.version"],
+          ["_target", ""],
         ],
       ],
       ["typed", { "form.press": "take:nothing", "form.version": "-1" }],
-      ["typed", { "form.round": "99999999999999999999" }],
+      ["typed", { "form.version": "99999999999999999999" }],
+      ["left", { _target: "nothing" }],
       ["save", {}],
       ["save", { "form.version": "0", name: "" }],
       ["save", { "form.version": "77", name: "From the future" }],
@@ -777,7 +780,7 @@ const parts = {
         people.Edda.request("POST", "/people/9/edit", {
           form: {
             "form.version": seen,
-            "form.base": hidden(page, "form.base"),
+            "form.was.job": hidden(page, "form.was.job"),
             "form.do": "save",
             job,
           },
@@ -814,8 +817,6 @@ const parts = {
       form = await people.Ada.open("/tags/new");
     const value = {
       "form.version": "0",
-      "form.round": "0",
-      "form.added": "0",
       "form.do": "save",
       name: `Twice on ${name}`,
     };
@@ -832,6 +833,22 @@ const parts = {
       `${count() - before} ${JSON.stringify(answers)}`,
     );
     form.close();
+
+    // After "Add and start another", the version says which new row a form is for. The page also
+    // says so after a new connection, for which the server has started again at 0.
+    const found = [];
+    for (const version of ["0", "-1"]) {
+      const next = await people.Ada.open("/tags/new"),
+        another = { "form.version": version, "form.do": "another", name: `Row ${version} on ${name}`, _target: "name" };
+      const [first, ...more] = await Promise.all([1, 2, 3].map(() => next.event("save", another)));
+      found.push([count() - before, JSON.stringify(first).includes("Added."), JSON.stringify(more)].join());
+      next.close();
+    }
+    check(
+      `${name}: so does one for a row and another after it, also after a new connection`,
+      found.join(" ") === '2,true,[{"answer":[]},{"answer":[]}] 3,true,[{"answer":[]},{"answer":[]}]',
+      found.join(" "),
+    );
 
     // An action that fails in its transaction, after its UPDATE.
     const [[lonely]] = server.sql(

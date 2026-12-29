@@ -155,6 +155,8 @@ export const withMore = (page) => Object.assign(page, {
     await page.mouse("down", x, y);
     if (hold) await wait(hold);
     await page.mouse("up", x, y);
+    // The page may have kept messages until now.
+    await page.run(() => new Promise((done) => setTimeout(done))).catch(() => {});
   },
   differences: () => page.run(differences),
 });

@@ -18,7 +18,7 @@ import maratus/resource (
 )
 import maratus/resource/addresses (picture-address, row-address)
 import maratus/resource/form (
-  Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, press-text, theirs-in, turn-text
+  Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, checksum, press-text, theirs-in
 )
 
 export nothing, Notice (..), notice-part, titled
@@ -124,15 +124,16 @@ data Offer = {
   choices: List (I64, String),
   -- | Whether there are more than these. Then the field also has a search.
   has-more: Bool,
-  -- | The words that this person searches with.
+  -- | The words that this person searches with, and the choice beside the Add button.
   search: String,
+  picked: String,
   -- | The titles of the rows that the form names, as far as this person may see them.
   names: List (I64, String),
 }
 
 -- | For a field that has no choices.
 no-offer: Offer
-no-offer = Offer { choices = [], has-more = False, search = "", names = [] }
+no-offer = Offer { choices = [], has-more = False, search = "", picked = "", names = [] }
 
 -- | The `id` of the field with this name.
 field-id: String -> String
@@ -147,28 +148,30 @@ first-button: Live/LiveNode
 first-button = live!{<button class="unseen" name="form.do" value="save" tabindex="-1" aria-hidden="true">Save</button>}
 
 -- | A field with its label, help and error, or the rows of a link. `preview` is the rendered
--- Markdown while the preview is open. `began` is the first text of an editor that keeps its text
--- in the browser.
-field-part: Input actor r -> Entry -> Offer -> (preview: Option SafeHtml) -> (began: String) -> Live/LiveNode
-field-part about entry offer preview began =
-  let name = entry.name
+-- Markdown while the preview is open. `is-next` says whether to go on here after the answer.
+field-part: Input actor r -> Entry -> Offer -> (preview: Option SafeHtml) -> (is-next: Bool) -> Live/LiveNode
+field-part about entry offer preview is-next =
+  let
+    name = entry.name
+    shared = attributes about entry (is-next && is-none (theirs-in entry))
+    more = after-field about entry offer is-next
   in case about.source of
-    Through link -> picks-part about link entry offer
+    Through link -> picks-part about link entry offer is-next
     In _ Tick -> live!{
       <div class="field tick">
         <div class="name">{label-of about}{help-of about}</div>
         <div class="value">
           <input type="hidden" name={name} value="no">
-          <input type="checkbox" value="yes" checked={entry.typed == "yes"} data-turn={turn-text entry} {attributes about entry}>
-          {around about entry offer}
+          <input type="checkbox" value="yes" checked={entry.typed == "yes"} {shared}>{started entry}
+          {more}
         </div>
       </div>}
     In _ Markdown -> live!{
       <div class="field wide">
         <div class="name">{label-of about}{help-of about}</div>
         <div class="value">
-          {editor about entry began}
-          {around about entry offer}
+          {editor entry shared}{started entry}
+          {more}
           {press-button (Show name) (if is-some preview then "Hide the preview" else "Preview") ("of " <> about.label)}
           {maybe nothing (\content -> live!{<div class="preview">{content}</div>}) preview}
         </div>
@@ -177,10 +180,16 @@ field-part about entry offer preview began =
       <div class="field">
         <div class="name">{label-of about}{help-of about}</div>
         <div class="value">
-          {control about entry offer}
-          {around about entry offer}
+          {control about entry offer shared}
+          {more}
         </div>
       </div>}
+
+-- | The text that this person started from, as a checksum. It belongs right beside the field,
+-- because the page keeps it as it is while the field has a change that the server hasn't
+-- answered.
+started: Entry -> Live/LiveNode
+started entry = live!{<input type="hidden" name={"form.was." <> entry.name} value={entry.base}>}
 
 label-of: Input actor r -> Live/LiveNode
 label-of about = live!{<label for={field-id about.name}>{about.label}@if {about.is-needed} { <span class="needed">required</span>}</label>}
@@ -189,17 +198,21 @@ help-of: Input actor r -> Live/LiveNode
 help-of about = live!{@if {about.help /= ""} {<p class="help" id={field-id about.name <> "-help"}>{about.help}</p>}}
 
 -- | What comes after a field: its error, and the text that others have saved.
-around: Input actor r -> Entry -> Offer -> Live/LiveNode
-around about entry offer = live!{{problem-of entry}{maybe nothing (\theirs -> theirs-of about.label entry (read-out about offer theirs)) (theirs-in entry)}}
+after-field: Input actor r -> Entry -> Offer -> (is-next: Bool) -> Live/LiveNode
+after-field about entry offer is-next =
+  live!{{problem-of entry}{maybe nothing (\theirs -> theirs-of about.label entry (read-out about offer theirs) is-next) (theirs-in entry)}}
 
 problem-of: Entry -> Live/LiveNode
 problem-of entry = live!{@if {entry.problem /= ""} {<p class="problem" id={field-id entry.name <> "-problem"}><span class="unseen">Problem: </span>{entry.problem}</p>}}
 
-theirs-of: (label: String) -> Entry -> (theirs: String) -> Live/LiveNode
-theirs-of label entry theirs = live!{
+theirs-of: (label: String) -> Entry -> (theirs: String) -> (is-next: Bool) -> Live/LiveNode
+theirs-of label entry theirs is-next = live!{
   <div class="theirs" id={field-id entry.name <> "-theirs"}>
     <p>@if {theirs == ""} {This is saved without a value now.} @else {This is saved as <q>{theirs}</q> now.}</p>
-    <p class="buttons">{press-button (Take entry.name) "Use theirs" ("for " <> label)} {press-button (Keep entry.name) "Keep mine" ("for " <> label)}</p>
+    <p class="buttons">
+      <button name="form.do" value={press-text (Take entry.name)} autofocus={is-next}>Use theirs<span class="unseen"> for {label}</span></button>
+      {press-button (Keep entry.name (checksum entry.now)) "Keep mine" ("for " <> label)}
+    </p>
   </div>}
 
 -- | The text of a field as people read it, such as the title of a row for its id.
@@ -214,15 +227,10 @@ read-out about offer text = case about.source of
 titles-of: Offer -> (ids: String) -> String
 titles-of offer text = string/join (map (\id -> maybe "one that you can't see" identity (lookup id offer.names)) (ids-in text)) ", "
 
--- | The attributes that every kind of field has.
-attributes: Input actor r -> Entry -> List Live/LiveAttr
-attributes about entry = append
-  [Live/live-attr "id" (field-id entry.name), Live/live-attr "name" entry.name, Live/live-attr "required" about.is-needed]
-  (described "aria-" about entry)
-
--- | The ids of what describes a field, and whether it has an error.
-described: (start: String) -> Input actor r -> Entry -> List Live/LiveAttr
-described start about entry =
+-- | The attributes that every kind of field has. Some are the ids of what describes it, and
+-- whether it has an error.
+attributes: Input actor r -> Entry -> (is-next: Bool) -> List Live/LiveAttr
+attributes about entry is-next =
   let
     id = field-id entry.name
     by = concat-map identity
@@ -231,35 +239,37 @@ described start about entry =
       , (if is-some (theirs-in entry) then [id <> "-theirs"] else [])
       ]
   in
-    [ Live/live-attr (start <> "describedby") (if is-empty by then None else Some (string/join by " "))
-    , Live/live-attr (start <> "invalid") (if entry.problem == "" then None else Some "true")
+    [ Live/live-attr "id" id
+    , Live/live-attr "name" entry.name
+    , Live/live-attr "required" about.is-needed
+    , Live/live-attr "autofocus" is-next
+    , Live/live-attr "aria-describedby" (if is-empty by then None else Some (string/join by " "))
+    , Live/live-attr "aria-invalid" (if entry.problem == "" then None else Some "true")
     ]
 
--- | A field for what people type or choose. When the server changes what's in it, `data-turn`
--- changes too. The form's script only sets the new text if the field still has the one that it
--- replaces.
-control: Input actor r -> Entry -> Offer -> Live/LiveNode
-control about entry offer =
-  let
-    line = \kind digits -> live!{<input type={kind} inputmode={if digits then Some "numeric" else None} value={entry.typed} data-turn={turn-text entry} {attributes about entry}>}
+-- | A field for what people type or choose. With a search, it has an element of its own, because
+-- the words to search with aren't a change of the field.
+control: Input actor r -> Entry -> Offer -> List Live/LiveAttr -> Live/LiveNode
+control about entry offer shared =
+  let line = \kind digits -> live!{<input type={kind} inputmode={if digits then Some "numeric" else None} value={entry.typed} {shared}>{started entry}}
   in case about.source of
-    In _ Lines -> live!{<textarea rows="5" data-turn={turn-text entry} {attributes about entry}>{"\n" <> entry.typed}</textarea>}
+    In _ Lines -> live!{<textarea rows="5" {shared}>{"\n" <> entry.typed}</textarea>{started entry}}
     In _ Email -> line "email" False
     In _ Number -> line "text" True
     In _ Calendar -> line "date" False
-    In _ (Options options) -> choose about entry options
-    In _ (Refers to) -> live!{{search-for entry.name to offer}{choose about entry (map (\(id, title) -> (string/from-i64 id, title)) (with-chosen entry offer))}}
+    In _ (Options options) -> live!{{choose about entry options shared}{started entry}}
+    In _ (Refers to) -> live!{{search-for entry.name to offer}<div class="choice">{choose about entry (map (\(id, title) -> (string/from-i64 id, title)) (with-chosen entry offer)) shared}{started entry}</div>}
     _ -> line "text" False
 
 -- | A list to choose from. An empty choice is there if a row can do without, or as long as
 -- nothing is chosen.
-choose: Input actor r -> Entry -> List (String, String) -> Live/LiveNode
-choose about entry options =
+choose: Input actor r -> Entry -> List (String, String) -> List Live/LiveAttr -> Live/LiveNode
+choose about entry options shared =
   let
     is-known = any (\(option, _) -> option == entry.typed) options
     none = if about.is-needed && is-known then [] else [("", if about.is-needed then "Choose one" else "None")]
     unknown = if is-known || entry.typed == "" then [] else [(entry.typed, "one that you can't see")]
-  in live!{<select data-turn={turn-text entry} {attributes about entry}>{option-list entry.typed (concat-map identity [none, unknown, options])}</select>}
+  in live!{<select {shared}>{option-list entry.typed (concat-map identity [none, unknown, options])}</select>}
 
 option-list: (chosen: String) -> List (String, String) -> Live/LiveNode
 option-list chosen options = live!{@for (option, label) in {options} {<option value={option} selected={option == chosen}>{label}</option>}}
@@ -280,21 +290,24 @@ search-for name to offer =
         {press-button (Show name) "Find" to.one}
       </div>}
 
--- | An editor for Markdown that keeps its text in the browser. The server only changes the
--- attributes of the outer element: `data-turn` as for other fields, with the new text in
--- `data-text`, and what the editor turns into ARIA attributes of the field. `data-sends` lists
--- the types of events that can leave the editor.
-editor: Input actor r -> Entry -> (began: String) -> Live/LiveNode
-editor about entry began =
-  let text = maybe "" (\turn -> turn.text) entry.turn
-  in live!{
-    <markdown-editor data-turn={turn-text entry} data-text={text} data-sends="input focusout" {described "data-" about entry}>
-      <div id={field-id entry.name <> "-own"} phx-update="ignore"><textarea rows="12" {attributes about entry}>{"\n" <> began}</textarea></div>
-    </markdown-editor>}
+-- | An editor for Markdown: a field with buttons that only the script shows, because it says what
+-- they do.
+editor: Entry -> List Live/LiveAttr -> Live/LiveNode
+editor entry shared = live!{
+  <markdown-editor>
+    <div role="toolbar" aria-label="Markdown" aria-controls={field-id entry.name} phx-update="ignore" hidden>
+      <button type="button" value="bold" aria-keyshortcuts="Control+B">Bold</button>
+      <button type="button" value="italic" aria-keyshortcuts="Control+I">Italic</button>
+      <button type="button" value="link" aria-keyshortcuts="Control+K">Link</button>
+      <button type="button" value="list">List</button>
+      <button type="button" value="quote">Quote</button>
+    </div>
+    <textarea rows="12" {shared}>{"\n" <> entry.typed}</textarea>
+  </markdown-editor>}
 
 -- | The rows of a link: those that are chosen, in their order, and a way to add one.
-picks-part: Input actor r -> Link actor -> Entry -> Offer -> Live/LiveNode
-picks-part about link entry offer =
+picks-part: Input actor r -> Link actor -> Entry -> Offer -> (is-next: Bool) -> Live/LiveNode
+picks-part about link entry offer is-next =
   let
     name = entry.name
     chosen = ids-in entry.typed
@@ -305,15 +318,12 @@ picks-part about link entry offer =
     <div class="field picks" id={field-id name} role="group" aria-labelledby={field-id name <> "-name"} tabindex="-1">
       <div class="name"><span id={field-id name <> "-name"}>{about.label}</span>{help-of about}</div>
       <div class="value">
-        <input type="hidden" name={name <> "[]"} value="">
-        <input type="hidden" name={"form.base." <> name} value={entry.base}>
-        {picked name title is-ordered chosen}
-        {problem-of entry}
-        {maybe nothing (\theirs -> theirs-of about.label entry (titles-of offer theirs)) (theirs-in entry)}
+        <div><input type="hidden" name={name <> "[]"} value="">{started entry}{picked name title is-ordered chosen}</div>
+        {after-field about entry offer is-next}
         {search-for name link.to offer}
         <div class="add">
           <label for={field-id name <> "-add"}>Another {link.to.one}</label>
-          <select id={field-id name <> "-add"} name={"form.add." <> name}>{option-list "" (("", "Choose one") : map (\(id, one) -> (string/from-i64 id, one)) free)}</select>
+          <select id={field-id name <> "-add"} name={"form.add." <> name} autofocus={is-next && is-none (theirs-in entry)}>{option-list offer.picked (("", "Choose one") : map (\(id, one) -> (string/from-i64 id, one)) free)}</select>
           {press-button (Add name) "Add" link.to.one}
         </div>
       </div>

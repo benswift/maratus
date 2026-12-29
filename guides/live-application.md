@@ -168,15 +168,15 @@ An attribute names what the server should hear about:
 | --- | --- |
 | `phx-click` | when somebody clicks on the element |
 | `phx-submit` | when somebody sends the form |
-| `phx-change` | when a field of the form changes. With `phx-debounce="300"` it waits until nobody has typed for 300 ms |
+| `phx-change` | when a field of the form changes. With `phx-debounce="300"` it waits until nobody has typed for 300 ms, or until they leave the field |
 | `phx-focus`, `phx-blur` | when somebody comes to a field, or leaves it |
 | `phx-keydown`, `phx-window-keydown` | when somebody presses a key in the element, or anywhere |
 
 `event.name` is what the attribute says. `field "name" event` is the field of the
 form with this name, or the attribute `phx-value-name`, and `event.fields` has
-all of them. For a `phx-change` there's also `_target` with the name of the field
-that has changed, and for the two about keys, `key`. A browser can send any
-event, whether or not the page has a button for it, so `event` checks what
+all of them. There's also `_target` with the name of the field that somebody has
+changed, come to or left, and for the two about keys, `key`. A browser can send
+any event, whether or not the page has a button for it, so `event` checks what
 somebody may do.
 
 A button with `phx-disable-with="Adding…"` shows this text until the server has
@@ -200,6 +200,24 @@ spaces around it. While somebody types, it only changes once they've left the
 field or sent the form. In a form without a `phx-change`, the fields keep their
 content until the form is sent, or until the server gives them another value
 than before. An `<input>` without a `value` always keeps its content.
+
+An event about a form has the texts of all its fields. If others can change what's
+in the form too, some of these can be older than what the server has. So there's
+a `_target` for each field with a change that the server hasn't answered yet, and
+`field "_target" event` is the newest of them.
+
+`phx-debounce`, `phx-focus` and `phx-blur` can be on the form as well, and are for
+all of its fields then. With `phx-unsaved="yes"` on the form, the browser asks
+before somebody leaves the page. Write `"no"` once nothing in it is new.
+
+After the answer to `phx-submit`, the focus goes to the field in the form with
+`autofocus`, such as the first one with a problem.
+
+A hidden field can say something about the one beside it, such as which version
+of a text somebody has changed. It stays as it is until the server has answered
+the change in the field. In
+[maratus/resource/form](../src/maratus/resource/form.cinch), that shows whether
+two people have changed the same text.
 
 On a slow connection, people can fill in fields before the page's script has
 arrived. The page sends those changes once it's connected. After a reload, and

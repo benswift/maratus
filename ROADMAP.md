@@ -9,29 +9,16 @@
   messages is checked in every order whenever the tests run.
 - **Data** in SQLite or PostgreSQL. Each statement in a project gets a type before
   the program is compiled.
-- **Resources**: lists, forms, links, actions and rights from a declaration.
+- **Resources**: lists, forms, links, actions and rights from a declaration that
+  names each column once. If two people change the same row at the same time, no
+  text is lost.
 - **Tests without a browser**: stories, and random walks through an application.
 - **Manuals** of Cinch packages, and Cinch as WebAssembly in a Vite project.
 
 ## Next: less of it
 
-A review in December 2026 found that several parts are more complicated than
-they need to be. In this order:
-
-1. **A page with a database** in fewer lines. The poll that `maratus new --data`
-   starts with should get from 84 lines to under 60.
-2. **From Markdown to code in smaller steps.** A Markdown site gets a layout of
-   its own as an HTML file, without a compiler. A site that needs more gets the
-   usual one written out as code that it owns.
-3. **No web server inside static sites.** The command shows the site, and the
-   site's program only makes files, which saves 10 of 33 seconds for each build.
-4. **Resources that name a column once**, and the usual add, edit and delete in
-   one call.
-5. **Saving compares versions.** Merging what two people type into the same form
-   takes 600 lines now. Text that isn't saved will still survive, and conflicts
-   will still show.
-6. **Fewer commands and names.** The applications so far use two thirds of what
-   the modules for sites export.
+Fewer commands and names. The applications so far use two thirds of what the
+modules for sites export.
 
 ## Later
 
@@ -43,4 +30,4 @@ they need to be. In this order:
   a template with signing in and roles should come from that.
 - **A release** that a project can use without a checkout of this repository.
 - An error that names the tag that isn't closed, a page in the browser that says
-  why the program ended, and readers for YAML and CSV files.
+  why the program ended, and a reader for CSV files.

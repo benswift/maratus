@@ -1,146 +1,7 @@
-// Scripts for the pages of resources: forms that keep what was typed when the connection
-// breaks, an editor for Markdown, and times in the reader's time zone. The pages also work
-// without this script.
+// Scripts for the pages of resources: an editor for Markdown, and times in the reader's time zone.
+// The pages also work without this script.
 (function () {
   const hooks = (globalThis.maratusHooks ||= {});
-
-  // An entry can have several fields with a name such as `authors[]`.
-  const plain = (name) => name.replace(/\[\]$/, "");
-
-  // The same as `checksum` in maratus/resource/form: 32 bits of FNV-1a.
-  const checksum = (text) => {
-    let sum = 0x811c9dc5;
-    for (const byte of new TextEncoder().encode(text)) sum = Math.imul(sum ^ byte, 0x01000193);
-    return String(sum >>> 0);
-  };
-
-  const typedFields = (form) => [...form.querySelectorAll("input:not([type=hidden]), select, textarea")].filter((field) => field.name);
-  const isTick = (field) => field.type === "checkbox";
-  const textIn = (field) => (isTick(field) ? (field.checked ? "yes" : "no") : field.value);
-  const turnOf = (field) => field.closest("[data-turn]")?.dataset.turn ?? "";
-
-  // The text that the server last gave a field. A widget has it in `data-text`.
-  const givenText = (field) => {
-    const widget = field.closest("[data-text]");
-    if (widget) return widget.dataset.text;
-    if (isTick(field)) return field.defaultChecked ? "yes" : "no";
-    if (field.options) return [...field.options].find((option) => option.defaultSelected)?.value ?? "";
-    return field.defaultValue;
-  };
-
-  const put = (field, text) => {
-    if (isTick(field)) field.checked = text === "yes";
-    else if (field.value !== text) field.value = text;
-    if (field.selectedIndex < 0) field.selectedIndex = 0;
-  };
-
-  // Somebody can type while an update is on its way. So the texts in the browser stay as they
-  // are, unless `data-turn` has changed and names the text that's in the field, and the one
-  // that it started from. Whenever a field changes, by typing or by an update, the hook reports
-  // it as it is then. maratus/resource/form has the server's side.
-  //
-  // The server drops the form when the connection ends. So after a reconnection the hook
-  // sends everything that was in the form before.
-  hooks["maratus-form"] = {
-    mounted() {
-      this.isCut = true;
-      this.isTyped = false;
-      this.shown = [];
-      this.due = new Set();
-      this.fieldsLeft = new Set();
-      this.tries = Number(this.el.dataset.tries);
-      this.added = Number(this.el.dataset.added);
-      const { signal } = (this.gone = new AbortController());
-      addEventListener("beforeunload", (event) => {
-        if (this.el.dataset.changed === "yes" || (this.isCut && this.isTyped)) event.preventDefault();
-      }, { signal });
-      this.el.addEventListener("input", ({ target }) => {
-        this.isTyped = true;
-        this.report(plain(target.name));
-      });
-      // This event has all fields.
-      this.el.addEventListener("submit", () => this.due.clear());
-      // An error that appears while a mouse button is down would move the button under the
-      // mouse, and then there's no click. So the hook sends nothing until the release.
-      this.el.addEventListener("focusout", ({ target }) => {
-        if (!target.name || target.name.startsWith("form.")) return;
-        this.fieldsLeft.add(plain(target.name));
-        this.due.add(plain(target.name));
-        this.send();
-      });
-      addEventListener("pointerdown", () => (this.isPressed = true), { signal, capture: true });
-      for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => {
-        this.isPressed = false;
-        setTimeout(() => this.send());
-      }, { signal, capture: true });
-    },
-    beforeUpdate() {
-      if (this.isCut) {
-        this.held = new FormData(this.el);
-        this.isMine = this.isTyped || this.el.dataset.changed === "yes";
-        if (this.el.dataset.tries !== "0") this.held.set("form.tried", "yes");
-      }
-      this.shown = typedFields(this.el).map((field) => [field, textIn(field), turnOf(field)]);
-    },
-    updated() {
-      for (const [field, text, before] of this.shown) {
-        const turn = turnOf(field), [, over, from, base] = turn.split(" ");
-        const isTurned = turn !== before && over === checksum(text) && from === this.baseOf(field.name);
-        put(field, isTurned ? givenText(field) : text);
-        if (!isTurned) continue;
-        this.setBase(field.name, base);
-        this.report(field.name);
-      }
-      const tries = Number(this.el.dataset.tries), added = Number(this.el.dataset.added);
-      // The focus comes back after an update, so these run after that.
-      if (!this.isCut && added > this.added) queueMicrotask(() => this.startAgain());
-      if (!this.isCut && tries > this.tries) queueMicrotask(() => this.showProblem());
-      this.tries = tries;
-      this.added = added;
-    },
-    disconnected() {
-      this.isCut = true;
-    },
-    reconnected() {
-      this.isCut = false;
-      this.due.clear();
-      if (this.isMine || this.held.get("form.version") !== this.el.elements["form.version"].value) this.pushEvent("typed", this.held);
-    },
-    destroyed() {
-      clearTimeout(this.timer);
-      this.gone.abort();
-    },
-    // The choice beside an Add button isn't part of the form until somebody presses that.
-    report(name) {
-      if (!name || name.startsWith("form.add.")) return;
-      this.due.add(name);
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.send(), 250);
-    },
-    send() {
-      if (this.isCut || this.isPressed || !this.due.size) return;
-      const texts = [...new FormData(this.el)].filter(([name]) => name === "form.base" || this.due.has(plain(name)));
-      this.pushEvent("typed", [...texts, ["form.left", [...this.fieldsLeft].join(" ")]]);
-      this.due.clear();
-      this.fieldsLeft.clear();
-    },
-    // `form.base` has the checksum for each field, as in `name:3254 job:9917`.
-    baseOf(name) {
-      return this.el.elements["form.base"].value.split(" ").find((one) => one.startsWith(name + ":"))?.slice(name.length + 1);
-    },
-    setBase(name, base) {
-      const bases = this.el.elements["form.base"];
-      bases.value = [...bases.value.split(" ").filter((one) => !one.startsWith(name + ":")), name + ":" + base].join(" ");
-    },
-    startAgain() {
-      this.isTyped = false;
-      this.el.reset();
-      this.el.querySelector("input:not([type=hidden]), select, textarea")?.focus();
-    },
-    showProblem() {
-      this.el.querySelector("[aria-invalid=true], .theirs button")?.focus();
-    },
-  };
 
   // Without this, a file with too many bytes is only rejected after the browser has sent it.
   hooks["maratus-file"] = {
@@ -165,65 +26,49 @@
     },
   };
 
-  const tools = [
-    ["Bold", "b", (text) => ["**" + (text || "bold") + "**", 2]],
-    ["Italic", "i", (text) => ["*" + (text || "italic") + "*", 1]],
-    ["Link", "k", (text) => ["[" + (text || "words") + "](https://)", 1]],
-    ["List", null, (text) => [(text || "one").split("\n").map((line) => "- " + line).join("\n"), 2]],
-    ["Quote", null, (text) => [(text || "words").split("\n").map((line) => "> " + line).join("\n"), 2]],
-  ];
+  // What each button of the editor makes of the chosen text, and how many characters come before
+  // it then.
+  const tools = {
+    bold: (text) => ["**" + (text || "bold") + "**", 2],
+    italic: (text) => ["*" + (text || "italic") + "*", 1],
+    link: (text) => ["[" + (text || "words") + "](https://)", 1],
+    list: (text) => [(text || "one").split("\n").map((line) => "- " + line).join("\n"), 2],
+    quote: (text) => [(text || "words").split("\n").map((line) => "> " + line).join("\n"), 2],
+  };
 
-  // The server only changes the attributes of this element. Its children, the text, the
-  // selection and the undo history stay in the browser. An attribute such as `data-invalid`
-  // becomes `aria-invalid` of the field.
+  // The server writes the text as any other field, with a toolbar that's hidden until now.
   customElements.define("markdown-editor", class extends HTMLElement {
-    static observedAttributes = ["data-invalid", "data-describedby"];
-
     connectedCallback() {
-      if (this.field) return;
-      this.field = this.querySelector("textarea");
-      if (!this.field) return;
-      const sent = (this.dataset.sends || "").split(" ");
-      for (const type of ["click", "input", "change", "keydown", "keyup", "focusin", "focusout"])
-        if (!sent.includes(type)) this.addEventListener(type, (event) => event.stopPropagation());
-      this.field.before(this.toolbar());
-      this.field.addEventListener("keydown", (event) => {
-        const tool = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && tools.find(([, key]) => key === event.key);
-        if (!tool) return;
-        event.preventDefault();
-        this.use(tool);
-      });
-    }
-
-    toolbar() {
-      const bar = document.createElement("div");
-      bar.setAttribute("role", "toolbar");
-      bar.setAttribute("aria-label", "Markdown");
-      bar.setAttribute("aria-controls", this.field.id);
-      const buttons = tools.map((tool, at) => {
-        const [name, key] = tool, button = document.createElement("button");
-        button.type = "button";
-        button.textContent = name;
-        button.tabIndex = at === 0 ? 0 : -1;
-        if (key) button.setAttribute("aria-keyshortcuts", "Control+" + key.toUpperCase());
-        button.addEventListener("click", () => this.use(tool));
-        return button;
-      });
+      const bar = this.querySelector("[role=toolbar]"), field = this.querySelector("textarea");
+      if (!bar?.hidden || !field) return;
+      const buttons = [...bar.querySelectorAll("button")];
+      // The Tab key leads to one of them, and the arrow keys to the others.
+      const lead = (to) => buttons.forEach((button) => (button.tabIndex = button === to ? 0 : -1));
+      lead(buttons[0]);
+      bar.hidden = false;
+      // The mouse leaves the focus in the text.
+      bar.addEventListener("mousedown", (event) => event.preventDefault());
+      bar.addEventListener("click", ({ target }) => buttons.includes(target) && this.use(target.value, field));
       bar.addEventListener("keydown", (event) => {
         const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key], at = buttons.indexOf(event.target);
         if (!step || at < 0) return;
         event.preventDefault();
         const next = buttons[(at + step + buttons.length) % buttons.length];
-        buttons.forEach((button) => (button.tabIndex = button === next ? 0 : -1));
+        lead(next);
         next.focus();
       });
-      bar.append(...buttons);
-      return bar;
+      field.addEventListener("keydown", (event) => {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+        const button = buttons.find((one) => one.getAttribute("aria-keyshortcuts") === "Control+" + event.key.toUpperCase());
+        if (!button) return;
+        event.preventDefault();
+        this.use(button.value, field);
+      });
     }
 
-    use([, , change]) {
-      const field = this.field, from = field.selectionStart, chosen = field.value.slice(from, field.selectionEnd);
-      const [text, before] = change(chosen);
+    use(tool, field) {
+      const from = field.selectionStart, chosen = field.value.slice(from, field.selectionEnd);
+      const [text, before] = tools[tool](chosen);
       field.focus();
       // `insertText` is the only way to insert a text so that the browser can undo it.
       if (!document.execCommand("insertText", false, text)) {
@@ -231,12 +76,6 @@
         field.dispatchEvent(new InputEvent("input", { bubbles: true }));
       }
       if (!chosen) field.setSelectionRange(from + before, from + before + text.split("\n")[0].replace(/[*[\]>-]|\(https:\/\/\)/g, "").trim().length);
-    }
-
-    attributeChangedCallback(name, before, after) {
-      const attribute = name.replace("data-", "aria-");
-      if (after === null) this.field?.removeAttribute(attribute);
-      else this.field?.setAttribute(attribute, after);
     }
   });
 

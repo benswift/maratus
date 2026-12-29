@@ -4,7 +4,7 @@
 //     node tests/browser.mjs COMMAND COUNTER [PART]...
 //
 // COMMAND is maratus, and COUNTER is tests/programs/counter.cinch, built. The parts are dev,
-// live and notes.
+// live, notes and forms.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -278,7 +278,7 @@ async function noting(browser) {
   await page.press("x");
   await page.run(() => document.querySelector("#watched").blur());
   await page.until(answered);
-  check("notes: a field says when somebody comes, goes and presses a key", (await page.run(notes)) === "slow by=2; focus from=field watched=w; key from=field watched=w key=x; window from=window key=x; blur from=field watched=xw", await page.run(notes));
+  check("notes: a field says when somebody comes, goes and presses a key", (await page.run(notes)) === "slow by=2; focus from=field watched=w _target=watched; key from=field watched=w _target=watched key=x; window from=window key=x; blur from=field watched=xw _target=watched", await page.run(notes));
 
   // Fields whose names a form has properties for
   await page.click("#id");
@@ -334,6 +334,104 @@ async function noting(browser) {
   await server.stop();
 }
 
+/** Forms that others save too. The page waits a second after the last key before it tells the
+ *  server what somebody has typed. */
+async function forming(browser) {
+  const server = await start(counter, ["0"]), url = server.address + "/card";
+  const answered = () => document.documentElement.dataset.live === "connected" && !line.asked.length;
+  /** The events since the last call, without the texts of the form. */
+  let heard = 0;
+  const events = async (page) => {
+    await page.until(answered);
+    const all = (await page.run(() => document.querySelector("#notes").textContent)).split("; "), some = all.slice(heard);
+    heard = all.length;
+    return some.map((one) => one.replace(/version=\d+ /, "")).join("; ");
+  };
+  const open = async () => {
+    heard = 0;
+    const page = await browser.open(url);
+    await page.until(answered);
+    return page;
+  };
+  const go = (page, id) => page.run((id) => document.getElementById(id).focus(), id);
+  const others = (name, text) => fetch(`${server.address}/save?name=${name}&text=${text}`, { redirect: "manual" });
+  const hidden = () => ["version", "title-from", "note-from", "title", "note"].map((id) => document.getElementById(id).value).join();
+  const where = () => document.activeElement.id;
+
+  const page = await open();
+  await page.click("#title");
+  await page.run(() => document.querySelector("#title").setSelectionRange(3, 3));
+  await page.type("m");
+  await go(page, "note");
+  const left = await events(page);
+  check("forms: the server gets a text at once when somebody leaves the field", left === "typed title=Adam note= _target=title; left title=Adam _target=title", left);
+  await page.type("n");
+  await page.press("Enter");
+  await pause(1300);
+  const saved = await events(page);
+  check("forms: and once, if they send the form before that", saved === "save title=Adam note=n _target=note", saved);
+
+  await page.run(() => line.hold(true));
+  await page.type("o");
+  await go(page, "title");
+  await page.type("s");
+  await go(page, "note");
+  await page.type("t");
+  await go(page, "save");
+  const asked = await page.run(() => line.asked.filter((words) => words.startsWith("typed")).map((words) => words.replace(/.*?&_target/, "_target")).join("; "));
+  check("forms: an event names each field with a change that has no answer yet, the newest last", asked === "_target=note; _target=note&_target=title; _target=title&_target=note", asked);
+  await page.run(() => line.hold(false));
+  await events(page);
+
+  await go(page, "title");
+  await page.type("x");
+  await others("title", "Eve");
+  await others("note", "new");
+  await page.until(() => document.querySelector("#note").value === "new");
+  const during = await page.run(hidden);
+  await go(page, "save");
+  await events(page);
+  const after = await page.run(hidden);
+  check("forms: until there's an answer, a hidden field around a changed one stays too", /^1,1,3,\w*x\w*,new$/.test(during) && /^3,2,3,\w*x\w*,new$/.test(after), `${during} ${after}`);
+
+  await page.go(server.address + "/notes");
+  check("forms: the browser asks before it leaves one that isn't saved", page.questions.splice(0).join() === "beforeunload");
+
+  // The error is there once somebody has left the field, and moves the button.
+  const second = await open();
+  await second.click("#title");
+  await second.run(() => {
+    document.querySelector("#title").select();
+    document.execCommand("delete");
+  });
+  const before = await second.run(() => document.querySelector("#save").getBoundingClientRect().top);
+  await second.click("#save", { hold: 300 });
+  const pressed = await events(second);
+  const moved = await second.run(() => document.querySelector("#save").getBoundingClientRect().top);
+  check("forms: a click counts, though an error is about to move the button", /; save title= note= _target=title(; left)?$/.test(pressed) && moved > before + 10, `${pressed} ${moved - before}`);
+  check("forms: after that, the focus goes where the server says", (await second.run(where)) === "title", await second.run(where));
+  await second.run(() => line.hold(true));
+  await second.click("#save");
+  await go(second, "note");
+  await second.run(() => line.hold(false));
+  await events(second);
+  check("forms: unless somebody has gone on already", (await second.run(where)) === "note", await second.run(where));
+
+  await go(second, "title");
+  await second.type("Eve");
+  await second.press("Enter");
+  await events(second);
+  await second.go(server.address + "/notes");
+  check("forms: the browser doesn't ask if it's saved", second.questions.splice(0).join() === "", second.questions.join());
+  const third = await open();
+  await third.click("#note");
+  await third.type("o");
+  await third.go(server.address + "/notes");
+  check("forms: but if the server hasn't heard of a change", third.questions.splice(0).join() === "beforeunload");
+  check("forms: the pages reported no problem", !page.problems.length && !second.problems.length && !third.problems.length, page.problems.concat(second.problems, third.problems).join("\n"));
+  await server.stop();
+}
+
 const folder = mkdtempSync(join(tmpdir(), "maratus-"));
 const browsers = { Chrome: chrome };
 if (whichFirefox()) browsers.Firefox = firefox;
@@ -343,7 +441,7 @@ try {
     where = name;
     const browser = await open(), own = join(folder, name);
     mkdirSync(own);
-    const parts = { dev: developing, live: living, notes: noting };
+    const parts = { dev: developing, live: living, notes: noting, forms: forming };
     for (const [part, run] of Object.entries(parts))
       if (!words.length || words.includes(part)) await run(browser, own).catch((error) => check(error.message, false, error.stack));
     await browser.close();

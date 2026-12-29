@@ -70,7 +70,7 @@ const until = async (true_, limit = 10_000) => {
 };
 const timed = async (promise) => { const from = performance.now(), value = await promise; return [value, Math.round(performance.now() - from)]; };
 const versionIn = (page) => /name="form\.version" value="(\d+)"/.exec(page.html ?? page.text)?.[1];
-const save = (page, fields) => page.event("save", { "form.version": versionIn(page), "form.do": "save", ...fields });
+const save = (page, fields) => page.event("save", [...Object.entries({ "form.version": versionIn(page), "form.do": "save", ...fields }), ...Object.keys(fields).map((name) => ["_target", name])]);
 const plain = (html) => html.replaceAll("&#39;", "'").replaceAll("&amp;", "&");
 const says = (answer, text) => plain(typeof answer === "string" ? answer : JSON.stringify(answer)).includes(text);
 const person = (server, id) => server.sql(`SELECT name, version FROM person WHERE id = ${id}`)[0].join(" ");
