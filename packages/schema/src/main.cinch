@@ -1,6 +1,7 @@
 -- Writes a Cinch module with the tables and statements of a project. `maratus schema` runs this.
 --
--- It runs the migrations in migrations/sqlite on a database in memory, and checks the project's
+-- It runs the migrations in migrations/sqlite on a database in memory, and those in
+-- migrations/postgres on the server in $POSTGRES_SOCKET. Then it checks the project's
 -- statements.sql on the tables that they make. The module is src/schema.cinch, or another
 -- schema.cinch below src if this has written it before.
 import algebra/semigroup
@@ -17,7 +18,8 @@ import maratus/terminal (
 
 import schema/facts (Facts)
 import schema/module (is-made, module-of, same-options)
-import schema/sqlite (facts-of)
+import schema/postgres as postgres
+import schema/sqlite as sqlite
 
 main: Program Int
 main = do
@@ -48,10 +50,17 @@ data Made = { name: String, text: String, count: String }
 made: [IO] Result (List Problem) Made
 made = do
   name <-? output
-  migrations <- scripts "migrations/sqlite"
-  _ <-? if is-empty migrations then Err [problem "" 0 "There have to be migrations in migrations/sqlite"] else Ok ()
+  for-sqlite <- scripts "migrations/sqlite"
+  for-postgres <- scripts "migrations/postgres"
   stated <- read-text "statements.sql"
-  facts <-? facts-of migrations (maybe "" identity stated)
+  let statements = maybe "" identity stated
+  facts <-? (case (for-sqlite, for-postgres) of
+    ([], []) -> Err [problem "" 0 "There have to be migrations in migrations/sqlite or migrations/postgres"]
+    ([], _) -> postgres/facts-of for-postgres statements
+    (_, []) -> sqlite/facts-of for-sqlite statements
+    _ -> do
+      on-sqlite <-? sqlite/facts-of for-sqlite statements
+      postgres/facts-beside on-sqlite for-postgres statements)
   let (text, twice) = module-of facts
   case append (map (same name) twice) (same-options facts) of
     [] -> Ok (Made { name, text, count = counted facts })
@@ -89,8 +98,11 @@ same file name = problem "" 0 (file <> " would have two things called " <> name 
 
 counted: Facts -> String
 counted facts =
-  let many = \count what -> string/from-nat count <> " " <> what <> (if count == 1 then "" else "s")
+  let
+    many = \count what -> string/from-nat count <> " " <> what <> (if count == 1 then "" else "s")
+    is-both = not (is-empty facts.sqlite || is-empty facts.postgres)
   in many (length-nat facts.tables) "table" <> " and " <> many (length-nat facts.statements) "statement"
+    <> (if is-both then ", the same on SQLite and PostgreSQL" else "")
 
 -- | Write the module if it has changed, or only say that it has.
 finish: (is-check: Bool) -> Made -> [IO] Int

@@ -1,0 +1,103 @@
+-- Which tables a statement uses, by the tree that PostgreSQL makes of it, and which of them only
+-- give the rows that somebody may see. Each `may_see` in it is a function with a number here.
+import algebra/semigroup
+import data/list (concat, length-nat)
+import data/string as string
+
+import schema/policies (Use)
+import schema/postgres/trees (Fields, Made, Several, Tree, Word, part, said)
+
+export Names (..), uses-in, conditions
+
+data Names = {
+  -- | Each table and view by its number, and whether it's a view.
+  relations: List (String, (String, Bool)),
+  -- | The functions that stand for a `may_see`, by their numbers.
+  marks: List (String, String),
+}
+
+-- | A `may_see` about a table of the query that's this many levels further out.
+data Mark = { name: String, level: Nat, table: String }
+
+data Found = { uses: List Use, marks: List Mark }
+
+uses-in: Names -> List Tree -> List Use
+uses-in names trees = concat-map (\tree -> (found-in names tree).uses) trees
+
+found-in: Names -> Tree -> Found
+found-in names tree = case tree of
+  Word _ -> Found { uses = [], marks = [] }
+  Several all -> together (map (\one -> found-in names one) all)
+  Made kind fields ->
+    let inside = together (concat-map (\(_, trees) -> map (\one -> found-in names one) trees) fields)
+    in case (kind, mark-in names tree) of
+      ("QUERY", _) -> in-query names fields inside
+      (_, Some mark) -> Found { ..inside, marks = mark : inside.marks }
+      _ -> inside
+
+together: List Found -> Found
+together all = Found { uses = concat-map (\one -> one.uses) all, marks = concat-map (\one -> one.marks) all }
+
+mark-in: Names -> Tree -> Option Mark
+mark-in names tree = case tree of
+  Made "FUNCEXPR" fields -> case (lookup (said "funcid" fields) names.marks, part "args" fields) of
+    (Some name, [Made "VAR" its]) -> Some (Mark { name, level = level-of (said "varlevelsup" its), table = said "varno" its })
+    _ -> None
+  _ -> None
+
+level-of: String -> Nat
+level-of text = length-nat (take-until text ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
+
+take-until: String -> List String -> List String
+take-until text all = let (before, _) = span (_ /= text) all in before
+
+-- | A query, whose own tables have the numbers 1, 2 and so on.
+in-query: Names -> Fields -> Found -> Found
+in-query names fields inside =
+  let
+    seen = concat-map (\one -> (held names one).seen) (part "jointree" fields)
+    here = filter (\mark -> mark.level == 0) inside.marks
+    use-of = \(at, entry) -> case entry of
+      -- `excluded`, the new row in an ON CONFLICT, has the kind `c`.
+      Made _ its | said "rtekind" its == "0" && said "relkind" its /= "c" ->
+        let
+          number = string/from-nat (at + 1)
+          (table, is-view) = maybe ("", True) identity (lookup (said "relid" its) names.relations)
+          alias = concat-map (\one -> case one of
+            Made _ names -> [said "aliasname" names]
+            _ -> []) (part "eref" its)
+        in Some (Use
+          { table, is-view, alias = string/concat-all alias, is-seen = elem number seen
+          , about = map (\mark -> mark.name) (filter (\mark -> mark.table == number) here)
+          })
+      _ -> None
+  in Found
+    { uses = append (filter-map use-of (indexed (part "rtable" fields))) inside.uses
+    , marks = map (\mark -> Mark { ..mark, level = saturating-sub mark.level 1 }) (filter (\mark -> mark.level > 0) inside.marks)
+    }
+
+-- | The numbers of the tables in a part of a FROM, and of those with a `may_see` that each row
+-- has to pass.
+data Held = { tables: List String, seen: List String }
+
+held: Names -> Tree -> Held
+held names tree = case tree of
+  Made "RANGETBLREF" fields -> Held { tables = [said "rtindex" fields], seen = [] }
+  Made _ fields ->
+    let
+      parts = concat-map (\(side, trees) -> if elem side ["larg", "rarg", "fromlist"] then map (\one -> (side, held names one)) trees else []) fields
+      -- For a left, a full and a right join: the sides whose rows are there without the condition
+      kept = maybe [] identity (lookup (said "jointype" fields) [("1", ["larg"]), ("2", ["larg", "rarg"]), ("3", ["rarg"])])
+      decided = concat-map (\(side, one) -> if elem side kept then [] else one.tables) parts
+      about = filter-map (\one -> case mark-in names one of
+        Some mark | mark.level == 0 && elem mark.table decided -> Some mark.table
+        _ -> None) (concat-map conditions (part "quals" fields))
+    in Held { tables = concat-map (\(_, one) -> one.tables) parts, seen = append (concat-map (\(_, one) -> one.seen) parts) about }
+  _ -> Held { tables = [], seen = [] }
+
+-- | The conditions that all have to be true.
+conditions: Tree -> List Tree
+conditions tree = case tree of
+  Made "BOOLEXPR" fields | said "boolop" fields == "and" ->
+    concat-map (\(name, trees) -> if name == "args" then concat-map (\one -> conditions one) trees else []) fields
+  _ -> [tree]

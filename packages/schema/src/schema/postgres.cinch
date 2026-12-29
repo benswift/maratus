@@ -1,0 +1,267 @@
+-- What PostgreSQL makes of a project's migrations and statements. Its catalog has the tables, and
+-- the types of what a statement takes and gives. `schema/postgres/values` and
+-- `schema/postgres/uses` read the rest in the tree of the statement.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/list (concat, indexed, nub, zip, zip3)
+import data/string as string
+import text/scan as scan
+
+import maratus/problem (Checked, Fine, Problem, Wrong, all-of, problem, to-result)
+import maratus/words (replace, split, without-end, without-start)
+
+import checker/names (field-name, is-value-name, type-name)
+import checker/source (Asked)
+import checker/source as source
+import schema/comments (Note, comments-in, notes-in)
+import schema/compare (differences, on-both, plain, type-on-postgres)
+import schema/facts (
+  Column, Constraint, Day, Facts, Flag, Holds, IdOf, Moment, OneOf, Reference, Statement, Step,
+  Table, Value, Whole, Words
+)
+import schema/pieces (numbered, parameters-in, pieces-of)
+import schema/policies (with-policies)
+import schema/postgres/server (Mistake, Said, answers, pairs-of, rows-of, statement-name)
+import schema/postgres/trees (Fields, Made, Several, Tree, Word, said, trees-in)
+import schema/postgres/uses (Names, uses-in)
+import schema/postgres/values (
+  Around, Columns, Known, Plain, Typed, columns, given-to, names-in, nowhere
+)
+
+export facts-of, facts-beside
+
+-- | The tables and statements of a project, from the names and texts of its migrations and the
+-- text of its statements.sql.
+facts-of: List (String, String) -> (statements: String) -> [IO] Result (List Problem) Facts
+facts-of files statements = do
+  let (asked, misread) = source/read "statements.sql" statements
+  _ <-? problems-or-none (map (\one -> problem one.place.file one.place.line one.why) misread)
+  said <-? answers files (map (\one -> (numbered one.sql (parameters-in one.sql), None)) asked.statements)
+  tables <-? to-result (tables-in said (concat-map (\(_, sql) -> comments-in sql) (reverse files)))
+  let around = around-in said
+  stated <-? to-result (all-of (map (statement-of said around (notes-in statements)) (indexed asked.statements)))
+  _ <-? problems-or-none (alike-rows asked.statements tables stated)
+  Ok (Facts { tables, statements = stated, sqlite = [], shape = "", postgres = steps files })
+
+-- | The same for a project that has SQLite as well, whose facts are these. PostgreSQL has to have
+-- the same tables, and statements that give the same types.
+facts-beside: Facts -> List (String, String) -> (statements: String) -> [IO] Result (List Problem) Facts
+facts-beside facts files statements = do
+  let
+    (asked, _) = source/read "statements.sql" statements
+    both = zip asked.statements facts.statements
+    typed = map (\(one, its) -> (numbered one.sql (parameters-in one.sql), Some (map (\value -> type-on-postgres value.holds) its.takes))) both
+  said <-? answers files typed
+  tables <-? to-result (tables-in said [])
+  _ <-? problems-or-none (append (differences facts.tables tables) (concat-map (\(at, (one, its)) -> other-types said at one its) (indexed both)))
+  Ok (Facts { ..facts, tables = on-both facts.tables tables, postgres = steps files })
+
+-- | What PostgreSQL finds wrong with a statement that SQLite accepts.
+other-types: Said -> Nat -> Asked -> Statement -> List Problem
+other-types said at one its =
+  let wrong = \line why -> problem one.place.file line (one.name <> ": " <> why)
+  in case (lookup (statement-name at) said.mistakes, types-of said at) of
+    (Some found, _) -> [wrong (line-in one found.line) ("PostgreSQL says " <> with-names (parameters-in one.sql) found.what)]
+    (_, Some (_, given)) -> filter-map (\(value, type-of) ->
+      if holds-by type-of == Some (plain value.holds) then None
+        else Some (wrong one.place.line (value.name <> " is " <> type-of <> " on PostgreSQL, and has to be " <> type-on-postgres value.holds))) (zip its.gives given)
+    _ -> [wrong one.place.line "PostgreSQL has said nothing about it"]
+
+problems-or-none: List Problem -> Result (List Problem) Unit
+problems-or-none problems = if is-empty problems then Ok () else Err problems
+
+steps: List (String, String) -> List Step
+steps files = map (\(file, sql) -> Step { name = named file, checksum = "", fingerprint = "", sql }) files
+
+named: (file: String) -> String
+named file = maybe file identity (without-end ".sql" (maybe file identity (last (split "/" file))))
+
+-- Tables
+
+-- | A column of a table or a view, as the catalog has it.
+data Stored = {
+  number: String,
+  table: String,
+  is-view: Bool,
+  at: String,
+  name: String,
+  type-of: String,
+  is-optional: Bool,
+  has-default: Bool,
+  parent: String,
+}
+
+stored-in: Said -> List Stored
+stored-in said = filter-map (\row -> case row of
+  [number, table, is-view, at, name, type-of, is-set, has-default, parent] -> Some (Stored
+    { number, table, is-view = is-view == "t", at, name, type-of, is-optional = is-set /= "t", has-default = has-default == "t", parent })
+  _ -> None) (rows-of said "column")
+
+labels-of: Said -> Stored -> List String
+labels-of said column = filter-map (\row -> case row of
+  [table, name, label] | table == column.table && name == column.name -> Some label
+  _ -> None) (rows-of said "label")
+
+holds-in: Said -> Stored -> Option Holds
+holds-in said column = map (\holds -> case holds of
+  Whole | column.parent /= "" -> IdOf column.parent
+  Words | not (is-empty (labels-of said column)) -> OneOf column.table column.name
+  _ -> holds) (holds-by column.type-of)
+
+holds-by: (type-of: String) -> Option Holds
+holds-by type-of = lookup type-of [("bigint", Whole), ("text", Words), ("boolean", Flag), ("date", Day), ("timestamp with time zone", Moment)]
+
+usable: String
+usable = "Use bigint, text, boolean, date or timestamptz"
+
+tables-in: Said -> (comments: List (String, List String)) -> Checked (List Table)
+tables-in said comments =
+  let
+    all = filter (\one -> not one.is-view) (stored-in said)
+    comment = \name -> maybe [] identity (lookup name comments)
+    column-of = \one -> case holds-in said one of
+      None -> Wrong [problem "migrations/postgres" 0 (one.table <> "." <> one.name <> " is " <> one.type-of <> ". " <> usable)]
+      Some holds -> Fine (Column
+        { name = one.name, holds, is-optional = one.is-optional, has-default = one.has-default
+        , texts = labels-of said one, comment = comment (one.table <> "." <> one.name) })
+    rules = \table -> filter-map (\row -> case row of
+      [about, name, column, usual] | about == table -> Some (Constraint { name, column, usual })
+      _ -> None) (rows-of said "rule")
+    references = \table -> filter-map (\row -> case row of
+      [about, columns, parent, on-delete] | about == table -> Some (Reference { columns = split "," columns, parent, on-delete })
+      _ -> None) (rows-of said "reference")
+  in all-of (map (\name -> (\found -> Table { name, comment = comment name, columns = found, references = references name, rules = rules name })
+    <$> all-of (map column-of (filter (\one -> one.table == name) all))) (nub (map (\one -> one.table) all)))
+
+-- | What the values of a statement can refer to. A view can use those that were there before it.
+around-in: Said -> Around
+around-in said =
+  let
+    all = filter (\one -> not one.is-view) (stored-in said)
+    known-of = \one -> Known
+      { is-optional = one.is-optional
+      , sort = (case holds-in said one of
+          Some (IdOf table) -> Typed (IdOf table)
+          Some (OneOf table column) -> Typed (OneOf table column)
+          _ -> Plain)
+      }
+    relations = map (\number -> (number, map (\one -> (one.at, known-of one)) (filter (\one -> one.number == number) all))) (nub (map (\one -> one.number) all))
+    base = Around { ..nowhere, relations, names = pairs-of said "name" }
+  in foldl (\around (number, tree) -> Around
+    { ..around, relations = append around.relations [(number, concat-map (\one -> columns around one) (trees-in tree))] }) base (pairs-of said "view")
+
+-- Statements
+
+statement-of: Said -> Around -> List Note -> (Nat, Asked) -> Checked Statement
+statement-of said around notes (at, one) =
+  let
+    wrong why = problem one.place.file one.place.line (one.name <> why)
+    names = parameters-in one.sql
+  in case (lookup (statement-name at) said.mistakes, types-of said at) of
+    (Some found, _) -> Wrong [problem one.place.file (line-in one found.line) (one.name <> ": " <> with-names names found.what)]
+    (_, None) -> Wrong [wrong ": PostgreSQL has said nothing about it"]
+    (_, Some (taken, given)) ->
+      let
+        trees = trees-in (maybe "" identity (lookup (statement-name at) (pairs-of said "tree")))
+        query = concat (take 1 (concat-map queries trees))
+        known-given = given-to around trees (map (\(place, _) -> string/from-nat (place + 1)) (indexed names))
+        rows = concat-map (\tree -> columns (Around { ..around, given = known-given }) tree) trees
+        note = find (\its -> its.name == one.name) notes
+        uses = uses-in (Names { relations = relations-of said, marks = pairs-of said "mark" }) trees
+        takes = all-of (map (value-of wrong) (zip3 names taken (map (\(_, known) -> known) known-given)))
+        gives = all-of (map (value-of wrong) (zip3 (names-in query) given (map (\(_, known) -> known) rows)))
+        pieces = with-policies wrong (maybe [] (\its -> its.open) note) one.sql uses (pieces-of one.sql names)
+        is-true = \field -> said-by field query == "true"
+        make taking giving found = Statement
+          { name = one.name, comment = maybe [] (\its -> its.comment) note, takes = taking, gives = giving, pieces = found
+          , is-reading = said-by "commandType" query == "1" && not (is-true "hasModifyingCTE") && not (is-true "hasForUpdate")
+          , row = if length giving > 1 || one.row /= None then Some (type-name (maybe one.name identity one.row) <> "Row") else None
+          }
+      in case misnamed wrong one names (names-in query) of
+        [] -> make <$> takes <*> gives <*> pieces
+        problems -> Wrong problems
+
+said-by: String -> Fields -> String
+said-by = said
+
+queries: Tree -> List Fields
+queries tree = case tree of
+  Made _ fields -> [fields]
+  Several all -> concat-map (\one -> queries one) all
+  Word _ -> []
+
+types-of: Said -> Nat -> Option (List String, List String)
+types-of said at = head (filter-map (\row -> case row of
+  [name, taken, given] | name == statement-name at -> Some (listed taken, listed given)
+  _ -> None) (rows-of said "types"))
+
+listed: String -> List String
+listed words = if words == "" then [] else split "," words
+
+relations-of: Said -> List (String, (String, Bool))
+relations-of said = nub (map (\one -> (one.number, (one.table, one.is-view))) (stored-in said))
+
+-- | The line in statements.sql. The first one that PostgreSQL gets has the name for it.
+line-in: Asked -> Option Nat -> Nat
+line-in one line = case line of
+  Some number | number > 2 -> one.first + saturating-sub number 2
+  _ -> one.first
+
+-- | PostgreSQL's words with the names of the parameters, which it only knows by their numbers.
+with-names: List String -> String -> String
+with-names names what =
+  let
+    said = foldl (\words (at, name) -> replace ("$" <> string/from-nat (at + 1)) name words) what (reverse (indexed names))
+    unclear = head (filter (\name -> said == "could not determine data type of parameter " <> name) names)
+  in maybe said (\name -> said <> ". Say it where it stands first, as in CAST(" <> name <> " AS bigint)") unclear
+
+without-sign: String -> String
+without-sign name = maybe name identity (without-start ":" name)
+
+value-of: (wrong: String -> Problem) -> (String, String, Known) -> Checked Value
+value-of wrong (name, type-of, known) =
+  let
+    value = \holds -> Fine (Value { name = without-sign name, holds, is-optional = known.is-optional })
+    itself = if without-start ":" name == None then "…" else name
+  in case (holds-by type-of, known.sort) of
+    (None, _) -> Wrong [wrong (": " <> name <> " is " <> type-of <> ". " <> usable <> ", as in CAST(" <> itself <> " AS bigint)")]
+    (Some Whole, Typed (IdOf table)) -> value (IdOf table)
+    (Some Words, Typed (OneOf table column)) -> value (OneOf table column)
+    (Some holds, _) -> value holds
+
+-- | What's wrong with the names of a statement, its parameters and its results.
+misnamed: (wrong: String -> Problem) -> Asked -> (takes: List String) -> (gives: List String) -> List Problem
+misnamed wrong one takes gives = map wrong (concat
+  [if is-value-name one.name then [] else [": a name has small letters and digits, with dashes between the words, and isn't a word that Cinch reserves"]
+  , if maybe True is-value-name one.row then [] else [": \"-- row:\" takes a name like those of statements and tables"]
+  , if is-empty one.takes && is-empty one.gives then [] else [": \"-- takes:\" and \"-- gives:\" are for SQLite. PostgreSQL knows the types, and a CAST gives a value another one"]
+  , map (\name -> ": the parameter " <> name <> " needs a name, as in :id") (filter (\name -> without-start ":" name == None) takes)
+  , map (\name -> ": two parameters would be the field \"" <> name <> "\". Give one of them another name") (twice (map field-name takes))
+  , if length gives < 2 then [] else append
+      (map (\(at, _) -> ": column " <> string/from-nat (at + 1) <> " needs a name, as in \"… AS total\"") (filter (\(_, name) -> name == "?column?") (indexed gives)))
+      (map (\name -> ": two columns would be the field \"" <> name <> "\". Give one of them another name") (twice (map field-name (filter (_ /= "?column?") gives))))
+  ])
+
+twice: List String -> List String
+twice names = case names of
+  [] -> []
+  name : rest -> if elem name rest then name : filter (_ /= name) (twice rest) else twice rest
+
+-- | Statements that give their rows the same name have to give the same columns, and so do those
+-- that call them after a table.
+alike-rows: List Asked -> List Table -> List Statement -> List Problem
+alike-rows asked tables statements =
+  let
+    of-tables = map (\table -> (type-name table.name <> "Row", map (\one -> (field-name one.name, one.holds, one.is-optional)) table.columns)) tables
+    with-one = \(known, problems) (one, statement) -> case statement.row of
+      None -> (known, problems)
+      Some row ->
+        let given = map (\one -> (field-name one.name, one.holds, one.is-optional)) statement.gives
+        in case lookup row known of
+          None -> ((row, given) : known, problems)
+          Some fields | fields == given -> (known, problems)
+          Some _ -> (known, problem one.place.file one.place.line (string/concat-all [one.name, ": its rows aren't like the other rows that are called ", row
+            , ". Give the same columns in the same order, or name them differently with \"-- row:\""]) : problems)
+    (_, all) = foldl with-one (of-tables, []) (zip asked statements)
+  in reverse all

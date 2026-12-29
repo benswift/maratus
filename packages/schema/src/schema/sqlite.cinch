@@ -29,12 +29,14 @@ import checker/values (Class, class-name)
 import checker/values as values
 import schema/comments (Note, comments-in, notes-in)
 import schema/facts (
-  Column, Day, Facts, Flag, Holds, IdOf, Moment, OneOf, Statement, Step, Table, Value, Whole, Words
+  Column, Constraint, Day, Facts, Flag, Holds, IdOf, Moment, OneOf, Statement, Step, Table, Value,
+  Whole, Words
 )
+import schema/facts as facts
 import schema/module (type-in)
 import schema/pieces (marked, pieces-of)
 import schema/policies (Use, with-policies)
-import schema/uses (conditions, uses-in)
+import schema/sqlite/uses (conditions, uses-in)
 import sqlite (Conn, Error, ReadWrite)
 import sqlite as sqlite
 
@@ -122,7 +124,13 @@ table-of rules all comments table =
     else case columns of
       Wrong problems -> Wrong problems
       Fine found -> Fine (Table
-        { name = table.name, comment = said (lookup table.name comments), columns = found, rules = rules-of table found })
+        { name = table.name, comment = said (lookup table.name comments), columns = found
+        , references = map (reference-in all) table.references, rules = rules-of table found })
+
+reference-in: Schema -> Reference -> facts/Reference
+reference-in all one = facts/Reference
+  { columns = map (\link -> link.column) one.links, on-delete = one.on-delete
+  , parent = maybe one.parent (\table -> table.name) (schema/table-named all one.parent) }
 
 column-of: Schema -> schema/Table -> (allowed: List Expr) -> (comments: List (String, List String)) -> schema/Column -> Checked Column
 column-of all table allowed comments column =
@@ -173,13 +181,13 @@ is-day column condition = case condition of
 
 -- | The names that a program gets when a write breaks a rule of the table, each with the column to
 -- blame. `maratus/data/sqlite` makes the same names of SQLite's messages.
-rules-of: schema/Table -> List Column -> List (String, String)
+rules-of: schema/Table -> List Column -> List Constraint
 rules-of table columns =
   let
     key = maybe [] (\name -> [(table.name <> "_pkey", name)]) (last (keys table))
     unique = filter-map (unique-rule table) (filter (\one -> one.unique && one.origin /= "pk") table.indexes)
     checks = filter-map (check-rule table columns) (checks-in table.sql None 0 [] (tokens table.sql))
-  in sort-by-name (concat [key, unique, checks])
+  in map (\(name, column) -> Constraint { name, column, usual = name }) (sort-by-name (concat [key, unique, checks]))
 
 sort-by-name: List (String, String) -> List (String, String)
 sort-by-name rules = sort-by (\(one, _) (other, _) -> if one < other then LT else if other < one then GT else EQ) rules

@@ -1,0 +1,88 @@
+-- The trees that PostgreSQL makes of statements, and shows in its catalog as
+--
+--     {TARGETENTRY :expr {VAR :varno 1 :varattno 2} :resno 1 :resname title}
+import algebra/semigroup
+import data/string as string
+import text/scan as scan
+
+import maratus/words (without-start)
+
+export Tree (..), Fields, trees-in, part, said
+
+-- | What a field has is a list: `<>` is an empty one, and `{…}` one with a single tree.
+data Tree
+  | Made String (List (String, List Tree))
+  | Several (List Tree)
+  | Word String
+
+type Fields = List (String, List Tree)
+
+part: String -> Fields -> List Tree
+part name fields = maybe [] identity (lookup name fields)
+
+-- | What a field says if it has a single word, or otherwise nothing.
+said: String -> Fields -> String
+said name fields = case part name fields of
+  [Word word] -> word
+  _ -> ""
+
+-- | What has begun and hasn't ended yet. Everything in it is backwards.
+data Open
+  | Node String (List (String, List Tree))
+  | Listed (List Tree)
+
+trees-in: String -> List Tree
+trees-in text = case foldl with-word [Listed []] (words-in text) of
+  [Listed all] -> reverse all
+  _ -> []
+
+with-word: List Open -> String -> List Open
+with-word open word = case (word, open) of
+  ("(", _) -> Listed [] : open
+  ("{", _) -> Node "" [] : open
+  (")", Listed all : rest) -> with-tree (Several (reverse all)) rest
+  ("}", Node kind fields : rest) -> with-tree (Made kind (reverse (map finished fields))) rest
+  ("<>", Node _ _ : _) -> open
+  ("<>", _) -> with-tree (Several []) open
+  (_, Node "" _ : rest) -> Node word [] : rest
+  (_, Node kind fields : rest) -> case without-start ":" word of
+    Some name -> Node kind ((name, []) : fields) : rest
+    None -> with-tree (Word (plain word)) open
+  _ -> with-tree (Word (plain word)) open
+
+with-tree: Tree -> List Open -> List Open
+with-tree tree open = case open of
+  Listed all : rest -> Listed (tree : all) : rest
+  Node kind ((name, all) : fields) : rest -> Node kind ((name, tree : all) : fields) : rest
+  _ -> open
+
+finished: (String, List Tree) -> (String, List Tree)
+finished (name, all) = (name, case all of
+  [Several inside] -> inside
+  _ -> reverse all)
+
+-- | The brackets and words of a text. One that's a part of a word has a backslash before it.
+words-in: String -> List String
+words-in text =
+  let (found, word, _) = foldl with-letter ([], [], False) (string/unpack text)
+  in reverse (with-end word found)
+
+with-letter: (List String, List Char, Bool) -> Char -> (List String, List Char, Bool)
+with-letter (found, word, is-escaped) letter = case () of
+  _ | is-escaped -> (found, letter : word, False)
+  _ | letter == '\\' -> (found, letter : word, True)
+  _ | letter == ' ' || letter == '\n' -> (with-end word found, [], False)
+  _ | elem letter ['(', ')', '{', '}'] -> (string/pack [letter] : with-end word found, [], False)
+  _ -> (found, letter : word, False)
+
+with-end: List Char -> List String -> List String
+with-end word found = if is-empty word then found else string/pack (reverse word) : found
+
+plain: String -> String
+plain word = if scan/string-contains "\\" word then string/pack (without-marks (string/unpack word)) else word
+
+without-marks: List Char -> List Char
+without-marks letters = case letters of
+  [] -> []
+  mark : letter : rest | mark == '\\' -> letter : without-marks rest
+  letter : rest -> letter : without-marks rest

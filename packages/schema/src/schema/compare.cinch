@@ -1,0 +1,109 @@
+-- Whether SQLite and PostgreSQL have the same tables, for a project with migrations for both.
+import algebra/semigroup
+import data/list (concat, sort-by)
+import text/scan as scan
+
+import maratus/problem (Problem, problem)
+
+import schema/facts (
+  Column, Constraint, Day, Flag, Holds, IdOf, Moment, OneOf, Reference, Table, Whole, Words
+)
+
+export differences, on-both, plain, type-on-postgres
+
+-- | What's in the tables of only one of them, or isn't the same in both.
+differences: (sqlite: List Table) -> (postgres: List Table) -> List Problem
+differences sqlite postgres = concat
+  [missing "migrations/postgres" "SQLite" (names sqlite) (names postgres)
+  , missing "migrations/sqlite" "PostgreSQL" (names postgres) (names sqlite)
+  , concat-map (\one -> maybe [] (\other -> between one other) (find (\other -> other.name == one.name) postgres)) sqlite
+  ]
+
+names: List Table -> List String
+names tables = map (\table -> table.name) tables
+
+missing: (file: String) -> (other: String) -> (wanted: List String) -> (there: List String) -> List Problem
+missing file other wanted there =
+  map (\name -> problem file 0 ("there's no " <> name <> ", which " <> other <> " has")) (filter (\name -> not (elem name there)) wanted)
+
+between: (sqlite: Table) -> (postgres: Table) -> List Problem
+between one other =
+  let
+    of-table = \table -> map (\column -> table.name <> "." <> column.name) table.columns
+    wrong = \what -> problem "migrations" 0 (one.name <> what)
+    calls = \table -> concat-map (\rule -> [rule.name, rule.usual]) table.rules
+    without = \file engine wanted there ->
+      map (\rule -> problem file 0 (one.name <> " has nothing like " <> rule.name <> ", which " <> engine <> " has"))
+        (filter (\rule -> not (elem rule.name (calls there) || elem rule.usual (calls there))) wanted.rules)
+  in concat
+    [missing "migrations/postgres" "SQLite" (of-table one) (of-table other)
+    , missing "migrations/sqlite" "PostgreSQL" (of-table other) (of-table one)
+    , map wrong (concat-map (\column -> maybe [] (\its -> in-column column its) (find (\its -> its.name == column.name) other.columns)) one.columns)
+    , map wrong (concat-map (\key -> reference "SQLite" key "PostgreSQL" (to-same key other)) one.references)
+    , map wrong (concat-map (\key -> if to-same key one == None then reference "PostgreSQL" key "SQLite" None else []) other.references)
+    , without "migrations/postgres" "SQLite" one other
+    , without "migrations/sqlite" "PostgreSQL" other one
+    ]
+
+to-same: Reference -> Table -> Option Reference
+to-same key table = find (\one -> one.columns == key.columns) table.references
+
+reference: (engine: String) -> Reference -> (other: String) -> Option Reference -> List String
+reference engine key other its =
+  let name = "." <> scan/join ", " key.columns
+  in case its of
+    Some found | found == key -> []
+    Some found | found.parent == key.parent ->
+      [name <> " has ON DELETE " <> key.on-delete <> " on " <> engine <> ", and " <> found.on-delete <> " on " <> other]
+    _ -> [name <> " refers to " <> key.parent <> " on " <> engine <> ", and to " <> maybe "nothing" (\found -> found.parent) its <> " on " <> other]
+
+in-column: (sqlite: Column) -> (postgres: Column) -> List String
+in-column one other =
+  let
+    name = "." <> one.name
+    only what is-first = name <> what <> (if is-first then "SQLite" else "PostgreSQL")
+    all = \texts -> if is-empty texts then "anything" else scan/join ", " texts
+  in concat
+    [if plain one.holds == plain other.holds then []
+      else [name <> " is " <> type-on-postgres other.holds <> " on PostgreSQL, and " <> on-sqlite one other]
+    , if one.is-optional == other.is-optional then [] else [only " can be NULL only on " one.is-optional]
+    , if one.has-default == other.has-default then [] else [only " has a default only on " one.has-default]
+    , if one.texts == other.texts then [] else [name <> " can be " <> all one.texts <> " on SQLite, and " <> all other.texts <> " on PostgreSQL"]
+    ]
+
+-- | What a value is without the tables that it's about. `between` compares those by themselves.
+plain: Holds -> Holds
+plain holds = case holds of
+  IdOf _ -> Whole
+  OneOf _ _ -> Words
+  _ -> holds
+
+type-on-postgres: Holds -> String
+type-on-postgres holds = case plain holds of
+  Whole -> "bigint"
+  Flag -> "boolean"
+  Day -> "date"
+  Moment -> "timestamptz"
+  _ -> "text"
+
+-- | The type of a column on SQLite, and what it needs to hold the same as on PostgreSQL.
+on-sqlite: (sqlite: Column) -> (postgres: Column) -> String
+on-sqlite one other = case (plain one.holds, plain other.holds) of
+  (Whole, Flag) -> "INTEGER on SQLite, which needs CHECK (" <> one.name <> " IN (0, 1))"
+  (Words, Day) -> "TEXT on SQLite, which needs CHECK (" <> one.name <> " IS date(" <> one.name <> "))"
+  (Whole, Moment) -> "INTEGER on SQLite, where the name has to end in _at"
+  (Moment, Whole) -> "a moment on SQLite, because its name ends in _at"
+  (Words, _) -> "TEXT on SQLite"
+  (Day, _) -> "TEXT on SQLite"
+  _ -> "INTEGER on SQLite"
+
+-- | SQLite's tables with the rules of both, because a rule can have another name on each.
+on-both: (sqlite: List Table) -> (postgres: List Table) -> List Table
+on-both sqlite postgres = map (\one ->
+  let
+    others = concat-map (\other -> if other.name == one.name then other.rules else []) postgres
+    more = filter (\rule -> all (\its -> its.name /= rule.name) one.rules) others
+  in Table { ..one, rules = sort-by by-name (append one.rules more) }) sqlite
+
+by-name: Constraint -> Constraint -> Ordering
+by-name one other = if one.name < other.name then LT else if other.name < one.name then GT else EQ

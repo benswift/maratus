@@ -1,0 +1,197 @@
+-- What PostgreSQL answers about a project's migrations and statements.
+--
+-- psql runs the migrations on a new server, which then says what tables there are. It prepares
+-- each statement, for the types of what that takes and gives, and makes a function of it,
+-- because the catalog shows the tree of a function.
+import algebra/semigroup
+import data/list (concat, indexed)
+import data/nat as nat
+import data/string as string
+import effect/env as env
+import text/scan as scan
+import text/strconv as strconv
+
+import maratus/files (folder-of, read-text, write)
+import maratus/problem (Problem, problem)
+import maratus/process (output-of)
+import maratus/words (after, before, replace, split, without-end, without-start)
+
+import schema/pieces (mark-name)
+import schema/postgres/values (functions, operators)
+
+export Said (..), Mistake (..), answers, rows-of, pairs-of, statement-name
+
+-- | What psql has said: the rows of its answers, each with a word for what it's about, and the
+-- mistakes in the statements, by their numbers.
+data Said = { rows: List (List String), mistakes: List (String, Mistake) }
+
+data Mistake = { what: String, line: Option Nat }
+
+-- | Run the migrations, and ask about the tables and the statements. Each statement can have the
+-- types of its parameters.
+answers: List (String, String) -> List (String, Option (List String)) -> [IO] Result (List Problem) Said
+answers files statements = do
+  socket <- env/lookup "POSTGRES_SOCKET"
+  bin <- env/lookup "POSTGRES_BIN"
+  case (socket, bin) of
+    (Ok (Some file), Ok (Some programs)) -> do
+      let
+        folder = folder-of file
+        asking = folder <> "/schema.sql"
+        rows = folder <> "/schema.txt"
+      written <- write asking (string/to-bytes (script rows files statements))
+      _ <-? map-err (\why -> [problem "" 0 (asking <> ": " <> why)]) written
+      (status, complaints) <- output-of
+        [programs <> "/psql", "-X", "-q", "-A", "-t", "-F", field-mark, "-h", folder, "-U", "admin", "-d", "postgres", "-f", asking]
+      found <- read-text rows
+      let
+        parts = map (\part -> (before "\n" part, maybe "" identity (after "\n" part))) (split row-mark complaints)
+        mistakes = filter-map (\(name, words) -> map (\one -> (name, one)) (mistake words)) parts
+        in-files = filter-map (\(at, (file, _)) -> map (\one -> problem file (maybe 0 identity one.line) one.what) (lookup ("file " <> string/from-nat at) mistakes)) (indexed files)
+      case in-files of
+        [] | status == 0 -> Ok (Said { mistakes, rows = map (split field-mark) (map (\row -> maybe row identity (without-end "\n" row)) (drop 1 (split row-mark (maybe "" identity found)))) })
+        [] -> Err [problem "" 0 (scan/string-strip complaints)]
+        problems -> Err problems
+    _ -> Err [problem "" 0 "there's no PostgreSQL server for this. `maratus schema` starts one"]
+
+field-mark: String
+field-mark = "\u{1f}"
+
+row-mark: String
+row-mark = "\u{1e}"
+
+-- | PostgreSQL's words about a mistake, and the line of the SQL on which it is.
+mistake: String -> Option Mistake
+mistake words = do
+  rest <-? after "ERROR:  " words
+  let
+    lines = scan/string-lines rest
+    more = filter-map (\name -> head (filter-map (without-start name) lines)) ["DETAIL:  ", "HINT:  "]
+    line = do
+      start <-? head (filter-map (without-start "LINE ") lines)
+      number <-? to-option (strconv/atoi (before ":" start))
+      nat/checked-from-i64 number
+    what = scan/join ". " (map (\one -> maybe one identity (without-end "." one)) (append (take 1 lines) more))
+  Some (Mistake { what, line })
+
+-- | The SQL of a migration or a statement goes to the server as it is, like that of a program.
+-- PostgreSQL then counts the lines from its start.
+run: String -> String
+run sql = "SELECT " <> quoted sql <> " \\gexec\n"
+
+quoted: String -> String
+quoted sql = "$maratus_schema$" <> sql <> "$maratus_schema$"
+
+script: (rows: String) -> List (String, String) -> List (String, Option (List String)) -> String
+script rows files statements =
+  let about = \name -> "\\warn " <> row-mark <> name <> "\n"
+  in string/concat-all (concat
+    [["\\set ON_ERROR_STOP on\n"]
+    , concat-map (\(at, (_, sql)) -> [about ("file " <> string/from-nat at), run sql]) (indexed files)
+    , [about "tables", "\\set ON_ERROR_STOP off\n\\o '", replace "'" "''" rows, "'\n", catalog]
+    , map (\name -> "CREATE FUNCTION " <> name <> "(anyelement) RETURNS boolean LANGUAGE sql AS 'SELECT true';\n") (marks-in (map (\(sql, _) -> sql) statements))
+    , concat-map (\(at, (sql, types)) -> prepared about (statement-name at) sql types) (indexed statements)
+    , [about "types", of-statements]
+    ])
+
+statement-name: Nat -> String
+statement-name at = "maratus_statement_" <> string/from-nat at
+
+-- | As many as the statement with the most of them has.
+marks-in: List String -> List String
+marks-in statements = filter (\name -> any (\sql -> scan/string-contains name sql) statements)
+  (map (\(at, _) -> mark-name at) (indexed (concat-map (split "may_see") statements)))
+
+-- | A statement whose types nobody has said is prepared twice. The first time PostgreSQL says
+-- what it takes. It would like a small number beside one, but a program always sends a `bigint`.
+prepared: (about: String -> String) -> (name: String) -> (sql: String) -> Option (List String) -> List String
+prepared about name sql types =
+  let
+    guess = name <> "_guess"
+    again = string/concat-all
+      ["SELECT 'PREPARE ", name, "' || coalesce(' (' || string_agg(CASE WHEN type IN ('smallint', 'integer') THEN 'bigint' "
+      , "WHEN type IN ('character varying', 'character', 'name') THEN 'text' ELSE type END, ', ' ORDER BY at) || ')', '') || E' AS\n' || ", quoted sql
+      , "\nFROM pg_prepared_statements LEFT JOIN unnest(parameter_types::text[]) WITH ORDINALITY AS its (type, at) ON true WHERE name = '", guess, "' GROUP BY name \\gexec\n"]
+    types-said = \all -> if is-empty all then "" else " (" <> scan/join ", " all <> ")"
+    first = maybe [run ("PREPARE " <> guess <> " AS\n" <> sql), again] (\all -> [run ("PREPARE " <> name <> types-said all <> " AS\n" <> sql)]) types
+  in concat [[about name], first, [as-function name sql]]
+
+as-function: (name: String) -> (sql: String) -> String
+as-function name sql = string/concat-all
+  ["SELECT format('CREATE FUNCTION ", name, "(%s) RETURNS void LANGUAGE sql BEGIN ATOMIC %s; END', array_to_string(parameter_types::text[], ', '), "
+  , quoted sql, ") FROM pg_prepared_statements WHERE name = '", name, "' \\gexec\n"]
+
+-- | Each row starts with a mark and a word for what it's about.
+catalog: String
+catalog = string/concat-all
+  [<<~'SQL'
+    SELECT E'\x1ecolumn', t.oid, t.relname, t.relkind IN ('v', 'm'), a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),
+      a.attnotnull, a.atthasdef OR a.attidentity <> '',
+      -- The table whose id it has: its own, or the one that it refers to
+      (SELECT p.relname FROM pg_constraint c JOIN pg_class p ON p.oid = CASE c.contype WHEN 'p' THEN c.conrelid ELSE c.confrelid END
+        JOIN pg_attribute k ON k.attrelid = p.oid AND k.attname = 'id'
+        WHERE c.conrelid = t.oid AND c.conkey = ARRAY[a.attnum]
+          AND (c.contype = 'p' AND a.attname = 'id' OR c.contype = 'f' AND c.confkey = ARRAY[k.attnum])
+        ORDER BY c.contype DESC LIMIT 1)
+    FROM pg_class t JOIN pg_attribute a ON a.attrelid = t.oid
+    WHERE t.relnamespace = 'public'::regnamespace AND t.relkind IN ('r', 'p', 'v', 'm') AND NOT t.relispartition
+      AND a.attnum > 0 AND NOT a.attisdropped
+    ORDER BY t.relname COLLATE "C", a.attnum;
+
+    -- The texts of a check such as `state IN ('draft', 'published')`
+    SELECT E'\x1elabel', t.relname, a.attname, replace(found.label[1], '''''', '''')
+    FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.conkey[1],
+      regexp_matches(pg_get_constraintdef(c.oid), '''((?:[^'']|'''')*)''::text', 'g') WITH ORDINALITY AS found (label, at)
+    WHERE t.relnamespace = 'public'::regnamespace AND c.contype = 'c' AND cardinality(c.conkey) = 1 AND pg_get_constraintdef(c.oid, true)
+      ~ '^CHECK \((("[^"]+"|\w+) IS NULL OR \(?)?("[^"]+"|\w+) = (ANY \(ARRAY\[)?(''([^'']|'''')*''::text(, )?)+(\]\))?\)+$'
+    ORDER BY t.oid, a.attnum, found.at;
+
+    -- What a write can break, the last column of a unique index or the first one of a check, and
+    -- the name on SQLite, which calls an index by its columns
+    SELECT E'\x1erule', t.relname, x.relname, (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attnum > 0
+      AND pg_get_indexdef(i.indexrelid, i.indnkeyatts, false) ~ ('\m' || a.attname || '\M') ORDER BY a.attnum DESC LIMIT 1),
+      CASE WHEN i.indisprimary THEN t.relname || '_pkey' WHEN i.indexprs IS NOT NULL THEN x.relname ELSE t.relname || '_' ||
+        (SELECT string_agg(a.attname, '_' ORDER BY k.at) FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k (number, at)
+          JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.number WHERE k.at <= i.indnkeyatts) || '_key' END
+    FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid
+    WHERE t.relnamespace = 'public'::regnamespace AND i.indisunique
+    UNION ALL
+    SELECT E'\x1erule', t.relname, c.conname, (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attnum = c.conkey[1]), c.conname
+    FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+    WHERE t.relnamespace = 'public'::regnamespace AND c.contype = 'c'
+    ORDER BY 2, 3;
+
+    SELECT E'\x1ereference', t.relname, (SELECT string_agg(a.attname, ',' ORDER BY k.at) FROM unnest(c.conkey) WITH ORDINALITY AS k (number, at)
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.number), p.relname,
+      CASE c.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END
+    FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_class p ON p.oid = c.confrelid
+    WHERE t.relnamespace = 'public'::regnamespace AND c.contype = 'f' ORDER BY c.oid;
+
+    SELECT E'\x1eview', c.oid, r.ev_action FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class
+    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('v', 'm') AND r.rulename = '_RETURN' ORDER BY c.oid;
+    SQL
+  , "SELECT E'\\x1ename', oid, proname FROM pg_proc WHERE pronamespace = 'pg_catalog'::regnamespace AND proname IN (", texts functions, ")\n"
+  , "UNION ALL SELECT E'\\x1ename', oid, oprname FROM pg_operator WHERE oprnamespace = 'pg_catalog'::regnamespace AND oprname IN (", texts operators, ");\n"
+  ]
+
+texts: List String -> String
+texts all = scan/join ", " (map (\one -> "'" <> one <> "'") all)
+
+of-statements: String
+of-statements = <<~'SQL'
+  SELECT E'\x1emark', oid, proname FROM pg_proc WHERE proname ~ '^may_see_\d+$';
+  SELECT E'\x1etypes', name, array_to_string(parameter_types::text[], ','), array_to_string(result_types::text[], ',') FROM pg_prepared_statements;
+  SELECT E'\x1etree', proname, prosqlbody FROM pg_proc WHERE proname ~ '^maratus_statement_\d+$';
+  SQL
+
+-- | The rows of an answer.
+rows-of: Said -> (about: String) -> List (List String)
+rows-of said about = filter-map (\row -> case row of
+  word : rest | word == about -> Some rest
+  _ -> None) said.rows
+
+-- | The rows of an answer with two columns.
+pairs-of: Said -> (about: String) -> List (String, String)
+pairs-of said about = filter-map (\row -> case row of
+  [one, other] -> Some (one, other)
+  _ -> None) (rows-of said about)
