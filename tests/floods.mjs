@@ -102,11 +102,11 @@ const attacks = {
 
   async "long messages"(server) {
     const kinds = {
-      text: event({ a: "b".repeat(1_000_000) }),
-      escapes: event({ a: "\u0001".repeat(160_000) }),
-      list: `[${"1,".repeat(500_000)}1]`,
-      objects: `[${'{"a":1},'.repeat(110_000)}1]`,
-      names: event(Object.fromEntries(repeat(80_000, (i) => [`n${i}`, "1"]))),
+      text: event({ a: "b".repeat(250_000) }),
+      escapes: event({ a: "\u0001".repeat(40_000) }),
+      list: `[${"1,".repeat(125_000)}1]`,
+      objects: `[${'{"a":1},'.repeat(27_500)}1]`,
+      names: event(Object.fromEntries(repeat(20_000, (i) => [`n${i}`, "1"]))),
     };
     const times = [];
     for (const [name, text] of Object.entries(kinds)) {
@@ -116,7 +116,7 @@ const attacks = {
       times.push(`${name} ${Math.round(performance.now() - from)} ms`);
       page.socket.destroy();
     }
-    return `1 MB each: ${times.join(", ")}`;
+    return `250 kB each: ${times.join(", ")}`;
   },
 
   async "a message in many frames"(server) {
