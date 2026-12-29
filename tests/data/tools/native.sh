@@ -1,5 +1,4 @@
 #!/bin/sh
-# SQLite for this program: native.sh CLANG FOLDER ARCHIVE. It has no C of its own.
+# SQLite for this program: native.sh CLANG FOLDER. It has no C of its own, so there's no archive.
 set -eu
 sh ../../tools/sqlite.sh "$1" "$2"
-[ -e "$3" ] || ar rcs "$3"
