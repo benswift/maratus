@@ -53,7 +53,7 @@ build() {
 
 # patched FOLDER: the compiler's source with our patches
 patched() {
-    git -C "$home" archive HEAD seed | tar -x -C "$1"
+    git -C "$home" archive HEAD seed | tar -xf - -C "$1"
     for patch in "$patches"/*.patch; do
         patch -s -p1 -d "$1" <"$patch" >"$ours/patches.log" 2>&1 || return 1
     done
@@ -67,8 +67,10 @@ if [ ! -f "$ours/seed/Cargo.toml" ]; then
     new=$(mktemp -d "$ours/new.XXXXXX")
     trap 'rm -rf "$new"' EXIT
     if patched "$new"; then
-        # The program can be there already, from a cache.
-        [ ! -d "$ours/seed/target" ] || mv "$ours/seed/target" "$new/seed/"
+        # The program and what it links can be there already, from a cache.
+        for made in target runtime/target; do
+            [ ! -d "$ours/seed/$made" ] || mv "$ours/seed/$made" "$new/seed/$made"
+        done
     else
         echo "Our patches don't fit this revision of Cinch, so each build compiles the framework too. $ours/patches.log says where"
         rm -rf "$new/seed"

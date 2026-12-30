@@ -15,7 +15,7 @@ things are, the [guides](guides/install.md) how it's used, and
 - `mise run newest` moves to the newest Cinch. Do that before new work, in a
   commit of its own
 - after a change in `src/`, every build compiles Maratus too, until
-  `sh tools/library.sh` has made the library again, which takes two minutes
+  `mise run library` has made the library again, which takes two minutes
 
 ## Writing Cinch
 
