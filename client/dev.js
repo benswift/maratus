@@ -9,10 +9,18 @@
       return path;
     }
   };
+  /** The number of changes on the server when it made this page. */
+  const { changes } = document.currentScript.dataset;
   const source = new EventSource("/_maratus/changes");
-  let lost = false;
+  let lost = false, told = false;
   source.onerror = () => { lost = true; };
-  source.onopen = () => { if (lost) location.reload(); };
+  source.onopen = async () => {
+    if (lost) return location.reload();
+    // Something can have changed before this was listening.
+    const now = await (await fetch("/_maratus/now")).json();
+    if (now.changes !== changes) return location.reload();
+    if (!told) show(now.problems);
+  };
 
   source.addEventListener("changed", (event) => {
     const changed = new Set(JSON.parse(event.data));
@@ -46,6 +54,8 @@
     root.querySelector("pre").textContent = text;
     document.documentElement.append(box);
   };
-  source.addEventListener("problems", (event) => show(JSON.parse(event.data)));
-  fetch("/_maratus/problems").then((answer) => answer.text()).then(show, () => {});
+  source.addEventListener("problems", (event) => {
+    told = true;
+    show(JSON.parse(event.data));
+  });
 })();

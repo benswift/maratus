@@ -66,6 +66,13 @@ async function developing(browser, folder) {
   check("dev: a saved post shows by itself", took < 2000, `after ${took} ms`);
   await pause(300);
   check("dev: a page that hasn't changed stays", await front.run(() => window.mark === "still here"));
+  await front.run(() => {
+    const late = document.createElement("script");
+    Object.assign(late, { src: "/_maratus/dev.js" }).dataset.changes = 0;
+    document.head.append(late);
+  });
+  await front.until(() => !window.mark);
+  check("dev: a page from before a change shows it, even if its script came later", true);
 
   writeFileSync(hello, source.replace("---\n", "---\ndate: [what\n"));
   await post.until(complaint, { given: ["content/posts/hello.md:"] });
