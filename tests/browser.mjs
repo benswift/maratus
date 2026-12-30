@@ -73,6 +73,9 @@ async function developing(browser, folder) {
   await post.until(() => Math.abs(window.scrollY - 1500) < 200);
   check("dev: the scroll position is preserved", true);
 
+  // The front page is also reloaded. If the server is stopped before the script is loaded, the page
+  // can't be connected again.
+  await front.until(() => performance.getEntriesByName(location.origin + "/_maratus/now").length && document.querySelector("main").textContent.includes("Longer"));
   const { port } = new URL(server.address);
   await server.stop();
   renameSync(join(garden, "content/posts/long.md"), join(garden, "content/posts/longest.md"));
