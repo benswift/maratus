@@ -87,8 +87,8 @@ const didNot = "422 That didn't work. Try again.", tooLate = "422 That took too 
 
 // The first link
 
-check("the server says that nobody can sign in", server.said, /^Nobody can sign in yet\. To make a link, run this program with: link ada@example\.org https:\/\/…$/m);
-check("a link for nobody", run("link", "nobody@example.org"), "no: There's no active account with the address nobody@example.org");
+check("the server says that nobody can sign in", server.said, /^Nobody can sign in yet\. To create a link for signing in, run this program with: link ada@example\.org https:\/\/…$/m);
+check("a link for nobody", run("link", "nobody@example.org"), "no: There's no active account with the email address nobody@example.org");
 check("a link for a site", run("link", "ADA@example.org", "https://lunch.example/"), /^https:\/\/lunch\.example\/sign-in\/[0-9a-f]{64}$/);
 const ada = browser(), edda = browser();
 {
@@ -97,7 +97,7 @@ const ada = browser(), edda = browser();
   check("a page that isn't there", short(await ada.get("/nothing")), "303 /sign-in?to=%2Fnothing");
   check("somebody's own page", short(await ada.get("/account")), "303 /sign-in?to=%2Faccount");
   const older = linkFor("ada@example.org"), link = linkFor("ada@example.org");
-  check("an older link", (await ada.get(older)).title, "This link doesn&#39;t work any more");
+  check("an older link", (await ada.get(older)).title, "This link isn&#39;t valid any more");
   for (const time of [1, 2]) check(`looking at a link, time ${time}`, (await ada.get(link)).title, "Sign in as Ada");
   const opened = await ada.open(link);
   check("opening a link", short(opened), "303 /account?did=link");
@@ -197,7 +197,7 @@ const phone = device("P-256", ada.origin), laptop = device("Ed25519", ada.origin
   check("an account that isn't active", short(inactive), "422 Your account isn't active at the moment.");
   check("the browser keeps that passkey", inactive.text, /data-unknown=""/);
   check("a session of it", await edda.who(), "/sign-in");
-  check("a link for it", run("link", "edda@example.org"), "no: There's no active account with the address edda@example.org");
+  check("a link for it", run("link", "edda@example.org"), "no: There's no active account with the email address edda@example.org");
   await other.get("/active/2/yes");
   check("the session once it's active again", await edda.who(), "/sign-in");
   check("a link from before", short(await browser().open(open)), "404");
@@ -216,14 +216,14 @@ const phone = device("P-256", ada.origin), laptop = device("Ed25519", ada.origin
 
 const words = "four words and a comma", others = "five other words, and a comma";
 const enter = (who, password, email = "edda@example.org") => who.post("/sign-in", { to: "/", email, password });
-const wrong = "422 The address or the password isn't right. After a few wrong passwords, an account has to wait for up to an hour.";
+const wrong = "422 The email address or the password isn't right. After several wrong passwords, you may have to wait for up to an hour before you can try again.";
 {
   const other = browser();
   await edda.signIn(key);
   await other.signIn(key);
   check("a password before there is one", short(await enter(browser(), words)), wrong);
   check("a short password", short(await edda.post("/account/password", { password: "soup" })), "422 Use at least 15 characters, such as four or five words.");
-  check("one with the name of the site", short(await edda.post("/account/password", { password: "edda.127.0.0.1!" })), /^422 That's /);
+  check("one with the name of the site", short(await edda.post("/account/password", { password: "edda.127.0.0.1!" })), /^422 This password is mostly /);
   check("a password", short(await edda.post("/account/password", { password: words })), "303 /account?did=password");
   check("the session with which it was chosen", await edda.who(), "Edda");
   check("another session", await other.who(), "/sign-in");
@@ -233,7 +233,7 @@ const wrong = "422 The address or the password isn't right. After a few wrong pa
   check("somebody who isn't there", short(await enter(browser(), words, "nobody@example.org")), wrong);
   check("somebody without a password", short(await enter(browser(), words, "vera@example.org")), wrong);
   check("a link for an address in capitals", run("link", "MIA@EXAMPLE.ORG"), /\/sign-in\//);
-  check("a link for another address that some databases take for it", run("link", "m\u0130a@example.org"), "no: There's no active account with the address m\u0130a@example.org");
+  check("a link for another address that some databases take for it", run("link", "m\u0130a@example.org"), "no: There's no active account with the email address m\u0130a@example.org");
   check("the address stays in the form", (await enter(browser(), others)).text, /name="email" value="edda@example\.org"/);
   check("another password in place of it", short(await edda.post("/account/password", { password: others })), "303 /account?did=password");
   check("the first one", short(await enter(browser(), words)), wrong);
@@ -351,7 +351,7 @@ const wrong = "422 The address or the password isn't right. After a few wrong pa
   const made = await ada.post("/account/links/3"), link = /value="([^"]*\/sign-in\/[0-9a-f]{64})"/.exec(made.text)[1];
   check("a link for Vera", link.startsWith(`${ada.origin}/sign-in/`), true);
   check("an email with it", decodeURIComponent(/mailto:[^"]*/.exec(made.text)[0]).replaceAll("&amp;", "&"),
-    `mailto:vera@example.org?subject=Sign in to 127.0.0.1&body=Open this link to sign in as vera@example.org. It works once, and for three days.\n\n${link}\n`);
+    `mailto:vera@example.org?subject=Sign in to 127.0.0.1&body=Open this link to sign in as vera@example.org. It can be used once, within three days.\n\n${link}\n`);
   const vera = browser();
   check("Vera opens it", short(await vera.open(new URL(link).pathname)), "303 /account?did=link");
   check("Vera is there", await vera.who(), "Vera");
@@ -369,7 +369,7 @@ const wrong = "422 The address or the password isn't right. After a few wrong pa
   check("another site's page, as browsers say it now", (await ada.post("/sign-out", {}, { "Sec-Fetch-Site": "cross-site" })).status, 403);
   check("Ada is still there", await ada.who(), "Ada");
   const open = browser({ origin: "http://lunch.example" });
-  check("without HTTPS", (await open.post("/sign-in/options")).text, /Signing in needs an address with https:\/\//);
+  check("without HTTPS", (await open.post("/sign-in/options")).text, /open this page with https:\/\//);
   check("a password without HTTPS", short(await enter(open, words)), "403");
   const safe = browser({ origin: "https://lunch.example" }), tablet = device("P-256", safe.origin);
   const opened = await safe.open(linkFor("vera@example.org"));

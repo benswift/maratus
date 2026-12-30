@@ -4,7 +4,7 @@
 --
 -- In the messages "expected X, got Y" of this compiler, the two types are reversed. This isn't the
 -- case in the compiler that is written in Cinch, which also has clearer messages, so most of this
--- can be removed when it can be used for building programs.
+-- can be removed once programs can be built with that compiler.
 import algebra/semigroup
 import data/char as char
 import data/list (concat, last, nub, sort-by)
@@ -52,7 +52,7 @@ explained root links needed said = do
       case found of
         Some place -> [place]
         None -> [problem "" 0 ("there's no module called " <> name)]
-    _ | scan/string-starts-with "memory allocation of" text -> [problem "" 0 "the compiler ran out of memory here. It gets 16 GB"]
+    _ | scan/string-starts-with "memory allocation of" text -> [problem "" 0 "the compiler ran out of memory here. The limit is 16 GB"]
     _ -> [problem "" 0 text]
 
 -- Clearer messages
@@ -67,25 +67,25 @@ plainer there what =
     "no" : "instance" : "for" : class : name -> maybe what identity (lacking class (scan/join " " name))
     "there" : "is" : "no" : "fixity" : _ -> operator (between-ticks 0 first)
     "expected" : "`else`," : _ | there == "else" -> "indent `else` further than its `if`"
-    "expected" : rest | is-keyword there (maybe "" identity (last rest)) -> string/concat-all ["`", there, "` is a keyword, so nothing can have that name"]
+    "expected" : rest | is-keyword there (maybe "" identity (last rest)) -> string/concat-all ["`", there, "` is a keyword, so it can't be used as a name"]
     "non-exhaustive" : "patterns:" : _ -> string/concat "there's no alternative for "
       (replace "constructor " "" (before " is not covered by" (maybe "" identity (after "patterns: " first))))
-    "missing" : "signature" : "for" : name : _ -> string/concat-all ["`", name, "` needs its type on the line above, as in ", name, ": Int -> String"]
+    "missing" : "signature" : "for" : name : _ -> string/concat-all ["the type of `", name, "` is missing on the line above, as in ", name, ": Int -> String"]
     "record" : "construction" : "is" : "missing" : _ : names -> string/concat-all [scan/join " " names, " is missing here"]
     "integer" : "literal" : "cannot" : "have" : "type" : name -> string/concat-all ["this is a number, and ", a-type (scan/join " " name), " is needed here"]
     "field" : _ : "of" : name : "is" : "not" : "readable" : "here:" : place : _ -> string/concat-all ["the fields of ", with-article name, " can only be read in ", place]
-    "List" : "is" : "not" : "a" : "record;" : _ -> "a List has no fields. Go through its entries first, as with `map`"
-    "Option" : "is" : "not" : "a" : "record;" : _ -> "an Option has no fields. Look first whether there's something in it, as with a `case`"
+    "List" : "is" : "not" : "a" : "record;" : _ -> "a List has no fields. Go through the entries first, as with `map`"
+    "Option" : "is" : "not" : "a" : "record;" : _ -> "an Option has no fields. Check first whether it contains a value, as with a `case`"
     "unknown" : "record" : "field" : name : "on" : _ -> case split " (did you mean" first of
       [_] -> string/concat-all ["there's no field ", name]
       _ -> string/concat-all ["there's no field ", name, ". The fields are ", before " (did you mean" (maybe "" identity (after " on " first))]
     "cannot" : "apply" : "a" : "value" : "of" : "type" : _ -> string/concat-all
-      ["this is one argument too many, or a bracket is missing. What's before it is ", a-type (maybe "" identity (after "of type " first))]
-    "discarding" : "a" : "`Result`-typed" : _ -> "this gives a Result, and nothing looks at it. Bind it with `<-?`, or with `<-` and then use a `case`"
+      ["this is one argument too many, or a bracket is missing. The expression before it is ", a-type (maybe "" identity (after "of type " first))]
+    "discarding" : "a" : "`Result`-typed" : _ -> "this is a Result, and it isn't used. Bind it with `<-?`, or with `<-` and then use a `case`"
     name : "is" : "not" : "proved" : "terminating:" : _ -> string/concat-all
-      ["the compiler can't tell that ", name, " ends. Something has to get smaller each time it calls itself. If it's meant to go on, write #[diverges] above its type"]
+      ["there's no proof that ", name, " terminates. An argument has to get smaller in each recursive call. If it isn't meant to terminate, write #[diverges] above its type"]
     _ -> case after "the obligation `" first of
-      Some rest -> let rule = before "`" rest in string/concat-all ["this needs `", rule, "`, and nothing here says so. Ask before, as in: if ", rule, " then …"]
+      Some rest -> let rule = before "`" rest in string/concat-all ["`", rule, "` is required here, and it isn't known whether it's true. Check it before, as in: if ", rule, " then …"]
       None -> what
 
 -- | The text between backticks with this index, starting with 0.
@@ -122,8 +122,8 @@ effects what =
   let (here, needed) = two-types "match: " " vs " what
   in if scan/string-starts-with "[" here then string/concat-all
       ["this has the effects ", without-numbers needed, ", and its type ", if here == "[]" then "has none" else "only has " <> without-numbers here]
-    else mismatch what <> (if scan/string-contains "[" needed then ". A lambda fits, such as \\one -> act one"
-      else ". The library's `map`, `filter` and folds only take functions without effects")
+    else mismatch what <> (if scan/string-contains "[" needed then ". Use a lambda, such as \\one -> act one"
+      else ". Only functions without effects can be passed to `map`, `filter` and the folds in the library")
 
 -- | A type with its article, as in `a Nat`, `a function (Int -> String)` or `(Nat, Int)`.
 a-type: String -> String
@@ -155,13 +155,13 @@ without-numbers name =
 -- | The alternative to an operation that isn't available for a type.
 lacking: (class: String) -> (name: String) -> Option String
 lacking class name = case (lookup class [("Add", "add"), ("Sub", "sub"), ("Mul", "mul")], class) of
-  (Some "add", _) | name == "String" -> Some "texts are joined with `<>`, which needs import algebra/semigroup"
+  (Some "add", _) | name == "String" -> Some "strings are joined with `<>`, for which the line `import algebra/semigroup` is required"
   (Some what, _) | elem name ["I64", "I32", "U64", "U32"] -> Some (string/concat-all
-    [with-article name, " can't be used with this sign. Use wrapping-", what, "-", scan/string-downcase-ascii name, ", or count with Int or Nat"])
-  (_, "Eq") | is-own name -> Some (string/concat-all ["two of ", name, " can't be compared yet. Write deriving (Eq) below its declaration"])
-  (_, "Show") | is-own name -> Some (string/concat-all [with-article name, " can't be shown yet. Write deriving (Show) below its declaration"])
+    ["this operator isn't defined for ", with-article name, ". Use wrapping-", what, "-", scan/string-downcase-ascii name, ", or an Int or a Nat"])
+  (_, "Eq") | is-own name -> Some (string/concat-all ["values of the type ", name, " can't be compared yet. Write deriving (Eq) below its declaration"])
+  (_, "Show") | is-own name -> Some (string/concat-all ["values of the type ", name, " can't be shown yet. Write deriving (Show) below its declaration"])
   (_, "Show") | scan/string-starts-with "(" name -> Some (string/concat-all
-    ["the library can't show ", a-type (string/slice-bytes name 1 (nat/saturating-sub (string/byte-length name) 1)), ". In a test, compare it with `==`: assert \"the names\" (found == [\"a\", \"b\"])"])
+    ["there's no Show instance for ", a-type (string/slice-bytes name 1 (nat/saturating-sub (string/byte-length name) 1)), " in the library. In a test, compare it with `==`: assert \"the names\" (found == [\"a\", \"b\"])"])
   (_, "Ord") | name == "F64" -> Some "an F64 can't be compared with `<`. Use flt-f64"
   _ -> None
 
@@ -172,14 +172,14 @@ is-own name = not (scan/string-contains " " name) && not (scan/string-contains "
 
 operator: String -> String
 operator name = case name of
-  "<>" -> "`<>` needs import algebra/semigroup"
-  "++" -> "texts and lists are joined with `<>`, which needs import algebra/semigroup"
-  ">>=" -> "`>>=` needs import category/monad ((>>=))"
+  "<>" -> "for `<>`, the line `import algebra/semigroup` is required"
+  "++" -> "strings and lists are joined with `<>`, for which the line `import algebra/semigroup` is required"
+  ">>=" -> "for `>>=`, the line `import category/monad ((>>=))` is required"
   "!=" -> "\"not equal\" is written /="
   _ -> string/concat-all ["there's no operator `", name, "`"]
 
--- | Whether a keyword was used as a name. In this case, the message is such as `found Own`. For the
--- keywords in this list, it's more likely that there is another error before them.
+-- | Whether a keyword was used as a name. The message then contains something like `found Own`. For
+-- the keywords in this list, it's more likely that there is another error before them.
 is-keyword: (there: String) -> (found: String) -> Bool
 is-keyword there found =
   let name = scan/string-downcase-ascii found
@@ -202,7 +202,7 @@ hint-for at source links needed = case (missing at.what, scan/string-words (befo
       imported = filter (\(one, _) -> scan/string-contains ("import " <> one.name) source) declared
       records = map (fields-of type-name) (source : map (\(_, text) -> text) (append imported declared))
     string/concat-all [" in ", with-article type-name
-      , maybe "" (\fields -> ". It has " <> scan/join ", " fields) (find (\fields -> not (is-empty fields)) records)]
+      , maybe "" (\fields -> ". The fields are " <> scan/join ", " fields) (find (\fields -> not (is-empty fields)) records)]
   _ | scan/string-contains "type mismatch: " at.what -> do
     let name = word-at at.line at.column source
     known <- modules-of links needed
@@ -394,8 +394,7 @@ positioned text = case split ":" text of
   _ -> None
 
 -- | Some messages contain no line, such as "`effect/stm` has no member `TVar` to import" or
--- "unknown name Taken". The location is then the first occurrence of one of the names in the
--- message.
+-- "unknown name Taken". The location is then the first occurrence of the first name in the message.
 by-name: Problem -> String -> Problem
 by-name found source =
   let name = case scan/string-words found.what of

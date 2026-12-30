@@ -187,7 +187,7 @@ maratus check
 
 ```text
 content/recipes/roast.md:2: "minutes" is missing
-content/recipes/roast.md:3: "minute" isn't a field here. There are …
+content/recipes/roast.md:3: there's no field "minute" here. The fields are …
 content/recipes/roast.md:4: "effort" should be one of easy, hard, and it's "heroic"
 ```
 

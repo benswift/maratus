@@ -108,17 +108,17 @@ data Limits = {
   -- | The size of a message from a live page, and of a posted form without files, in bytes. There
   -- is one limit because both contain the same fields.
   message: Nat,
-  -- | The size of the data that is waiting to be sent to a slow browser, in bytes. If there is
-  -- more, the connection is closed. A single response can be larger.
+  -- | The maximum size of the data that is waiting to be sent to a slow browser, in bytes. If there
+  -- is more, the connection is closed. A single response can be larger.
   waiting: I64,
-  -- | The size of the data that is waiting to be sent to all browsers, in bytes, and also the size
-  -- of all incomplete requests and messages that have been received. A connection that would exceed
-  -- it is closed, but requests of up to 16 kB are always accepted.
+  -- | The maximum size of the data that is waiting to be sent to all browsers, in bytes. The same
+  -- maximum applies separately to all incomplete requests and messages that have been received. A
+  -- connection that would exceed it is closed, but requests of up to 16 kB are always accepted.
   waiting-for-all: I64,
   -- | The number of messages from one page in ten seconds.
   events: Nat,
-  -- | The number of messages that are waiting for one page. If there are more, the page has to
-  -- reconnect, and all data is read again.
+  -- | The maximum number of messages that are waiting for one page. If there are more, the page has
+  -- to reconnect, and all data is read again.
   news: Nat,
   -- | The number of fields in an event or in a posted form, including each item of a list.
   fields: Nat,
@@ -285,6 +285,8 @@ receive app now connection input room = case peer-at connection room of
   _ -> room
 
 -- Queues
+--
+-- The time for which queued work is done before new requests are accepted again, in nanoseconds.
 
 -- | The maximum time for queued work before new requests are accepted again, in nanoseconds.
 slice: U64
@@ -399,7 +401,7 @@ send-answer now connection request given body more = do
     response = if is-fine then given else http/response-text 500 (http/status-text 500)
     marked = if last then http/resp-with-header response "Connection" "close" else response
   if is-fine then () else log (string/concat-all
-    ["The answer to ", http/req-path request, " isn't sent, because of a line break in ", string/join broken ", "])
+    ["The response to ", http/req-path request, " isn't sent, because there is a line break in ", string/join broken ", "])
   sent <- loop/send connection (http/render-response-for (http/req-method request) marked)
   is-sent <- (case body of
     Inside -> sent
@@ -495,8 +497,8 @@ failure-response around why = case why of
   Forbidden -> failed-page 403 around "Not allowed" "You can't see this page, or do what it's for."
   Rejected reason -> failed-page 403 around "Not allowed" reason
   _ | is-passing why -> http/resp-with-header
-    (failed-page 503 around "Not available at the moment" "Something that this page needs isn't answering. Reload the page in a few seconds.") "Retry-After" "5"
-  _ -> failed-page 500 around "Not working" "This page can't be shown because of a mistake in the program. The log says what it is."
+    (failed-page 503 around "Not available at the moment" "A service that is required for this page isn't available. Reload the page in a few seconds.") "Retry-After" "5"
+  _ -> failed-page 500 around "Not working" "This page can't be displayed because of an error in the application. The details are in the log."
 
 failed-page: (status: Nat) -> Around -> (title: String) -> (words: String) -> WireResponse
 failed-page status around title words =
@@ -634,7 +636,8 @@ from-our-site app request = case http/req-header request "Origin" of
 
 -- | Whether a request from a page at `http://` and the name of this site was sent over HTTPS. This
 -- can be stated in a header by a proxy. It also follows from a cookie that is only sent over HTTPS,
--- and from `Sec-Fetch-Site`, where the page is then classified as another site.
+-- and from `Sec-Fetch-Site: cross-site`, with which the browser classifies the page as another
+-- site.
 has-https: App s -> WireRequest -> Bool
 has-https app request =
   let header = \name -> scan/string-downcase-ascii (maybe "" identity (http/req-header request name))
@@ -843,7 +846,7 @@ post key follower news room =
     , behind = if follower.news-count == 0 then and-last room.behind key else room.behind
     }
 
--- | There are no line breaks in JSON, which would end the event.
+-- | A line break would end the event, but there are none in the JSON.
 sent-event: (topic: String) -> Message -> Bytes
 sent-event topic news = build/concat
   [string/to-bytes (string/concat-all ["event: ", one-line topic, "\ndata: "])

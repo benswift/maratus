@@ -1,8 +1,8 @@
 -- The accounts in the database: sessions, links and challenges that can only be used once,
 -- passkeys, and passwords. The tables are in `packages/accounts/migrations`.
 --
--- Tokens are random. The token itself is only sent to the browser, and its digest is stored in the
--- database. If a failure is relevant for the person, it's a `Rejected` with a message.
+-- Tokens are random, and only the digest of a token is stored in the database. If a failure is
+-- relevant for the person, it's a `Rejected` with a message.
 import algebra/semigroup
 import data/bytes (sha256-bytes)
 import data/json (Json)
@@ -173,9 +173,9 @@ with-passkey db days before origin answer = do
   let count = maybe 0 identity (nat/checked-to-i64 one.count)
   _ <-? understood (case () of
     _ | one.person /= known.user-handle -> Err "it's for another account"
-    _ | not (is-signed known.public-key one) -> Err "the signature isn't from its key"
+    _ | not (is-signed known.public-key one) -> Err "the signature isn't valid for the public key"
     -- Most passkeys have no counter, and the number is always zero.
-    _ | count <= known.signatures && not (count == 0 && known.signatures == 0) -> Err "it has counted fewer signatures than before, so there may be a copy"
+    _ | count <= known.signatures && not (count == 0 && known.signatures == 0) -> Err "the signature counter isn't higher than before, so there may be a copy of the passkey"
     _ -> Ok ())
   -- The passkey is in an account, so it shouldn't be removed from the browser. The account can
   -- become active again later.
@@ -222,7 +222,7 @@ add db origin account answer = do
     })))
   case added of
     Ok _ -> Ok ()
-    Err (Taken _) -> Err (Rejected "This passkey is there already.")
+    Err (Taken _) -> Err (Rejected "This passkey has already been added.")
     Err why -> Err why
 
 -- | The details of an invalid response are logged, because they aren't useful for somebody who only
@@ -231,13 +231,15 @@ understood: Result String a -> [IO] Result Failure a
 understood found = case found of
   Ok one -> Ok one
   Err why -> do
-    log ("The answer about a passkey isn't right: " <> why)
+    log ("The response for a passkey isn't valid: " <> why)
     Err (Rejected "That didn't work. Try again.")
 
 too-late: Failure
 too-late = Rejected "That took too long. Try again."
 
--- Passwords
+-- The maximum number of passwords that are hashed in ten seconds, for signing in or for a new
+-- password. No other requests are handled during hashing, so without this limit, the server could
+-- be blocked by the requests of a single person.
 
 -- | The maximum number of passwords that are hashed in ten seconds, for signing in or for a new
 -- password. No other requests are handled in the meantime, so without this limit, the server could
@@ -245,7 +247,8 @@ too-late = Rejected "That took too long. Try again."
 most-tries: I64
 most-tries = 50
 
--- | After this many wrong passwords in a row, only a new password can be used.
+-- | After this many wrong passwords in a row, signing in with a password isn't possible until a new
+-- password is set.
 most-failures: I64
 most-failures = 100
 
@@ -266,7 +269,7 @@ with-password db days before email password = do
     Some (account, _) | is-right -> transaction db (\_ -> do
       _ <-? run db (forget-failures (ForgetFailuresParams { account, now = time }))
       begin db days before account)
-    _ -> Err (Rejected "The address or the password isn't right. After a few wrong passwords, an account has to wait for up to an hour.")
+    _ -> Err (Rejected "The email address or the password isn't right. After several wrong passwords, you may have to wait for up to an hour before you can try again.")
 
 -- | Count a password that is about to be hashed, unless there have been too many in the last ten
 -- seconds.

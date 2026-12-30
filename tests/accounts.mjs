@@ -42,25 +42,25 @@ for (const kind of Object.keys(kinds)) {
 
   for (const [what, ask] of [["a new passkey", made], ["signing in", shown]]) {
     check(`${kind}: ${what} on another site`, ask({ domain: "elsewhere.example" }), "no: the passkey is for another site");
-    check(`${kind}: ${what} at another origin`, ask({ origin: "https://www.lunch.example" }), /^no: the page was at https:\/\/www.lunch.example and not/);
-    check(`${kind}: ${what} without HTTPS`, ask({ origin: "http://lunch.example" }), /^no: the page was at http:/);
+    check(`${kind}: ${what} at another origin`, ask({ origin: "https://www.lunch.example" }), /^no: the origin of the page was https:\/\/www.lunch.example, and not/);
+    check(`${kind}: ${what} without HTTPS`, ask({ origin: "http://lunch.example" }), /^no: the origin of the page was http:/);
     check(`${kind}: ${what} in a frame`, ask({ client: { crossOrigin: true } }), "no: the page was in a frame of another site");
     check(`${kind}: ${what} in a frame of a site`, ask({ client: { topOrigin: "https://elsewhere.example" } }), "no: the page was in a frame of another site");
-    check(`${kind}: ${what} with nobody there`, ask({ flags: unlocked | fresh }), "no: nobody has unlocked the passkey");
-    check(`${kind}: ${what} without unlocking it`, ask({ flags: there | fresh }), "no: nobody has unlocked the passkey");
-    check(`${kind}: ${what} with flags that can't be`, ask({ flags: there | unlocked | copy | fresh }), "no: a passkey that can't have a copy has one");
+    check(`${kind}: ${what} with nobody there`, ask({ flags: unlocked | fresh }), "no: the passkey wasn't unlocked");
+    check(`${kind}: ${what} without unlocking it`, ask({ flags: there | fresh }), "no: the passkey wasn't unlocked");
+    check(`${kind}: ${what} with flags that can't be`, ask({ flags: there | unlocked | copy | fresh }), "no: the passkey is marked as backed up, but not as eligible for a backup");
     check(`${kind}: ${what} without client data`, ask({ response: { clientDataJSON: undefined } }), "no: there's no clientDataJSON");
     check(`${kind}: ${what} with other client data`, ask({ response: { clientDataJSON: text("{") } }), "no: the client data isn't JSON");
     check(`${kind}: ${what} without authenticator data`, ask({ response: { authenticatorData: null } }), "no: there's no authenticatorData");
-    check(`${kind}: ${what} with short authenticator data`, ask({ response: { authenticatorData: text(sha256(site)) } }), "no: nobody has unlocked the passkey");
+    check(`${kind}: ${what} with short authenticator data`, ask({ response: { authenticatorData: text(sha256(site)) } }), "no: the passkey wasn't unlocked");
   }
   check(`${kind}: a new passkey from an answer for signing in`, made({ type: "webauthn.get" }), "no: the client data is for webauthn.get");
   check(`${kind}: signing in with an answer for a new passkey`, shown({ type: "webauthn.create" }), "no: the client data is for webauthn.create");
-  check(`${kind}: a new passkey without its identifier`, made({ flags: there | unlocked }), "no: the authenticator data is about another passkey");
-  check(`${kind}: a new passkey with another identifier`, made({ id: randomBytes(32) }), "no: the authenticator data is about another passkey");
-  check(`${kind}: a new passkey with a shorter identifier`, made({ id: Buffer.alloc(0) }), "no: the authenticator data is about another passkey");
-  check(`${kind}: a new passkey for another algorithm`, made({ algorithm: -37 }), "no: the key isn't of a kind that was asked for");
-  const key = Buffer.from(mine.key, "base64url"), unusable = "no: the key isn't of a kind that was asked for";
+  check(`${kind}: a new passkey without its identifier`, made({ flags: there | unlocked }), "no: the authenticator data is for another passkey");
+  check(`${kind}: a new passkey with another identifier`, made({ id: randomBytes(32) }), "no: the authenticator data is for another passkey");
+  check(`${kind}: a new passkey with a shorter identifier`, made({ id: Buffer.alloc(0) }), "no: the authenticator data is for another passkey");
+  check(`${kind}: a new passkey for another algorithm`, made({ algorithm: -37 }), "no: the key isn't of a requested type");
+  const key = Buffer.from(mine.key, "base64url"), unusable = "no: the key isn't of a requested type";
   check(`${kind}: a new passkey with a broken key`, made({ key: randomBytes(key.length) }), unusable);
   check(`${kind}: one that has lost its last byte`, made({ key: key.subarray(0, -1) }), unusable);
   check(`${kind}: one with another byte`, made({ key: Buffer.concat([key, Buffer.alloc(1)]) }), unusable);
@@ -92,20 +92,20 @@ for (const kind of Object.keys(kinds)) {
 }
 check("P-384, which nobody has asked for", ask("made", here, device("P-256", here).make(challenge, {
   key: generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey.export({ type: "spki", format: "der" }),
-})), "no: the key isn't of a kind that was asked for");
+})), "no: the key isn't of a requested type");
 {
   const mine = device("P-256", here), off = Buffer.from(mine.key, "base64url");
   off[90] ^= 1;
-  check("a point that isn't on the curve", ask("made", here, mine.make(challenge, { key: off })), "no: the key isn't of a kind that was asked for");
+  check("a point that isn't on the curve", ask("made", here, mine.make(challenge, { key: off })), "no: the key isn't of a requested type");
 }
-for (const [size, expected] of [[1024, "no: the key isn't of a kind that was asked for"], [3072, /^\S+ MIIBojAN/]]) {
+for (const [size, expected] of [[1024, "no: the key isn't of a requested type"], [3072, /^\S+ MIIBojAN/]]) {
   const key = generateKeyPairSync("rsa", { modulusLength: size }).publicKey.export({ type: "spki", format: "der" });
   check(`an RSA key with ${size} bits`, ask("made", here, device("RSA", here).make(challenge, { key })), expected);
 }
 check("an RSA key that takes long to check", ask("made", here, device("RSA", here).make(challenge, {
   key: createPublicKey({ key: { kty: "RSA", n: text(Buffer.alloc(2048, 255)), e: "AQAB" }, format: "jwk" }).export({ type: "spki", format: "der" }),
-})), "no: the key isn't of a kind that was asked for");
-check("no JSON", ask("made", here, "passkey"), "no: the answer isn't JSON");
+})), "no: the key isn't of a requested type");
+check("no JSON", ask("made", here, "passkey"), "no: the response isn't JSON");
 check("a list", ask("shown", here, "", "[]"), "no: there's no rawId");
 {
   const at = "http://localhost:4000", mine = device("P-256", at);
@@ -124,9 +124,9 @@ for (const chosen of ["", "password", "soup and salad", "ανάγκα θεοί �
 check("too long", weakness("correct horse battery stable".repeat(40)), "Use at most 1000 characters.");
 for (const chosen of ["Password12345678", "P-a-s-s-w-o-r-d-!-!", "Correct Horse Battery Staple", "iloveyou 2 0 2 6!", "qwertyuiopasdfgh", "1qaz2wsx3edc4rfv", "abcdefghijklmnopq",
   "123456789012345678", "aaaaaaaaaaaaaaaa", "salad salad salad", "SaladsaladSalad!", "1212121212121212", "Monday 2026-12-28", "                 "])
-  check(`easy to guess: ${chosen}`, weakness(chosen), "That's easy to guess. Choose something else.");
+  check(`easy to guess: ${chosen}`, weakness(chosen), "This password is easy to guess. Choose another one.");
 for (const chosen of ["Vera Rubin Vera 1", "vera.rubin@lunch.example", "RubinVera12.7.28!"])
-  check(`about the person: ${chosen}`, weakness(chosen), "That's mostly your name or address, which is easy to guess. Choose something else.");
+  check(`about the person: ${chosen}`, weakness(chosen), "This password is mostly your name or address, which is easy to guess. Choose another one.");
 
 {
   const chosen = "correct horse battery stable", hash = ask("hashed", chosen);
@@ -135,7 +135,7 @@ for (const chosen of ["Vera Rubin Vera 1", "vera.rubin@lunch.example", "RubinVer
   check("the password", ask("fits", hash, chosen), "yes");
   for (const other of ["", "correct horse battery stabl", "correct horse battery stable ", "Correct horse battery stable"])
     check(`another password: ${other}`, ask("fits", hash, other), "no");
-  check("no hash", ask("fits", "?", chosen), /^no: libargon2 has failed with the code -\d+$/);
+  check("no hash", ask("fits", "?", chosen), /^no: libargon2 failed with the code -\d+$/);
   // From src/test.c in the reference implementation
   check("a known hash", ask("fits", "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc", "password"), "yes");
 }

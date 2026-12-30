@@ -114,9 +114,9 @@ data Connected = {
   waiting: List Waiting,
 }
 
--- | An event of a form, or of a field with a `phx-change` of its own. `mark` identifies the field
--- that was changed just before it. For a form that's sent again it's "again", which isn't the mark
--- of any field.
+-- | An event of a form, or of a field with a `phx-change` of its own. The fields that were changed
+-- just before it are marked with `mark`. For a form that's sent again it's "again", which isn't the
+-- mark of any field.
 data Waiting = { about: Spot, mark: String, event: Event }
 
 -- Stories
@@ -369,7 +369,7 @@ arrive now given-person request response messages left = do
       { address, status = http/resp-status response, tree = tree-of response, live = None, is-elsewhere = False }) }) heard)
     Away place -> Done (with-person ({ ..there, open = Some (elsewhere place) }) heard)
     To next ->
-      if left == 0 then Wrong (address <> " leads from one address to the next without an end")
+      if left == 0 then Wrong ("there are too many redirects, up to " <> address)
         else load heard there (get next) (left - 1)
 
 -- Where the browser goes after a response
@@ -506,8 +506,8 @@ loaded-again now one open left = if left == 0 then now else do
 visit: (address: String) -> Step
 visit address = deed ("visit " <> quoted address) (\place now -> load now (somebody place.who now) (get address) 10)
 
--- | Click a link, a button or another element for which there is an event. A part of the name is
--- enough if there is no element with exactly this name.
+-- | Click a link, a button or another clickable element. A part of the name is enough if there is
+-- no element with exactly this name.
 click: (name: String) -> Step
 click name = deed ("click " <> quoted name) (\place now -> with-part place now (\one open all part -> do
   let candidates = usable part
@@ -546,7 +546,7 @@ press now one open all button = case (in-live open (nearest (has "phx-click") bu
   (_, Some link, _) -> go-to now one open (maybe "" identity (given "href" link))
   (_, _, Some form) | is-submit button -> submitted now one open all form (Some button)
   _ | has "commandfor" button || has "popovertarget" button || button.name == "summary" -> Done now
-  _ -> Impossible (quoted (name-of all button) <> " does nothing without a script")
+  _ -> Impossible (quoted (name-of all button) <> " has no function without a script")
 
 is-submit: Element -> Bool
 is-submit one = maybe "submit" identity (given "type" one) == "submit" || given "type" one == Some "image"
@@ -567,12 +567,12 @@ submitted now one open all form button =
       Some pressed | is-some (given ("form" <> name) pressed) -> given ("form" <> name) pressed
       _ -> given name form
   in case (empty, in-live open (nearest (has "phx-submit") form)) of
-    (_ : _, _) -> Impossible ("the browser doesn't send the form without " <> string/join (map quoted empty) " and ")
+    (_ : _, _) -> Impossible ("the form can't be submitted without " <> string/join (map quoted empty) " and ")
     (_, Some bound) -> send now one open (\tree -> form-answered (form-fields all form) tree) (Event
       { name = maybe "" identity (given "phx-submit" bound), fields = concat [phx-values bound, data-given, targets all form None] })
     _ -> case (led-to open.address (maybe open.address identity (setting "action")), setting "method") of
       (_, Some "dialog") -> Done now
-      (None, _) -> Impossible "the form goes to another site"
+      (None, _) -> Impossible "the form is submitted to another site"
       (Some address, Some method) | method == "post" || method == "POST" -> load now one
         (http/req-with-header (http/new-request "POST" address (string/to-bytes (url-encoded data-given)))
           "Content-Type" "application/x-www-form-urlencoded") 10
@@ -669,20 +669,20 @@ enter = deed "enter" (\place now -> with-page place now (\one open -> do
   let all = elements open.tree
   case find (has seen/focus-mark) all of
     None -> Impossible (place.who <> " isn't in a field")
-    Some field | field.name == "textarea" -> Impossible "Enter starts another line in this field"
+    Some field | field.name == "textarea" -> Impossible "Enter inserts a line break in this field"
     Some field -> case form-of all field of
       None -> Impossible "the field isn't in a form"
       Some form -> case default-button all form of
         Some button | is-off button -> Impossible (quoted (name-of all button) <> " is disabled")
         Some button -> press now one open all button
         None | length-nat (filter seen/is-line (form-fields all form)) > 1 ->
-          Impossible "Enter doesn't send this form, because it has several fields and no button"
+          Impossible "this form can't be submitted with Enter, because it has several fields and no button"
         None -> submitted now one open all form None))
 
 -- | Load the page again.
 reload: Step
 reload = deed "reload" (\place now -> with-page place now (\one open ->
-  if open.is-elsewhere then Impossible "it's another site's page" else load now one (get open.address) 10))
+  if open.is-elsewhere then Impossible "the page is on another site" else load now one (get open.address) 10))
 
 -- | Interrupt the connection of a live page. The page stays the same, and doesn't receive any
 -- messages.
@@ -717,11 +717,11 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
               tree = with-hidden olds (answered [] (filter (\one -> is-some (nearest (has "phx-change") one) && not (elem one.at asked)) news) first)
               next = Open { ..open, tree, live = Some (Connected { session, around, is-on = True, waiting = [] }) }
             sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address coming
-          Err why | is-passing why -> Impossible "the page can't be shown now"
+          Err why | is-passing why -> Impossible "the page can't be displayed now"
           Err _ -> load now one (get open.address) 10
       -- There's something else at this address now, which is loaded instead.
       _ -> load now one (get open.address) 10
-  _ -> Impossible "the page is connected already"))
+  _ -> Impossible "the page is already connected"))
 
 -- The events that are sent after a reconnection, in order. The response to each of them applies to
 -- the fields that haven't been changed again after that event.

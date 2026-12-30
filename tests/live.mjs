@@ -201,11 +201,11 @@ for (const [name, leave] of [["says goodbye", (one) => one.send("", { op: 8 })],
   };
   check("a page that's fine says nothing", !alert());
   await does("away");
-  check("one whose event fails stays as it is, and says why", alert()?.startsWith("The database isn&#39;t answering") && after(page).now === "fine", page);
+  check("one whose event fails stays as it is, and says why", alert()?.startsWith("The database isn&#39;t available") && after(page).now === "fine", page);
   await does("rejected");
   check("the program can give a reason of its own", alert() === "Not &lt;today&gt;.", alert());
   await does("fault");
-  check("a mistake in the program is only in the log", alert()?.includes("a mistake in the program") && !page.includes("a test of"), alert());
+  check("a mistake in the program is only in the log", alert()?.includes("an error in the application") && !page.includes("a test of"), alert());
   await does("calm");
   check("the next event takes that away", !alert() && after(page).now === "calm", page);
   const gone = await does("elsewhere");
@@ -430,9 +430,9 @@ check("still serving", (await get("/")).status === 200);
 {
   const lines = new Set(logged.split("\n").filter((line) => line && !/^\(\d+ more like this\)$/.test(line)));
   const expected = [
-    "no database: a test",
+    "the database isn't available: a test",
     "a test of a mistake",
-    "The answer to /said isn't sent, because of a line break in X-Said",
+    "The response to /said isn't sent, because there is a line break in X-Said",
     "A page is disconnected, because of an event with more than 1000 fields",
   ];
   check("the log has what went wrong, and nothing else", [...lines].sort().join("\n") === expected.sort().join("\n"), [...lines].join("; "));

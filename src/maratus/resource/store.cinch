@@ -377,7 +377,7 @@ chosen-in name given = filter-map (\(field, text) -> if field /= name then None
 asked: List (Given r) -> List (String, String)
 asked given = map (\one -> (one.column.name, shown-text one.cell)) given
 
--- | Why an action wasn't performed, and the row that caused it, if there is one.
+-- | Why an action wasn't performed, and for which row, if there was one.
 data Trouble r = { with-row: Option (Id r, String), why: Problem r }
 
 -- | The rows that were added, changed or deleted by an action.
@@ -390,8 +390,8 @@ data Done r = {
 }
 
 -- | Perform the action with this name on all of these rows, or on none. For an action that adds a
--- row, the list of rows has to be empty. `given` contains the values for the inputs of the action
--- by name, as strings. The value for a link is a list of IDs in their order, such as `12,5`.
+-- row, the list of rows is ignored. `given` contains the values for the inputs of the action by
+-- name, as strings. The value for a link is a list of IDs in their order, such as `12,5`.
 act: Db r -> Resource actor t -> (name: String) -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
 act db about name actor chosen given = case action-called about name of
   Some doing -> perform db about doing actor chosen given
@@ -508,7 +508,7 @@ alter db job before = do
 
 -- | The row may have been changed by another program after it was read.
 was-there: (count: I64) -> Result (Trouble r) Unit
-was-there count = if count == 1 then Ok () else Err (general (Failed (Busy "the row changed meanwhile")))
+was-there count = if count == 1 then Ok () else Err (general (Failed (Busy "the row has changed in the meantime")))
 
 -- | What happens to the rows that refer to this one is defined in the migrations: they're deleted
 -- as well, or this row can't be deleted.
@@ -538,8 +538,9 @@ plain-row db about id = do
         _ -> 0
     in Row { id, version, cells = named }) (head found))
 
--- | Check the row after the action, and return the rows that it refers to or is linked with. It may
--- have to be displayed on their pages for the first time, such as after it's published.
+-- | Check the row after the action, and return the rows that it refers to or is linked with. The
+-- checked row may have to be displayed on their pages for the first time, such as after it's
+-- published.
 check-outcome: Db r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
 check-outcome db about id = do
   after <-? plain-row db about id |> lifted
@@ -586,8 +587,8 @@ referred about row = filter-map (\(column, to) -> (case lookup column.name row.c
   _ -> None)) (references about.inputs)
 
 -- | Replace the links of a row. Links to rows that this person can't see are kept, at the same
--- position in the list. The ID of such a row is an error, whether it's linked or not, so that
--- nobody can find out by trying. The result contains the rows whose links have changed.
+-- position in the list. Passing the ID of such a row is an error, whether it's linked or not, so
+-- that nobody can find out by trying. The result contains the rows whose links have changed.
 link-all: Db r -> Job actor t -> Id t -> List (String, Link actor, List I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
 link-all db job id wanted = do
   touched <-? each-ok (\(name, link, chosen) -> map (map (\one -> (link.to.name, one))) (relink db job name link id (nub chosen))) wanted
@@ -603,8 +604,8 @@ relink db job name link id chosen = do
     is-long = \ids -> not (is-empty (drop 200 ids))
     wrong = \words -> Err (general (Invalid [(name, words)]))
   if any (\one -> not (elem one visible-ids)) chosen then wrong "Choose from the list."
-    else if is-long after then wrong (string/concat-all ["This can only have ", string/from-i64 most-links, "."])
-    else if is-long (filter (\one -> elem one visible-ids) old) then wrong "These are too many to change here."
+    else if is-long after then wrong (string/concat-all ["Choose at most ", string/from-i64 most-links, "."])
+    else if is-long (filter (\one -> elem one visible-ids) old) then wrong "There are too many entries to change them here."
     else if after == old then Ok []
     else do
       _ <-? change db [Say (string/concat-all ["DELETE FROM ", quoted link.through, " WHERE ", quoted link.mine, " = "]), Put (Whole (number-of id))] |> lifted
@@ -646,14 +647,14 @@ numbered-from at make all = case all of
 -- | Convert a database failure to a message for people, if it's caused by a constraint.
 from-failure: Resource actor r -> Action actor r -> Failure -> Problem r
 from-failure about doing failure = case failure of
-  Taken rule -> Invalid [blamed about rule "Another one has this already."]
+  Taken rule -> Invalid [blamed about rule "This is already in use."]
   Unfit rule -> Invalid [blamed about rule "This isn't allowed here."]
-  Dangling _ -> Invalid [("", if doing.does == Removes then "Other entries still refer to this, so it can't be deleted." else "It refers to something that isn't there any more.")]
+  Dangling _ -> Invalid [("", if doing.does == Removes then "Other entries still refer to this, so it can't be deleted." else "It refers to something that doesn't exist any more.")]
   _ -> Failed failure
 
 -- | The input for a constraint, and the message: the one that was set with `explained`, or
--- otherwise the default message for the column in the constraint. If the column can't be NULL, the
--- name in the failure is that of the column itself.
+-- otherwise `usual`, for the column in the constraint. If the column can't be NULL, the name in the
+-- failure is that of the column itself.
 blamed: Resource actor r -> (rule: String) -> (usual: String) -> (String, String)
 blamed about rule usual =
   let

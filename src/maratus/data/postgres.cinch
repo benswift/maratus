@@ -37,7 +37,7 @@ import text/show (show)
 import maratus/data (Migrations)
 import maratus/data/sql (
   Cell, Day, Days, Db, Empty, Engine, Flag, Flags, Kind, Moment, Moments, PostgreSQL, Texts, Whole,
-  Wholes, Words, changed-migration, lend
+  Wholes, Words, changed-migration, lend, newer-migration
 )
 import maratus/failure (Away, Busy, Dangling, Failure, Fault, Taken, Unfit, Unsure)
 import maratus/signals (on-signal)
@@ -89,8 +89,8 @@ ready-limit: U64
 ready-limit = 600000
 
 -- | The time between a failed attempt to connect and the next one, as a multiple of the duration of
--- the attempt. All requests have to wait during an attempt, so if the server hangs, this is at most
--- a tenth of the time.
+-- the attempt. All requests have to wait during an attempt, so even if the server hangs, they're
+-- only waiting for at most a tenth of the time.
 rest: U64
 rest = 10
 
@@ -103,7 +103,7 @@ rest = 10
 -- The arguments of a program can be read by other users of the computer. Store a password in an
 -- environment variable or a file instead, and create the setting in the program.
 with-database: (setting: String) -> Migrations -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
-with-database setting migrations use = if is-empty migrations.postgres then Err (Fault "this program has no migrations for PostgreSQL. They go into migrations/postgres, and then `maratus schema` puts them into its module")
+with-database setting migrations use = if is-empty migrations.postgres then Err (Fault "there are no migrations for PostgreSQL in this program. Add them to migrations/postgres, and run `maratus schema`")
   else with-server (server-in setting) (\conn -> migrate migrations conn) (\db -> use db)
 
 server-in: (setting: String) -> Server
@@ -150,7 +150,7 @@ migrate wanted conn = do
       case known of
         Err why -> Err why
         Ok names -> case drop (list/length-nat steps) names of
-          [Words newer] : _ -> Err (ProtocolError ("a newer version of this program has used the database, and it has run the migration " <> newer))
+          [Words newer] : _ -> Err (ProtocolError (newer-migration newer))
           _ -> Ok ()
 
 get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
@@ -200,7 +200,7 @@ commit link = do
   case outcome of
     -- COMMIT also succeeds after an error, but the response is then ROLLBACK.
     Done summary -> if summary.command-tag == "COMMIT" then Ok ()
-      else Err (Fault "PostgreSQL has undone the transaction, because a statement in it failed")
+      else Err (Fault "the transaction was rolled back, because a statement in it failed")
     Lost why _ -> Err (Unsure why)
     Failing why -> Err why
 
@@ -268,7 +268,7 @@ once link act = do
             hang-up link
             case problem of
               BadConn why -> Lost why True
-              Cancelled -> Lost "PostgreSQL doesn't answer" False
+              Cancelled -> Lost "there's no response from PostgreSQL" False
               _ -> Lost (show-problem problem) False
 
 connected: Link r -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
@@ -318,7 +318,7 @@ connect: Server -> (limit: TVar U64) -> [IO, STM] Result Failure (Conn r v17 Rea
 connect server limit = do
   opened <- net/unix-connect server.socket
   case opened of
-    Err _ -> Err (Away ("nothing listens at " <> server.socket))
+    Err _ -> Err (Away ("there's no PostgreSQL server at " <> server.socket))
     Ok socket -> do
       ends <- tvar-new-io 0
       let base = default-pg-config server.user server.password server.database
@@ -364,7 +364,7 @@ read-in-time socket ends = do
       (Ok _, Ok chunk) -> Ok chunk
       _ -> do
         after <- milliseconds-until end
-        if after == 0 then Err Cancelled else Err (BadConn "PostgreSQL has hung up")
+        if after == 0 then Err Cancelled else Err (BadConn "the connection was closed by PostgreSQL")
 
 write-in-time: net/Socket -> TVar U64 -> (limit: U64) -> Bytes -> [IO, STM] Result (Error PgError) Unit
 write-in-time socket ends limit packet = do
@@ -377,7 +377,7 @@ write-in-time socket ends limit packet = do
     (Ok _, Ok _) -> Ok ()
     _ -> do
       after <- milliseconds-until end
-      if after == 0 then Err Cancelled else Err (BadConn "PostgreSQL has hung up")
+      if after == 0 then Err Cancelled else Err (BadConn "the connection was closed by PostgreSQL")
 
 milliseconds-until: (end: U64) -> [IO] U64
 milliseconds-until end = do
@@ -449,7 +449,7 @@ day at found = case found of
   None -> Ok (Empty Days)
   Some known -> case date/from-epoch-days (wrapping-add-i64 (i32-to-i64 known.days-since-pg-epoch) start-of-count) of
     Some real -> Ok (Day real)
-    None -> Err (MalformedPayload at "a day outside the years -9999 to 9999")
+    None -> Err (MalformedPayload at "a date outside the years -9999 to 9999")
 
 -- Failures
 
@@ -457,7 +457,7 @@ failure: Error PgError -> Failure
 failure problem = case problem of
   ServerError said -> from-server said
   BadConn why -> Away why
-  Cancelled -> Away "PostgreSQL doesn't answer"
+  Cancelled -> Away "there's no response from PostgreSQL"
   ProtocolError why -> case without-start "pg migration checksum mismatch on version " why of
     Some rest -> changed-migration (before ":" rest)
     None -> Fault why
@@ -469,7 +469,7 @@ show-problem problem = case problem of
   DecodeFailed why -> show why
   ProtocolError why -> why
   BadConn why -> why
-  _ -> "an unexpected error of the postgres package"
+  _ -> "an unexpected error in the postgres package"
 
 -- | The error codes are listed in appendix A of the PostgreSQL manual.
 from-server: PgError -> Failure

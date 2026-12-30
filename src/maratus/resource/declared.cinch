@@ -1,6 +1,5 @@
--- Functions for declarations that are used by the store and the pages: the inputs of an action, the
--- possible uses of an input in a list, parsing values, and errors in the declaration. All of them
--- are pure.
+-- Functions on declarations, for the store and the pages: the inputs of an action, the possible
+-- uses of an input in a list, parsing values, and errors in the declaration. All of them are pure.
 import data/string as string
 import data/time/date (year)
 import data/time/timestamp (Timestamp)
@@ -149,7 +148,7 @@ as-cell: Input actor r -> Column r -> Shape actor -> String -> Result String Cel
 as-cell one column shape typed =
   let text = tidied shape typed
   in if text == "" then blank one column shape
-    else if has-odd-characters (is-long shape) text then Err "This has a character that can't be kept."
+    else if has-odd-characters (is-long shape) text then Err "This contains a character that can't be stored."
     else if string/length text > longest shape then Err (string/concat-all ["Use at most ", string/from-nat (longest shape), " characters."])
     else case filter-map (\check -> check text) one.checks of
       wrong : _ -> Err wrong
@@ -178,7 +177,7 @@ blank one column shape = case (one.is-needed, column.is-optional, column.kind) o
   (True, _, _) -> Err (case shape of
     Options _ -> "Choose one."
     Refers _ -> "Choose one."
-    Calendar -> "Choose a day."
+    Calendar -> "Choose a date."
     _ -> "Fill this in.")
   (_, True, kind) -> Ok (Empty kind)
   (_, _, Texts) -> Ok (Words "")
@@ -191,31 +190,32 @@ of-kind column shape text = case column.kind of
     Options options -> if any (\(option, _) -> option == text) options then Ok (Words text) else Err "Choose one of the options."
     Picture -> Err "Choose a file."
     _ -> Ok (Words text)
-  Wholes -> maybe (Err "Write a whole number.") (\number -> Ok (Whole number)) (whole-number text)
+  Wholes -> maybe (Err "Enter a whole number.") (\number -> Ok (Whole number)) (whole-number text)
   Flags -> case text of
     "yes" -> Ok (Flag True)
     "no" -> Ok (Flag False)
     _ -> Err "Choose yes or no."
   Days -> case iso/date-from-string text of
-    Ok date -> if year date >= 1 then Ok (Day date) else Err "Choose a later day."
-    Err _ -> Err "Write a day such as 2026-03-01."
+    Ok date -> if year date >= 1 then Ok (Day date) else Err "Choose a later date."
+    Err _ -> Err "Enter a date such as 2026-03-01."
   Moments -> case iso/timestamp-from-string text of
     Ok moment -> Ok (Moment (timestamp/to-unix-micros moment))
-    Err _ -> Err "Write a time such as 2026-03-01T09:30:00Z."
+    Err _ -> Err "Enter a time such as 2026-03-01T09:30:00Z."
 
 -- | The error message for the value of a field, or an empty string.
 mistake-in: Action actor r -> Input actor r -> String -> String
 mistake-in doing one text = if is-left-out doing one text then "" else either identity (\_ -> "") (parsed one text)
 
--- | Whether an empty field can be left out for a new row, because the column has a default value.
+-- | Whether an empty field can be left out for a new row, because the column has a default value,
+-- or because it's a link that isn't required.
 is-left-out: Action actor r -> Input actor r -> (text: String) -> Bool
 is-left-out doing one text = text == "" && doing.does == Adds && (case one.source of
   In column _ -> column.has-default
   _ -> not one.is-needed)
 
--- | The values for an action, by the names of the inputs. For a new row, all inputs of the action
--- are required, except for columns with a default value. For a change, only the changed inputs have
--- to be included.
+-- | The values for an action, by the names of the inputs. For a new row, a missing input counts as
+-- empty, unless it can be left out, as for a column with a default value. For a change, only the
+-- changed inputs have to be included.
 prepared: Resource actor r -> Action actor r -> List (String, String) -> Result (Problem r) (List (String, Meant actor r))
 prepared about doing texts =
   let
@@ -249,7 +249,7 @@ gaps actor about =
       [twice "actions" (map (\one -> one.name) about.actions)
       , twice "inputs" (map (\one -> one.name) about.inputs)
       , filter-map (\name -> if elem name columns then None else Some (string/concat-all ["the table ", known.table.name, " has no column ", name])) ["id", "version"]
-      , (if is-some (title-input about) then [] else [string/concat-all ["the title ", known.title.name, " has no input"]])
+      , (if is-some (title-input about) then [] else [string/concat-all ["there's no input for the title, ", known.title.name]])
       , concat-map (\one -> input-gaps about one) about.inputs
       , concat-map (\one -> action-gaps actor about one) about.actions
       ]
@@ -275,11 +275,11 @@ input-gaps about one =
       In _ (Options _) -> True
       _ -> False)
     rules =
-      [(is-filter && elem one.name reserved-names, "can't narrow a list, because its address uses the name for something else")
-      , (is-filter && not (is-choice one), "can't narrow a list, because it has no values to choose from")
-      , (is-used Tallied one && not has-options, "can't be tallied, because it has no options")
-      , (is-used Searched one && not is-text, "isn't a text, so a search can't look there")
-      , (is-link && (is-used Rising one || is-used Falling one), "is a link, so a list can't have its order")
+      [(is-filter && elem one.name reserved-names, "can't be used as a filter, because its name has another meaning in the address of a list")
+      , (is-filter && not (is-choice one), "can't be used as a filter, because there are no values to choose from")
+      , (is-used Tallied one && not has-options, "can't be tallied, because there are no options")
+      , (is-used Searched one && not is-text, "isn't a text, so it can't be searched")
+      , (is-link && (is-used Rising one || is-used Falling one), "is a link, so a list can't be sorted by it")
       , (is-link && not (is-empty one.checks), "is a link, so there's no text to check")
       ]
     actions = filter (\name -> is-none (action-called about name)) (maybe [] identity one.forms)
@@ -287,8 +287,8 @@ input-gaps about one =
   in map (\words -> string/concat-all [one.name, " ", words]) (concat-map identity
     [one.mistakes
     , filter-map (\(is-wrong, words) -> if is-wrong then Some words else None) rules
-    , map (\name -> string/concat "is in the form of an action that isn't there: " name) actions
-    , map (\name -> string/concat-all ["explains ", name, ", which isn't there. The table has ", scan/join ", " (map (\(there, _) -> there) about.known.table.rules)]) constraints
+    , map (\name -> string/concat "is in the form of an action that doesn't exist: " name) actions
+    , map (\name -> string/concat-all ["has a message for the constraint ", name, ", which doesn't exist. The constraints of the table are ", scan/join ", " (map (\(there, _) -> there) about.known.table.rules)]) constraints
     ])
 
 action-gaps: actor -> Resource actor r -> Action actor r -> List String
@@ -297,20 +297,20 @@ action-gaps actor about doing =
     asked = inputs-of about doing
     names = map (\one -> one.name) asked
     set = append (map (\one -> one.column.name) (doing.sets timestamp/epoch actor)) (map (\one -> one.name) (used-as Stamped about))
-    wrong = concat-map (\one -> map (\words -> string/concat-all ["it asks for ", one.name, words]) (concat-map identity
-      [(if elem one.name ["id", "version"] then [", which only the database sets"] else [])
-      , (if elem one.name set then [" and also sets it"] else [])
-      , (if doing.does == Removes then [", but it only deletes a row"] else [])
+    wrong = concat-map (\one -> map (\words -> string/concat-all ["the input ", one.name, " ", words]) (concat-map identity
+      [(if elem one.name ["id", "version"] then ["can only be set by the database"] else [])
+      , (if elem one.name set then ["is also set by the action itself"] else [])
+      , (if doing.does == Removes then ["isn't used, because the action only deletes a row"] else [])
       , (case one.source of
-          In _ Clock -> [", and forms can't ask for a time"]
-          In _ Picture | doing.does /= Changes || names /= [one.name] -> [", so it has to be a change that asks for nothing else"]
+          In _ Clock -> ["is a time, which can't be entered in a form"]
+          In _ Picture | doing.does /= Changes || names /= [one.name] -> ["is a picture, so the action has to be a change without any other inputs"]
           -- Replacing its rows would delete those of the other resource.
-          Through link | link.through == link.to.table -> [", which can only be shown, because there's no table in between"]
+          Through link | link.through == link.to.table -> ["can only be displayed, because there's no table in between"]
           _ -> [])
       ])) asked
     missing = (case doing.does of
       Adds -> filter-map (\column ->
         if column.has-default || column.is-optional || elem column.name names || elem column.name set then None
-          else Some (string/concat-all ["a new row needs ", column.name, ", and nothing gives it one"])) about.known.table.columns
+          else Some (string/concat-all ["there's no value for ", column.name, ", which is required in a new row"])) about.known.table.columns
       _ -> [])
   in map (\one -> string/concat-all ["the action ", doing.name, ": ", one]) (append wrong missing)

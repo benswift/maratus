@@ -62,7 +62,7 @@ nearer source found =
   in case (reverse (filter-map fault-of suspects), placed file found.line (line-start source found.line) found.column all) of
     (fault : _, _) -> moved fault.at fault.what
     (_, Some (at, _)) | starts source at "html!{" && take 3 (scan/string-words found.what) == ["unknown", "name", "html"] ->
-      moved at "markup needs the line `import syntax maratus/html as html`"
+      moved at "for markup, the line `import syntax maratus/html as html` is required"
     _ | is-unread || is-empty all -> found
     (_, Some (at, is-inside)) -> moved at (if is-inside then clearer (one-at source at) found.what else found.what)
     _ | is-empty here -> found
@@ -79,21 +79,21 @@ clearer there what = case scan/string-words what of
   "no" : "instance" : "for" : name : other | not (any (scan/string-contains "?") other) -> case lookup name fitting of
     Some instead -> string/concat-all ["this is ", with-article (without-brackets (scan/join " " other)), ". ", instead]
     None -> what
-  "unknown" : "name" : name : _ | scan/string-starts-with "maratus/html/" name -> "markup needs the line `import maratus/html` too, without a list of names"
+  "unknown" : "name" : name : _ | scan/string-starts-with "maratus/html/" name -> "for markup, the line `import maratus/html` is also required, without a list of names"
   "expected" : "`;`" : "or" : _ -> "line breaks in markup count as spaces, so write a `;` between two alternatives or definitions, or move this into a function"
   _ -> replace "found RParen" (string/concat-all ["found `", there, "`"]) what
 
 fitting: List (String, String)
 fitting =
   [("HtmlChild", "Between tags, an expression can be a String, a Nat, an Int, an I64, Html or a List Html, or an Option of one of them")
-  , ("HtmlValue", "An attribute can be a String, a Nat, an Int, an I64, a Bool or an Id, or an Option of one of them")
+  , ("HtmlValue", "The value of an attribute can be a String, a Nat, an Int, an I64, a Bool or an Id, or an Option of one of them")
   ]
 
 without-brackets: String -> String
 without-brackets name = maybe name identity (without-end ")" (maybe name identity (without-start "(" name)))
 
--- | The byte offset for a column in the expanded code, and whether it's in markup. The code for
--- some markup is on its first line, after `( `. The ` )` at the end is on its last line.
+-- | The byte offset for a column in the expanded code, and whether it's in markup. All code for a
+-- piece of markup is on its first line, after `( `. The ` )` at the end is on its last line.
 placed: Around -> (line: Nat) -> (from: Nat) -> (column: Nat) -> List Island -> Option (Nat, Bool)
 placed file line from column all =
   let outside = Some (forward file.text from (nat/saturating-sub column 1), False)
@@ -202,12 +202,12 @@ closed around end start read =
     _ | is-over text at -> wrong start ["this ", beginning end, " isn't closed"]
     _ | here == end && here == "}" -> Ok (Read { ..read, at = at + 1 })
     _ | here == end && starts text close ">" -> Ok (Read { ..read, at = close + 1 })
-    _ | here == end -> wrong at ["this has no `>`"]
+    _ | here == end -> wrong at ["the `>` of this end tag is missing"]
     _ | here == "}" -> wrong at ["this `}` comes before the `", end, "` for line ", line start, ". For one in the text, write `{\"}\"}`"]
     _ | elem here around.ends -> wrong start ["this ", beginning end, " isn't closed. The `", here, "` in line ", line at, " comes first"]
-    _ | is-void name -> wrong at ["`<", name, ">` has no end, so leave this out"]
-    _ | end == "}" -> wrong at ["there's no ", beginning here, " that this could close"]
-    _ -> wrong at ["there's no ", beginning here, " that this could close. The ", beginning end, " from line ", line start, " is open here"]
+    _ | is-void name -> wrong at ["there's no end tag for `<", name, ">`, so leave this out"]
+    _ | end == "}" -> wrong at ["there's no matching ", beginning here]
+    _ -> wrong at ["there's no matching ", beginning here, ". The ", beginning end, " from line ", line start, " isn't closed yet"]
 
 -- | The next node of the markup, or `None` at the end of the content.
 #[diverges]
@@ -234,10 +234,10 @@ node around read =
     _ | is-word text start "@if" -> map Some (choice around start read)
     _ | is-word text start "@for" -> map Some (loop around start read)
     ("{", _) -> map Some (wrapped around "child" start read)
-    ("<", ">") -> wrong "`<>` isn't needed, because markup can have several elements next to each other"
-    ("<", next) | is-upper next -> wrong "tag names are lower case. A component is a function call in braces, such as `{card \"Title\"}`"
-    ("<", _) -> wrong "a tag needs a name. For a `<` in the text, write `&lt;`"
-    _ | is-word text start "@else" -> wrong "`@else` has to follow the `}` of an `@if`"
+    ("<", ">") -> wrong "`<>` isn't necessary, because markup can contain several elements next to each other"
+    ("<", next) | is-upper next -> wrong "tag names have to be in lower case. A component is a function call in braces, such as `{card \"Title\"}`"
+    ("<", _) -> wrong "the name of this tag is missing. For a `<` in the text, write `&lt;`"
+    _ | is-word text start "@else" -> wrong "`@else` is only possible after the `}` of an `@if`"
     _ -> copied (at + 1)
 
 comment: Around -> (start: Nat) -> Read -> Result Fault Read
@@ -246,7 +246,7 @@ comment around start read =
     text = around.text
     end = find-from text (start + 4) "--"
   in case () of
-    _ | not (starts text end "--") -> Err (Fault { at = start, what = "this comment has no `-->`" })
+    _ | not (starts text end "--") -> Err (Fault { at = start, what = "the `-->` of this comment is missing" })
     _ | not (starts text end "-->") -> Err (Fault { at = end, what = "a comment can't contain `--`" })
     _ -> Ok (Read { ..made start (called "frag" "[])") read, at = end + 3 })
 
@@ -291,7 +291,7 @@ attributes around tag is-first read =
       _ | is-lower one -> attribute around (start == read.at) start ready
       _ | one == "{" -> wrapped around "attrs" start ready
       _ | one == "\"" || one == "'" -> wrong start "there's a quote missing before this one, or this is one too many"
-      _ | one == "<" || one == "}" || is-over text start -> wrong tag "this tag has no `>`"
+      _ | one == "<" || one == "}" || is-over text start -> wrong tag "the `>` of this tag is missing"
       _ -> wrong start "this can't be in a tag")
     attributes around tag False done
 
@@ -340,21 +340,21 @@ attribute around is-joined start read =
     _ | mark == "{" -> do
       done <-? code around "" (Read { ..made start (given <> "(") read, at = value })
       Ok (made (nat/saturating-sub done.at 1) "))" done)
-    _ | is-joined && value-end text value > value -> wrong start ["`", name, "` needs a space before it"]
-    _ | mark == "\"" || mark == "'" -> wrong value ["this quote isn't closed in its line"]
-    _ -> wrong value ["the value of `", name, "` needs quotes or braces"]
+    _ | is-joined && value-end text value > value -> wrong start ["a space is missing before `", name, "`"]
+    _ | mark == "\"" || mark == "'" -> wrong value ["this quote isn't closed on the same line"]
+    _ -> wrong value ["the value of `", name, "` has to be in quotes or braces"]
 
 -- `@if` and `@for`
 
 #[diverges]
 choice: Around -> (start: Nat) -> Read -> Result Fault Read
 choice around start read = do
-  let usage = "`@if` needs braces around both, as in `@if {votes > 0} {<p>…</p>}`"
+  let usage = "the condition and the content of `@if` have to be in braces, as in `@if {votes > 0} {<p>…</p>}`"
   tested <-? code around usage (Read { ..made start "(if (" read, at = start + 3 })
   inside <-? block around (") then " <> called "frag" "[") usage tested
   let next = after-space around.text inside.at
   other <-? (if is-word around.text next "@else"
-      then block around ("]) else " <> called "frag" "[") "`@else` needs braces, as in `@else {<p>…</p>}`" (Read { ..inside, at = next + 5 })
+      then block around ("]) else " <> called "frag" "[") "the content of `@else` has to be in braces, as in `@else {<p>…</p>}`" (Read { ..inside, at = next + 5 })
       else Ok (made start ("]) else " <> called "frag" "[") inside))
   Ok (made start "]))" other)
 
@@ -366,7 +366,7 @@ loop around start read =
     name = after-space text (start + 4)
     end = if starts text name "(" then find-from text name ")" + 1 else word-end text name
     word = after-space text end
-    usage = "`@for` goes like this: `@for one in {all} {<li>{one}</li>}`"
+    usage = "the syntax of `@for` is `@for one in {all} {<li>{one}</li>}`"
   in if end == name || not (is-word text word "in") then Err (Fault { at = name, what = usage }) else do
     listed <-? code around usage (Read { ..made start (called "each" "(") read, at = word + 2 })
     done <-? block around (string/concat-all [") (\\", string/slice-bytes text name end, " -> ", called "frag" "["]) usage listed
@@ -424,7 +424,7 @@ code-from around bracket outer from at read =
       [] -> Ok (Read { ..copied, at = at + 1 })
       next : rest -> code-from around next rest from (at + 1) read
     _ | any closes outer -> unclosed
-    _ -> Err (Fault { at, what = string/concat-all ["there's no bracket that this `", one, "` could close"] })
+    _ -> Err (Fault { at, what = string/concat-all ["there's no matching bracket for this `", one, "`"] })
 
 -- | The offset after a string, a character literal or a comment in code, or the same offset if
 -- there is none, or if it isn't closed.

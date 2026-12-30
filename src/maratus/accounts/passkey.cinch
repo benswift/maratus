@@ -63,7 +63,7 @@ data Shown = {
 -- message is for the log.
 made: (origin: String) -> (answer: String) -> Result String Made
 made origin answer = do
-  whole <-? read "the answer" (string/to-bytes answer)
+  whole <-? read "the response" (string/to-bytes answer)
   id <-? bytes-in "rawId" whole
   let response = part "response" whole
   (challenge, _) <-? client-data "webauthn.create" origin response
@@ -73,14 +73,14 @@ made origin answer = do
   let size = number-at about 53
   case () of
     _ | not (has-flag about 64) || size > 1023 || not (bytes/content-eq id (between about 55 (55 + size))) ->
-      Err "the authenticator data is about another passkey"
-    _ | not (is-usable key (part "publicKeyAlgorithm" response)) -> Err "the key isn't of a kind that was asked for"
+      Err "the authenticator data is for another passkey"
+    _ | not (is-usable key (part "publicKeyAlgorithm" response)) -> Err "the key isn't of a requested type"
     _ -> Ok (Made { id = as-text id, key = as-text key, count, provider = hex/encode (between about 37 53), person = person-in challenge, challenge })
 
 -- | Parse the result of `navigator.credentials.get`.
 shown: (origin: String) -> (answer: String) -> Result String Shown
 shown origin answer = do
-  whole <-? read "the answer" (string/to-bytes answer)
+  whole <-? read "the response" (string/to-bytes answer)
   id <-? bytes-in "rawId" whole
   let response = part "response" whole
   person <-? bytes-in "userHandle" response
@@ -100,7 +100,7 @@ shown origin answer = do
 -- | The ID of the passkey in a response that hasn't been verified, or an empty string if there is
 -- none.
 id-in: (answer: String) -> String
-id-in answer = either (\_ -> "") (\whole -> either (\_ -> "") as-text (bytes-in "rawId" whole)) (read "the answer" (string/to-bytes answer))
+id-in answer = either (\_ -> "") (\whole -> either (\_ -> "") as-text (bytes-in "rawId" whole)) (read "the response" (string/to-bytes answer))
 
 -- | Whether the signature was made with the private key that belongs to this public key.
 is-signed: (key: String) -> Shown -> Bool
@@ -142,7 +142,7 @@ client-data kind origin response = do
   known <-? read "the client data" client
   case (within "topOrigin" known, within "crossOrigin" known) of
     _ | text-in "type" known /= kind -> Err ("the client data is for " <> text-in "type" known)
-    _ | text-in "origin" known /= origin -> Err ("the page was at " <> text-in "origin" known <> " and not at " <> origin)
+    _ | text-in "origin" known /= origin -> Err ("the origin of the page was " <> text-in "origin" known <> ", and not " <> origin)
     (Some _, _) -> Err "the page was in a frame of another site"
     (_, Some (JBool True)) -> Err "the page was in a frame of another site"
     _ -> Ok (text-in "challenge" known, client)
@@ -152,8 +152,8 @@ client-data kind origin response = do
 checked-count: (origin: String) -> (about: Bytes) -> Result String Nat
 checked-count origin about = case () of
   _ | not (bytes/content-eq (between about 0 32) (sha256-bytes (string/to-bytes (domain origin)))) -> Err "the passkey is for another site"
-  _ | not (has-flag about 1) || not (has-flag about 4) -> Err "nobody has unlocked the passkey"
-  _ | has-flag about 16 && not (has-flag about 8) -> Err "a passkey that can't have a copy has one"
+  _ | not (has-flag about 1) || not (has-flag about 4) -> Err "the passkey wasn't unlocked"
+  _ | has-flag about 16 && not (has-flag about 8) -> Err "the passkey is marked as backed up, but not as eligible for a backup"
   _ -> Ok (number-at about 33 * 65536 + number-at about 35)
 
 has-flag: (about: Bytes) -> (bit: NonZero Nat) -> Bool

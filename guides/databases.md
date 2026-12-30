@@ -124,7 +124,7 @@ on-event db event now = case (event.name, id-field "choice" event, field "name" 
       added <- run db (add-choice typed)
       case added of
         Ok _ -> tell ["votes"] (Poll { ..now, typed = blank, problem = "" })
-        Err (Taken _) -> stay (Poll { ..now, typed, problem = "This is there already." })
+        Err (Taken _) -> stay (Poll { ..now, typed, problem = "This is already on the list." })
         Err why -> Err why
   _ -> stay now
 
@@ -339,7 +339,7 @@ main = do
       [person "Vera" [visit "/"]
       , person "Edda" [visit "/", click "Salad", fill "Something else" "Pizza", fill "A note" "with olives", enter]
       , person "Vera" [reads "output" ["0", "1", "0", "0"], reads "small" ["", "", "", "with olives"]]
-      , person "Vera" [fill "Something else" "Pizza", enter, sees "This is there already."]
+      , person "Vera" [fill "Something else" "Pizza", enter, sees "This is already on the list."]
       ]
     soup <- story "only one of two people fetches the soup" (answer db)
       [person "Vera" [visit "/"]

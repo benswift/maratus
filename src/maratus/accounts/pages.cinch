@@ -115,8 +115,8 @@ usable text = maybe "" (\one -> if all-bytes (_ > 0) one then one else "") text
 
 -- | The origin of the page from which a request was sent, such as `https://example.org`. For posted
 -- forms, it's in a header from the browser, which is also right if there is a proxy that uses
--- another host name for this server. The result is `None` if the connection isn't encrypted,
--- because others could then read what is sent.
+-- another host name for this server. The result is `None` if others could read what is sent:
+-- without encryption, unless the server is on this computer.
 origin-of: WireRequest -> Option String
 origin-of request =
   let
@@ -134,7 +134,7 @@ with-origin asked use = case origin-of asked.request of
   None -> Err (Rejected needs-https)
 
 needs-https: String
-needs-https = "Signing in needs an address with https://, so that nobody can read on the way what you send. Without that, it only works on localhost."
+needs-https = "To sign in, open this page with https://, so that nobody else can read what you send. Without https://, signing in is only possible on localhost."
 
 -- | The person, if they have signed in within the last twenty minutes. Otherwise, they're
 -- redirected to the page for signing in.
@@ -151,8 +151,8 @@ is-guarded address =
   let path = before "?" address
   in path == "/account" || scan/string-starts-with "/account/" path
 
--- | The address of the page for signing in, with the original address as a parameter, to which the
--- person is redirected afterwards.
+-- | The address of the page for signing in, with the original address as a parameter, so that the
+-- person is redirected there afterwards.
 sign-in-first: WireRequest -> String
 sign-in-first request =
   let
@@ -249,7 +249,7 @@ sign-in-page asked status notice unknown =
       </div>
       <p class="buttons"><button>Sign in</button></p>
     </form>
-    <p class="quiet">If you can't sign in, ask for a link. It works once, and then you can add a passkey or a password.</p>
+    <p class="quiet">If you can't sign in, ask for a link. It can be used once, and then you can add a passkey or a password.</p>
   }
 
 signing-out: Asked r -> [IO, STM] Result Failure Answer
@@ -272,7 +272,7 @@ link-page asked token = do
     Some account -> do
       person <-? about asked.db account
       Ok (with-page asked 200 ("Sign in as " <> person.name) Quiet html!{
-        <p>This link works once.</p>
+        <p>This link can only be used once.</p>
         <form method="post" action={"/sign-in/" <> token}><button class="main">Sign in</button></form>
       })
 
@@ -286,8 +286,8 @@ following asked token = with-origin asked (\origin -> do
       Ok (signed-in-as asked.days origin tokens (if is-empty has.passkeys && not has.has-password then "/account?did=link" else "/")))
 
 dead-link: Asked r -> Answer
-dead-link asked = with-page asked 404 "This link doesn't work any more" Quiet html!{
-  <p>A link works once, and for three days. Ask for another one, or <a href="/sign-in">sign in</a> with a passkey or a password.</p>
+dead-link asked = with-page asked 404 "This link isn't valid any more" Quiet html!{
+  <p>A link can be used once, within three days. Ask for another one, or <a href="/sign-in">sign in</a> with a passkey or a password.</p>
 }
 
 -- | The page for creating a link for another person.
@@ -295,8 +295,8 @@ invitation: Asked r -> (id: String) -> [IO, STM] Result Failure Answer
 invitation asked id = do
   person <-? invited asked id
   Ok (with-page asked 200 ("A link for " <> person.name) Quiet html!{
-    <p>Whoever opens the link can sign in as {person.name}. It works once, and for three days. An older link stops working.</p>
-    <form method="post"><button class="main">Make a link</button></form>
+    <p>Whoever opens the link can sign in as {person.name}. It can be used once, within three days. Older links won't be valid any more.</p>
+    <form method="post"><button class="main">Create a link</button></form>
   })
 
 inviting: Asked r -> (id: String) -> [IO, STM] Result Failure Answer
@@ -305,7 +305,7 @@ inviting asked id = with-origin asked (\origin -> do
   token <-? link asked.db person.id
   let
     address = string/concat-all [origin, "/sign-in/", token]
-    words = string/concat-all ["Open this link to sign in as ", person.email, ". It works once, and for three days.\n\n", address, "\n"]
+    words = string/concat-all ["Open this link to sign in as ", person.email, ". It can be used once, within three days.\n\n", address, "\n"]
   Ok (with-page asked 200 ("A link for " <> person.name) Quiet html!{
     <p>Send this to {person.name}. It isn't shown again.</p>
     <p class="buttons">
@@ -339,10 +339,10 @@ changed asked doing change = with-origin asked (\origin -> do
 
 done-text: (did: String) -> Notice
 done-text did = case did of
-  "link" -> Good "You're signed in. A link works only once, so add a passkey or a password for the next time."
+  "link" -> Good "You're signed in. A link can only be used once, so add a passkey or a password for the next time."
   "passkey" -> Good "You can sign in with the new passkey from now on."
   "no-passkey" -> Good "The passkey is removed, and you're signed out everywhere else."
-  "password" -> Good "The new password works from now on, and you're signed out everywhere else."
+  "password" -> Good "The new password is saved, and you're signed out everywhere else."
   "no-password" -> Good "The password is removed, and you're signed out everywhere else."
   "others" -> Good "You're signed out everywhere else."
   _ -> Quiet
@@ -400,8 +400,9 @@ passkey-item one = html!{
 shown-day: Timestamp -> Html
 shown-day moment = html!{<time datetime={iso/timestamp-to-string moment}>{maybe "" identity (to-option (strftime "%-d %B %Y" (broken-down-from-timestamp-utc moment)))}</time>}
 
--- | The current name, email address and passkeys of an account, for the password manager. It can
--- then hide passkeys that aren't in the account any more, and display the current name.
+-- | The current name, email address and passkeys of an account, for the password manager. Passkeys
+-- that aren't in the account any more can then be hidden there, and the current name and email
+-- address can be displayed.
 known-to-us: PersonRow -> List PasskeysRow -> String
 known-to-us person known = case known of
   one : _ -> json/print (object

@@ -100,7 +100,7 @@ const parts = {
     const before = person(server, 3), canRead = name === "SQLite";
     const repair = await breakdown[name](server);
     const [late, took] = await timed(save(form, { name: "Into the void" }));
-    check(`${name}: a save says that the database isn't answering`, says(late, "The database isn't answering, so nothing has changed"), `${took} ms ${JSON.stringify(late).slice(0, 300)}`);
+    check(`${name}: a save says that the database isn't answering`, says(late, "The database isn't available, so nothing has changed"), `${took} ms ${JSON.stringify(late).slice(0, 300)}`);
     const [page, posted, signed] = await Promise.all([
       vera.request("GET", "/people"),
       edda.request("POST", "/people/3/edit", { form: { "form.version": versionIn(form), "form.do": "save", name: "Into the void" } }),
@@ -151,7 +151,7 @@ const parts = {
     limit(server, 1024);
     const full = await send();
     limit(server, "unlimited");
-    check(`${name}: a picture that doesn't fit on the disk isn't kept`, full.status === 422 && says(full.text, "The picture can't be kept at the moment") && server.uploads().length === before, `${full.status} ${server.uploads()}`);
+    check(`${name}: a picture that doesn't fit on the disk isn't kept`, full.status === 422 && says(full.text, "The picture can't be saved at the moment") && server.uploads().length === before, `${full.status} ${server.uploads()}`);
     const kept = await send();
     check(`${name}: and can be sent again once there's room`, kept.status === 303 && server.uploads().length === before + 1, `${kept.status} ${server.uploads()}`);
   },

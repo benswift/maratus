@@ -309,8 +309,8 @@ def writing(site: Site) -> None:
         (
             "unread/files",
             "decks/unread/files.deck.mdx:5: there's no file decks/unread/nowhere.mdx\n"
-            "decks/unread/again.mdx:1: this would include decks/unread/round.mdx again and again\n"
-            "decks/unread/broken.mdx:3: <Timer doesn't go on as a tag. ",
+            "decks/unread/again.mdx:1: this is a circular include of decks/unread/round.mdx\n"
+            "decks/unread/broken.mdx:3: <Timer isn't a valid tag. ",
         ),
         (
             "text/ovn",
@@ -662,13 +662,13 @@ def mistakes(site: Site, home: Path) -> None:
     got = site.run("slides", "check", "full", CHROME="/nowhere/chrome")
     check(
         "no Chrome: it says so",
-        got == (1, "There's no Chrome or Chromium here. CHROME can say where one is\n"),
+        got == (1, "Chrome wasn't found. Install Chrome or Chromium, or set CHROME to its path\n"),
         got,
     )
     got = site.run("slides", "check", "full", CHROME=shutil.which("false"))
     check(
         "something that isn't Chrome: it says so",
-        got == (1, "Chrome doesn't start, and ends with 1\n"),
+        got == (1, "Chrome can't be started, and its exit status is 1\n"),
         got,
     )
     code, said = site.run("slides", "--help")

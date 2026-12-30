@@ -16,7 +16,7 @@ the first admin in a new database, but no way to sign in to it yet. A link is
 therefore printed when `maratus dev` starts:
 
 ```text skip
-Sign in as admin@example.org with http://localhost:4000/sign-in/…
+To sign in as admin@example.org, open http://localhost:4000/sign-in/…
 http://localhost:4000/
 ```
 

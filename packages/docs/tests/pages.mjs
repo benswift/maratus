@@ -399,7 +399,7 @@ async function many() {
   same("the others have manuals", packages.map(({ name, version, at }) => [name, version, at]),
     ["clash", "kit", "plain", "uses"].map((name) => [`test/${name}`, "0.1.0", `/test/${name}/0.1.0/index.html`]));
   same("each failure is told", without.map(({ folder }) => folder), ["again", "torn"]);
-  same("also one that no module is to blame for", without[0].why, "../plain/src/plain.cinch: there's another module of this name in src/plain.cinch");
+  same("also one that no module is to blame for", without[0].why, "../plain/src/plain.cinch: there's another module with this name in src/plain.cinch");
   const texts = files(result).map((name) => readFileSync(join(result, name), "utf8"));
   check("no page knows where the packages were", !texts.some((text) => text.includes(folder)));
   const [clash, , plain, uses] = packages.map(({ manual }) => manual);

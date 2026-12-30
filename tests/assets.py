@@ -67,9 +67,9 @@ def folders(home: Path) -> None:
     check("a missing file", run(home, "assets", "hashed") == ["assets/css/main.css:2: there's no file assets/css/gone.svg"], run(home, "assets", "hashed"))
     write(home / "assets/css/main.css", "@import 'base.css';")
     write(home / "assets/css/base.css", "@import 'main.css';")
-    check("a circle", all("these styles import each other" in line for line in run(home, "assets", "hashed")))
+    check("a circle", all("there's a cycle in the imports of these styles" in line for line in run(home, "assets", "hashed")))
     write(home / "scripts/a.js", 'import { b } from "./b.js";')
-    check("a script that needs another one", "Build it with Vite" in run(home, "scripts", "hashed")[0])
+    check("a script that needs another one", "Build the script with Vite" in run(home, "scripts", "hashed")[0])
     check("a folder that isn't there", run(home, "nothing", "hashed") == [""])
 
 
@@ -89,11 +89,11 @@ def manifest(home: Path) -> None:
         '<link rel="modulepreload" href="/client/a-2.js">', '<link rel="modulepreload" href="/client/b-3.js">',
         '<script type="module" src="/client/main-1.js">'], text)
     check("all its files", text.count(" < built/") == 6 and "manifest" not in text, text)
-    check("a script that isn't there", run(home, "built", "script", "y.ts")[-1] == "Vite built no y.ts")
+    check("a script that isn't there", run(home, "built", "script", "y.ts")[-1] == "there's no y.ts in the Vite manifest")
     styles = {name: run(home, "built", "style", name)[-1] for name in ("site.css", "fonts/a b.woff2", "c/d.css", "b.woff2")}
     check("a stylesheet, by the end of its name if that's enough", styles == {
         "site.css": '<link rel="stylesheet" href="/client/site-7.css">', "fonts/a b.woff2": '<link rel="stylesheet" href="/client/a%20b-9.woff2">',
-        "c/d.css": "Vite built several files that end with c/d.css", "b.woff2": "Vite built no b.woff2"}, styles)
+        "c/d.css": "there are several files that end with c/d.css in the Vite manifest", "b.woff2": "there's no b.woff2 in the Vite manifest"}, styles)
     (home / "built/.vite").mkdir()
     (home / "built/manifest.json").rename(home / "built/.vite/manifest.json")
     check("the usual place of a manifest", run(home, "built", "script", "src/main.ts")[-1] == text.split("\n")[-1])

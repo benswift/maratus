@@ -204,7 +204,7 @@ async function withPasskeys(browser, address, link) {
 
   await page.fill("#password", words);
   await page.click(savePassword);
-  await page.says(".notice", "The new password works from now on");
+  await page.says(".notice", "The new password is saved");
   await other.until(() => !window.isSame && location.pathname === "/");
   await connected();
   check("with another password, the other window starts again, and is still signed in", await other.count('.dishes [aria-pressed="true"]'), 1);
@@ -234,14 +234,14 @@ async function withPassword(browser, address, link) {
   await other.until(() => document.documentElement.dataset.live === "connected");
   // The other window has to load twice within a few seconds.
   await page.click(savePassword);
-  await page.says(".notice", "The new password works from now on");
+  await page.says(".notice", "The new password is saved");
   await page.signOut();
   await other.arrives("/sign-in");
   check("signing out reaches the other window", true);
 
   check("the button for passkeys", await page.run(() => document.querySelector("form[data-passkey]").checkVisibility({ visibilityProperty: true })));
   await page.signIn("five other words, and a comma");
-  await page.says(".notice", "The address or the password isn't right.");
+  await page.says(".notice", "The email address or the password isn't right.");
   check("the address stays there", await page.run(() => document.querySelector("#email").value), "admin@example.org");
   await page.signIn(words);
   await page.arrives("/");
@@ -267,7 +267,7 @@ for (const [name, make] of [["Chrome", chrome], ...(whichFirefox() ? [["Firefox"
   where = name;
   const browser = await make();
   if (name === "Chrome") await withoutScript(browser, server.address);
-  if (name === "Chrome") await withPasskeys(browser, server.address, /^Sign in as admin@example\.org with (\S+)$/m.exec(server.said)[1]);
+  if (name === "Chrome") await withPasskeys(browser, server.address, /^To sign in as admin@example\.org, open (\S+)$/m.exec(server.said)[1]);
   await withPassword(browser, server.address, link());
   await browser.close();
 }

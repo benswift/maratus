@@ -37,7 +37,7 @@ main = do
   pizza <- story "everybody can add something, but only once" (answer others)
     [person "Vera" [visit "/"]
     , person "Edda" [visit "/", fill "Something else" "Pizza", enter]
-    , person "Vera" [click "Pizza", fill "Something else" "Pizza", enter, sees "This is there already."]
+    , person "Vera" [click "Pizza", fill "Something else" "Pizza", enter, sees "This is already on the list."]
     , person "Vera" [reads "input" ["Pizza"]]
     , person "Edda" [reads "input" [""], reads "output" ["0", "0", "0", "1"]]
     ]

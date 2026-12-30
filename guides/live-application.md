@@ -70,7 +70,7 @@ vote name all = map (\one -> if one.name == name then Choice { ..one, votes = on
 new-choice: (name: String) -> List Choice -> Result String Choice
 new-choice name all = case () of
   _ | name == "" -> Err "Say what it's called."
-  _ | any (\one -> one.name == name) all -> Err "This is there already."
+  _ | any (\one -> one.name == name) all -> Err "This is already on the list."
   _ -> Ok (Choice { name, votes = 0 })
 
 show-poll: Poll -> Html
@@ -161,7 +161,7 @@ that. This is the complete response when somebody adds a choice that already
 exists:
 
 ```json
-{"answer":[[673,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[798,0,"This is there already."]]}
+{"answer":[[673,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[798,0,"This is already on the list."]]}
 ```
 
 Each change consists of a position in the HTML, the number of characters to
@@ -272,7 +272,7 @@ For checks of your own, return one of these failures:
 | --- | --- | --- |
 | `Rejected "The poll is closed."` | this message is displayed on the page | the response is this message with status 403 |
 | `Forbidden` | the message is "You can't do this." | the status is 403 |
-| `NotFound` | the message is "This isn't here any more." | the status is 404 |
+| `NotFound` | the message is "This doesn't exist any more." | the status is 404 |
 | `Elsewhere "/sign-in"` | this address is opened in the browser | the response is a redirect to this address |
 
 If the result of `news` is one of these, the page is reloaded. After any other

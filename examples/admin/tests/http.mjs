@@ -528,7 +528,7 @@ const parts = {
       "Ada",
       "/talks/new",
       { "form.do": "save", title: "Never", given_on: "2026-02-30" },
-      "day",
+      "date",
     );
     await unsaved(
       "a character that a database can't keep",
@@ -1112,7 +1112,7 @@ const parts = {
     );
     await refused(
       "a form that's cut off",
-      "This form didn't arrive as a whole.",
+      "This form wasn't received completely.",
       people.Edda.request("POST", "/people/11/portrait", {
         body: "--x\r\nContent-Disposition: form-data; name=portrait; filename=a.png\r\n\r\n",
         headers: { "content-type": "multipart/form-data; boundary=x" },

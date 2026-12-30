@@ -58,7 +58,7 @@ export books
 -- | Everybody can see and change every book.
 books: Resource Unit Book
 books = resource (subject "books" "book" book-table book.title (\_ -> Everything))
-  [input "Title" book.title |> needed |> up-to 200 |> explained "book_title_author_key" "This book is there already."
+  [input "Title" book.title |> needed |> up-to 200 |> explained "book_title_author_key" "This book is already on the list."
   , input "Author" book.author |> needed |> up-to 200 |> listed |> searched
   , input "Year" book.year |> listed |> explained "book_year_check" "Choose a year from 1400 to 2200."
   , input "State" book.state |> listed |> tallied
@@ -218,7 +218,7 @@ maratus check
 ```
 
 ```text
-books: title explains books_title_author_key, which isn't there. The table has book_pkey, …
+books: title has a message for the constraint books_title_author_key, which doesn't exist. The constraints of the table are book_pkey, …
 ```
 
 ```sh
@@ -431,7 +431,7 @@ main = do
       [person "Vera" [visit "/"]
       , person "Edda" (added "Middlemarch")
       , person "Edda" (added "Middlemarch")
-      , person "Edda" [sees "This book is there already."]
+      , person "Edda" [sees "This book is already on the list."]
       , person "Vera" [click "Show it as it is now", within "table" [sees "Middlemarch"]]
       ]
     lent <- story "only a book that's here can be lent" (answer db)

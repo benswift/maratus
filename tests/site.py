@@ -251,19 +251,19 @@ tags: [first]
     check("a callout", '<aside class="callout warning" role="note"><p class="callout-title">Mind the <em>gap</em></p>' in page and '<a href="/posts/hello/#code">the code</a>' in page and '<div class="wide"' in page, page)
     check("details, with a heading to link to", "<details><summary>Details</summary>" in page and 'id="inside"' in page and "import" not in page, page)
     mistakes = {
-        "an unknown field": ("---\ntitel: a\n---\n", r"bad\.md:2: \"titel\" isn't a field"),
+        "an unknown field": ("---\ntitel: a\n---\n", r"bad\.md:2: there's no field \"titel\""),
         "a wrong date": ("---\ntitle: a\ndate: soon\n---\n", r"bad\.md:3: \"date\" should be a date"),
-        "a text with a colon": ("---\ntitle: Bad: the long way\n---\n", r"bad\.md:2: this : is out of place\. .* needs quotes"),
-        "no colon": ("---\ntitle: a\ndate 2026-12-01\ntags: [a]\n---\n", r"bad\.md:3: this line needs a name, a colon and a value"),
-        "a list without an end": ("---\ntags: [a, b\ntitle: a\n---\n", r"bad\.md:2: this list has no \] at its end"),
-        "a quote without an end": ("---\ntitle: \"a\ndate: 2026-12-01\n---\n", r"bad\.md:2: this quote has no end"),
+        "a text with a colon": ("---\ntitle: Bad: the long way\n---\n", r"bad\.md:2: there's an unexpected : here\. .* in quotes"),
+        "no colon": ("---\ntitle: a\ndate 2026-12-01\ntags: [a]\n---\n", r"bad\.md:3: this line has to consist of a name, a colon and a value"),
+        "a list without an end": ("---\ntags: [a, b\ntitle: a\n---\n", r"bad\.md:2: the \] at the end of this list is missing"),
+        "a quote without an end": ("---\ntitle: \"a\ndate: 2026-12-01\n---\n", r"bad\.md:2: this quote isn't closed"),
         "a space before the front matter": (" ---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
         "an empty line before it": ("\n---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
         "nothing closes the front matter": ("---\ntitle: a\n", r"bad\.md:1: "),
-        "a link to a draft": ("[a](draft.md)\n", r"bad\.md:1: this links to a draft"),
+        "a link to a draft": ("[a](draft.md)\n", r"bad\.md:1: this is a link to a draft"),
         "a missing picture": ("a\n\n![a](no.png)\n", r"bad\.md:3: there's no file content/posts/no\.png"),
-        "a missing part": ("a\n\n[a](hello.md#nope)\n", r"bad\.md:3: a link leads to a part that its page doesn't have"),
-        "an address that isn't there": ("[a](/nowhere/)\n", r"bad\.md:1: a link leads nowhere: /nowhere/"),
+        "a missing part": ("a\n\n[a](hello.md#nope)\n", r"bad\.md:3: broken link to a part of a page"),
+        "an address that isn't there": ("[a](/nowhere/)\n", r"bad\.md:1: broken link: /nowhere/"),
         "a file outside": ("![a](../../../secret.txt)\n", r"bad\.md:1: "),
     }
     write(home / "secret.txt", "secret")
@@ -273,7 +273,7 @@ tags: [first]
         check("mistake: " + name, code == 1 and re.search("content/posts/" + pattern, said), said)
     write(posts / "bad.md", "[all](./) [start](..) [tag](../posts/#nope)\n")
     code, said = run(site, "build")
-    check("mistake: a missing part of a folder's list", code == 1 and "bad.md:1: a link leads to a part that its page doesn't have: /posts/#nope" in said, said)
+    check("mistake: a missing part of a folder's list", code == 1 and "bad.md:1: broken link to a part of a page: /posts/#nope" in said, said)
     write(posts / "bad.md", "[all](./) [start](..)\n")
     code, said = run(site, "build")
     page = (dist / "posts/bad/index.html").read_text()
@@ -290,11 +290,11 @@ tags: [first]
     check("check", run(site, "check")[0] == 0)
     own_layout(site)
     settings = {
-        "a misspelt name": ('author = "A"\n\ntitel = "B"\n', 'site.toml:3: "titel" isn\'t a field here. There are title, description, address, author, language, zone\n'),
-        "no words": ("title = [1, 2]\n", 'site.toml:1: "title" should be words, and it\'s a list\n'),
+        "a misspelt name": ('author = "A"\n\ntitel = "B"\n', 'site.toml:3: there\'s no field "titel" here. The fields are title, description, address, author, language, zone\n'),
+        "no words": ("title = [1, 2]\n", 'site.toml:1: "title" should be text, and it\'s a list\n'),
         "half an address": ('title = "A"\naddress = "example.org"\n', 'site.toml:2: "address" should be an address such as https://example.org, and it\'s "example.org"\n'),
         "no quotes": ("title = A & B\n", "site.toml:1: "),
-        "one name twice": ('title = "A"\ntitle = "B"\n', "site.toml:1: there are two of title\n"),
+        "one name twice": ('title = "A"\ntitle = "B"\n', "site.toml:1: title is defined twice\n"),
     }
     for name, (words, expected) in settings.items():
         write(site / "site.toml", words)
@@ -347,7 +347,7 @@ tags: [first]
         at = time.monotonic()
         write(posts / "hello.md", words)
         found = server.next("problems", at)
-    check("dev: it says so if that changes no page", found and not found[0] and server.said[-1] == "nothing is wrong any more\n", server.said[-2:])
+    check("dev: it says so if that changes no page", found and not found[0] and server.said[-1] == "all errors are fixed\n", server.said[-2:])
     check(f"dev: changes show within a second and a half ({slowest:.2f} s)", slowest < 1.5)
     server.stop()
 
@@ -356,7 +356,7 @@ tags: [first]
     server.listen()
     time.sleep(0.5)
     page = server.get("/")
-    check("dev: a mistake that's there from the start", page[0] == 404 and "can't be made yet" in page[2] and "/_maratus/dev.js" in page[2] and "content/posts/hello.md:3: " in json.loads(server.get("/_maratus/now")[2])["problems"], page)
+    check("dev: a mistake that's there from the start", page[0] == 404 and "hasn't been built yet" in page[2] and "/_maratus/dev.js" in page[2] and "content/posts/hello.md:3: " in json.loads(server.get("/_maratus/now")[2])["problems"], page)
     at = time.monotonic()
     write(posts / "hello.md", hello)
     found = server.next("changed", at)
@@ -418,11 +418,11 @@ tags: [first]
     wrong = {
         ("build", "--nonsense"): "There's no option --nonsense here, only --out FOLDER, --drafts",
         ("dev", "--out", "x"): "There's no option --out here, only --port NUMBER, --everywhere, --no-drafts",
-        ("build", "--drafts=3"): "--drafts stands alone",
-        ("build", "--out"): "Say more: --out FOLDER",
-        ("dev", "--port", "--everywhere"): "Say more: --port NUMBER",
-        ("dev", "--port", "x"): "--port takes a number up to 65535",
-        ("serve", "--port=65536"): "--port takes a number up to 65535",
+        ("build", "--drafts=3"): "--drafts is used without a value",
+        ("build", "--out"): "A value is missing: --out FOLDER",
+        ("dev", "--port", "--everywhere"): "A value is missing: --port NUMBER",
+        ("dev", "--port", "x"): "--port has to be a number up to 65535",
+        ("serve", "--port=65536"): "--port has to be a number up to 65535",
         ("new",): "A name is missing: ",
         ("test", "--fast"): "There's no option --fast here, only --release",
         ("nothing",): "There's no command called nothing",
@@ -458,7 +458,7 @@ def own_layout(site: Path) -> None:
         "a function that isn't there": ("\n\n{{shout .title}}{{.content}}", 'layout.html:3: function "shout" not defined\n'),
         "a name in the wrong place": ("{{range .menu}}{{.title}}{{end}}{{.content}}", "layout.html: inside {{range .menu}}, there are only .name and .address"),
         "HTML without an end": ('{{.content}}<a href="', "layout.html: the HTML ends inside of a tag"),
-        "a dead link": ('{{.content}}<a href="/gone/">Gone</a>', ": a link leads nowhere: /gone/, and on "),
+        "a dead link": ('{{.content}}<a href="/gone/">Gone</a>', ": broken link: /gone/, and on "),
     }
     for name, (words, expected) in mistakes.items():
         write(site / "layout.html", words)
@@ -526,11 +526,11 @@ tags: [first]
     styles = re.findall(r'rel="stylesheet" href="([^"]+)"', (dist / "talks/bread/index.html").read_text())
     check("slides: the site's own look comes last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
     mistakes = {
-        "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.md: this has the address /talks/bread/ like content/talks/bread\.deck\.mdx"),
-        "a mistake on a slide": ("bad.deck.mdx", "# A\n\n---\n\n{/* _klass: b */}\n", r"content/talks/bad\.deck\.mdx:5: there's no _klass for a slide"),
+        "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.md: the address /talks/bread/ is the same as that of content/talks/bread\.deck\.mdx"),
+        "a mistake on a slide": ("bad.deck.mdx", "# A\n\n---\n\n{/* _klass: b */}\n", r"content/talks/bad\.deck\.mdx:5: there's no directive _klass"),
         "a missing part": ("bad.deck.mdx", "# A\n\n{/* @include _parts/nope.mdx */}\n", r"content/talks/bad\.deck\.mdx:3: there's no file content/talks/_parts/nope\.mdx"),
         "a missing background": ("bad.deck.mdx", "![bg](nope.avif)\n", r"content/talks/bad\.deck\.mdx:1: there's no file content/talks/nope\.avif"),
-        "an unknown field": ("bad.deck.mdx", "---\ntheme: a\n---\n", r"content/talks/bad\.deck\.mdx:2: \"theme\" isn't a field"),
+        "an unknown field": ("bad.deck.mdx", "---\ntheme: a\n---\n", r"content/talks/bad\.deck\.mdx:2: there's no field \"theme\""),
     }
     for name, (file, words, pattern) in mistakes.items():
         write(talks / file, words)
@@ -657,8 +657,8 @@ def club(home: Path) -> None:
     check("types: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> <b>1 km<' in (site / "with-drafts/walks/index.html").read_text(), said)
     mistakes = {
         "a wrong value": ("content/walks/steep.md", "---\nlength: far\n---\n", 'content/walks/steep.md:2: "length" should be a number'),
-        "two pages for an address": ("content/extra.md", "Hello\n", "two pages have the address /extra/"),
-        "two files for an address": ("public/other.txt", "Hello\n", "two things have the address /other.txt: site.toml and public/other.txt"),
+        "two pages for an address": ("content/extra.md", "Hello\n", "there are two pages with the address /extra/"),
+        "two files for an address": ("public/other.txt", "Hello\n", "the address /other.txt is used twice: for site.toml and for public/other.txt"),
     }
     for name, (file, words, expected) in mistakes.items():
         write(site / file, words)
@@ -758,7 +758,7 @@ def code(home: Path) -> None:
     status, said = run(home / "same", "new", "--code")
     check("a program for it", status == 0 and "the same as before" in said, said)
     status, said = run(home / "same", "new", "--code")
-    check("a program doesn't replace one", status == 1 and said == "package.toml is there already\n", said)
+    check("a program doesn't replace one", status == 1 and said == "package.toml already exists\n", said)
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
     status, said = run(site, "check", CINCH_HOME="", PATH="/usr/bin:/bin")
@@ -830,7 +830,7 @@ def code(home: Path) -> None:
         check("a draft with --drafts", status == 0 and "posts/secret/index.html" in names(site / "dist"), said)
         write(secret, "---\ntitle: Secret\ndate: 2026-12-27\ndrafft: true\n---\n")
         status, said = run(site, "build")
-        check("a misspelt field", status == 1 and 'content/posts/secret.md:4: "drafft" isn\'t a field here' in said, said)
+        check("a misspelt field", status == 1 and 'content/posts/secret.md:4: there\'s no field "drafft" here' in said, said)
         secret.unlink()
         write(site / "content/posts/lost.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Nowhere](nowhere/)\n")
         status, said = run(site, "build")
@@ -838,7 +838,7 @@ def code(home: Path) -> None:
         for name in ("lost", "lost-too"):
             write(site / f"content/posts/{name}.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Gone](/gone/)\n")
         status, said = run(site, "build")
-        check("the same dead link on two pages", status == 1 and all(f"content/posts/{name}.md:6: a link leads nowhere: /gone/" in said for name in ("lost", "lost-too")), said)
+        check("the same dead link on two pages", status == 1 and all(f"content/posts/{name}.md:6: broken link: /gone/" in said for name in ("lost", "lost-too")), said)
         for name in ("lost", "lost-too"):
             (site / f"content/posts/{name}.md").unlink()
         status, said = tested.result()

@@ -508,7 +508,7 @@ const parts = {
     await become("Viewer");
     await eno.says("main", "You can't do this any more");
     check(`${name}: an open form loses Save when the role changes, and keeps the text`, await eno.run(value, "#f-job") === "Typed before");
-    await draft.says("h1", "This isn't here any more");
+    await draft.says("h1", "This doesn't exist any more");
     check(`${name}: a draft disappears, and what was typed is still there to copy`, await draft.run(() => document.querySelectorAll("main form").length === 0 && document.querySelector("#f-job").value === "In a draft"));
     // The form's buttons are gone, but a script can still send the event.
     const saved = await eno.run(async () => {
