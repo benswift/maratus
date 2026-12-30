@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]... With RELEASE=1, their programs are
 # built as for a release.
-# They are parts, system, arriving, markdown, decks, highlight, form, uploads, story, fields,
-# connection, assets, live, floods, downloads, site, code, messages, browser, slides, data, refuse
-# and schema.
+# They are parts, system, arriving, markdown, decks, highlight, form, uploads, accounts, story,
+# fields, connection, assets, live, floods, downloads, site, code, messages, browser, slides, data,
+# refuse and schema.
 # Without a name, all of them run. `pages` stands for those that open connections or browsers, and
 # `programs` for the others. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
@@ -70,6 +70,7 @@ run() {
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
+        accounts) program accounts && node tests/accounts.mjs "$bin/accounts" ;;
         story) program story && "$bin/story" ;;
         fields) program fields && alone node tests/fields.mjs "$bin/fields" ;;
         connection) program connection ;;
@@ -110,7 +111,7 @@ start() {
     } &
 }
 
-programs="parts system arriving markdown highlight form uploads story connection assets site code messages data refuse schema"
+programs="parts system arriving markdown highlight form uploads accounts story connection assets site code messages data refuse schema"
 pages="decks fields live floods downloads browser slides"
 # shellcheck disable=SC2086 # one word for each part
 case "$*" in

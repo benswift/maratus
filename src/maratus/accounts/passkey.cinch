@@ -1,0 +1,207 @@
+-- Passkeys, by the steps of the Web Authentication standard for a new one and for signing in:
+-- https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
+-- https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
+--
+-- A passkey is a pair of keys. The private one stays with the person, and signs what the browser
+-- says about a request to sign in. These functions check such an answer. The caller has to find
+-- out whether its challenge is one that the server has given out, and that nobody has used yet.
+-- Identifiers, keys and challenges are in Base64url here.
+import algebra/semigroup
+import crypto/ecdsa as ecdsa
+import crypto/ed25519 as ed25519
+import crypto/rsa as rsa
+import crypto/x509 (PubEd25519, PubP256, PubRsa)
+import crypto/x509 as x509
+import data/bytes (sha256-bytes)
+import data/bytes as bytes
+import data/bytes/build as build
+import data/json (JBool, JNum, JStr, Json)
+import data/nat as nat
+import data/string as string
+import text/base64 as base64
+import text/hex as hex
+import text/json as json
+import text/parse (Failed, Parsed)
+
+import maratus/json (listed, object, text-in, within)
+import maratus/serve/parts (between)
+import maratus/words (before, replace)
+
+export Made (..), made, Shown (..), shown, is-signed, to-make, to-show, challenge-for, as-text
+
+-- | A new passkey.
+data Made = {
+  id: String,
+  -- | The public key, as a SubjectPublicKeyInfo.
+  key: String,
+  -- | How many signatures it has made. Most providers don't count them, and always say zero.
+  count: Nat,
+  -- | The AAGUID of the program or device that keeps it, as 32 hexadecimal digits.
+  provider: String,
+  -- | The user handle that it was made with.
+  person: String,
+  challenge: String,
+}
+
+-- | The passkey that somebody signs in with. It could be anybody's until `is-signed` says that
+-- the signature is from its key.
+data Shown = {
+  id: String,
+  -- | The user handle, which the browser got when the passkey was made.
+  person: String,
+  count: Nat,
+  challenge: String,
+  signed: Bytes,
+  -- | The signature of that.
+  seal: Bytes,
+}
+
+-- | Read what `navigator.credentials.create` has returned on a page of this origin, as JSON. The
+-- error is for the log.
+made: (origin: String) -> (answer: String) -> Result String Made
+made origin answer = do
+  whole <-? read "the answer" (string/to-bytes answer)
+  id <-? bytes-in "rawId" whole
+  let response = part "response" whole
+  (challenge, _) <-? client-data "webauthn.create" origin response
+  about <-? bytes-in "authenticatorData" response
+  count <-? checked-count origin about
+  key <-? bytes-in "publicKey" response
+  let size = number-at about 53
+  case () of
+    _ | not (has-flag about 64) || size > 1023 || not (bytes/content-eq id (between about 55 (55 + size))) ->
+      Err "the authenticator data is about another passkey"
+    _ | not (is-usable key (part "publicKeyAlgorithm" response)) -> Err "the key isn't of a kind that was asked for"
+    _ -> Ok (Made { id = as-text id, key = as-text key, count, provider = hex/encode (between about 37 53), person = person-in challenge, challenge })
+
+-- | Read what `navigator.credentials.get` has returned.
+shown: (origin: String) -> (answer: String) -> Result String Shown
+shown origin answer = do
+  whole <-? read "the answer" (string/to-bytes answer)
+  id <-? bytes-in "rawId" whole
+  let response = part "response" whole
+  person <-? bytes-in "userHandle" response
+  (challenge, client) <-? client-data "webauthn.get" origin response
+  about <-? bytes-in "authenticatorData" response
+  count <-? checked-count origin about
+  seal <-? bytes-in "signature" response
+  Ok (Shown
+    { id = as-text id
+    , person = as-text person
+    , count
+    , challenge
+    , signed = build/concat [about, sha256-bytes client]
+    , seal
+    })
+
+-- | Whether the signature is from the key of this passkey.
+is-signed: (key: String) -> Shown -> Bool
+is-signed key answer = case from-text key of
+  None -> False
+  Some known -> case x509/parse-pkix-public-key known of
+    Ok (PubP256 one) -> ecdsa/verify-der one (sha256-bytes answer.signed) answer.seal
+    Ok (PubEd25519 one) -> ed25519/verify (x509/ed25519-public-key-bytes one) answer.signed answer.seal
+    Ok (PubRsa one) -> is-ok (rsa/verify-pkcs1v15 one rsa/Sha256 (sha256-bytes answer.signed) answer.seal)
+    _ -> False
+
+-- | The challenge in the client data, and all of it. The browser writes it, so a page can't make
+-- it up.
+client-data: (kind: String) -> (origin: String) -> (response: Json) -> Result String (String, Bytes)
+client-data kind origin response = do
+  client <-? bytes-in "clientDataJSON" response
+  known <-? read "the client data" client
+  case (within "topOrigin" known, within "crossOrigin" known) of
+    _ | text-in "type" known /= kind -> Err ("the client data is for " <> text-in "type" known)
+    _ | text-in "origin" known /= origin -> Err ("the page was at " <> text-in "origin" known <> " and not at " <> origin)
+    (Some _, _) -> Err "the page was in a frame of another site"
+    (_, Some (JBool True)) -> Err "the page was in a frame of another site"
+    _ -> Ok (text-in "challenge" known, client)
+
+-- | How many signatures the passkey has made, if the authenticator data is about this site, and
+-- says that the person was there and unlocked it.
+checked-count: (origin: String) -> (about: Bytes) -> Result String Nat
+checked-count origin about = case () of
+  _ | not (bytes/content-eq (between about 0 32) (sha256-bytes (string/to-bytes (domain origin)))) -> Err "the passkey is for another site"
+  _ | not (has-flag about 1) || not (has-flag about 4) -> Err "nobody has unlocked the passkey"
+  _ | has-flag about 16 && not (has-flag about 8) -> Err "a passkey that can't have a copy has one"
+  _ -> Ok (number-at about 33 * 65536 + number-at about 35)
+
+has-flag: (about: Bytes) -> (bit: NonZero Nat) -> Bool
+has-flag about bit = nat/rem (nat/div (byte-at about 32) bit) 2 == 1
+
+-- | Two bytes as one number.
+number-at: Bytes -> Nat -> Nat
+number-at all at = byte-at all at * 256 + byte-at all (at + 1)
+
+byte-at: Bytes -> Nat -> Nat
+byte-at all at = if at < bytes/len all then bytes/get all at else 0
+
+-- | Whether a key can check signatures, and is for the algorithm that the browser names.
+is-usable: (key: Bytes) -> (algorithm: Json) -> Bool
+is-usable key algorithm = bytes/len key <= 1024 && (case (x509/parse-pkix-public-key key, algorithm) of
+  (Ok (PubP256 _), JNum -7) -> True
+  (Ok (PubEd25519 _), JNum -8) -> True
+  (Ok (PubRsa _), JNum -257) -> True
+  _ -> False)
+
+-- | The domain of an origin, which is the site of its passkeys.
+domain: (origin: String) -> String
+domain origin = before ":" (replace "https://" "" (replace "http://" "" origin))
+
+read: (what: String) -> Bytes -> Result String Json
+read what text = case json/parse-json what text of
+  Parsed value _ -> Ok value
+  Failed _ -> Err (what <> " isn't JSON")
+
+part: (name: String) -> Json -> Json
+part name value = maybe (object []) identity (within name value)
+
+bytes-in: (name: String) -> Json -> Result String Bytes
+bytes-in name value = case from-text (text-in name value) of
+  Some found | bytes/len found > 0 -> Ok found
+  _ -> Err ("there's no " <> name)
+
+-- | Base64url without `=` at the end, as browsers have it.
+as-text: Bytes -> String
+as-text all = replace "=" "" (base64/url-encode all)
+
+from-text: String -> Option Bytes
+from-text text = to-option (base64/url-decode (case nat/rem (string/byte-length text) 4 of
+  2 -> text <> "=="
+  3 -> text <> "="
+  _ -> text))
+
+-- What a browser needs
+
+-- | The challenge for a new passkey. It's random, and ends with the user handle, which the answer
+-- has nowhere else.
+challenge-for: (random: Bytes) -> (person: String) -> String
+challenge-for random person = as-text (build/concat [random, maybe (bytes/new 0) identity (from-text person)])
+
+person-in: (challenge: String) -> String
+person-in challenge = maybe "" (\all -> as-text (between all random-size (bytes/len all))) (from-text challenge)
+
+-- | How many bytes of a challenge are random.
+random-size: Nat
+random-size = 32
+
+-- | The options for a new passkey, for `PublicKeyCredential.parseCreationOptionsFromJSON`. `known`
+-- are the passkeys that the person has already. A provider that keeps one of them doesn't make
+-- another.
+to-make: (origin: String) -> (challenge: String) -> (person: String) -> (email: String) -> (name: String) -> (known: List String) -> Json
+to-make origin challenge person email name known = object
+  [("rp", object [("id", JStr (domain origin)), ("name", JStr (domain origin))])
+  , ("user", object [("id", JStr person), ("name", JStr email), ("displayName", JStr name)])
+  , ("challenge", JStr challenge)
+  , ("pubKeyCredParams", listed (map (\one -> object [("type", JStr "public-key"), ("alg", JNum one)]) [-8, -7, -257]))
+  , ("timeout", JNum 600000)
+  , ("excludeCredentials", listed (map (\one -> object [("type", JStr "public-key"), ("id", JStr one)]) known))
+  , ("authenticatorSelection", object [("residentKey", JStr "required"), ("requireResidentKey", JBool True), ("userVerification", JStr "required")])
+  , ("attestation", JStr "none")
+  ]
+
+-- | The options for signing in, for `PublicKeyCredential.parseRequestOptionsFromJSON`. The person
+-- chooses one of their passkeys for the site.
+to-show: (origin: String) -> (challenge: String) -> Json
+to-show origin challenge = object
+  [("rpId", JStr (domain origin)), ("challenge", JStr challenge), ("timeout", JNum 600000), ("userVerification", JStr "required")]
