@@ -193,7 +193,9 @@ for (const [name, leave] of [["closes the WebSocket", (one) => one.send("", { op
   const alert = () => /<p class="alert" role="alert">([^<]*)</.exec(page)?.[1];
   const does = async (name) => {
     one.send(`${name}?`);
-    const said = await heard(one);
+    let said = await heard(one);
+    // A page that is behind can also be updated immediately before the response.
+    for (; said.news; said = await heard(one)) page = changed(page, said.news);
     page = changed(page, said.answer);
     return said;
   };
@@ -222,6 +224,10 @@ for (const [name, leave] of [["closes the WebSocket", (one) => one.send("", { op
   await learns("away");
   await does("quiet");
   check("or with the next event", !alert() && after(page).now === "quiet", page);
+  // The other page is updated with an event as well. As long as a page is behind, it's updated with
+  // an empty list in place of the next messages.
+  other.send("quiet?");
+  while ((await heard(other)).news);
   one.take();
   await post("/mood?is=gone");
   const codes = await Promise.all([one, other].map(ended));
