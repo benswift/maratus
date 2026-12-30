@@ -46,6 +46,7 @@ async function reading() {
   check("the package can be read", read.status === 0, read.said);
   const about = json(join(data, "package.json"));
   same("the name and version are those of the manifest", [about.name, about.version], ["test/shapes", "1.2.0"]);
+  same("the revision is that of the compiler", about.compiler, readFileSync(join(here, "../../../tools/cinch-revision"), "utf8").trim());
   const problems = Object.fromEntries(about.modules.map(({ name, problem }) => [name, problem]));
   check("a mistake in a module is told with its place", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: this is a String, and an Int is needed here"), problems["shapes/broken"]);
   check("a module that needs it is left out too", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
