@@ -105,7 +105,8 @@ start() {
         run "$1" >"$bin/$1.log" 2>&1 || { [ $? = 77 ] && result=skipped || result=failed; }
         echo $result >"$bin/$1.result"
         echo "$1: $result after $(($(date +%s) - begun)) s"
-        [ $result = passed ] || tail -40 "$bin/$1.log"
+        # Every check that failed, and what the test said last
+        [ $result = passed ] || { grep "^FAIL" "$bin/$1.log" || :; tail -40 "$bin/$1.log"; }
     } &
 }
 
