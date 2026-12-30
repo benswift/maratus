@@ -1,24 +1,24 @@
 # School administration
 
-This application manages the people, publications, events, talks, projects and
-tags of a fictional school, in SQLite or PostgreSQL. Maratus generates its
-lists, forms and pages from a declaration for each table, as the guide on
-[resources](../../guides/resources.md) describes.
+This is an example application for managing the people, publications, events,
+talks, projects and tags of a fictional school, with SQLite or PostgreSQL. The
+lists, forms and pages are generated from a declaration for each table, as
+described in the guide on [resources](../../guides/resources.md).
 
 In this folder:
 
 ```sh
-. ../../env.sh                            # adds maratus to PATH
-maratus dev                               # creates a SQLite database with sample data
+. ../../env.sh                            # add maratus to the PATH
+maratus dev                               # start with a new SQLite database and sample data
 
-maratus postgres start build/postgres     # starts PostgreSQL, and prints its SOCKET
-maratus dev --database postgres:SOCKET    # runs the application on PostgreSQL
+maratus postgres start build/postgres     # start PostgreSQL. The SOCKET is printed
+maratus dev --database postgres:SOCKET    # start the application on PostgreSQL
 maratus postgres stop build/postgres
 ```
 
-The application runs at `http://localhost:4000`. The SQLite database is
-`build/admin.db`. If you delete it, the next start creates a new one with the
-same sample data.
+The address of the application is `http://localhost:4000`. The SQLite database
+is `build/admin.db`. If you delete this file, a new database with the same
+sample data is created at the next start.
 
 ## Accounts
 
@@ -28,27 +28,27 @@ same sample data.
 | Edda Editor, Eno Editor | published rows, and their own drafts | their own rows. They can also add rows and tags |
 | Ada Admin | everything | everything except their own account |
 
-Whoever adds a row becomes its owner, and the row starts as a draft. A published
-row has to become a draft again before anybody can delete it. Only admins can
+Whoever adds a row becomes the owner. A new row is a draft, and a published row
+has to be changed to a draft again before anybody can delete it. Only admins can
 change the owner of a row, rename or delete tags, and change accounts. When an
-account changes, the open pages of that person update immediately.
+account is changed, the open pages of that person are updated immediately.
 
-**The sign-in page is only for demonstration.** It lists the accounts, and a
-click on one of them signs you in without a password. Don't expose this server
+**The sign-in page is only for demonstration.** People choose one of the
+accounts there, and are signed in without a password. Don't expose this server
 to other people, and don't store real data in it. Everything else about
-[accounts](../../guides/accounts.md) comes from the framework. If you remove the
-two routes for `/sign-in` from `src/admin/site.cinch`, the framework's page for
-passkeys and passwords appears instead.
+[accounts](../../guides/accounts.md) is part of the framework. To use the page
+of the framework with passkeys and passwords instead, remove the two routes for
+`/sign-in` from `src/admin/site.cinch`.
 
 ## Files
 
 | File | Contents |
 | --- | --- |
-| `migrations/sqlite`, `migrations/postgres` | the tables. After a change here or in `statements.sql`, the next build compares both databases, checks the statements on each, and generates `src/admin/schema.cinch` |
+| `migrations/sqlite`, `migrations/postgres` | the tables. In the next build after a change here or in `statements.sql`, the tables of both databases are compared, the statements are checked on each, and `src/admin/schema.cinch` is generated |
 | `src/admin/resources.cinch` | the resources, with their labels, validation, relationships, lists and actions |
 | `src/admin/subjects.cinch` | the rows of each table that somebody can see, based on the rules for the three roles in `rights.cinch` |
 | `src/admin/site.cinch` | the routes, and `each-resource`, the list of all resources |
-| `src/admin/programme.cinch` | a handwritten page, the programme of an event at `/events/2/programme`, with its own statement in `statements.sql` |
+| `src/admin/programme.cinch` | a handwritten page, the programme of an event at `/events/2/programme`, with a separate statement in `statements.sql` |
 | `src/admin/seed.cinch` | the sample data |
 
 To add a resource, write a migration for each database and a declaration, and
@@ -56,10 +56,10 @@ add a line to `each-resource`. Projects were added last, in 15 lines of Cinch.
 
 ## Tests
 
-`mise run test:admin` runs all tests on both databases, and
-`mise run test:admin --release` runs them against optimised programs. After
-`maratus build`, you can also run each kind of test by itself. `WORD` selects
-the tests whose names contain it:
+Use `mise run test:admin` to run all tests on both databases, and
+`mise run test:admin --release` for the same with optimised programs. After
+`maratus build`, you can also run each kind of test separately. Add one or more
+`WORD`s to select the tests with this text in their names:
 
 ```sh
 maratus test                                            # permissions and actions, without a server
@@ -68,7 +68,6 @@ maratus postgres run node tests/browser.mjs [WORD]...   # several people in Chro
 maratus postgres run node tests/failures.mjs [WORD]...  # failing databases and full disks
 ```
 
-With `BROWSER=firefox` before `maratus`, the browser tests use Firefox.
-`mise run measure:admin` measures response times, sizes and memory, and
-`mise run soak:admin` simulates 200 people who use the application for 10
-minutes.
+To run the browser tests in Firefox, write `BROWSER=firefox` before `maratus`.
+Response times, sizes and memory are measured with `mise run measure:admin`.
+With `mise run soak:admin`, 200 people are simulated for 10 minutes.

@@ -1,6 +1,6 @@
 # vite-plugin-cinch
 
-A Vite plugin that compiles Cinch modules to WebAssembly, with types for
+A Vite plugin for compiling Cinch modules to WebAssembly, with types for
 TypeScript.
 
 ```ts
@@ -11,12 +11,12 @@ const radiance = instantiate();
 const field = radiance.create(64, 36, 1);
 ```
 
-The environment variable `CINCH_HOME` has to contain the path of a Cinch
-checkout with a built compiler. The plugin also needs Clang and `wasm-ld` from
-LLVM 21 or newer. It looks for them beside `CINCH_HOME` and on the `PATH`,
-unless `CINCH_CLANG` and `CINCH_WASM_LD` contain their paths. On macOS, install
-them with `brew install llvm lld`, because Apple's Clang doesn't support
-WebAssembly.
+Set the environment variable `CINCH_HOME` to the path of a Cinch checkout with a
+built compiler. Clang and `wasm-ld` from LLVM 21 or newer are also required,
+either beside `CINCH_HOME` or on the `PATH`. If they're somewhere else, set
+`CINCH_CLANG` and `CINCH_WASM_LD` to their paths. On macOS, install them with
+`brew install llvm lld`, because there is no support for WebAssembly in Apple's
+Clang.
 
 ```js
 // vite.config.mjs
@@ -25,14 +25,15 @@ import cinch from "vite-plugin-cinch";
 export default { plugins: [cinch({ folders: ["shared"] })] };
 ```
 
-A module can import other modules from its own folder, from `folders`, from this
-plugin's `cinch/`, and from the compiler's library. A change to any of them
-compiles the module again. A production build contains the module as an asset
-with a content hash in its name.
+Modules can be imported from the folder of the module itself, from `folders`,
+from `cinch/` in this plugin, and from the library of the compiler. After a
+change to any of them, the module is compiled again. In a production build, it's
+an asset with a content hash in the name.
 
 ## Writing a module
 
-`foreign export` exports a function to JavaScript, under the name in quotes:
+Use `foreign export` to export a function to JavaScript, under the name in
+quotes:
 
 ```cinch
 -- | How bright a pixel is at `x`.
@@ -48,69 +49,73 @@ Arguments and results can have these types:
 | `I32`, `U32`, `F32`, `F64` | a `number` |
 | `I64`, `U64` | a `bigint` |
 | `Unit` | no value |
-| `Handle` from `browser/memory` | a block of the module's memory, which JavaScript keeps and passes back |
-| `F32Array` from `browser/memory` | numbers that JavaScript can read and write in the module's memory |
+| `Handle` from `browser/memory` | a reference to a block in the memory of the module, for use as an argument in later calls |
+| `F32Array` from `browser/memory` | numbers in the memory of the module, which can be read and changed in JavaScript |
 
-A type alias for a handle, such as `type Field = Handle`, becomes a distinct
-type in TypeScript.
+A type alias for a handle, such as `type Field = Handle`, is a distinct type in
+TypeScript.
 
-Cinch's runtime doesn't compile to WebAssembly, and would reserve 256 MB of
-memory. A browser module therefore can't use the heap. The plugin checks the
-compiled binary for this, and its error names the function.
+There is no heap in a browser module, because the runtime of Cinch can't be
+compiled to WebAssembly, and would reserve 256 MB of memory. The compiled binary
+is checked for heap allocations, and the error message contains the name of the
+function.
 
-- numbers, records with `#[repr(value)]` and constructors without fields don't
-  use the heap
-- lambdas, tuples, lists, strings and other records do. So does a function that
-  has effects and no parameter, which can take a `Unit` instead
-- data that has to last from one call to the next goes into blocks from
-  `browser/memory`, which keep their address until `release` frees all of them
-- `browser/lanes` has SIMD operations on four numbers at a time
+- numbers, records with `#[repr(value)]` and constructors without fields aren't
+  allocated on the heap
+- lambdas, tuples, lists, strings and other records are. So is a function with
+  effects and without a parameter, so add a parameter of the type `Unit`
+- store data that has to last from one call to the next in blocks from
+  `browser/memory`. Their addresses stay the same until you free all of them
+  with `release`
+- `browser/lanes` contains SIMD operations on four numbers at a time
 
-Some functions of the library need the heap too, such as `log-f64` and
-`pow-f64`. The error then contains the line that calls them.
+Some functions of the library, such as `log-f64` and `pow-f64`, also allocate
+memory on the heap. The error message then contains the line with the call.
 
-A browser module can't call JavaScript or C. It also can't import a module that
-starts with `#![meta(server-only)]`, or the library's modules for files, sockets
-and processes. The error contains the chain of imports.
+A browser module can't contain calls to JavaScript or C, or imports of a module
+that starts with `#![meta(server-only)]`, or of the library modules for files,
+sockets and processes. The error message contains the chain of imports.
 
 ## Using a module
 
-`load` fetches and compiles the module once per page. Each call of `instantiate`
-creates an instance with its own memory.
+The module is fetched and compiled once per page, in the first call of `load`.
+Each call of `instantiate` returns a new instance with separate memory.
 
-An `F32Array` is an object with a `view`, a `Float32Array` on the module's
-memory. Nothing is copied. When the memory grows, the browser replaces its
-buffer and every older view becomes empty, so read `view` again after a call
-that allocates memory.
+An `F32Array` is an object with a `view`, a `Float32Array` on the memory of the
+module. Nothing is copied. When the memory grows, its buffer is replaced and
+every older view becomes empty, so read `view` again after a call that allocates
+memory.
 
-`dispose` releases the memory of an instance, which the browser frees at a later
-garbage collection. Any call after that throws an error. To reuse the memory,
-for example at another size, export a function that calls `memory/release`.
+Call `dispose` to release the memory of an instance, which is then freed at a
+later garbage collection. Any call after that throws an error. To reuse the
+memory, for example at another size, export a function that calls
+`memory/release`.
 
-A module that runs out of memory or overflows its stack throws a `RuntimeError`.
+If a module runs out of memory or its stack overflows, the call throws a
+`RuntimeError`.
 
-If the page has a content security policy, its `script-src` needs
-`'wasm-unsafe-eval'`. Serve the file as `application/wasm`, so that the browser
-can compile it during the download. The modules run in Chrome from version 112,
-Firefox from 121 and Safari from 18.2. In other browsers `load` fails, so
-provide a fallback.
+If there is a content security policy for the page, `'wasm-unsafe-eval'` is
+required in `script-src`. Serve the file as `application/wasm`, so that it can
+be compiled during the download. The minimum versions are Chrome 112, Firefox
+121 and Safari 18.2. In other browsers `load` fails, so provide a fallback.
 
 ## Types and tests
 
-Vite doesn't check types. Generate the declarations of the modules, and check
-them with TypeScript:
+Types aren't checked by Vite. Generate the declarations of the modules, and
+check them with TypeScript:
 
 ```sh
-vite-plugin-cinch types src            # writes src/cinch-wasm.d.ts
-vite-plugin-cinch types --check src    # fails if it's out of date
+vite-plugin-cinch types src            # write src/cinch-wasm.d.ts
+vite-plugin-cinch types --check src    # fail if it's out of date
 tsc --noEmit
 ```
 
-TypeScript identifies a module by its file name alone, so two modules can't have
-the same name.
+In TypeScript, a module is identified by the file name alone, so two modules
+can't have the same name.
 
-`vite-plugin-cinch test FILE...` compiles Cinch programs for the current machine
-and runs them, with the same imports as browser modules. Tests can use the heap.
+With `vite-plugin-cinch test FILE...`, Cinch programs are compiled for the
+current machine and run, with the same imports as in browser modules. The heap
+is available in tests.
 
-`pnpm test` in this folder tests the plugin on projects that it creates in the
-system's temporary folder.
+Run `pnpm test` in this folder to test the plugin itself. The projects for these
+tests are created in the temporary folder of the system.
