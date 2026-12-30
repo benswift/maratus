@@ -1,6 +1,7 @@
 # A site from a folder of Markdown
 
-A folder with a folder `content` in it is a site.
+Maratus builds a static site from any folder that contains Markdown files in a
+`content` folder. It needs no program and no configuration.
 
 ```sh
 maratus new garden
@@ -8,14 +9,14 @@ cd garden
 maratus dev
 ```
 
-This writes three files and shows them at `http://localhost:4000`. The page
-loads again when you save a file.
+`maratus new` creates three starter files. The development server runs at
+`http://localhost:4000` and reloads the page when you save a file.
 
 ## Pages
 
-Each Markdown file in `content` is a page:
+Each Markdown file in `content` becomes a page:
 
-| File | Address |
+| File | URL |
 | --- | --- |
 | `content/index.md` | `/` |
 | `content/about.md` | `/about/` |
@@ -23,9 +24,9 @@ Each Markdown file in `content` is a page:
 | `content/posts/index.md` | `/posts/` |
 | `content/talk.deck.mdx` | `/talk/`, a deck of [slides](decks.md) |
 
-Files and folders whose names start with `_` don't make a page.
+Files and folders whose names start with `_` don't generate pages.
 
-Here's one more:
+Add a post:
 
 ```markdown title="content/posts/compost.md"
 ---
@@ -42,33 +43,35 @@ Worms don't like onions.
 :::
 ```
 
-The lines at the top are YAML, and all of them are optional:
+The frontmatter is YAML, and every field is optional:
 
-| Line | What it's for |
+| Field | Description |
 | --- | --- |
-| `title` | the title. Without it, it's the first heading, or else the name of the file |
-| `description` | shows up in lists, in feeds and for search engines |
-| `date` and `updated` | pages with a date are listed on the front page and in the feeds, newest first |
-| `tags` | each tag has a page with a list, at `/tags/soil/` |
-| `draft: true` | shows the page in `maratus dev` and nowhere else |
-| `menu: false` | leaves the page out of the menu |
-| `unlisted: true` | leaves the page out of the menu, lists, feeds and search engines. Whoever has its address can open it |
+| `title` | the page title. Defaults to the first heading, then to the file name |
+| `description` | a summary for lists, feeds and search engines |
+| `date`, `updated` | the publication date and the date of the last change. Pages with a `date` appear on the front page and in the feeds, newest first |
+| `tags` | a list of tags. Each tag has an index page, such as `/tags/soil/` |
+| `draft: true` | publishes the page in `maratus dev` only |
+| `menu: false` | omits the page from the navigation menu |
+| `unlisted: true` | omits the page from the menu, lists, feeds and sitemap, and tells search engines not to index it. Anybody with the URL can open it |
 
-The menu has the pages and folders at the top of `content`. A folder without an
-`index.md` gets a list of its pages. [What Markdown can do](markdown.md) lists
-what the text can have in it.
+The navigation menu links to the top-level pages and folders of `content`. A
+folder without an `index.md` gets a generated index page. For the supported
+syntax, see [Markdown features](markdown.md).
 
-## Links and pictures
+## Links and images
 
-A link leads to another file, as it does in an editor or on GitHub, and becomes
-the address of its page. A link to a folder, such as `[all posts](posts/)`, leads
-to its list. Pictures and other files can be anywhere in `content`, next to the
-page that uses them. Those that no page uses stay out of the site.
+Link to other files by their relative path, as in an editor or on GitHub. The
+build replaces the path with the URL of the page. A link to a folder, such as
+`[all posts](posts/)`, leads to its index page. Images and other files can be
+anywhere in `content`, including next to the page that uses them. The build only
+copies the files that a page links to.
 
-`public` is for files that go into the site as they are, such as `robots.txt`.
-A `favicon.svg`, `favicon.png` or `favicon.ico` there is the site's icon.
+Files in `public`, such as `robots.txt`, are copied to the root of the site
+unchanged. A `favicon.svg`, `favicon.png` or `favicon.ico` there becomes the
+site's icon.
 
-## The site's name
+## Site settings
 
 ```toml title="site.toml"
 title = "The garden"
@@ -78,14 +81,15 @@ language = "en"
 address = "https://garden.example.org"
 ```
 
-With an `address`, the site also has feeds at `/feed.xml` (Atom) and `/rss.xml`,
-and a `/sitemap.xml`. `zone` says how far the dates in them are from UTC, as in
+If `address` is set, the build also generates a sitemap at `/sitemap.xml` and,
+once there is a page with a date, an Atom feed at `/feed.xml` and an RSS feed at
+`/rss.xml`. `zone` is the UTC offset of the dates in the feeds, such as
 `"+11:00"`.
 
-## Mistakes
+## Build errors
 
-A link that leads nowhere, a wrong date or a misspelt line at the top stops the
-build. `maratus check` finds the same without writing anything:
+A broken link, an invalid date or an unknown frontmatter field fails the build.
+`maratus check` reports the same errors without writing the site:
 
 ```markdown title="content/posts/roses.md"
 ---
@@ -104,15 +108,15 @@ maratus check
 content/posts/roses.md:3: "date" should be a date such as 2024-03-12, or …
 ```
 
-With the date right, the next one is `there's no file content/posts/compots.md for
-this link: compots.md`. While `maratus dev` runs, the page in the browser shows
-these too.
+Once the date is valid, the next error is
+`there's no file content/posts/compots.md for this link: compots.md`.
+`maratus dev` also shows these errors in the browser.
 
 ```sh
 rm content/posts/roses.md
 ```
 
-## Build it
+## Building the site
 
 ```sh
 maratus build
@@ -122,16 +126,16 @@ maratus build
 dist: … pages and … other files, … changed, … removed, in … ms
 ```
 
-`dist` is the finished site. Any web server can send it, and it should use
-`404.html` for addresses that don't exist. The links start with `/`, so the site
-has to be at the top of its address, not in a folder below it.
+`dist` contains the finished site, which any static web server can serve.
+Configure the server to return `404.html` for missing pages. Links start with
+`/`, so the site has to be at the root of its host, not below a path.
 
-`maratus build` only writes files that have changed, and removes those that
-aren't part of the site any more. `maratus serve` shows `dist` as it is.
+A build only writes the files that have changed, and deletes files that no
+longer belong to the site. `maratus serve` serves `dist` as it is.
 
-## The look
+## Styles
 
-`public/site.css` comes after the usual look, and can change some of it or all:
+`public/site.css` loads after the default theme and can override any part of it:
 
 ```css title="public/site.css"
 :root {
@@ -141,17 +145,18 @@ aren't part of the site any more. `maratus serve` shows `dist` as it is.
 }
 ```
 
-`--cover` is the colour behind the menu. The menu's text is light on every page,
-so this has to be dark.
+`--cover` is the background colour of the menu. The menu's text is light in both
+colour schemes, so choose a dark colour.
 
-The usual look is in [cascade layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer),
-so your rules go before it, however short their selectors are. Its properties are
-at the top of [theme.css](../client/theme.css). To start from nothing, put your
-own `theme.css` in `public`, which replaces it.
+The default theme is in [cascade
+layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), so your rules
+take precedence regardless of specificity. Its custom properties are at the top
+of [theme.css](../client/theme.css). To replace the whole theme, add your own
+`public/theme.css`.
 
-## Your own layout
+## A custom layout
 
-A file `layout.html` is the page around each text:
+`layout.html` is a template for every page:
 
 ```html title="layout.html"
 <!doctype html>
@@ -179,24 +184,24 @@ A file `layout.html` is the page around each text:
 </html>
 ```
 
-| In the layout | What it stands for |
+| Placeholder | Value |
 | --- | --- |
-| `{{.content}}` | the text of the page with its title, or a list. Every layout needs it |
-| `{{.head}}` | the icon, and what search engines and programs for feeds look for |
-| `{{.title}}` and `{{.description}}` | what the page says about itself |
-| `{{.site}}`, `{{.author}}` and `{{.language}}` | what `site.toml` says |
-| `{{.here}}` | the address of the page |
-| `{{range .menu}}…{{end}}` | what's in between for each entry of the menu, which has a `{{.name}}` and an `{{.address}}` |
+| `{{.content}}` | the rendered page with its title, or a list of pages. Every layout needs it |
+| `{{.head}}` | the icon, and the metadata for search engines and feed readers |
+| `{{.title}}`, `{{.description}}` | the page's title and description |
+| `{{.site}}`, `{{.author}}`, `{{.language}}` | the values from `site.toml` |
+| `{{.here}}` | the URL path of the page |
+| `{{range .menu}}…{{end}}` | repeats its content for each menu entry, which has a `{{.name}}` and an `{{.address}}` |
 
-This is the language of [Go's templates](https://pkg.go.dev/text/template), which
-has conditions too: `{{if eq .address $.here}}aria-current="page"{{end}}` marks
-the entry for this page. Between `{{range …}}` and `{{end}}`, the names for the
-page need the `$`. Slides keep their own look, for which there's
-[deck.css](decks.md#a-look-of-your-own).
+The template language is that of [Go](https://pkg.go.dev/text/template),
+including conditions: `{{if eq .address $.here}}aria-current="page"{{end}}`
+marks the menu entry of the current page. Inside `{{range …}}`, the page's own
+values need a `$` prefix, as in `{{$.title}}`. Slides don't use `layout.html`.
+To style them, add a [deck.css](decks.md#custom-styles).
 
 ```sh
 maratus build
 ```
 
-If the files should say more than other pages do, or a page doesn't come from a
-text, give the site [a program](site-with-a-program.md).
+For custom frontmatter fields, or for pages that aren't generated from Markdown,
+add [a program](site-with-a-program.md).

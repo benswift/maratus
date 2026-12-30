@@ -62,7 +62,7 @@ a file.
 2. [A site from a folder of Markdown](guides/static-site.md)
 3. [Cinch for web developers](guides/cinch.md)
 4. [A site with a program](guides/site-with-a-program.md)
-5. [What Markdown can do](guides/markdown.md)
+5. [Markdown features](guides/markdown.md)
 6. [A live application](guides/live-application.md)
 7. [Databases](guides/databases.md)
 8. [Resources](guides/resources.md)

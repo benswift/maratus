@@ -1,8 +1,9 @@
 # A live application
 
-A live page stays connected to the server. When somebody presses a button, the
-browser tells the server, and the server sends back what has changed on the page.
-It can also tell every other page that shows the same thing.
+A live page keeps a WebSocket connection to the server. When somebody clicks a
+button, the browser sends an event, the server computes the new state of the
+page and sends back the parts of its HTML that differ. The server can also
+update every other open page that shows the same data.
 
 ```sh
 maratus new lunch --live
@@ -11,17 +12,16 @@ maratus dev
 ```
 
 Open `http://localhost:4000` in two windows, and vote in one of them.
-`src/poll.cinch` is the page, `src/site.cinch` says what's at which address, and
-`src/main.cinch` starts the program. If you haven't written any Cinch yet,
-[Cinch for web developers](cinch.md) has what you need for this guide.
+`src/poll.cinch` contains the page, `src/site.cinch` the routes and the layout,
+and `src/main.cinch` the start of the program. If you're new to Cinch, read
+[Cinch for web developers](cinch.md) first.
 
-## A page that everybody can add to
+## Adding a form
 
-This version of the page also has a form:
+This version of the page also has a form for new choices:
 
 ```cinch title="src/poll.cinch"
--- A poll that everybody can add to. Everybody who has the page open sees each change as it
--- comes in.
+-- A poll that everybody can add choices to. Every open page shows each change as it happens.
 import effect/stm (STM, atomically, tvar-modify, tvar-read-io)
 import text/scan as scan
 
@@ -36,10 +36,10 @@ data Choice = { name: String, votes: Nat }
 choices: List Choice
 choices = map (\name -> Choice { name, votes = 0 }) ["Soup", "Salad", "Sandwich"]
 
--- | What one page shows. Everybody shares the choices, and the rest belongs to this page.
+-- | The state of one open page. The choices are shared, and the other fields belong to the page.
 data Poll = {
   choices: List Choice,
-  -- | What's in the field for a new choice, and what's wrong with it.
+  -- | The input for a new choice, and the error message below it.
   typed: String,
   problem: String,
 }
@@ -95,45 +95,47 @@ show-poll now = html!{
 }
 ```
 
-After you save it, `maratus dev` compiles the program again, which takes about 6
-seconds, and the open pages connect to the new one.
+When you save the file, `maratus dev` compiles the program again, which takes
+several seconds. The open pages then reconnect to the new version.
 
 ## The parts of a view
 
-Each open page has a state of its own, here a `Poll`. A `View` says what happens
-to it:
+Every open page has its own state, which is a `Poll` in this example. The fields
+of a `View` are functions that create, update and render that state:
 
-| Field | When it runs |
-| --- | --- |
-| `start` | when somebody opens the page. It gives the first state |
-| `event` | when somebody does something. It gives the next state |
-| `news` | when there are messages for this page. It gives the next state |
-| `topics` | after each change, for the messages that this page wants |
-| `title` and `show` | after each change |
+| Field | When it's called | Result |
+| --- | --- | --- |
+| `start` | when somebody opens the page | the initial state |
+| `event` | when the browser sends an event | the next state |
+| `news` | when messages arrive for the page | the next state |
+| `topics` | after each change | the topics that the page subscribes to |
+| `title`, `show` | after each change | the title and the HTML |
 
-`view` makes one from a title, `start` and `show`. It starts again when there's
-news, and does nothing after an event. The poll has its own functions for both.
+`view` creates a `View` from a title, `start` and `show`. By default it calls
+`start` again when messages arrive, and ignores events. The poll replaces both
+of these functions.
 
-`start` runs twice: for the HTML that answers the request, and again when the
-browser connects. So people can read the page before any script runs, and the
-server keeps nothing for a browser that never connects.
+`start` runs twice: for the HTML in the response to the request, and again when
+the browser connects. People can therefore read the page before any script runs,
+and the server keeps no state for a browser that never connects.
 
-`event` ends with one of these:
+`event` returns one of these results:
 
-- `stay now` goes on with this state
-- `tell ["votes"] now` also sends a message to the pages that follow this topic
+- `stay now` updates the page to this state
+- `tell ["votes"] now` also sends a message to all pages that subscribe to the
+  topic
 - `go "/results" now` sends the browser to another address
 
-A message only says that something has changed, and each page then reads what it
-shows again. So a page never gets something that its reader may not see. The page
-that sends a message gets it too if it follows the topic, so `on-event` doesn't
-have to read the votes again. If you forget to send one, the program still
-compiles, and pages show something old. `explore` finds that, as
-[Testing](testing.md) explains.
+A message only says that something has changed. Each page then reads its data
+again, so it never receives data that its reader isn't allowed to see. The page
+that sends a message also receives it if it subscribes to the topic, so
+`on-event` doesn't read the votes itself. The compiler can't detect a missing
+message, which leaves other pages out of date, but a [test that explores every
+order of events](testing.md#exploring-every-order) can.
 
-The server does one thing at a time. Nothing else happens between reading the
-choices and adding one, so two people can't add the same choice. It also means
-that everybody waits for a slow function.
+The server handles one event at a time. No other code runs between reading the
+choices and adding a new one, so two people can't add the same choice. A slow
+function also makes everybody wait.
 
 ## Markup
 
@@ -144,140 +146,146 @@ that everybody waits for a slow function.
 | `{value}` | a string, a number, `Html` such as other markup or rendered Markdown, or a list of `Html`. `None` adds nothing |
 | `name={value}` | an attribute whose value is a string or a number. `True` writes the attribute without a value. `False` and `None` omit it |
 | `{attributes}` in a tag | several attributes, as a `List HtmlAttr` |
-| `@if {test} { … } @else { … }` | one of two parts. `@else` is optional |
-| `@for item in {list} { … }` | the same part for each item of a list |
+| `@if {test} { … } @else { … }` | one of two blocks. `@else` is optional |
+| `@for item in {list} { … }` | the block, repeated for each item of the list |
 
-Strings from expressions are escaped. The rest is HTML already, so write `&amp;`
-for an ampersand. White space is preserved, except for a line break and its
-indentation at the start or the end of an element or of braces. At the start of
-an `@for`, they separate the items instead.
+Strings from expressions are escaped. The markup itself is HTML, so write
+`&amp;` for an ampersand. White space is preserved, except for a line break and
+its indentation at the start or the end of an element or a block. At the start
+of an `@for` block, they separate the items instead.
 
-The browser gets the whole page when it connects, and after that only what's
-different. This is all that the server sends if somebody adds a choice that's
-there already:
+The browser receives the whole page when it connects, and only the differences
+after that. This is the server's complete response if somebody adds a choice
+that already exists:
 
 ```json
 {"answer":[[673,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[798,0,"This is there already."]]}
 ```
 
-Each part says at which character something changes, how many characters go, and
-what comes there instead.
+Each change consists of its position in the HTML, the number of characters to
+remove there, and their replacement. Positions and lengths count UTF-16 code
+units, like strings in JavaScript.
 
-In a list, `phx-key` says which row is which. Without it, a text that somebody
-has typed in the first row ends up in a row that's added above it, and ticks are
-lost.
+In a list, `phx-key` identifies the rows across updates. Without it, what
+somebody has typed in the first row moves to a new row that's inserted above it,
+and checkboxes lose their state.
 
 ## Events
 
-An attribute names what the server should hear about:
+These attributes send an event to the server. Most of them have the same names
+as the [bindings of Phoenix
+LiveView](https://phoenix-live-view.hexdocs.pm/bindings.html):
 
-| Attribute | When the server hears about it |
+| Attribute | When it sends an event |
 | --- | --- |
-| `phx-click` | when somebody clicks on the element |
-| `phx-submit` | when somebody sends the form |
-| `phx-change` | when a field of the form changes. With `phx-debounce="300"` it waits until nobody has typed for 300 ms, or until they leave the field |
-| `phx-focus`, `phx-blur` | when somebody comes to a field, or leaves it |
-| `phx-keydown`, `phx-window-keydown` | when somebody presses a key in the element, or anywhere |
+| `phx-click` | when the element is clicked |
+| `phx-submit` | when the form is submitted |
+| `phx-change` | when a field of the form changes. With `phx-debounce="300"`, after 300 ms without input, or when the field loses focus |
+| `phx-focus`, `phx-blur` | when a field receives or loses focus |
+| `phx-keydown`, `phx-window-keydown` | when a key is pressed in the element, or anywhere in the window |
 
-`event.name` is what the attribute says. `field "name" event` is the field of the
-form with this name, or the attribute `phx-value-name`, and `event.fields` has
-all of them. There's also `_target` with the name of the field that somebody has
-changed, come to or left, and for the two about keys, `key`. A browser can send
-any event, whether or not the page has a button for it, so `event` checks what
-somebody may do.
+`event.name` is the value of the attribute. `field "name" event` returns the
+form field with this name, or the value of the attribute `phx-value-name`, and
+`event.fields` contains all of them. `_target` is the name of the field that has
+changed, received or lost focus, and `key` is the key of a keyboard event. A
+browser can send any event, whether or not the page has a button for it, so
+`event` has to check what the person is allowed to do.
 
-A button with `phx-disable-with="Adding…"` shows this text until the server has
-answered, and does nothing meanwhile if somebody presses it again.
+A button with `phx-disable-with="Adding…"` displays this text and ignores
+further clicks until the server has responded.
 
-The name of an event is a text, so the compiler doesn't notice a wrong one. A
-[story](testing.md) with a click on the button does.
+Event names are strings, so the compiler doesn't detect a misspelt one. A
+[story](testing.md#stories) that clicks the button does.
 
 ## Forms
 
-The state of the poll has the text in the field and what's wrong with it. After
-a choice that's there already, the text stays and the problem is shown below the
-field. After a new choice, both are empty. In a form with more fields, each has
-a text and a problem of its own.
+The state of the poll contains the input of the field and an error message. If
+the choice already exists, the input stays in the field and the error appears
+below it. After a new choice, both are empty. A form with more fields has an
+input and an error for each of them.
 
-A field keeps what somebody has put in it until the server has answered an event
-with it, and then it shows its `value`. That can be the same text without the
-spaces around it. While somebody types, it only changes once they've left the
-field or sent the form. In a form without a `phx-change`, the fields keep their
-content until the form is sent, or until the server gives them another value
-than before. An `<input>` without a `value` always keeps its content.
+A field keeps what somebody has entered until the server has responded to an
+event that contains it. The field then displays its `value`, which can be the
+same text without surrounding spaces. While somebody is typing, that update
+waits until they leave the field or submit the form. In a form without
+`phx-change`, the fields keep their input until the form is submitted, or until
+the server sends a different `value` than before. An `<input>` without a `value`
+attribute always keeps its input.
 
-An event about a form has the texts of all its fields. If others can change what's
-in the form too, some of these can be older than what the server has. So there's
-a `_target` for each field with a change that the server hasn't answered yet, and
-`field "_target" event` is the newest of them.
+An event from a form contains the values of all its fields. If others can change
+the same data, some of these values can be older than the server's. The event
+therefore has one `_target` for each field with a change that the server hasn't
+responded to yet, and `field "_target" event` returns the latest of them.
 
-`phx-debounce`, `phx-focus` and `phx-blur` can be on the form as well, and are for
-all of its fields then. With `phx-unsaved="yes"` on the form, the browser asks
-before somebody leaves the page. Write `"no"` once nothing in it is new.
+On the form itself, `phx-debounce`, `phx-focus` and `phx-blur` apply to all of
+its fields. With `phx-unsaved="yes"` on the form, the browser asks for
+confirmation before somebody leaves the page. Render `"no"` once everything in
+it is saved.
 
-After the answer to `phx-submit`, the focus goes to the field in the form with
-`autofocus`, such as the first one with a problem.
+After the response to `phx-submit`, the focus moves to the field with
+`autofocus`, such as the first one with an error.
 
-A hidden field can say something about the one beside it, such as which version
-of a text somebody has changed. It stays as it is until the server has answered
-the change in the field. In
-[maratus/resource/form](../src/maratus/resource/form.cinch), that shows whether
-two people have changed the same text.
+A hidden field can hold data about the field beside it, such as the version of
+the text that somebody has edited. It keeps its value until the server has
+responded to the change in that field.
+[maratus/resource/form](../src/maratus/resource/form.cinch) uses this to detect
+that two people have changed the same text.
 
-On a slow connection, people can fill in fields before the page's script has
-arrived. The page sends those changes once it's connected. After a reload, and
-when somebody comes back to the page, it shows what the server has.
+On a slow connection, people can fill in fields before the script of the page
+has loaded. The page sends those changes once it's connected. After a reload, or
+when somebody navigates back to the page, the fields contain the server's
+values.
 
-If the connection breaks, the server drops the state of the page, and `start`
-makes a new one when the browser connects again. The page then sends each form
-with a `phx-change` in which somebody has changed something, and `event` gets
-that like any other change. Fields that nobody has changed show the new state.
-Somebody who's typing stays in their field, also if it's one that `start` leaves
-out and that only comes back with the answer to its form.
+If the connection breaks, the server discards the state of the page, and `start`
+creates a new one when the browser reconnects. The page then sends every form
+with a `phx-change` that somebody has edited, and `event` handles it like any
+other change. Fields that nobody has edited display the new state. The focus
+stays in the field where somebody is typing, even if `start` omits that field
+and it only reappears in the response to its form.
 
-What isn't in a field starts from the beginning, such as which part of a page is
-open. If it should last, put it in the address or in a database.
+State that isn't in a field is lost with the connection, such as which section
+of a page is open. To keep it, put it in the address or in a database.
 
-## When something fails
+## Failures
 
-`start`, `event` and `news` can end with a failure, such as the one of a database
-that doesn't answer. `<-?` ends them at the first step that fails:
+`start`, `event` and `news` can return a failure, for example if a database
+doesn't respond. `<-?` returns early with the first one:
 
 ```cinch
         _ <-? run db (vote-for id)
         tell ["votes"] now
 ```
 
-After a failed event, everything on the page stays as it was, with what somebody
-has put in its fields. Until the next event, the page also says what's wrong, and
-the log has the details. So you only write code for a failure if you have
-something better to say about it.
+After a failed event, the page keeps its state and the input in its fields, and
+displays an error message until the next event. The log contains the details.
+You only need to handle a failure yourself if you have a more helpful message.
 
-Your own checks can end with one of these:
+Your own checks can return one of these failures:
 
 | Failure | After an event | When somebody opens the page |
 | --- | --- | --- |
-| `Rejected "The poll is closed."` | the page says so | the browser gets this text with the status 403 |
-| `Forbidden` | the page says "You can't do this." | the status is 403 |
-| `NotFound` | the page says "This isn't here any more." | the status is 404 |
-| `Elsewhere "/sign-in"` | the browser goes there | the browser goes there |
+| `Rejected "The poll is closed."` | the page displays this message | the response is this message with status 403 |
+| `Forbidden` | the page displays "You can't do this." | the status is 403 |
+| `NotFound` | the page displays "This isn't here any more." | the status is 404 |
+| `Elsewhere "/sign-in"` | the browser goes to this address | the browser is redirected to this address |
 
-After news that end with one of them, the browser loads the page again. After any
-other failure, the page says that it may be out of date, and the server tries
-again every few seconds.
+If `news` returns one of these, the browser reloads the page. After any other
+failure of `news`, the page says that it may be out of date, and the server
+tries again every few seconds.
 
-What the page says is in a `<p class="alert" role="alert">` after everything else,
-and `theme.css` keeps that at the bottom of the window. There's also one when the
-connection has been gone for two seconds.
+The messages are in a `<p class="alert" role="alert">` after the rest of the
+page. `theme.css` positions it at the bottom of the window. A page that has been
+disconnected for two seconds displays a message there as well.
 
-## Addresses
+## Routes and the layout
 
-`answer` gets each request and gives an `Answer`. In this version of
-`src/site.cinch`, the pages also load a script, which the next section is about:
+`answer` receives every request and returns an `Answer`. In this version of
+`src/site.cinch`, the layout also loads a script, which the [next
+section](#javascript-hooks) adds:
 
 ```cinch title="src/site.cinch"
--- What's at which address, and what's around every page. Files in `public` have addresses such
--- as `/app.css`.
+-- The routes, and the layout around every page. Files in `public` have addresses such as
+-- `/app.css`.
 import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
@@ -296,7 +304,7 @@ answer votes request = case http/req-path request of
   "/" -> Live (poll votes) layout
   _ -> from-folder "public" request
 
--- | The first script connects the page. Any others go after it.
+-- | The first script connects the page. Other scripts go after it.
 layout: (title: String) -> Html -> Html
 layout title content = html!{
   <!doctype html>
@@ -316,32 +324,32 @@ layout title content = html!{
 }
 ```
 
-| Answer | What the browser gets |
+| Answer | Response |
 | --- | --- |
 | `Live PAGE LAYOUT` | a live page |
-| `Reply RESPONSE` | anything else, such as `html-response 200 page` or `redirect "/"` |
-| `Telling MESSAGES RESPONSE` | the same, and open pages get the messages |
-| `News TOPICS` | the messages themselves, for an `EventSource` |
-| `FromFile NAME RESPONSE` | the response with this file as its body, or the part of it that the browser asks for |
+| `Reply RESPONSE` | any other response, such as `html-response 200 page` or `redirect "/"` |
+| `Telling MESSAGES RESPONSE` | a response, and messages to the open pages |
+| `News TOPICS` | a stream of the messages on these topics, for an `EventSource` |
+| `FromFile NAME RESPONSE` | a response with this file as its body, or with the range that the browser requests |
 
-`from-folder` gives an `Answer` as well, and downloads can have any size. While
-`maratus dev` runs, a page loads again when you change a file in `public`.
+`from-folder` also returns an `Answer`. It streams files, so they can have any
+size. While `maratus dev` runs, pages reload when you change a file in `public`.
 
-People can read a live page without JavaScript, but its buttons don't work then.
-Links do, and so do forms with a `method` and an `action`, which arrive at
-`answer` like every request. `posted (poll votes) "add" layout request` answers
-such a form as the open page answers the event `add`. The server only takes a form
-from its own pages.
+A live page is readable without JavaScript, but its buttons don't work. Links
+do, and so do forms with a `method` and an `action`, whose requests go to
+`answer`. `posted (poll votes) "add" layout request` handles such a form like
+the event `add` of an open page. The server only accepts forms from its own
+pages.
 
-## What belongs to the browser
+## JavaScript hooks
 
-A hook is a script for one element. An element with `phx-hook="count"` gets this
-one:
+A hook runs JavaScript for one element. This one belongs to elements with
+`phx-hook="count"`:
 
 ```js title="public/app.js"
-// What this application does in the browser itself.
+// The JavaScript hooks of this application.
 globalThis.maratusHooks = {
-  // Marks a number for a moment when it changes.
+  // Highlights a number briefly when it changes.
   count: {
     mounted() {
       this.last = this.el.textContent;
@@ -355,60 +363,64 @@ globalThis.maratusHooks = {
 };
 ```
 
-`mounted` runs when the element appears, `beforeUpdate` and `updated` around each
-change on the page, and `destroyed` when the element goes. `disconnected` and
-`reconnected` are about the connection. In all of them, `this.el` is the element,
-and `this.pushEvent("vote", { name: "Soup" })` sends an event.
+`mounted` runs when the element is added, `beforeUpdate` and `updated` run
+before and after each update of the page, and `destroyed` runs when the element
+is removed. `disconnected` and `reconnected` run when the connection changes. In
+all of them, `this.el` is the element, and
+`this.pushEvent("vote", { name: "Soup" })` sends an event.
 
-An attribute that a script has set stays until the server changes that one, and
-so does a `<details>` that somebody has opened. But a map, an editor or a player
-makes elements of its own, and those would go with the next change. The page
-leaves an element with `phx-update="ignore"` as it is:
+An attribute that a script has set stays until the server changes the same
+attribute. A `<details>` that somebody has opened therefore stays open. Elements
+that a script adds, such as those of a map, an editor or a player, are removed
+by the next update unless their container has `phx-update="ignore"`, which
+excludes it from updates:
 
 ```html
     <div id="own" phx-update="ignore"><input id="mine"></div>
 ```
 
-## Who somebody is
+## Authentication
 
-When a page connects, the server calls `answer` again, with the address and the
-cookies. So `answer` can look up who somebody is and pass that to the page. If
-somebody else has signed in with the same browser since the page was opened, it
-reloads when it connects.
+When a page connects, the server calls `answer` again with the page's address
+and the browser's cookies, so `answer` can look up the user and pass it to the
+page. If somebody else has signed in with the same browser since the page was
+loaded, the page reloads when it connects.
 
-[Accounts](accounts.md) has passkeys, passwords and sessions, which need a
-database. An application with its own way to sign in answers
-`Live (refused (Elsewhere "/sign-in")) layout` for everybody else, which sends the
-browser there.
+[Accounts](accounts.md) provides passkeys, passwords and sessions, and requires
+a database. An application with its own authentication answers
+`Live (refused (Elsewhere "/sign-in")) layout` for people who haven't signed in,
+which redirects the browser.
 
-## Put it on a server
+## Deployment
 
 ```sh
 maratus build --release
 ```
 
-This makes the program `build/release/lunch`. It runs on Linux with the same C
-library as yours or a newer one, and takes `public` from the folder that you
-start it in:
+This compiles the program `build/release/lunch`. A program that's compiled on
+Linux runs on systems with the same version of the C library or a newer one. It
+serves `public` from its working directory:
 
 ```sh skip
 build/release/lunch serve --port 4000
 ```
 
-It only answers the computer that it runs on, unless you add `--everywhere`. It
-speaks plain HTTP, so put it behind a proxy with TLS that passes on the `Host`
-header, such as [Caddy](accounts.md#on-a-server). A mistake in the program that
-ends it, such as recursion that's too deep, ends it for everybody. So let something
-start it again, such as systemd with `Restart=always`.
+The program only accepts connections from the same machine, unless you add
+`--everywhere`. It serves plain HTTP, so run it behind a proxy that provides TLS
+and passes on the `Host` header, such as [Caddy](accounts.md#deployment). An
+error that ends the process, such as a stack overflow, disconnects everybody, so
+run it under a supervisor that restarts it, such as systemd with
+`Restart=always`.
 
-`app` in `src/main.cinch` makes an `App`, and these fields of it matter on a
-server:
+`app` in `src/main.cinch` creates an `App`. These fields are relevant for
+deployment:
 
-- `limits` says how much a browser may send. `usual-limits` allows 10 MB in a
-  request with files, 1 MB in an event or another form, and 400 events in ten
-  seconds, and drops a browser that takes nothing of an answer for a minute
-- `origins` names other sites whose pages may send forms or connect
-- `cookie` is the name of the cookie that says who somebody is, usually `session`
+- `limits` restricts what a browser can send. `usual-limits` allows 10 MB for a
+  request with files, 1 MB for an event or any other form, and 400 events in ten
+  seconds. It also closes a connection whose browser hasn't read any of a
+  response for a minute
+- `origins` lists other origins whose pages can submit forms or connect
+- `cookie` is the name of the session cookie, which is `session` by default
 
-This poll has its votes in memory, so they're gone when the program ends. With a
-[database](databases.md) they stay.
+This poll keeps its votes in memory, so they're lost when the program ends. The
+next guide stores them in a [database](databases.md).

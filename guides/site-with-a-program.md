@@ -1,11 +1,11 @@
 # A site with a program
 
-[A folder of Markdown](static-site.md) is a site as it is. With a program, its
-files can say more, some pages can come from other data, and all of the HTML is
-yours to change. If you haven't written any Cinch yet, read
+A [folder of Markdown](static-site.md) builds without any code. With a Cinch
+program, a site can also have its own frontmatter fields, pages that are
+generated from other data, and different HTML. If you're new to Cinch, read
 [Cinch for web developers](cinch.md) first.
 
-## Add a program
+## Adding a program
 
 ```sh
 maratus new kitchen
@@ -13,17 +13,17 @@ cd kitchen
 maratus new --code
 ```
 
-The first command makes a folder of Markdown. The last one works in any such
-folder: it adds a program that makes the same site, and leaves the texts as they
-are. `maratus new NAME --code` does both at once.
+The first command creates a site from Markdown. `maratus new --code` adds a
+program that builds the same site and leaves the content unchanged. It works in
+the folder of any such site. `maratus new NAME --code` does both in one step.
 
-| File | What's in it |
+| File | Contents |
 | --- | --- |
-| `src/main.cinch` | what's in the site: its pages, the files from `public`, the feeds |
-| `src/pages.cinch` | the HTML of a text, and the lists that lead to it |
-| `src/layout.cinch` | what's around each page, and what `site.toml` can say |
+| `src/main.cinch` | assembles the site from its pages, the files in `public` and the feeds |
+| `src/pages.cinch` | the HTML of each article, and the index pages |
+| `src/layout.cinch` | the HTML around every page, and the settings that `site.toml` accepts |
 
-This is all of `main.cinch` apart from its imports:
+This is `main.cinch` without its imports:
 
 ```cinch
 main: [IO] Int
@@ -45,17 +45,18 @@ make setting = do
     , map (\one -> Page one.address (layout around one)) sheets])
 ```
 
-`articles` reads the texts. Each of them has an address, a title, its HTML, and
-what the lines at the top of the file say. `Checked` stands for a `Result` with a
-list of problems in its `Err`, and `<-?` ends the block there.
+`articles` parses the Markdown files and returns an `Article` for each one, with
+its address, title, HTML and frontmatter. `Checked` is a `Result` whose `Err`
+contains a list of problems, and `<-?` returns early with them.
 
-The commands stay the same. A build compiles the program first if it has changed,
-which takes about 6 seconds. A text that you save while `maratus dev` runs is on
-its page at once.
+The commands stay the same. A build compiles the program first if its source has
+changed, which takes several seconds. An edit to a Markdown file needs no
+compilation, so `maratus dev` updates the page immediately.
 
-## Pages that say more
+## Custom frontmatter
 
-Say the site should have recipes too, with the minutes that each takes:
+This example adds recipes, which specify a preparation time and a level of
+effort:
 
 ```markdown title="content/recipes/pancakes.md"
 ---
@@ -69,11 +70,11 @@ tags: [breakfast]
 Whisk 2 eggs, 300 ml of milk and 200 g of flour, and fry them one by one.
 ```
 
-A type has what these files say in addition to the
-[lines of every page](static-site.md#pages), and a decoder reads it:
+Define a type for the fields that a recipe has besides the [standard
+ones](static-site.md#pages), and a decoder that reads them:
 
 ```cinch title="src/recipes.cinch"
--- Recipes: what the files in `content/recipes` say in addition, and how the pages show it.
+-- Recipes: the additional frontmatter of the files in `content/recipes`, and how to display it.
 import category/applicative (pure, (<*>))
 import category/functor ((<$>))
 import data/string as string
@@ -88,7 +89,7 @@ data Effort
   | Easy
   | Hard
 
--- | The recipe in a file with this name, if it's one.
+-- | The decoder for a file with this name. Only files in `recipes` contain a recipe.
 more: (name: String) -> Decoder (Option Recipe)
 more name = if scan/string-starts-with "recipes/" name then map Some recipe else pure None
 
@@ -108,8 +109,8 @@ time recipe =
   in string/concat-all [nat-to-string recipe.minutes, " minutes, ", effort]
 ```
 
-`articles-with` takes that decoder. It also takes the function that shows
-[components](markdown.md#components), and `usual` is the one that `articles` has:
+`articles-with` accepts this decoder. Its second argument is the function that
+renders [components](markdown.md#components), and `usual` is the default:
 
 ```diff title="src/main.cinch"
 -import maratus/articles (articles, menu)
@@ -125,7 +126,8 @@ time recipe =
 +  found <-? articles-with more usual setting "content"
 ```
 
-Every text now has a recipe or `None` as its `more`, and the pages show it:
+The field `more` of an article now contains a recipe or `None`, and the pages
+can display it:
 
 ```diff title="src/pages.cinch"
  import layout (About, Sheet)
@@ -146,9 +148,9 @@ Every text now has a recipe or `None` as its `more`, and the pages show it:
  tag-links: List String -> Html
 ```
 
-`html!` contains HTML, with Cinch expressions in braces. [Markup](live-application.md#markup)
-lists what else it can contain. A file that uses it needs both imports of
-`maratus/html`.
+`html!` contains HTML with Cinch expressions in braces.
+[Markup](live-application.md#markup) describes its syntax. A file that uses it
+needs both imports of `maratus/html`.
 
 ```sh
 maratus build
@@ -158,15 +160,14 @@ maratus build
 dist: 9 pages and 1 other file, … changed, 0 removed, in … ms
 ```
 
-Recipes are in the menu, in the list at `/recipes/` and under their tags, like
-any other text. [maratus/decode](../src/maratus/decode.cinch) has the other
-decoders. `shown-date` and `shown-number` from
-[maratus/theme](../src/maratus/theme.cinch) write a date and a number with a
-fraction for people.
+Recipes appear in the menu, in the index page at `/recipes/` and under their
+tags, like any other article. [maratus/decode](../src/maratus/decode.cinch)
+contains the other decoders. `shown-date` and `shown-number` from
+[maratus/theme](../src/maratus/theme.cinch) format dates and decimal numbers.
 
-## Mistakes
+## Validation errors
 
-A build shows everything that's wrong at once, with the file and the line:
+A build reports all problems at once, with their files and lines:
 
 ```markdown title="content/recipes/roast.md"
 ---
@@ -190,24 +191,24 @@ content/recipes/roast.md:4: "effort" should be one of easy, hard, and it's "hero
 rm content/recipes/roast.md
 ```
 
-## Another layout
+## Changing the layout
 
-`layout` in `src/layout.cinch` is the whole page around a text. This gives the
-site a footer of its own:
+`layout` in `src/layout.cinch` returns the HTML document around an article. This
+change replaces the footer:
 
 ```diff title="src/layout.cinch"
 -      <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
 +      <footer class="page-foot"><p>Cooked and written by Edda</p></footer>
 ```
 
-Colours and fonts still belong in `public/site.css`. For a look that starts from
-nothing, take the link to `/theme.css` out of the layout, and `style-files` out of
-`main.cinch`.
+Keep changes of colours and fonts in `public/site.css`. To write all of the
+styles yourself, remove the link to `/theme.css` from the layout and
+`style-files` from `main.cinch`.
 
 ## Pages from other data
 
-`from-file` reads TOML, YAML and JSON with a decoder. This file is for a page
-with a table:
+`from-file` reads a TOML, YAML or JSON file with a decoder. This file contains
+the data for a page with a table:
 
 ```yaml title="data/cups.yaml"
 - name: Flour
@@ -217,7 +218,7 @@ with a table:
 ```
 
 ```cinch title="src/cups.cinch"
--- What a cup of something weighs, from `data/cups.yaml`.
+-- The weight of a cup of each ingredient, from `data/cups.yaml`.
 import category/applicative ((<*>))
 import category/functor ((<$>))
 
@@ -241,8 +242,8 @@ table all = html!{
 }
 ```
 
-`page` in `pages.cinch` makes a page from an address, a title and its content.
-The menu only knows the texts, so this one has to be added:
+`page` in `pages.cinch` creates a page from an address, a title and its content.
+The menu is generated from the articles, so this page needs its own entry:
 
 ```diff title="src/main.cinch"
 +import cups (cups, table)
@@ -265,63 +266,63 @@ The menu only knows the texts, so this one has to be added:
 maratus build
 ```
 
-`make` runs for every build, and can read whatever it needs, also from a
-database. `setting.drafts` says whether drafts belong to the site, and
-`setting.developing` whether somebody is working on it.
+`make` runs for every build and can read any other source of data, such as a
+database. `setting.drafts` is true if the build includes drafts, and
+`setting.developing` is true in `maratus dev`.
 
-## Styles, pictures and fonts
+## Assets
 
-`as-they-are "public"` gives the files of a folder that keep their names.
-`folder` from [maratus/assets](../src/maratus/assets.cinch) puts the files of a
-folder into the site under names that change with what's in them, such as
-`/assets/site.8f4ce896.css`, so browsers can keep them for as long as they like.
-Its function `address` gives the address for a file's name, and a wrong name is a
-problem like any other. For scripts that Vite puts together, there's
-[maratus/vite](../src/maratus/vite.cinch), and
-[JavaScript and WebAssembly](javascript.md) has more about that.
+`as-they-are "public"` copies the files of a folder under their own names.
+`folder` from [maratus/assets](../src/maratus/assets.cinch) adds a hash of the
+content to each file name, as in `/assets/site.8f4ce896.css`, so that browsers
+can cache the files indefinitely. `address` returns the address of a file by its
+original name, and reports a problem if there's no such file. For scripts that
+Vite bundles, use [maratus/vite](../src/maratus/vite.cinch), which [JavaScript
+and WebAssembly](javascript.md) describes.
 
-## What a site is made of
+## Outputs
 
-`make` gives a list of these. An address is what a link says, so `/für dich/` is
-`"/f%C3%BCr%20dich/"`, and `link-to` from
-[maratus/addresses](../src/maratus/addresses.cinch) makes one of a name:
+`make` returns a list of outputs. Each one has an address, which is
+percent-encoded as in a link: the address of `/für dich/` is
+`"/f%C3%BCr%20dich/"`. `link-to` from
+[maratus/addresses](../src/maratus/addresses.cinch) encodes a name.
 
-| Output | What it makes |
+| Output | Result |
 | --- | --- |
 | `Page ADDRESS HTML` | a page |
-| `File ADDRESS BYTES` | any other file |
+| `File ADDRESS BYTES` | a file with this content |
 | `Copy ADDRESS FILE` | a copy of a file |
-| `Moved ADDRESS OTHER` | a page that sends people from an old address to a new one |
-| `From ADDRESS FILE LINKS` | nothing. It says which file has the links of a page, and in which lines |
+| `Moved ADDRESS OTHER` | a page that redirects from an old address to a new one |
+| `From ADDRESS FILE LINKS` | no output. It records the source file of a page, and the line of each link in it |
 
-A build ends with a problem if a link on a page leads nowhere. `found.files` has
-the pictures that the texts use, and a `From` for each text, so the problem names
-the file and the line.
+A broken link on any page fails the build. `found.files` contains the images
+that the articles use and a `From` for each article, so the error names the
+source file and the line.
 
-## Files that follow other rules
+## Other content conventions
 
-`articles` expects the lines at the top that every page of the usual site can
-have, and makes the address from the name of the file. A site with other rules can
-start from what it's made of: [maratus/content](../src/maratus/content.cinch)
-reads a folder with a decoder, and
-[maratus/content/links](../src/maratus/content/links.cinch) turns links between
-files into links between pages. Functions from `Document` to `Document` change a
-text before `markdown/document` shows it:
+`articles` expects the standard frontmatter and derives addresses from file
+names. A site with other conventions can use the modules that `articles` is
+built from. [maratus/content](../src/maratus/content.cinch) reads a folder with
+a decoder, and [maratus/content/links](../src/maratus/content/links.cinch) turns
+links between files into links between pages. Functions from `Document` to
+`Document` transform the parsed Markdown before `document` from
+[maratus/markdown/html](../src/maratus/markdown/html.cinch) renders it:
 
 ```cinch
     body = with-wide-tables (with-anchors (with-code (with-ids one.body)))
 ```
 
-`with-ids` gives the headings ids, `with-code` colours the code, `with-anchors`
-puts a link beside each heading, and `with-wide-tables` lets tables scroll. All of
-[maratus/articles](../src/maratus/articles.cinch) is about 250 lines, to copy
-from.
+`with-ids` adds IDs to the headings, `with-code` highlights code, `with-anchors`
+adds a link to each heading, and `with-wide-tables` lets wide tables scroll. The
+source of [maratus/articles](../src/maratus/articles.cinch) is short enough to
+copy and adapt.
 
-## Other folders
+## Watching other folders
 
-`maratus dev` runs the program again when something changes in `content`,
-`assets`, `public`, `data`, `site.toml` or `layout.html`. The manifest can name
-more:
+`maratus dev` runs the program again after a change in `content`, `assets`,
+`public`, `data`, `site.toml` or `layout.html`. The manifest can list more
+paths:
 
 ```toml skip
 [maratus]
@@ -329,8 +330,11 @@ site = "src/main.cinch"
 watches = ["../recipes"]
 ```
 
-`site` gives a record, which also says what to do in the folder of the finished
-site after a build. This runs a program for it:
+## Running a step after the build
+
+`site` returns a record whose field `finish` is a function. `maratus build`
+calls it with the output folder once all files are written. This example runs a
+search indexer:
 
 ```cinch skip
 main = program ({ ..site make, finish = \folder -> index folder })
@@ -338,9 +342,9 @@ main = program ({ ..site make, finish = \folder -> index folder })
 
 ## Tests
 
-`maratus test` compiles and runs the programs in `tests`. The one that's in this
-project reads the real texts, and looks for them in the list on the front page.
-See [Testing](testing.md).
+`maratus test` compiles and runs the [programs in `tests`](testing.md). The one
+in this project reads the site's own content and checks that the front page
+links to it. It needs the new decoder too:
 
 ```diff title="tests/pages.cinch"
 -import maratus/articles (articles)

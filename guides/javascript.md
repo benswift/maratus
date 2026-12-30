@@ -1,32 +1,31 @@
 # JavaScript and WebAssembly
 
-A project needs no JavaScript of its own, and then it needs no Node or npm
-either. This guide is about the parts that only a browser can do, such as a
-picture that follows a slider, an editor, or a package from npm.
+A project needs no JavaScript of its own, and therefore neither Node nor npm.
+This guide covers features that require a script in the browser, such as an
+interactive figure, an editor or a package from npm.
 
-## A script of your own
+## Scripts without a build step
 
-A file in `public` keeps its name on the site, so `public/clock.js` is at
-`/clock.js`. This line in a Markdown file or in a layout loads it:
+A file in `public` keeps its name, so `public/clock.js` is served at
+`/clock.js`. Load it in a Markdown file or in a layout:
 
 ```html skip
 <script type="module" src="/clock.js"></script>
 ```
 
-In a site with a program, [maratus/assets](../src/maratus/assets.cinch) can put
-the file into the site under a name that changes with what's in it, as long as it
-doesn't import others. On a live page, a
-[hook](live-application.md#what-belongs-to-the-browser) tells a script when its
-element comes and goes.
+In a site with a program, [maratus/assets](../src/maratus/assets.cinch) can add
+a content hash to the name of the file, as long as the script doesn't import
+others. On a live page, use a [hook](live-application.md#javascript-hooks) to
+run code when an element is added, updated or removed.
 
-## A folder for Vite
+## Using Vite
 
-[Vite](https://vite.dev/) makes files for browsers from TypeScript, Svelte, Vue
-and packages from npm, and with a plugin from Cinch too. It needs Node, and pnpm
-or another package manager, so keep it in a folder of its own. Then the rest of
-the project still needs neither. The plugin also needs `wasm-ld`, which Ubuntu
-has in the package `lld`. On macOS, `brew install llvm lld` gets it, and a Clang
-that can make WebAssembly.
+[Vite](https://vite.dev/) bundles TypeScript, Svelte, Vue and packages from npm,
+and compiles Cinch with a plugin. It needs Node and a package manager such as
+pnpm. Keep it in a folder of its own, so that the rest of the project builds
+without them. The plugin also needs `wasm-ld`, which is in Ubuntu's package
+`lld`. On macOS, `brew install llvm lld` installs it and a version of Clang that
+supports WebAssembly.
 
 ```sh
 maratus new garden
@@ -51,20 +50,20 @@ export default {
 };
 ```
 
-What Vite makes goes into `public/client`, and so into the site.
+Vite writes its output to `public/client`, which is part of the site.
 
 ## Cinch in the browser
 
-This module works out how the ground freezes. It mixes the temperature of each
-layer with the ones above and below, once for every hour:
+This module simulates how the ground freezes. For every hour, it mixes the
+temperature of each layer with those of the layers above and below:
 
 ```cinch title="client/soil.cinch"
--- How warm the ground is at each depth when it freezes from the top.
+-- The temperature of the ground at each depth when it freezes from the top.
 import browser/memory (F32Array, Floats, after, allocate, f32-array, read, release, write)
 import data/machine
 
--- | The temperature of each layer of 10 cm, from the top, after so many hours with this
--- temperature in the air. The ground starts with 10 degrees.
+-- | The temperature of each layer of 10 cm, from the top, after this many hours at a constant
+-- air temperature. The ground starts at 10 degrees.
 ground: (layers: I32) -> (air: F32) -> (hours: I32) -> [Global, IO] F32Array
 ground layers air hours = do
   release ()
@@ -84,8 +83,8 @@ pass start count air hours hour = if hour >= hours then () else do
   mix start count 0 air
   pass start count air hours (wrapping-add-i64 hour 1)
 
--- In an hour, about a fifth of the difference between two layers passes from one to the
--- other. `above` is the last layer as it was before.
+-- In an hour, about a fifth of the difference between two layers passes from one to the other.
+-- `above` is the previous temperature of the layer above.
 mix: Floats -> (count: I64) -> (at: I64) -> (above: F32) -> [IO] Unit
 mix start count at above = if at >= count then () else do
   let next = wrapping-add-i64 at 1
@@ -97,11 +96,11 @@ mix start count at above = if at >= count then () else do
 foreign export ccall "ground" ground: (layers: I32) -> (air: F32) -> (hours: I32) -> [Global, IO] F32Array
 ```
 
-JavaScript imports it with `?wasm` at the end. An element of its own shows the
-result:
+JavaScript imports the module with the suffix `?wasm`. A custom element displays
+the result:
 
 ```js title="client/ground.js"
-// <frozen-ground>: a slider for the days of frost, and the ground below, three metres deep.
+// <frozen-ground>: a slider for the days of frost, and the upper three metres of the ground.
 import { load } from "./soil.cinch?wasm";
 
 const layers = 30;
@@ -139,8 +138,8 @@ class FrozenGround extends HTMLElement {
 customElements.define("frozen-ground", FrozenGround);
 ```
 
-A post can use the element. Readers without JavaScript see the text in it, and
-so do those whose browser can't run WebAssembly:
+A post can use the element. The text inside it is the fallback for readers
+without JavaScript or WebAssembly:
 
 ```markdown title="content/posts/frost.md"
 ---
@@ -166,59 +165,63 @@ cd ..
 maratus dev
 ```
 
-`http://localhost:4000/posts/frost/` has the slider now. The module has 1.3 kB.
+`http://localhost:4000/posts/frost/` now displays the slider.
 
-- `foreign export` gives a function to JavaScript. Numbers can cross, and those
-  with 64 bits come as a `bigint`. So can `F32Array`, whose `view` is a
-  `Float32Array` on the module's own memory. Nothing is copied, so read `view`
-  again after each call, and copy what has to last
-- a module in the browser can't use Cinch's heap. So it has no strings, lists,
-  tuples or lambdas, and a record needs `#[repr(value)]`. What it keeps goes into
-  blocks from `browser/memory`, and `release` gives all of them back. If
-  something needs the heap, the build stops and names the function
-- each `instantiate` has a memory of its own, so two elements on a page don't
-  share anything. `dispose` lets go of it
+- `foreign export` exports a function to JavaScript. Its arguments and its
+  result can be numbers, where 64-bit integers are a `bigint`, or an `F32Array`.
+  The `view` of an `F32Array` is a `Float32Array` on the module's own memory.
+  Nothing is copied, so read `view` again after each call, and copy any data
+  that you need to keep.
+- A module for the browser can't use Cinch's heap. It has no strings, lists,
+  tuples or lambdas, and its records need `#[repr(value)]`. Data that has to
+  last from one call to the next goes into blocks from `browser/memory`, and
+  `release` frees all of them. If a function needs the heap, the build fails and
+  names the function.
+- Each call of `instantiate` creates an instance with its own memory, so two
+  elements on a page don't share any state. `dispose` releases that memory.
 
-The plugin's [README](../packages/vite-plugin-cinch/README.md) has the rest,
-such as the types for TypeScript and native tests of a module.
+The plugin's [README](../packages/vite-plugin-cinch/README.md) covers the rest,
+including types for TypeScript and native tests of a module.
 
-## While you work on it
+## Rebuilding after a change
 
-Vite can make the files again after each change. `maratus dev` in another
-terminal then loads the page again:
+Vite can rebuild its output after each change. `maratus dev` in another terminal
+then reloads the page:
 
 ```sh skip
 pnpm exec vite build --watch
 ```
 
-A change in `soil.cinch` is in the open page after about three seconds.
+A change in `soil.cinch` appears in the open page within a few seconds.
 
 ## In a site with a program
 
-There, Vite can put a hash into every name, so that browsers may keep the files.
-With `build.manifest` in its settings, it writes a list of them, and
-[maratus/vite](../src/maratus/vite.cinch) reads that, from the folder `place`
-here. The files get addresses that start with `/client/`:
+A site with a program can use Vite's hashed file names, which browsers can cache
+indefinitely. With `build.manifest` in its settings, Vite also writes a list of
+its files. [maratus/vite](../src/maratus/vite.cinch) reads this manifest from
+the output folder, `place` in this example, and gives the files addresses that
+start with `/client/`:
 
 ```cinch
       built <- vite/bundle "/client/" place
 ```
 
-`outputs built` are the files for the site. `script "site.ts" built` gives the
-tags for the head of a page: the script, its styles, and what it imports. If
-Vite hasn't made such a file, that's a problem like any other, and the build
-says so.
+`outputs built` returns the files for the site. `script "site.ts" built` returns
+the tags for the head of a page, which load the script, its styles and its
+imports. If the manifest doesn't contain the script, the build fails with an
+error.
 
-Svelte and Vue can also write their HTML while the site is built, so that people
-see a component before any script runs. Let a script of the client render it into
-a file, such as JSON, and the site's program can read that.
+Svelte and Vue can also render HTML during the build, so that a component is
+visible before any script runs. Render it into a file, such as JSON, with a
+script in the client folder, and read that file in the site's program.
 
 ## On a live page
 
-The server's changes would undo what a script does inside an element. With
-`phx-update="ignore"`, they leave it out. A custom element such as the one above
-then works on a live page as it is. If the server has to tell it something, or
-the other way round, use a [hook](live-application.md#what-belongs-to-the-browser).
+An update from the server would overwrite what a script has changed inside an
+element. `phx-update="ignore"` excludes the element from updates, so a custom
+element such as the one above also works on a live page. To exchange data
+between the element and the server, use a
+[hook](live-application.md#javascript-hooks).
 
 If your pages have a content security policy, WebAssembly needs
 `'wasm-unsafe-eval'` in its `script-src`.

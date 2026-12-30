@@ -1,13 +1,14 @@
 # Resources
 
-A resource says what a table's columns are called, who may see its rows, and
-what people can do with them. Maratus makes the pages from that: a list with a
-search, a page for each row, and forms. An application can use resources for
-some of its tables and write the pages for others itself.
+A resource declares how people use a table: the labels of its columns, who can
+see its rows, and which actions there are. Maratus generates live pages from the
+declaration, with a searchable list, a page for each row, and forms. An
+application can use resources for some of its tables and pages of its own for
+others.
 
-This guide makes a catalogue of books. It starts from the template with a
-database, without its poll. See [Databases](databases.md) for migrations and
-statements.
+This guide builds a catalogue of books. It assumes that you know [migrations and
+statements](databases.md), and starts from the database template without its
+poll:
 
 ```sh
 maratus new shelf --data
@@ -34,16 +35,16 @@ CREATE TABLE book (
 maratus schema
 ```
 
-A resource needs an `id`, a `version` and a text that serves as the title of a
-row. The version goes up with each change, and a change names the version that
-somebody saw. That's how two people who edit the same row find out about each
-other. `AUTOINCREMENT` keeps SQLite from giving the id of a deleted row to a new
-one.
+A resource needs an `id`, a `version`, and a string column that serves as the
+title of a row. Every change increments the version. A change also contains the
+version that the person has seen, which is how Maratus detects that two people
+are editing the same row. `AUTOINCREMENT` prevents SQLite from reusing the ID of
+a deleted row.
 
 ## The declaration
 
 ```cinch title="src/books.cinch"
--- The books: what the pages call their columns, and what people can do with them.
+-- The resource for books: the labels and rules of its columns, and its actions.
 import maratus/data/table (Everything, Only, is)
 import maratus/resource (
   Markdown, Resource, add, changing, delete, edit, explained, input, listed, needed, resource,
@@ -54,7 +55,7 @@ import schema (Book, book, book-state, book-table)
 
 export books
 
--- | Everybody may see every book.
+-- | Everybody can see and change every book.
 books: Resource Unit Book
 books = resource (subject "books" "book" book-table book.title (\_ -> Everything))
   [input "Title" book.title |> needed |> up-to 200 |> explained "book_title_author_key" "This book is there already."
@@ -71,49 +72,52 @@ books = resource (subject "books" "book" book-table book.title (\_ -> Everything
   ]
 ```
 
-`subject` has the table and the column that serves as a title. Its last
-parameter says who may see which rows.
+`subject` takes the resource's name in addresses, the singular of that name, the
+table, and the column that serves as the title. Its last argument is a function
+that returns the rows that somebody can see.
 
-The first list has an input for each column that people see, in the order of the
-pages. The kind of field comes from the column: a `CHECK` with texts becomes a
-list to choose from, a date a calendar, and a yes or no a box to tick. Words
-after `|>` say more about it:
+The first list contains an input for each column that people see, in the order
+in which the pages display them. The type of the column determines the form
+field: a `CHECK` with a list of strings becomes a select field, a date a date
+picker, and a boolean a checkbox. Functions after the pipe operator `|>`
+configure an input:
 
-| Words | Effect |
+| Function | Effect |
 | --- | --- |
-| `needed`, `up-to`, `email`, `that` | check what people type. Without `up-to`, a text can have 1,000 characters, or 100,000 in a field for Markdown or several lines |
-| `explained` | says what to tell somebody when a constraint of the table stops them, or a [trigger](databases.md#when-something-fails) |
-| `shaped` | makes a field for Markdown, several lines or a picture |
-| `labelled`, `with-help`, `starting` | give the options other names, add a line below the label, and fill in the field of a new row |
-| `listed` | shows it in the list, after the title. People can sort by it |
-| `searched` | lets a search look there too, besides the title |
-| `filtered`, `tallied` | let people narrow the list to one value. `tallied` also counts the rows of each option above the list |
-| `rising`, `falling` | start the list in this order. Otherwise it starts in the order of the title |
-| `only-in ["lend"]`, `only-shown` | change which forms ask for it. Usually `add` and `edit` do |
+| `needed`, `up-to`, `email`, `that` | validate the input. Without `up-to`, a string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field |
+| `explained` | sets the message for a violated constraint of the table, or for a [trigger](databases.md#database-failures) |
+| `shaped` | selects a field for Markdown, for several lines or for a picture |
+| `labelled`, `with-help`, `starting` | set the labels of the options, a help text below the label, and the initial value in the form for a new row |
+| `listed` | adds the column to the list, after the title. People can sort the list by it |
+| `searched` | includes the column in the search, as well as the title |
+| `filtered`, `tallied` | let people filter the list by a value of the column. `tallied` also displays the number of rows for each value above the list |
+| `rising`, `falling` | sort the list by this column by default. Without them, it's sorted by title |
+| `only-in ["lend"]`, `only-shown` | determine which actions ask for the input in their form. By default, these are `add` and `edit` |
 
-`stamped "Changed" book.changed-at` would be an input for a time, which each
-action sets that adds or changes a row. Forms can't ask for a time yet, only for
-a date.
+`stamped "Changed" book.changed-at` would declare a timestamp that every action
+updates when it adds or changes a row. Forms have a field for dates, but none
+for times yet.
 
-The second list has what people can do. `add`, `edit` and `delete` have the usual
-names and messages, and take a function that says who may do it with which rows.
-`adding`, `changing` and `removing` are for others. `setting` is what an action
-fills in by itself, and `asking` a question that comes first.
+The second list contains the actions. `add`, `edit` and `delete` have default
+names and messages. Their argument is a function that returns the rows on which
+somebody can perform the action. `adding`, `changing` and `removing` create
+other actions. `setting` makes an action set a column to a fixed value, and
+`asking` adds a confirmation question.
 
-No input is in a form for `Lend`, so it's a button. It's only there for books
-that are here.
+No input belongs to the form of `lend`, so this action is a button. It only
+appears for books whose state is `here`.
 
-An action can also record the time or who does it. In the example
-[admin](../examples/admin/README.md), whoever adds something owns it:
+An action can also record the time or the person. In the [admin
+example](../examples/admin/README.md), whoever adds a row becomes its owner:
 
 ```cinch
 Action { ..add (changed-by about), sets = \_ actor -> [give about.owner actor.id] }
 ```
 
-## The pages
+## The generated pages
 
 ```cinch title="src/site.cinch"
--- What's at which address, and what's around every page.
+-- The routes, and the layout around every page.
 import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
@@ -152,8 +156,8 @@ layout title content = html!{
 }
 ```
 
-The links on these pages start with the first parameter of `subject`, so
-`answer` has to use the same word, `books`. `head` has the framework's style
+The links on these pages start with the first argument of `subject`, so `answer`
+has to match the same name, `books`. `head` contains the framework's style
 sheets and scripts.
 
 ```sh
@@ -162,33 +166,33 @@ maratus dev
 
 | Address | Page |
 | --- | --- |
-| `/books` | the list, 25 books at a time. `/books?state=lent&sort=-year&q=eliot` narrows and sorts it |
+| `/books` | the list, with 25 books per page. `/books?state=lent&sort=-year&q=eliot` filters, sorts and searches it |
 | `/books/new` | the form for a new book |
-| `/books/12` | a book, with buttons for what can be done with it |
-| `/books/12/edit` | the form to change it |
+| `/books/12` | a book, with buttons for its actions |
+| `/books/12/edit` | the form for changing it |
 
-All of them are live. When somebody lends a book, every open page that shows it
-changes, and so does the count above the list. New rows don't push others away
-while somebody reads: the list says that it has changed, and has a link that
-shows it as it is now.
+All of them are live pages. When somebody lends a book, every open page that
+displays it updates, including the count above the list. New rows don't move the
+others while somebody is reading the list. Instead, a message says that the list
+has changed, and links to its current version.
 
-If two people edit the same book, each sees what the other has saved in the
-fields that they haven't changed themselves. If both have changed the same
-field, they choose which text to keep. That also works without scripts, and
-after a lost connection.
+If two people edit the same book, each of them sees the changes that the other
+has saved, in the fields that they haven't edited themselves. If both have
+edited the same field, they choose which version to keep. This also works
+without JavaScript and after a lost connection.
 
-In the list, people can tick several books and lend or delete them at once.
-Books that can't be lent are left out, and the page says how many that were. If
-one of the others fails, the action changes none of them.
+In the list, people can select several books and lend or delete them together.
+The action skips books that can't be lent, and the page displays how many it
+skipped. If the action fails for one of the others, it changes none of them.
 
-The pages also work without scripts, as ordinary links and forms. The texts on
-them that don't come from the declaration, such as "Search", are in English.
+Without JavaScript, the pages work as ordinary links and forms. Strings that
+don't come from the declaration, such as "Search", are in English.
 
-## Mistakes
+## Errors in a declaration
 
-There are mistakes in a declaration that the compiler can't find, such as a new
-row without a column that it needs. `gaps` lists them, and `report` passes them
-on to `maratus check` and `maratus dev`:
+The compiler can't detect some errors in a declaration, such as an `add` action
+that lacks a required column. `gaps` returns a list of these errors, and
+`report` passes them to `maratus check` and `maratus dev`:
 
 ```diff title="src/main.cinch"
  import maratus/data/sqlite (with-database)
@@ -222,22 +226,25 @@ perl -pi -e 's/ \|> explained "books_title/ |> explained "book_title/' src/books
 maratus check
 ```
 
-`maratus dev` shows the same words in the browser, over the pages of the last
-version that had no mistakes. With several resources, `report` takes the lists
-together, as in `append (gaps () books) (gaps () shelves)`. Without `report`, a
-page with a mistake in its declaration only shows an error, and the log says why.
+`maratus dev` also displays the errors in the browser, on top of the pages of
+the last version without errors. If you have several resources, pass all of
+their errors to `report`, as in `append (gaps () books) (gaps () shelves)`.
+Without `report`, the pages of a resource with such an error only display a
+failure, and the log contains the reason.
 
-## Who may do what
+## Permissions
 
-The first parameter of a resource's functions is whoever asks. Here it's `Unit`,
-because nobody signs in. In the admin it's an account:
+The functions in a resource receive the current user, who is called the actor.
+The type of the actor is `Unit` in this example, because nobody signs in. In the
+admin it's an account:
 
 ```cinch
 data Actor = { id: Id Account, name: String, role: Role }
 ```
 
-The functions of a subject and of an action give the rows for an actor, as
-`Everything`, `Nothing`, or `Only` those that meet a condition:
+The functions for a subject and for an action return the rows that an actor can
+see or change. The result is `Everything`, `Nothing`, or `Only` with a
+condition:
 
 ```cinch
 seen about actor = case actor.role of
@@ -246,69 +253,73 @@ seen about actor = case actor.role of
   Viewer -> Only (is about.state about.published)
 ```
 
-The condition becomes a part of the SQL for every list, count, choice and single
-row. An action checks it again in its transaction, for a form, an event of an
-open page and a call from the program alike. A form with a value that the action
-doesn't ask for is an error.
+The condition becomes part of the SQL for every list, count, select field and
+single row. An action checks it again in its transaction, whether the action
+comes from a form, from an event of an open page or from the program itself. A
+form with a value that the action doesn't ask for is rejected.
 
-A `Visit` tells the pages how to look up who somebody is, which they do again at
-each event, because a session can end and a role can change while a page is open.
-With [accounts](accounts.md), `signed-in` passes one to your function:
+A `Visit` specifies how the pages look up the actor. They do it again for each
+event, because a session can end and a role can change while a page is open.
+With [accounts](accounts.md), `signed-in` passes a `Visit` to your function:
 
 ```cinch
     _ -> signed-in members db layout request (\visit actor -> page-for db (Visit { ..visit, uploads }) actor request path)
 ```
 
-Its `follows` returns the topics of messages about this person. When the program
-changes somebody's role, it sends one, and their open pages look the role up
-again.
+The field `follows` of a `Visit` returns the topics of messages about the actor.
+When the program changes somebody's role, it sends such a message, and the open
+pages of that person look up the role again.
 
-## Rows that belong together
+## Relationships
 
-`refers` is an input for a column with the id of another row, and `may-refer`
-one for a column that can be `NULL`. They take the `Subject` of the other table,
-because that has the title of a row and says who may see it:
+`refers` declares an input for a foreign key, and `may-refer` one for a nullable
+foreign key. Their last argument is the `Subject` of the other table, which
+specifies the title of its rows and who can see them:
 
 ```cinch
   , may-refer "Event" talk.event-id subjects/events |> listed |> filtered
 ```
 
-`linked` is for a table between two others, such as the authors of publications.
-It takes the column of that table for this row, and then the one for the other:
+`linked` declares a many-to-many relationship through a join table, such as the
+authors of a publication. Its arguments include two columns of the join table,
+first the one that refers to this row and then the one that refers to the other
+row:
 
 ```cinch
       , linked "authors" "Authors" authorship.publication-id authorship.person-id subjects/people |> in-order authorship.position |> listed |> filtered
 ```
 
-`in-order` names the column that keeps their order. When people change the
-authors, the action writes all rows for them in the table in between again, so
-any other column there gets its default. With `filtered`, the list can be
-narrowed to those of one person, as in `/publications?authors=12`.
+`in-order` names the column that stores the position of each entry. When people
+change the authors, the action replaces all entries of this row in the join
+table, so any other column there gets its default value. With `filtered`, the
+list can be filtered by a person, as in `/publications?authors=12`.
 
 People choose the authors in the form of a publication. The page of a person
-only shows their publications, which `found-by` says. If there are more than the
-page has room for, it links to the list of all:
+only displays their publications. `found-by` names the input on the other side
+of the relationship. If a person has more publications than the page displays,
+it links to the filtered list:
 
 ```cinch
   , linked "publications" "Publications" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors"
 ```
 
-What deleting a row does with others that refer to it is up to the table. With
-`ON DELETE CASCADE` they go as well. Without it, the row stays, and the page
-says that others still refer to it.
+The foreign key determines what happens to other rows when a row is deleted.
+With `ON DELETE CASCADE` they're deleted as well. Without it, the deletion
+fails, and the page says that other rows still refer to this one.
 
-Nobody sees the title of a row that they may not see, neither in a list nor
-among the choices. If an author is hidden from somebody, the form of the
-publication doesn't mention them, and saving it keeps the link.
+The titles of rows that somebody can't see are hidden from them in lists and in
+select fields. If an author is hidden, the form of the publication doesn't
+mention that author, and saving the form keeps the link.
 
-Two resources can refer to each other in circles, and two Cinch modules can't,
-so the admin keeps its [subjects](../examples/admin/src/admin/subjects.cinch)
-in a file of their own.
+Resources can refer to each other in a cycle, but Cinch modules can't import
+each other in a cycle. The admin therefore defines its
+[subjects](../examples/admin/src/admin/subjects.cinch) in a separate module.
 
 ## Pictures
 
-A column can have the name of a picture's file. The action that changes it asks
-for nothing else, because the browser sends the file with a form of its own:
+A string column can contain the file name of an uploaded picture. The action
+that changes this column can't ask for any other input, because the browser
+uploads the file with a separate form:
 
 ```cinch
   , input "Portrait" person.portrait |> shaped Picture |> only-in ["portrait"]
@@ -318,17 +329,18 @@ for nothing else, because the browser sends the file with a form of its own:
   [changing "portrait" "Portrait" "Saved." (rights/changed-by subjects/person-owned)]
 ```
 
-The form takes a PNG or a JPEG with up to 2 MB and 4,000 pixels on each side, and
-the program keeps it in the folder `uploads` of the `Visit`. What a camera has
-written into the file stays in it, such as where the picture was taken. When
-somebody replaces a picture, the old file stays in the folder.
+The form accepts PNG and JPEG files of up to 2 MB and up to 4,000 pixels on each
+side. The program stores them in the folder that the field `uploads` of the
+`Visit` names. It doesn't remove the metadata from a photo, such as the location
+where it was taken. When somebody replaces a picture, the old file stays in the
+folder.
 
-## Rules between columns
+## Rules across columns
 
-A `CHECK` or `UNIQUE` in the table holds for every program that uses the
-database. `checks`, a field of the resource, has the rules that also depend on
-what a row is linked with. Each gets the row as the action would leave it, with
-the ids of its links:
+A `CHECK` or `UNIQUE` constraint applies to every program that uses the
+database. The field `checks` of a resource contains the rules that also depend
+on linked rows. Each rule receives the row as the action would save it, with the
+IDs of its links:
 
 ```cinch
 needs-author: Outcome Publication -> Option (String, String)
@@ -338,11 +350,11 @@ needs-author after =
     else None
 ```
 
-## Pages of your own
+## Custom pages
 
-`answer` decides what an address gets, so an address of your own before
-`"books"` replaces a page. A resource's field `more` adds something to the page
-of a row:
+`answer` determines the page at each address, so a route of your own before
+`"books"` replaces a generated page. The field `more` of a resource adds content
+to the page of a row:
 
 ```cinch
   , use (Resource { ..resources/events, more = programme-link })
@@ -353,47 +365,49 @@ programme-link: Actor -> Seen Event -> Html
 programme-link _ event = html!{<p><a class="button" href={address-of event}>Programme</a></p>}
 ```
 
-The admin's
-[programme of an event](../examples/admin/src/admin/programme.cinch) is a page
-written by hand. It reads the talks with a statement of its own, and publishes
-several of them with the action that the other pages have. `programme-page` gives
-a `View` for an actor, and `visited visit` makes a page of that for whoever is
-signed in:
+The admin's [programme of an event](../examples/admin/src/admin/programme.cinch)
+is a handwritten page. It reads the talks with its own statement, and publishes
+several of them with the same action that the generated pages use.
+`programme-page` returns a `View` for an actor, and `visited visit` turns it
+into a page for the current user:
 
 ```cinch
       let page = visited visit (programme-page db id)
 ```
 
-The topic of a resource is its name. A page of yours with
-`topics = \_ -> ["books"]` hears of each change to a book, whoever makes it and
-on whichever page. `topic-of "books" id` is the topic of a single one, which its
-own page follows.
+The name of a resource is also the topic of its messages. A page of yours with
+`topics = \_ -> ["books"]` receives a message after every change to a book,
+whoever makes it and on whichever page. `topic-of "books" id` is the topic of a
+single book, which that book's own page subscribes to.
 
-`visited` is from [maratus/resource/pages](../src/maratus/resource/pages.cinch),
-which also has parts for such a page: `notice-part` shows what somebody has just
-done, `trouble-text` says why that didn't work, `shown-references` is a list of
-links to rows, and `row-address` gives the address of one.
+[maratus/resource/pages](../src/maratus/resource/pages.cinch) exports `visited`
+and other functions for custom pages. `notice-part` displays the result of an
+action, `trouble-text` returns the reason why an action failed,
+`shown-references` returns a list of links to rows, and `row-address` returns
+the address of a row.
 
-## From a program
+## Performing actions from code
 
-`act` in [maratus/resource/store](../src/maratus/resource/store.cinch) does an
-action without any page, with the same checks. This is how the admin publishes
-its invented entries:
+`act` from [maratus/resource/store](../src/maratus/resource/store.cinch)
+performs an action without a page, with the same checks. The admin publishes its
+sample data with it:
 
 ```cinch
   outcome <- act db about "publish" actor (map (\id -> Chosen { id = Id id, version = 1 }) ids) []
 ```
 
-The last parameter has a text for each input that the action asks for, by the
-name of its column or link, as in
-`[("title", "Middlemarch"), ("author", "George Eliot")]`. `asked` makes it from
-values with types, as in `asked [give book.title "Middlemarch"]`, and `ids-text`
-the text for a link. If it worked, the outcome has messages for open pages. Send
-them with `Telling`, or from a live page as the `messages` of its `Step`.
+The last argument contains a string for each input that the action asks for,
+with the name of its column or link, as in
+`[("title", "Middlemarch"), ("author", "George Eliot")]`. `asked` creates this
+list from typed values, as in `asked [give book.title "Middlemarch"]`, and
+`ids-text` returns the string for a link. The result of a successful action
+contains messages for open pages. Send them with `Telling`, or from a live page
+in the field `messages` of its `Step`.
 
 ## Testing
 
-Stories use the pages like people do:
+[Stories](testing.md#stories) use the generated pages in the same way as people
+do:
 
 ```cinch title="tests/books.cinch"
 import effect/stm (STM)

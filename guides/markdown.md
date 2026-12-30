@@ -1,8 +1,9 @@
-# What Markdown can do
+# Markdown features
 
-Maratus reads [CommonMark](https://commonmark.org/) with what GitHub adds to it:
-tables, footnotes, task lists, struck text and bare links. The parser is GitHub's
-own. This page is about the rest.
+Maratus supports [CommonMark](https://commonmark.org/) and GitHub's extensions:
+tables, footnotes, task lists, strikethrough and autolinks. It uses GitHub's own
+parser, [cmark-gfm](https://github.com/github/cmark-gfm). This guide covers what
+Maratus adds.
 
 ````markdown title="site/content/index.md"
 ---
@@ -44,36 +45,38 @@ cd site
 maratus build
 ```
 
-## Quotes, dashes and headings
+## Typography and heading IDs
 
-Straight quotes become curly ones, `--` and `---` become dashes, and `...`
-becomes an ellipsis. Code stays as it is.
+Straight quotes become curly quotes, `--` and `---` become dashes, and `...`
+becomes an ellipsis. Code stays unchanged.
 
-Every heading has an id, made as on GitHub: `## Code with a title` is
-`#code-with-a-title`. A second one with the same words gets `-1` at its end. To
-choose one, end the heading with it, as in `## What's new in 2026 {#new}`.
+Every heading gets an ID, which is generated in the same way as on GitHub:
+`## Code with a title` becomes `#code-with-a-title`. A second heading with the
+same text gets the suffix `-1`. To set the ID yourself, add it to the end of the
+heading, as in `## What's new in 2026 {#new}`.
 
 ## Callouts
 
-A line that starts with `:::` and a name begins a callout, and `:::` ends it.
-There's `note`, `info`, `tip`, `warning` and `danger`. Words in brackets after
-the name replace the title. `:::details[…]` is closed until somebody opens it.
-A name that the site doesn't know is a mistake, with the line that it's in.
+A line with `:::` and a name starts a callout, and a line with `:::` ends it.
+The names are `note`, `info`, `tip`, `warning` and `danger`. Text in brackets
+after the name replaces the default title. `:::details[…]` creates a collapsed
+section that readers can expand. An unknown name is a build error.
 
-## Code
+## Code blocks
 
-The language after the fence colours the code, and `title="…"` puts a title above
-it. The names are the usual ones, such as `python`, `sql` or `sh`, and
-[maratus/highlight](../src/maratus/highlight.cinch) lists all 49. The colours
-are made while the site is built, so pages need no script for them.
+The language after the opening fence selects the syntax highlighting, and
+`title="…"` adds a title above the block.
+[maratus/highlight](../src/maratus/highlight.cinch) lists the languages, such as
+`python`, `sql` and `sh`. Highlighting happens during the build, so pages need
+no script for it.
 
 ## HTML
 
-HTML in a file goes into the page as it is, because the site's authors write it.
-Text from other people goes through `untrusted` first. It shows their HTML as
-text, and only keeps links that go to the web, to an email program or to
-somewhere on the same site. The lists and forms of
-[resources](resources.md) show a biography like this:
+HTML in a Markdown file is copied to the page unchanged, because the authors of
+a site are trusted. For Markdown from other people, call `untrusted` before
+rendering it. It escapes their HTML, and reduces links and images to their text
+unless the address is relative or starts with `http:`, `https:` or `mailto:`.
+The pages of [resources](resources.md) render their Markdown fields like this:
 
 ```cinch
   found <- markdown/read markdown/usual text
@@ -83,10 +86,12 @@ somewhere on the same site. The lists and forms of
 
 ## Components
 
-A file that ends in `.mdx` can have tags with a capital letter, such as
-`<YouTube id="dQw4w9WgXcQ" />`, and comments in `{/* … */}`. No JavaScript runs:
-a value in braces is a text, a number, `true` or `false`, or a list or an object
-of these. The program of the site says how it shows each one:
+A file with the extension `.mdx` can contain components, which are tags that
+start with a capital letter such as `<YouTube id="dQw4w9WgXcQ" />`, and comments
+in `{/* … */}`. Maratus ignores `import` lines and evaluates no JavaScript, so
+an attribute value in braces has to be a literal: a string, a number, `true` or
+`false`, or a list or an object of these. The program of the site renders each
+component:
 
 ```cinch
 shown: Use -> Html -> Checked Html
@@ -98,18 +103,18 @@ video: Video -> Html
 video one = html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>}
 ```
 
-`use.given` has the attributes, for the same decoders that read the lines at the
-top of a file. `content` is what's between the two tags, as HTML. A name that
-the program doesn't know should be a problem, and `usual use content` makes it
-one after it has tried the callouts. A site without a program only knows those.
+`use.given` contains the attributes, which the decoders for frontmatter can
+read. `content` is the rendered HTML between the opening and closing tags.
+`usual use content` renders the callouts, and reports a problem for any other
+name. A site without a program supports only the callouts.
 
-## Changes of your own
+## Transforming documents
 
-`maratus/markdown` gives a tree.
-[maratus/markdown/tree](../src/maratus/markdown/tree.cinch) has its types, and
-functions that go through all of it. `each-block` replaces every block with a
-list of blocks, and `each-inline` does so for the text in them. This is how the
-links beside headings get there:
+`maratus/markdown` parses a file into a tree.
+[maratus/markdown/tree](../src/maratus/markdown/tree.cinch) defines the types of
+that tree, and functions that traverse it. `each-block` replaces every block
+with a list of blocks, and `each-inline` does the same for inline content. This
+function adds the links beside headings:
 
 ```cinch
 with-anchors: Document -> Document
@@ -120,7 +125,7 @@ with-anchors document = in-document (each-block (\node -> case node.block of
   _ -> [node])) document
 ```
 
-[maratus/markdown/links](../src/maratus/markdown/links.cinch) finds and
-changes the address of every link and picture, also of those in HTML, and
-`sections` from [maratus/markdown/headings](../src/maratus/markdown/headings.cinch)
-lists the headings for a table of contents.
+[maratus/markdown/links](../src/maratus/markdown/links.cinch) finds and changes
+the address of every link and image, including those in HTML. `sections` from
+[maratus/markdown/headings](../src/maratus/markdown/headings.cinch) lists the
+headings for a table of contents.

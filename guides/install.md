@@ -1,17 +1,17 @@
 # Installing
 
-Maratus runs on Linux on x86-64 and ARM, and on macOS on Apple silicon. Its tests
-run on Ubuntu 26.04 and macOS 26.
+Maratus runs on Linux (x86-64 and ARM) and on macOS (Apple silicon). Continuous
+integration tests it on Ubuntu 26.04 and macOS 26.
 
-It needs [mise](https://mise.jdx.dev/), which gets the other tools, and a C
-library with its linker:
+You need Git, [mise](https://mise.jdx.dev/), and a C library and linker:
 
 ```sh skip
 sudo apt install build-essential   # Ubuntu 26.04
 xcode-select --install             # macOS
 ```
 
-There's no release yet, so Maratus runs from a checkout:
+There is no release yet, so you run Maratus from a checkout. mise installs the
+remaining tools:
 
 ```sh skip
 git clone https://github.com/benswift/maratus.git
@@ -21,44 +21,44 @@ mise run setup
 . ./env.sh
 ```
 
-`mise run setup` builds the Cinch compiler, Maratus as a library, and the command
-`maratus`. The first time takes about seven minutes with 12 cores. The last line
-puts the command and the compiler on the path of this terminal, so each new
-terminal needs it too.
+`mise run setup` builds the Cinch compiler, compiles Maratus as a library, and
+builds the `maratus` command. The first run takes several minutes. Sourcing
+`env.sh` adds `maratus` and the compiler to `PATH` for the current shell, so
+source it in each new terminal.
 
-## A new project
+## Creating a project
 
-A project can be in any folder. There are five kinds to start from:
+`maratus new` creates a project in any folder, from one of five templates:
 
 ```sh
-maratus new garden              # a site from a folder of Markdown
-maratus new kitchen --code      # a site that its own program makes
+maratus new garden              # a static site from a folder of Markdown
+maratus new kitchen --code      # a static site with its own Cinch program
 maratus new lunch --live        # a live application
-maratus new votes --data        # the same with a database
-maratus new canteen --accounts  # and with people who sign in
+maratus new votes --data        # a live application with a database
+maratus new canteen --accounts  # a live application with a database and user accounts
 ```
 
-The commands are the same for all of them:
+All of them use the same commands:
 
-| Command | What it does |
+| Command | Description |
 | --- | --- |
-| `maratus dev` | shows the project, and shows it again after a change |
-| `maratus build` | makes the finished site in `dist`, or the program in `build/dev` |
-| `maratus serve` | shows the finished site, or runs the application |
-| `maratus check` | looks for mistakes, and writes nothing |
-| `maratus test` | runs the programs in `tests` |
+| `maratus dev` | runs a development server, which rebuilds the project and reloads the page after a change |
+| `maratus build` | builds a site into `dist`, or an application into `build/dev` |
+| `maratus serve` | serves the built site, or runs the application |
+| `maratus check` | compiles the project and reports errors, without writing the site |
+| `maratus test` | compiles and runs the programs in `tests` |
 
-`maratus dev` can keep running while you use the others. `maratus COMMAND --help`
-lists the options. `--release` makes `build`, `serve` and `test` compile a faster
-program, which takes a minute or two.
+You can leave `maratus dev` running while you use the others.
+`maratus COMMAND --help` lists the options. With `--release`, `build`, `serve`
+and `test` compile an optimised program, which takes a minute or two.
 
-There are four more for particular jobs: `maratus slides` for [slides](decks.md),
-`maratus schema` and `maratus postgres` for [databases](databases.md), and
-`maratus docs`, which makes the manual of a Cinch package.
+`maratus slides` checks, prints and exports [slides](decks.md), `maratus schema`
+and `maratus postgres` work with [databases](databases.md), and `maratus docs`
+generates the manual of a Cinch package.
 
 ## package.toml
 
-A project with a program has a `package.toml`:
+A project with a Cinch program has a manifest, `package.toml`:
 
 ```toml
 schema = 2
@@ -74,14 +74,15 @@ modules = [{ name = "main", path = "src/main.cinch" }]
 site = "src/main.cinch"
 ```
 
-The last line names the program. `site` is for one that makes a site, and `main`
-for an application.
+`site` names the program that generates a static site. An application has `main`
+there instead.
 
-This finds the Maratus that the command belongs to. `MARATUS_HOME` can name
-the folder of another one. These also work with a version alone:
+The dependency on Maratus resolves to the checkout that the `maratus` command
+belongs to, or to the one in `MARATUS_HOME` if that's set. These dependencies
+also need only a version:
 
-- `"cinch/postgres"` and `"benswift/sqlite"`, which Maratus brings along
-- the other packages that come with the compiler, such as `"cinch/cli"`
+- `"cinch/postgres"` and `"benswift/sqlite"`, which are bundled with Maratus
+- the other packages that ship with the compiler, such as `"cinch/cli"`
 
-`maratus` doesn't download packages, so any other one needs a folder, as in
+`maratus` doesn't download packages, so any other dependency needs a path, as in
 `"somebody/shapes" = { path = "../shapes" }`.
