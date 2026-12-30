@@ -6,14 +6,16 @@
 # maratus postgres stop FOLDER
 #
 # The server only listens on a Unix socket, which the command finds in $POSTGRES_SOCKET. Its
-# data is in $POSTGRES_DATA. The user is admin, without a password.
+# data is in $POSTGRES_DATA. The user is admin, without a password. $POSTGRES_INITDB_ARGS can
+# have more options for initdb.
 set -eu
 
 local=$(cd "$(dirname "$0")/.." && pwd)/.local
 bin=${POSTGRES_BIN:-$(mise where postgres@17.11)/bin}
 
 create() {
-    "$bin/initdb" -D "$1/data" -U admin --auth=trust --no-locale -E UTF8 --no-sync >"$1/initdb.log" 2>&1 || {
+    # shellcheck disable=SC2086 # one word for each option
+    "$bin/initdb" -D "$1/data" -U admin --auth=trust --no-locale -E UTF8 --no-sync ${POSTGRES_INITDB_ARGS:-} >"$1/initdb.log" 2>&1 || {
         cat "$1/initdb.log" >&2
         return 1
     }
@@ -27,7 +29,7 @@ start() {
     }
 }
 
-help() { sed -n '2,9s/^# \{0,1\}//p' "$0"; }
+help() { sed -n '2,10s/^# \{0,1\}//p' "$0"; }
 
 stop() { "$bin/pg_ctl" -D "$1/data" -m "$2" -w stop >/dev/null; }
 

@@ -84,7 +84,7 @@ run() {
         messages) built command && alone uv run tests/messages.py bin/maratus ;;
         browser) built command && built counter && alone node tests/browser.mjs bin/maratus "$bin/counter" ;;
         slides) built command && built maratus-slides && alone uv run tests/slides.py bin/maratus ;;
-        data) built command && alone sh tests/data/run.sh ;;
+        data) built command && alone sh tests/both.sh data ;;
         refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
         schema) built command && alone node tests/schema.mjs bin/maratus ;;
         guides) built command && built maratus-slides && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
