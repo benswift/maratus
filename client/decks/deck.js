@@ -16,8 +16,8 @@ import { timer } from "./timer.js";
 
 const asked = new URLSearchParams(location.search);
 
-// A slide with `_if: name` is only for addresses with `?name`. Other slides are removed before
-// Reveal is started, so that they aren't counted.
+// A slide with `_if: name` is only for addresses with `?name`. For any other address, it's removed
+// before Reveal is started, so that it isn't counted.
 for (const slide of document.querySelectorAll("section[data-deck-if]")) {
   if (!asked.has(slide.getAttribute("data-deck-if") ?? "")) slide.remove();
 }

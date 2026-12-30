@@ -149,8 +149,8 @@
   const unanswered = new WeakMap();
   /**
    * The fields of this person: those that they have changed, and those that were changed or added
-   * in the response to one of their events. A field is removed when it's changed by an update with
-   * another cause.
+   * in the response to one of their events. Once a field is changed by an update with another
+   * cause, it isn't one of them any more.
    */
   const own = new WeakSet();
   /** Fields in which this person has typed since they were focused */

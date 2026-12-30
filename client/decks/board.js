@@ -75,8 +75,8 @@ export function board(deck) {
     layer.hidden = !drawing.open;
     layer.dataset.surface = drawing.surface;
     layer.ariaLabel = onSlide ? "Drawing on the slide" : "Whiteboard";
-    // The text on a slide is readable on the background, so the colours of the pens depend on its
-    // colour.
+    // The text on a slide is readable on the background, so the colours of the pens depend on the
+    // colour of the text.
     const scheme = !onSlide
       ? ""
       : isLight(getComputedStyle(deck.getCurrentSlide()).color)
