@@ -1,4 +1,4 @@
-# Working on Maratus
+# Development
 
 ```sh
 mise run test                 # the framework's tests, two minutes with 24 cores
@@ -10,16 +10,19 @@ mise run test:plugin          # Cinch as WebAssembly
 mise run lint
 ```
 
-The tests start PostgreSQL servers of their own under `.local`, and stop them.
-Those that look at pages need a Chrome, and are skipped if there's none. Some
-use a Firefox too, if there's one. `CHROME` and `FIREFOX` can name them.
-`mise run measure` times the framework, and `mise tasks` lists the rest.
+Database tests start and stop temporary PostgreSQL instances under `.local`.
+Browser tests require Chrome and are skipped if it isn't installed; some also
+run in Firefox when available. Set `CHROME` and `FIREFOX` to specify browser
+binaries. `mise run measure` runs the benchmarks, and `mise tasks` lists all
+available tasks.
 
-- `src/`, `client/` and `command/` are the framework, its scripts for browsers
-  and the command. `templates/` has what `maratus new` copies
-- `packages/schema/` writes the module with the tables and statements of a
-  project's database, `packages/docs/` makes manuals, and
-  `packages/vite-plugin-cinch/` imports Cinch as WebAssembly in a Vite project
-- `upstream/` is for the packages that Maratus uses, and has our patches for two
-  of them and for the compiler. `mise run setup` gets and patches them
-- `vendor/` has the C libraries that read Markdown and YAML
+- `src/`, `client/` and `command/` contain the framework, browser assets and
+  `maratus` CLI; `templates/` holds the starter projects copied by `maratus new`
+- `packages/schema/` generates the typed Cinch module for a project's tables and
+  SQL statements, `packages/docs/` builds package documentation sites, and
+  `packages/vite-plugin-cinch/` is a Vite plugin for importing Cinch modules as
+  WebAssembly
+- `upstream/` holds external packages and patches for two of them plus the
+  compiler; `mise run setup` populates the directory and applies the patches
+- `vendor/` contains the C libraries for parsing Markdown (`cmark-gfm`) and YAML
+  (`libyaml`)

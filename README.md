@@ -3,31 +3,32 @@
 Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
 [peacock spiders](https://en.wikipedia.org/wiki/Maratus).
 
-- A folder of Markdown is a site as it is, without any code.
-- A deck of slides is a Markdown file too.
-- A site can have a program, for types, layouts and pages of its own.
-- An application can have pages that stay connected to the server and change
-  when the data does. It needs no JavaScript of its own for that.
-- An application keeps its data in SQLite or PostgreSQL, and the compiler knows
-  the tables and what each statement gives.
-- A declaration of a table's labels, links and rights gives it lists and forms.
+- A folder of Markdown files builds into a static site with no code.
+- Slide decks are Markdown files too.
+- A site can include a Cinch program for custom types, layouts and pages.
+- Live pages stay connected to the server over a WebSocket and update when data
+  changes, without custom JavaScript.
+- Applications store data in SQLite or PostgreSQL, with generated Cinch types
+  for tables and SQL statements.
+- Declaring a table's labels, relationships and permissions generates its lists
+  and forms.
 
-It's an experiment, and there's no release yet. Cinch changes every day, so each
-version of Maratus works with one revision of its compiler. Names here will
-change too. After a change to a program, its page takes 6 to 7 seconds to show
-it, or 17 with PostgreSQL. Nobody has run Maratus for the public yet. The
-[roadmap](ROADMAP.md) says what comes next.
+Maratus is experimental and has no release yet. Cinch changes daily, so each
+version is pinned to a single compiler revision, and API names will still
+change. After editing a program, rebuilding and reloading the page takes 6 to 7
+seconds, or 17 with PostgreSQL. Nobody has run Maratus in production yet;
+[planned work is in the roadmap](ROADMAP.md).
 
 ## Setup
 
-You need Git, [mise](https://mise.jdx.dev/), and a C library with its linker.
-`lld` is only for WebAssembly:
+You need Git, [mise](https://mise.jdx.dev/), and a C library and linker (`lld`
+is only needed for WebAssembly):
 
 ```sh
 sudo apt install build-essential lld   # Ubuntu 26.04
 ```
 
-mise gets the other tools:
+mise installs the remaining tools:
 
 ```sh
 git clone https://github.com/benswift/maratus.git
@@ -37,11 +38,11 @@ mise run setup
 . ./env.sh
 ```
 
-The first time, `mise run setup` builds the Cinch compiler in
-`~/.cache/cinch-toolchains`, which takes three minutes with 12 cores. Then it
-compiles Maratus as a library, so that your programs compile sooner, which takes
-two minutes. After that it builds the command `maratus` and the others here. The
-last line puts them on the path of this terminal, so each new one needs it too.
+On the first run, `mise run setup` builds the Cinch compiler in
+`~/.cache/cinch-toolchains` (three minutes with 12 cores), compiles Maratus as a
+library so your programs compile faster (two minutes), and builds `maratus` and
+its companion commands. Sourcing `env.sh` adds the compiler and commands to
+`PATH` for the current shell, so run it in each new terminal.
 
 ## A first site
 
@@ -52,7 +53,8 @@ cd garden
 maratus dev
 ```
 
-The site is at `http://localhost:4000`, and changes there when you save a file.
+The site runs at `http://localhost:4000` and reloads automatically when you save
+a file.
 
 ## Guides
 
@@ -67,12 +69,12 @@ The site is at `http://localhost:4000`, and changes there when you save a file.
 9. [Testing](guides/testing.md)
 10. [JavaScript and WebAssembly](guides/javascript.md)
 11. [Slides](guides/decks.md)
-12. [What to import](guides/imports.md)
+12. [Imports](guides/imports.md)
 
 ## Examples
 
-Both of these show an application at `http://localhost:4000`, and `--port` takes
-another port:
+Both commands serve at `http://localhost:4000` (pass `--port` to use another
+port):
 
 ```sh
 # The manual of the framework itself. Any folder with a Cinch package will do
@@ -82,18 +84,20 @@ maratus docs dev .
 cd examples/admin && maratus dev
 ```
 
-[packages/docs](packages/docs/README.md) is the program that makes manuals, a
-site with a program of its own. [examples/admin](examples/admin/README.md) is an
-application with accounts and rights, and runs on PostgreSQL too.
+[packages/docs](packages/docs/README.md) is a Maratus site program that
+generates package documentation. [examples/admin](examples/admin/README.md) is
+an application with user accounts and role-based permissions that also runs on
+PostgreSQL.
 
-## Working on Maratus
+## Development
 
-`mise run test` runs the framework's tests and `mise run lint` checks the code.
-[docs/development.md](docs/development.md) has the other tests, how long they
-take, and what's in each folder.
+`mise run test` runs the framework test suite and `mise run lint` checks
+formatting, shell scripts and Cinch modules; see the [other test suites, timings
+and repository layout](docs/development.md).
 
 ## Licence
 
-[Apache License 2.0 with LLVM exceptions](LICENSE), like Cinch itself. The
-licences of other people's code are beside it, in [vendor](vendor/README.md),
-[client/decks](client/decks/README.md) and `packages/docs/vendor`.
+[Apache License 2.0 with LLVM exceptions](LICENSE), the same as Cinch.
+Third-party licences are kept alongside the vendored files in
+[vendor](vendor/README.md), [client/decks](client/decks/README.md) and
+`packages/docs/vendor`.
