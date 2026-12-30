@@ -313,9 +313,9 @@ const isFine = (story) => {
 };
 
 const late = async (page, address, name, number, random) => {
-  // The second form is also changed by others, so the result can depend on the order. And a change
-  // that is sent before the response to Add, Drop, Mark or Land doesn't include the effect of
-  // those.
+  // Some labels are left out, because the result would depend on the order. With Give, the values
+  // of the second form are changed. And a change that is sent before the response to Add, Drop,
+  // Mark or Land doesn't include the effect of those.
   const labels = few(
     everything.filter(
       (label) =>
@@ -335,8 +335,8 @@ const late = async (page, address, name, number, random) => {
     const step = (isOn ? random.below(8) : random.below(4) && story.length < steps)
       ? await nextStep(page, story.at(-1), labels, random)
       : [isOn ? "disconnect" : "reconnect"];
-    // If the last option was C, A is about to be selected by the server, and the field for the
-    // reason is about to be removed after another choice.
+    // If the last option for Way was c, option a is about to be selected by the server. If the last
+    // option for Pick wasn't "three", the field for the reason is about to be removed.
     const last = (kind) => story.findLast(([, label]) => label?.startsWith(kind));
     const isFit =
       step &&

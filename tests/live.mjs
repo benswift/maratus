@@ -151,7 +151,7 @@ check("the first message contains the whole page", html.includes(ada.page.page) 
   abort.abort();
   const passed = Date.now() - from, more = (await calls()) - first;
   check("a stream of events", stream.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
-  check("the interval and the state of `every`", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`);
+  check("`every` is called at the set interval, and the state is preserved between the calls", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`);
   await heard(ada);
   const both = await heard(ada);
   ada.send("nothing?");
@@ -159,7 +159,7 @@ check("the first message contains the whole page", html.includes(ada.page.page) 
   check("a message on two topics arrives once", both.news?.length && next.answer, next.text);
 }
 {
-  check("a message from a request", (await post("/add")).status === 303 && (await heard(ada)).news.length);
+  check("a message from a request arrives on the page", (await post("/add")).status === 303 && (await heard(ada)).news.length);
   // The numbers of messages and of updates are displayed on the page.
   const one = await open("/");
   await post("/add-many?count=900");
@@ -204,9 +204,9 @@ for (const [name, leave] of [["closes the WebSocket", (one) => one.send("", { op
   };
   check("a page without an error has no message", !alert());
   await does("away");
-  check("after an event that fails, the page is unchanged, with the reason", alert()?.startsWith("The database isn&#39;t available") && after(page).now === "fine", page);
+  check("after an event that fails, the reason is displayed, and the rest of the page is unchanged", alert()?.startsWith("The database isn&#39;t available") && after(page).now === "fine", page);
   await does("rejected");
-  check("a failure with a message of the application", alert() === "Not &lt;today&gt;.", alert());
+  check("for a failure, the message of the application is displayed", alert() === "Not &lt;today&gt;.", alert());
   await does("fault");
   check("the details of an error in the application are only in the log", alert()?.includes("an error in the application") && !page.includes("a test of"), alert());
   await does("calm");
@@ -272,7 +272,7 @@ for (const [why, status, words] of [
     check(`no change ${name}`, said.includes("403"), said);
   }
   const seen = await get("/", { headers: { "Sec-Fetch-Site": "cross-site" } });
-  check("a link from another site", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'");
+  check("a page can be opened with a link from another site", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'");
 }
 for (const [name, headers] of [
   ["another site's page", { Origin: "http://evil.example" }],
@@ -316,7 +316,7 @@ for (const [name, status, headers] of [
   }
   const words = await away?.text();
   check("a page that isn't available", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available at the moment</title>") && words.includes("live.js"), words);
-  check("the connection remains open, and the page is sent later", seen.size === 2 && seen.has(1013) && seen.has("shown"), [...seen].join(" "));
+  check("the connection is closed with the code 1013, and a later attempt succeeds", seen.size === 2 && seen.has(1013) && seen.has("shown"), [...seen].join(" "));
   const none = await get("/none"), text = await none.text();
   check("a page that doesn't exist has the same layout as the others", none.status === 404 && text.includes("<title>Not found</title>") && text.includes("live.js"), text);
   const codes = await Promise.all(["/none", "/calls", "/nowhere"].map(async (path) => (await open(path)).code));

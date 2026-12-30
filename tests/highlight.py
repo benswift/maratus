@@ -164,7 +164,7 @@ def spans(shown: str) -> list[str]:
 
 
 def fault(program: str, language: str, code: str) -> str | None:
-    """The difference between this code and the output without the spans."""
+    """The reason why the output isn't this code with spans around some parts, or None."""
     got = run(program, language, code=code)
     if got.returncode != 0:
         return f"status {got.returncode}: {got.stderr.decode(errors='replace')[:300]}"

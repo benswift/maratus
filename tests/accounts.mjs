@@ -26,8 +26,8 @@ const here = "https://lunch.example", site = "lunch.example";
 
 const challenge = text(randomBytes(32));
 /**
- * The number of bytes in the encoding of a public key before or between its numbers, which are the
- * same for all keys of a type, apart from the lengths.
+ * For each type of key, the number of bytes before and between the numbers in the encoding of a
+ * public key. These bytes are the same in all keys of the type, apart from the lengths.
  */
 const frames = { "P-256": 27, Ed25519: 12, RSA: 32 };
 for (const kind of Object.keys(kinds)) {

@@ -44,7 +44,10 @@ process.once("exit", () => {
   for (const profile of running.values()) clear(profile);
 });
 
-/** Start a process, and return a function for sending commands. `pages` are the open pages. */
+/**
+ * Start a process. The result contains a function for sending commands, the open pages, and a
+ * function for closing it.
+ */
 async function start() {
   // On Ubuntu, Firefox is a snap, which has no access to a profile in the system's folder for
   // temporary files.

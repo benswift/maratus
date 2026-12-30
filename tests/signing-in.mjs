@@ -236,7 +236,7 @@ const wrong = "422 The email address or the password isn't right. After several 
   check("an account that doesn't exist", short(await enter(browser(), words, "nobody@example.org")), wrong);
   check("somebody without a password", short(await enter(browser(), words, "vera@example.org")), wrong);
   check("a link for an address in capitals", run("link", "MIA@EXAMPLE.ORG"), /\/sign-in\//);
-  check("a link for another address that is the same in some databases", run("link", "m\u0130a@example.org"), "no: There's no active account with the email address m\u0130a@example.org");
+  check("a link for another address that would be treated as the same in some databases", run("link", "m\u0130a@example.org"), "no: There's no active account with the email address m\u0130a@example.org");
   check("the address is still in the form", (await enter(browser(), others)).text, /name="email" value="edda@example\.org"/);
   check("another password as a replacement", short(await edda.post("/account/password", { password: others })), "303 /account?did=password");
   check("the first one", short(await enter(browser(), words)), wrong);

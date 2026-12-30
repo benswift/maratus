@@ -100,8 +100,8 @@ export function tap() {
 
 /**
  * The differences between a live page and the last content from the server, such as a button with
- * an old value. Fields and other elements that were changed by people are ignored. This is run in
- * the page.
+ * an old value. Text that was typed and elements that were opened by people don't count, and
+ * waiting buttons and elements with `phx-update="ignore"` aren't compared. This is run in the page.
  */
 function differences() {
   const found = [];

@@ -236,10 +236,10 @@ async function withPassword(browser, address, link) {
   await page.click("main button");
   await page.until(() => !location.pathname.startsWith("/sign-in"));
   await page.visit("/account");
-  check("the field for a password", await page.run(() => document.querySelector("#password").type), "password");
+  check("a password is hidden in the field", await page.run(() => document.querySelector("#password").type), "password");
   await page.fill("#password", words);
   await page.click("[data-shows]");
-  check("the button for displaying it", await page.run(() => document.querySelector("#password").type), "text");
+  check("it's displayed after a click on the button", await page.run(() => document.querySelector("#password").type), "text");
   const other = handy(await browser.open(address + "/", { beside: page }), address);
   await other.until(() => document.documentElement.dataset.live === "connected");
   // The other window has to be reloaded twice within a few seconds.

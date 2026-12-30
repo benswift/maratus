@@ -148,7 +148,7 @@ def copies(home: Path) -> None:
         check(f"copy: {name}", status == 0 and to.read_bytes() == content and about.st_mtime_ns == 1_700_000_000_123_456_789, about)
         plain = home / "plain"
         plain.touch()
-        check("copy: the permissions are those of other files", about.st_mode == plain.stat().st_mode, oct(about.st_mode))
+        check("copy: the permissions are those of a new file", about.st_mode == plain.stat().st_mode, oct(about.st_mode))
     to = home / "copies/small/of it"
     status, _, _ = run("copy", home / "more", to)
     check("copy: in place of another file", status == 0 and to.read_bytes() == (home / "more").read_bytes())
@@ -168,7 +168,7 @@ def programs(home: Path) -> None:
     check("start: in a folder", run("start", home, "pwd")[1] == f"{home.resolve()}\n")
     by_another("printf '#!/bin/sh\\nexit 7\\n' > \"$0\" && chmod +x \"$0\"", home / "script")
     check("start: a program in that folder, and the exit status", run("start", home, "./script")[0] == 7)
-    check("start: the same standard input", run("start", "", "cat", input=b"some words")[1] == "some words")
+    check("start: the standard input is passed on", run("start", "", "cat", input=b"some words")[1] == "some words")
     check("start: ended by a signal", run("start", "", "sh", "-c", "kill -9 $$")[0] == 137)
     check("start: no such program", run("start", "", "no-such-program") == (127, "", "no-such-program: No such file or directory\n"), run("start", "", "no-such-program"))
     check("start: no such folder", run("start", home / "no", "pwd") == (127, "", f"{home / 'no'}: No such file or directory\n"), run("start", home / "no", "pwd"))

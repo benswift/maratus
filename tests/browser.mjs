@@ -268,7 +268,7 @@ async function noting(browser) {
   await page.press("x");
   await page.run(() => document.querySelector("#watched").blur());
   await page.until(answered);
-  check("notes: a field with events for focus, blur and keys", (await page.run(notes)) === "slow by=2; focus from=field watched=w _target=watched; key from=field watched=w _target=watched key=x; window from=window key=x; blur from=field watched=xw _target=watched", await page.run(notes));
+  check("notes: events are sent for the focus, blur and keys of a field", (await page.run(notes)) === "slow by=2; focus from=field watched=w _target=watched; key from=field watched=w _target=watched key=x; window from=window key=x; blur from=field watched=xw _target=watched", await page.run(notes));
 
   // Fields with names that are also properties of a form
   await page.click("#id");
@@ -388,7 +388,7 @@ async function forming(browser) {
   await go(page, "save");
   await events(page);
   const after = await page.run(hidden);
-  check("forms: until the response, the hidden field of a changed field is also unchanged", /^1,1,3,\w*x\w*,new$/.test(during) && /^3,2,3,\w*x\w*,new$/.test(after), `${during} ${after}`);
+  check("forms: until the response, the version of the form and the hidden field of a changed field aren't updated", /^1,1,3,\w*x\w*,new$/.test(during) && /^3,2,3,\w*x\w*,new$/.test(after), `${during} ${after}`);
 
   await page.go(server.address + "/notes");
   check("forms: a confirmation is required for leaving an unsaved form", page.questions.splice(0).join() === "beforeunload");

@@ -53,8 +53,9 @@ const browsers = {
 };
 
 /**
- * Open a deck in a window with the size of the slides, for a person who has seen a deck before or,
- * without `greeted`, for a new one. Another address and other media are only possible in Chrome.
+ * Open a deck in a window with the size of the slides, for a person who has seen this deck before
+ * or, without `greeted`, for one who hasn't. Another address and other media are only possible in
+ * Chrome.
  */
 async function openDeck(browser, path, { at = address, greeted = true, media = {} } = {}) {
   const page = await browser.open(undefined, { width: 1280, height: 720 });
@@ -247,10 +248,10 @@ const everywhere = {
     );
     await page.run(() => document.querySelector("a[href='#/start']").click());
     await page.until(() => document.querySelector("#start.present"));
-    check("a link to a slide with an ID", true);
+    check("a slide is opened with a link to its ID", true);
     const long = await open("/castles/?long");
     check(
-      "hidden slides can be included with the address",
+      "slides with `_if` are included if the name is in the address",
       (await long.run(() => heard[0].total)) === 5,
     );
   },
@@ -328,11 +329,7 @@ const everywhere = {
         (one) => document.querySelector(`.present ${one}`).getBoundingClientRect().height,
       ),
     );
-    check(
-      "the height of a line with a bullet is the same as of any other",
-      near(...heights),
-      heights,
-    );
+    check("a line with a bullet has the same height as any other", near(...heights), heights);
 
     await page.press("ArrowRight");
     await page.until(isAt, { given: [2] });
@@ -481,7 +478,7 @@ const everywhere = {
     await page.press("ArrowRight");
     await page.until(() => !document.querySelector(".deck-greeting"));
     check(
-      "any key closes the note, and also has its usual effect",
+      "after a key, the note is closed, and the slide changes as usual",
       (await page.run(present)) === 2,
     );
     await page.run(() => {
@@ -525,7 +522,7 @@ const everywhere = {
  * the page
  */
 const onlyInChrome = {
-  async "the contrast between the pens and the background is high enough"({ check, open }) {
+  async "the contrast between a drawn line and the background is high enough"({ check, open }) {
     const light = { "prefers-color-scheme": "light" };
     const dark = { "prefers-color-scheme": "dark" };
     for (const media of [light, dark, { ...dark, "forced-colors": "active" }]) {

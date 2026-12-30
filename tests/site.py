@@ -216,7 +216,7 @@ tags: [first]
     page = (dist / "posts/own/index.html").read_text()
     order = ['<h1 id="its-own-heading">Its <em>own</em> heading', '<div class="about"><p><time datetime="2025-12-04">', 'changed <time datetime="2025-12-05">', 'rel="tag">first</a>', '<div class="text">', ">Words</a>", "A note", "</article>"]
     at = [page.find(one) for one in order]
-    check("the heading, the information about the page, and the text", -1 not in at and at == sorted(at) and page.count("<h1") == 1, page)
+    check("one heading, then the information about the page, then the text", -1 not in at and at == sorted(at) and page.count("<h1") == 1, page)
     check("the style sheet of the site", 0 < page.find('href="/theme.css"') < page.find('href="/site.css"'), page)
     everything = "\n".join(one.read_text() for one in dist.rglob("*") if one.is_file() and one.suffix != ".css")
     check("nothing of a draft or a hidden file", "idden" not in everything and "SECRET" not in everything and not any("hidden" in name or ".env" in name for name in made), made)
@@ -513,7 +513,7 @@ tags: [first]
     check("slides: only the description is in the feed", entry is not None and entry.findtext(ATOM + "summary") == "How it rises" and entry.find(ATOM + "content") is None)
     check("slides: only the default theme", "/deck.css" not in re.findall(r'href="([^"]+)"', page))
     write(site / "public/deck.css", ":root { --accent: teal; }\n")
-    # In separate folders, with a title and a tag that are only used there
+    # In a separate folder, with a title and a tag that are only used there
     for name, words in (("plan.md", "Text.\n"), ("slides.deck.mdx", "# Slides\n")):
         write(site / "content/quiet" / name, f"---\ntitle: Unseen\ndate: 2026-12-01\ntags: [unseen]\nunlisted: true\n---\n\n{words}")
     write(site / "content/posts/about.md", "[slides](../talks/bread.deck.mdx#/2) and [a plan](../quiet/plan.md)\n")

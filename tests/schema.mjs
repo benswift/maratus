@@ -130,8 +130,8 @@ async function sums() {
   assert.equal(new Set(all).size, all.length)
 }
 
-// Copy the project, make the change, and compare the message of the tool. If the file doesn't exist
-// yet, there's no text to replace.
+// Copy the project, make the change, and compare the message of the tool with the expected one. If
+// the file doesn't exist yet, there's no text to replace.
 async function check(project, [name, edits, wanted], number) {
   const folder = copied(project, String(number))
   writeFileSync(join(folder, made), modules[project])

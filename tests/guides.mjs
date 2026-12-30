@@ -328,9 +328,9 @@ const checks = {
     }
     await page.press("ArrowRight");
     await page.until(() => document.querySelector(".present .fragment.visible"));
-    expect("the text is before the next slide", await page.run(isAt, 3));
+    expect("a step is displayed before the next slide", await page.run(isAt, 3));
     const whole = await open(`${server.address}/everything/?long#/start`);
-    expect("there's a text for the long one", (await whole.run(count)) === 11, await whole.run(count));
+    expect("there's one more slide with ?long", (await whole.run(count)) === 11, await whole.run(count));
     const short = await open(`${server.address}/short/#/2`);
     await short.until(shows, { given: [".present h2", "Thank you"] });
     const front = await open(`${server.address}/`);
@@ -369,7 +369,7 @@ const checks = {
       await vera.type("Pizza");
       await vera.press("Enter");
       await vera.until(more);
-      expect("the position of the cursor is preserved", await vera.run(() => document.activeElement.name === "name"));
+      expect("the focus remains in the field", await vera.run(() => document.activeElement.name === "name"));
     }
     await edda.until(shows, { given: ["li button", "Soup|Salad|Sandwich|Pizza"] });
     expect("the last response is the one in the guide", (await vera.run(() => globalThis.heard.at(-1))) === wire[0], await vera.run(() => globalThis.heard.at(-1)));

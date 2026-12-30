@@ -83,7 +83,7 @@ for (const name of ["empty.txt", "nothing"]) {
   const answer = await fetch(`${address}/${name}`);
   check(`an empty file, /${name}`, answer.status === 200 && (await answer.text()) === "");
 }
-check("a file that was deleted", (await fetch(`${address}/gone`)).status === 404);
+check("a file that doesn't exist", (await fetch(`${address}/gone`)).status === 404);
 check("a large response that isn't a file", (await (await fetch(`${address}/made`)).arrayBuffer()).byteLength === 20_000_000);
 
 for (const [range, from, to] of [["1000-1999", 1000, 2000], ["-5", 29_999_995, 30_000_000], ["29000000-", 29_000_000, 30_000_000], ["5000000-14999999", 5_000_000, 15_000_000], ["0-99999999", 0, 30_000_000]]) {
@@ -133,7 +133,7 @@ for (const name of ["/big.bin", "/made"]) {
   for (const socket of stuck) socket.destroy();
 }
 {
-  // Other downloads aren't delayed by a fast one.
+  // Other requests aren't delayed by fast downloads.
   let on = true, longest = 0;
   const fast = repeat(4, () => fetch(`${address}/huge.bin`).then(async (answer) => { for await (const part of answer.body) if (!on) break; }));
   await pause(100);
