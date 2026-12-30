@@ -123,8 +123,8 @@ a Firefox too, if there's one. `CHROME` and `FIREFOX` can name them.
 - `packages/schema/` writes the module with the tables and statements of a project's
   database, `packages/docs/` makes manuals, and `packages/vite-plugin-cinch/`
   imports Cinch as WebAssembly in a Vite project
-- `upstream/` is for the packages that Maratus uses. `mise run setup` gets them,
-  and puts our patches on two of them
+- `upstream/` is for the packages that Maratus uses, and has our patches for two
+  of them and for the compiler. `mise run setup` gets and patches them
 - `vendor/` has the C libraries that read Markdown and YAML
 
 ## Licence
