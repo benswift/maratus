@@ -405,8 +405,8 @@ with `Restart=always`.
 server:
 
 - `limits` says how much a browser may send. `usual-limits` allows 10 MB in a
-  request, 1 MB in an event and 400 events in ten seconds, and drops a browser
-  that takes nothing of an answer for a minute
+  request with files, 1 MB in an event or another form, and 400 events in ten
+  seconds, and drops a browser that takes nothing of an answer for a minute
 - `origins` names other sites whose pages may send forms or connect
 - `cookie` is the name of the cookie that says who somebody is, usually `session`
 

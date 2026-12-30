@@ -400,6 +400,8 @@ for (const [name, body, kind, passes] of [
   ["1,000 fields", `${"a=1&".repeat(999)}a=1`, "application/x-www-form-urlencoded", true],
   ["one more", `${"a=1&".repeat(1000)}a=1`, "Application/X-WWW-Form-URLencoded; charset=utf-8", false],
   ["2 million", "&".repeat(2e6), "application/x-www-form-urlencoded", false],
+  ["1 MB", `a=${"b".repeat(2 ** 20 - 2)}`, "application/x-www-form-urlencoded", true],
+  ["a byte more", `a=${"b".repeat(2 ** 20 - 1)}`, "application/x-www-form-urlencoded", false],
   ["another kind", "&".repeat(5000), "text/plain", true],
 ]) {
   const from = Date.now(), { status } = await post("/both", { headers: { "content-type": kind }, body }).catch(() => ({ status: "reset" }));

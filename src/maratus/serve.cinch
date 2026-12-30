@@ -51,7 +51,7 @@ import maratus/serve/queue (Queue, and-last, next-of, none-waiting)
 import maratus/serve/range (in-range)
 import maratus/serve/web-socket as web-socket
 import maratus/terminal (log)
-import maratus/words (after, before, replace, split)
+import maratus/words (after, all-bytes, before, replace, split)
 
 export App (..), Answer (..), Limits (..), usual-limits, app, app-with, run
 export Around, html-response, failure-response, redirect
@@ -104,7 +104,8 @@ data Limits = {
   headers: Nat,
   -- | Bytes in the body of a request.
   body: Nat,
-  -- | Bytes in a message from a live page.
+  -- | Bytes in a message from a live page, and in a posted form that has no files. Both bring
+  -- the same fields.
   message: Nat,
   -- | Bytes that wait for a browser that's slow to read, before the server drops it. A single
   -- reply may be bigger.
@@ -125,7 +126,8 @@ data Limits = {
   idle: U64,
 }
 
--- | 16 kB of headers, 10 MB in a body, 1 MB in a message, and 400 messages in ten seconds.
+-- | 16 kB of headers, 10 MB in a body, 1 MB in a message or a form without files, and 400
+-- messages in ten seconds.
 usual-limits: Limits
 usual-limits = Limits
   { headers = 16384
@@ -355,7 +357,7 @@ on-request app now connection request more = case web-socket/accept request of
     peer <- connected app now connection request greeting
     (peer, [])
   None -> if is-forged app request then refuse connection 403
-    else if is-form request && has-more app.limits.fields (http/req-body request) then refuse connection 413
+    else if is-form request && is-too-big app.limits (http/req-body request) then refuse connection 413
     else do
       reply <- respond app (as-get request)
       case reply of
@@ -437,7 +439,7 @@ broken-headers response = filter-map (\(name, values) -> if any breaks (name : v
   (("the status", [http/resp-reason response]) : http/header-entries (http/resp-headers response))
 
 breaks: String -> Bool
-breaks text = any (\c -> c == '\r' || c == '\n' || c == '\u{0}') (string/unpack text)
+breaks text = not (all-bytes (\byte -> byte /= 13 && byte /= 10 && byte /= 0) text)
 
 refuse: Connection -> Nat -> [IO, STM] (Option Peer, List Message)
 refuse connection status = do
@@ -590,6 +592,9 @@ is-form: WireRequest -> Bool
 is-form request =
   let kind = scan/string-downcase-ascii (maybe "" identity (http/req-header request "Content-Type"))
   in is-some (after "urlencoded" kind)
+
+is-too-big: Limits -> (form: Bytes) -> Bool
+is-too-big limits form = bytes/len form > limits.message || has-more limits.fields form
 
 -- | Whether a form or an event has more fields than this. That's one more than there are `&`
 -- between them, which are quicker to count than to read it.
