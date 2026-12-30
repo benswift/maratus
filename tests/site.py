@@ -371,7 +371,7 @@ tags: [first]
     at = time.monotonic()
     status, said = run(home / "beside", "new", "--code")
     found = server.next("problems", at)
-    check("dev: the site has got a program", status == 0 and found and "this site has a program now" in str(found[0]) and server.get("/")[0] == 200, (said, found))
+    check("dev: the site has got a program", status == 0 and found and "there is a program for this site now" in str(found[0]) and server.get("/")[0] == 200, (said, found))
     server.stop()
 
     check("the last build", run(site, "build")[0] == 0)
@@ -423,7 +423,7 @@ tags: [first]
         ("dev", "--port", "--everywhere"): "Say more: --port NUMBER",
         ("dev", "--port", "x"): "--port takes a number up to 65535",
         ("serve", "--port=65536"): "--port takes a number up to 65535",
-        ("new",): "Say what to call it: ",
+        ("new",): "A name is missing: ",
         ("test", "--fast"): "There's no option --fast here, only --release",
         ("nothing",): "There's no command called nothing",
     }
@@ -452,11 +452,11 @@ def own_layout(site: Path) -> None:
     check("a layout: the start", "<title>A &amp; B</title>" in (site / "dist/index.html").read_text())
     mistakes = {
         "a misspelt name": ("{{.titel}}{{.content}}", "layout.html:1: there's no {{.titel}} here. There are site, title, "),
-        "no content": ("<p>\n{{.title}}", "layout.html: there's no {{.content}}, which stands for the text of a page\n"),
-        "no end of a brace": ("\n{{.title}\n{{.content}}", "layout.html:2: this {{ has no }}\n"),
-        "no end of a part": ("{{if .title}}{{.content}}", "layout.html: an {{if …}}, {{range …}} or {{with …}} has no {{end}}\n"),
+        "no content": ("<p>\n{{.title}}", "layout.html: there's no {{.content}}, the place for the text of a page\n"),
+        "no end of a brace": ("\n{{.title}\n{{.content}}", "layout.html:2: there's no }} for this {{\n"),
+        "no end of a part": ("{{if .title}}{{.content}}", "layout.html: there's no {{end}} for an {{if …}}, {{range …}} or {{with …}}\n"),
         "a function that isn't there": ("\n\n{{shout .title}}{{.content}}", 'layout.html:3: function "shout" not defined\n'),
-        "a name in the wrong place": ("{{range .menu}}{{.title}}{{end}}{{.content}}", "layout.html: inside of {{range .menu}} there are only .name and .address"),
+        "a name in the wrong place": ("{{range .menu}}{{.title}}{{end}}{{.content}}", "layout.html: inside {{range .menu}}, there are only .name and .address"),
         "HTML without an end": ('{{.content}}<a href="', "layout.html: the HTML ends inside of a tag"),
         "a dead link": ('{{.content}}<a href="/gone/">Gone</a>', ": a link leads nowhere: /gone/, and on "),
     }

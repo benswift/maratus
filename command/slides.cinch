@@ -1,6 +1,6 @@
--- The command `maratus slides`, which looks for slides that are too full, and prints slides as
--- a PDF. It opens them in a Chrome of its own, from the finished site. It also writes the text of a
--- deck, straight from its file.
+-- The command `maratus slides`, for finding content that doesn't fit on a slide, and for printing
+-- slides as a PDF. The slides of the finished site are opened in a separate Chrome. The text of a
+-- deck is read from the source file, without a browser.
 import algebra/semigroup
 import data/bytes as bytes
 import data/int as int
@@ -38,34 +38,35 @@ main = do
     "print" : rest -> print rest
     "text" : rest -> write-text rest
     _ -> do
-      complain "Say what to do with the slides: maratus slides check, maratus slides print or maratus slides text"
+      complain "A command is missing: maratus slides check, maratus slides print or maratus slides text"
       misused
 
 help: String
 help = """
   maratus slides check [ADDRESS]...
-    looks at every slide of the finished site, and says what doesn't fit on them
+    check all slides of the finished site for content that doesn't fit
   maratus slides print ADDRESS [FILE]
-    prints slides as a PDF, with a page for each step
+    print slides as a PDF, with a page for each step
 
-    --notes       print the notes for the speaker too, each after its slide
+    --notes       print the speaker notes too, each after its slide
     --handout     print three slides on a sheet, with the notes beside them
     --out FOLDER  the folder of the finished site
 
-  An address is like /talk/, or http://localhost:4000/talk/ while `maratus dev` runs there.
-  Both need Chrome or Chromium, and CHROME can say where one is. On systems that don't allow
-  its sandbox, such as Ubuntu, it runs without one.
+  An address is /talk/, for example, or http://localhost:4000/talk/ while `maratus dev` is
+  running. Chrome or Chromium is required for both commands. If it isn't found, set CHROME to
+  the path of the program. On systems where the sandbox of Chrome isn't allowed, such as
+  Ubuntu, it's started without one.
 
   maratus slides text FILE
-    writes the text of a deck, such as talk.deck.mdx, as plain Markdown
+    write the text of a deck, such as talk.deck.mdx, as plain Markdown
 
-    --no-notes         leave out the notes for the speaker
-    --no-comments      leave out the comments for those who edit the deck
-    --no-placeholders  leave out what stands for a picture, such as (image: A castle)
-    --no-title         don't start with the title of the deck
+    --no-notes         leave out the speaker notes
+    --no-comments      leave out the comments for people who edit the deck
+    --no-placeholders  leave out the placeholders for pictures, such as (image: A castle)
+    --no-title         leave out the title of the deck at the start
   """
 
--- | Slides that somebody asks for: what to call them, and where Chrome finds them.
+-- | A slide deck that somebody has asked for: the name to print, and the address for Chrome.
 data Deck = { name: String, address: String }
 
 -- Which slides
@@ -73,7 +74,7 @@ data Deck = { name: String, address: String }
 folder-in: Words -> String
 folder-in asked = maybe "dist" identity (option "out" asked)
 
--- | The decks that somebody names, or all that are in the finished site.
+-- | The decks that somebody has asked for, or all decks of the finished site.
 decks-for: (folder: String) -> List String -> [IO] Result String (List Deck)
 decks-for folder words =
   if not (is-empty words) && all is-elsewhere words then Ok (map elsewhere words) else do
@@ -82,28 +83,28 @@ decks-for folder words =
     all-decks <- filter-map identity (each (slides-at folder) (filter (scan/string-ends-with ".html") (map (\file -> file.name) pages)))
     let missing = filter (\word -> not (is-elsewhere word) && is-none (named all-decks word)) words
     case (all-decks, missing) of
-      _ | not there -> Err ("There's no finished site in " <> folder <> ". `maratus build` makes it")
+      _ | not there -> Err ("There's no finished site in " <> folder <> ". To build it, run `maratus build`")
       ([], _) -> Err ("There are no slides in " <> folder)
       (_, word : _) -> Err ("There are no slides at " <> word <> " in " <> folder <> ", but at " <> scan/join ", " all-decks)
       (_, []) | is-empty words -> Ok (filter-map (named all-decks) all-decks)
       _ -> Ok (filter-map (\word -> if is-elsewhere word then Some (elsewhere word) else named all-decks word) words)
 
--- | The address of a page, if it has slides.
+-- | The address of a page, if there are slides on it.
 slides-at: (folder: String) -> (name: String) -> [IO] Option String
 slides-at folder name = do
   page <- files/read (under folder name)
   let has-some = maybe False (\text -> 0 <= bytes/find-substring-from text 0 (string/to-bytes "<div class=\"reveal\"")) page
   if has-some then Some ("/" <> maybe name identity (without-end "index.html" name)) else None
 
--- | A place on a server, such as that of `maratus dev`.
+-- | Whether this is an address on a server, such as that of `maratus dev`.
 is-elsewhere: String -> Bool
 is-elsewhere word = scan/string-starts-with "http://" word || scan/string-starts-with "https://" word
 
 elsewhere: String -> Deck
 elsewhere word = Deck { name = before "#" word, address = before "#" word }
 
--- | `2026/talk`, `/2026/talk/` and `/2026/talk/?long` all mean the slides at `/2026/talk/`, and so
--- does `talk` if no others end like that.
+-- | `2026/talk`, `/2026/talk/` and `/2026/talk/?long` all refer to the slides at `/2026/talk/`, and
+-- so does `talk` if there are no other addresses with this ending.
 named: (all: List String) -> String -> Option Deck
 named all word =
   let
@@ -116,7 +117,7 @@ named all word =
       _ -> exact
   in map (\address -> Deck { name = address <> query, address = string/concat-all [chrome/site, link-to address, query] }) found
 
--- | Do something with a Chrome that shows a window of the size of a slide.
+-- | Run a function with a Chrome whose window is as large as a slide.
 with-chrome: (folder: String) -> (Chrome -> [IO] Int) -> [IO] Int
 with-chrome folder act = do
   started <- chrome/start (Some folder)
@@ -127,7 +128,8 @@ with-chrome folder act = do
     Ok browser -> do
       sized <- ask browser "Emulation.setDeviceMetricsOverride"
         [("width", JNum 1280), ("height", JNum 720), ("deviceScaleFactor", JNum 1), ("mobile", JBool False)]
-      -- A site can forbid scripts and pictures from elsewhere, which ours would be.
+      -- Scripts and pictures from elsewhere can be forbidden in the policy of a site, which would
+      -- include ours.
       free <- ask browser "Page.setBypassCSP" [("enabled", JBool True)]
       ignore sized
       ignore free
@@ -135,8 +137,8 @@ with-chrome folder act = do
       chrome/end browser
       status
 
--- | Open slides, and run one of our scripts there. Each of them says what's wrong if it can't do
--- its work.
+-- | Open slides, and run one of our scripts there. If it can't be completed, the result of the
+-- script contains an error message.
 within-page: Chrome -> (address: String) -> (script: String) -> List Json -> [IO] Result String Json
 within-page browser address script values = do
   opened <- open browser address
@@ -150,7 +152,7 @@ within-page browser address script values = do
           "" -> Ok found
           what -> Err what
 
--- What doesn't fit
+-- Content that doesn't fit
 
 check: List String -> [IO] Int
 check given = do
@@ -163,7 +165,7 @@ check given = do
       1
     Ok decks -> with-chrome folder (\browser -> check-each browser decks (none-seen 0))
 
--- | What has been looked at so far, and how many decks didn't open.
+-- | The totals so far. `unseen` is the number of decks that couldn't be opened.
 data Seen = { decks: Nat, slides: Nat, wrong: Nat, unseen: Nat }
 
 -- workaround: constant-record-updated
@@ -221,7 +223,7 @@ whole number = case int/checked-to-i64 number of
   Some size -> maybe 0 identity (nat/checked-from-i64 size)
   None -> 0
 
--- On paper
+-- Printing
 
 print: List String -> [IO] Int
 print given = do
@@ -238,10 +240,10 @@ print given = do
       complain (file <> " would be the name of the PDF, and has to end in .pdf")
       misused
     (Ok (_ : _ : _), _) -> do
-      complain ("Say which slides: maratus slides print ADDRESS. There are some at " <> either (\_ -> "") (\decks -> scan/join ", " (map (\deck -> deck.name) decks)) found)
+      complain ("An address is missing: maratus slides print ADDRESS. There are slides at " <> either (\_ -> "") (\decks -> scan/join ", " (map (\deck -> deck.name) decks)) found)
       misused
     _ -> do
-      complain "That's too much: maratus slides print ADDRESS FILE"
+      complain "There are too many arguments: maratus slides print ADDRESS FILE"
       misused
 
 -- | `talk.pdf` for the slides at `/2026/talk/`.
@@ -257,8 +259,8 @@ print-one asked deck file browser = do
   let
     handout = has "handout" asked
     notes = handout || has "notes" asked
-    -- Reveal takes its options from the address. Its pages are a pixel lower than a slide if nobody
-    -- says otherwise, which leaves a light line below dark ones.
+    -- The options of Reveal are part of the address. By default, the pages are a pixel lower than a
+    -- slide, which leaves a light line below dark slides.
     address = string/concat-all
       [deck.address, if scan/string-contains "?" deck.address then "&" else "?", "print-pdf&pdfPageHeightOffset=0"
       , if notes then "&showNotes=separate-page" else "", if handout then "&pdfSeparateFragments=false" else ""]
@@ -311,5 +313,5 @@ write-text given = do
           say (maybe whole identity (without-end "\n" whole))
           0
     _ -> do
-      complain "Say which deck: maratus slides text FILE, such as talk.deck.mdx"
+      complain "A file is missing: maratus slides text FILE, such as talk.deck.mdx"
       misused
