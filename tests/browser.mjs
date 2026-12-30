@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
 import { firefox, whichFirefox } from "./tools/firefox.mjs";
+import { start } from "./tools/server.mjs";
 
 const [command, counter] = process.argv.slice(2, 4).map((file) => resolve(file)), words = process.argv.slice(4);
 if (!whichChrome()) {
@@ -23,28 +24,6 @@ const check = (name, passed, more = "") => {
   console.log(passed ? "ok  " : "FAIL", `${where}, ${name}`, more);
 };
 const pause = (time) => new Promise((done) => setTimeout(done, time));
-
-const servers = [];
-process.once("exit", () => servers.forEach((one) => one.kill()));
-
-/** Starts a server, and waits until it says where it is. */
-async function start(program, words, options = {}) {
-  const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"], ...options });
-  servers.push(child);
-  const gone = new Promise((done) => child.once("exit", done));
-  const address = await new Promise((done, stop) => {
-    let said = "";
-    const hear = (data) => {
-      said += data;
-      const found = /http:\/\/[\w.]+:\d+/.exec(said);
-      if (found) done(found[0]);
-    };
-    child.stdout.on("data", hear);
-    child.stderr.on("data", hear);
-    child.once("exit", () => stop(new Error(`${program} ended: ${said}`)));
-  });
-  return { address, pid: child.pid, stop: () => (child.kill(), gone) };
-}
 
 const connected = () => document.documentElement.dataset.live === "connected";
 const text = (selector, wanted) => document.querySelector(selector)?.textContent.includes(wanted);
