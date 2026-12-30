@@ -210,11 +210,11 @@ async function withPassword(browser, address, link) {
   await page.fill("#password", words);
   await page.click("[data-shows]");
   check("its button", await page.run(() => document.querySelector("#password").type), "text");
-  await page.click(savePassword);
-  await page.says(".notice", "The new password works from now on");
-
   const other = handy(await browser.open(address + "/", { beside: page }), address);
   await other.until(() => document.documentElement.dataset.live === "connected");
+  // The other window has to load twice within a few seconds.
+  await page.click(savePassword);
+  await page.says(".notice", "The new password works from now on");
   await page.signOut();
   await other.arrives("/sign-in");
   check("signing out reaches the other window", true);

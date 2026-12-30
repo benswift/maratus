@@ -317,6 +317,11 @@ async function noting(browser) {
   await page.run(() => { window.mark = "still here"; line.end(4000); });
   await pause(500);
   check("notes: but not twice in a few seconds", (await page.run(() => [window.mark, document.documentElement.dataset.live].join())) === "still here,refused");
+  await page.until(() => window.mark === undefined && document.documentElement.dataset.live === "connected");
+  check("notes: only after that", true);
+  await page.run(() => { window.mark = "still here"; line.end(4000); });
+  await pause(5500);
+  check("notes: and not a third time", (await page.run(() => [window.mark, document.documentElement.dataset.live].join())) === "still here,refused");
   await server.stop();
 }
 

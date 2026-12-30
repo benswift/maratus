@@ -621,14 +621,20 @@
     if (held) held = [];
   };
 
+  /** Loads the page again, or once more after five seconds if that didn't help. After that it
+   *  stays, because it would do the same without an end. */
   const reload = () => {
     isOver = true;
     if (socket) leave();
-    const last = Number(sessionStorage.getItem("maratus-reload"));
-    sessionStorage.setItem("maratus-reload", String(Date.now()));
     // Somebody can keep the page as well, if it has something that isn't saved.
     mark("refused");
-    if (Date.now() - last > 5000) location.reload();
+    const { time, count } = JSON.parse(sessionStorage.getItem("maratus-reload")) ?? {};
+    const since = Date.now() - time, isSoon = since >= 0 && since < 5000;
+    if (isSoon && count > 1) return;
+    setTimeout(() => {
+      sessionStorage.setItem("maratus-reload", JSON.stringify({ time: Date.now(), count: isSoon ? count + 1 : 1 }));
+      location.reload();
+    }, isSoon ? 5000 - since : 0);
   };
 
   // A connection can be gone without a word, and then `close` takes minutes to say so.
