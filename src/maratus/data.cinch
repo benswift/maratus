@@ -12,6 +12,9 @@
 --
 -- `maratus/data/sqlite` and `maratus/data/postgres` lend a program its `Db`. All that applies
 -- to both is in the functions here, so the rest of a program is the same for either.
+import category/functor (Functor)
+import data/time/timestamp (Timestamp, epoch, from-unix-micros)
+import effect/clock (wall-ns)
 import effect/stm (STM)
 
 import maratus/data/sql (Cell, Db, Kind, Sql, change, rows, transaction)
@@ -24,11 +27,16 @@ import maratus/id (Id, id-from, id-text)
 export Db, query, query-one, run, transaction
 export Failure (..), explain, what-to-say
 export Id (..), id-from, id-text
-export Lookup (..), Command, counting, returning, Sees
+export Lookup (..), Command, counting, returning, now, Sees
 export Migration (..), Migrations (..)
 
--- | A statement that only reads, with the values in it.
+-- | A statement that only reads, with the values in it. `map` makes something else of each row,
+-- such as a type of the program.
 data Lookup a = { kinds: List Kind, sql: Sql, read: List Cell -> a }
+
+instance Functor_Lookup: Functor Lookup
+  map change statement = Lookup { kinds = statement.kinds, sql = statement.sql, read = \row -> change (statement.read row) }
+  (<$>) change statement = map change statement
 
 -- | One that changes something, and what `run` gives for it.
 data Command a
@@ -66,6 +74,12 @@ run db command = case command of
   Returned kinds sql give -> do
     found <-? transaction db (\_ -> rows db kinds sql)
     Ok (give found)
+
+-- | The time in the form that a column for it takes, to the microsecond.
+now: [IO] Timestamp
+now = do
+  nanos <- wall-ns
+  maybe epoch identity (from-unix-micros (maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000))))
 
 -- | Which rows of a table somebody may see, as SQL for a statement that calls it `row`. A
 -- statement with `may_see(…)` takes one of these first.
