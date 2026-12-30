@@ -1,6 +1,7 @@
 #!/bin/sh
 # Compile the tree-sitter parser for Cinch into an archive: native.sh CLANG FOLDER ARCHIVE
-# The source of the parser is generated from the grammar in `upstream/setup.sh`.
+#
+# The source of the parser is generated from the grammar with `upstream/setup.sh`.
 set -eu
 clang=$1 folder=$2 archive=$3
 here=$(cd "$(dirname "$0")/.." && pwd)

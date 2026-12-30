@@ -62,7 +62,7 @@ async function reading() {
     ["Box", "Circle", "Corner", "HasArea", "Riddle", "Shape", "area", "corner", "described", "grow", "riddle", "twice", "undocumented"]);
   same("the content of a type that is only exported by name isn't displayed", [one("Corner").children, one("Corner").hides], [[], true]);
   same("a type with a comment for each part", one("Box").children.map(({ name, scheme, doc }) => [name, scheme, doc.markdown.slice(0, 11)]), [["width", "F64", "How wide it"], ["height", "F64", "How high it"]]);
-  same("a type from another module is linked to that module", one("Circle").id, "shapes/round.Circle");
+  same("a type from another module has the ID from that module", one("Circle").id, "shapes/round.Circle");
   check("without a comment, there's none in the manual", !one("undocumented").doc);
   const round = json(join(data, "modules/shapes/round.cinchdoc")).declarations;
   same("only exported constructors are public", ["Shade", "Disc"].map((name) => round.find((found) => found.name === name)).map(({ children, hides }) => [children.map((part) => part.name), hides]), [[["Light"], true], [[], true]]);
@@ -91,16 +91,16 @@ async function making() {
   const made = await docs("pages", data, "--out", out);
   check("the pages are generated", made.status === 0, made.said);
   const manual = json(join(out, "manual.json"));
-  same("the content of the manual is in the report", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 17, 15, { passed: 1, failed: 1 }]);
-  same("and what is missing", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
+  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 17, 15, { passed: 1, failed: 1 }]);
+  same("and also the modules with errors", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
   same("there are no broken links", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
-  check("the other modules with the same name are listed", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
+  check("the other modules that export a name are listed", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
   const shapes = readFileSync(join(out, "modules/shapes.html"), "utf8");
   const blocks = [...shapes.split('<section class="entry"')[0].matchAll(/<pre.*?<\/pre>/gs)].map(([block]) => block);
   same("the lines of an indented block in a comment are preserved", blocks.map((block) => plain(block).trim()), ["import shapes (Shape, area)\nimport shapes/round as round", "sides  name\n4      square"]);
   same("it's highlighted if it's Cinch", blocks.map((block) => marks(block).length > 0), [true, false]);
-  check("and the paragraphs of a list", /<p>a corner<\/p>\s*<p>Nobody can see into it\.<\/p>\s*<ol>/.test(shapes), shapes.slice(shapes.indexOf("Shapes have"), shapes.indexOf("Shapes have") + 400));
+  check("the paragraphs of a list item are preserved", /<p>a corner<\/p>\s*<p>Nobody can see into it\.<\/p>\s*<ol>/.test(shapes), shapes.slice(shapes.indexOf("Shapes have"), shapes.indexOf("Shapes have") + 400));
   same("all IDs on a page are unique", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
@@ -122,7 +122,7 @@ async function making() {
     return [...readFileSync(join(there, "index.html"), "utf8").matchAll(/<a href="(https:[^"]*)">(something|out of)/g)].map(([, to]) => to);
   };
   const web = "https://example.org/blob/main";
-  same("the target of a link to another file is the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), [`${web}/packages/more/shapes/docs/gone.md`, `${web}/packages/secret.md`]);
+  same("the target of a link to another file is this file in the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), [`${web}/packages/more/shapes/docs/gone.md`, `${web}/packages/secret.md`]);
   same("a link out of the repository is removed", await leads({ address: `${web}/shapes`, inside: "shapes" }), [`${web}/shapes/docs/gone.md`]);
   same("and also a link out of the package, if the repository isn't known", await leads({ address: `${web}/shapes`, inside: "another" }), [`${web}/shapes/docs/gone.md`]);
   const taken = await docs("pages", data, "--out", source);
@@ -249,12 +249,12 @@ async function hostile(browser) {
       made: document.querySelectorAll("script:not([src$='manual.js']), iframe, [onerror], img[src=x], object, embed, form:not([role=search])").length,
       links: [...document.querySelectorAll("a[href], img[src]")].map((one) => one.href ?? one.src).filter((address) => !/^(https?|mailto|file):/.test(address)),
     }));
-    check(`it's displayed as text in ${name}`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
+    check(`the data is displayed as text in ${name}`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
   }
   // The search results are generated in the browser.
   await page.go(pathToFileURL(join(result, "names.html")).href + "?q=script");
   await page.until(() => !document.querySelector("#Found").hidden);
-  check("it's also displayed as text in the search", await page.run(() => !window.hurt && !document.querySelector("#Found script, #Found img")));
+  check("it's also displayed as text in the search results", await page.run(() => !window.hurt && !document.querySelector("#Found script, #Found img")));
   await page.close();
 }
 
@@ -292,7 +292,7 @@ async function using(browser, root, where) {
   await typed("Shape -> F64");
   same(`${where}: functions with a type are found by searching for the type`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Matching types", "area: Shape -> F64"]);
   await typed("grow");
-  check(`${where}: all modules with a name are listed in the result`, await page.run(() => document.querySelector("#Results .where").textContent === "value in shapes/round, shapes"));
+  check(`${where}: all modules that export a name are listed in the result`, await page.run(() => document.querySelector("#Results .where").textContent === "value in shapes/round, shapes"));
   await typed("two headings");
   same(`${where}: a guide is found by its words`, await page.run(() => { const one = document.querySelector("#Results [role=option]"); return [one.closest("[role=group]").firstChild.textContent, new URL(one.href).hash, one.querySelector("mark")?.textContent]; }), ["In the text", "#setup", "two"]);
   await typed("undocumented");
@@ -302,7 +302,7 @@ async function using(browser, root, where) {
   await page.type("nothing has this name");
   await page.run(() => { const field = document.querySelector("#Search"); field.focus(); field.value = "zzzzzz"; field.dispatchEvent(new InputEvent("input", { bubbles: true })); });
   await page.until(() => !!document.querySelector("#Results .none"));
-  check(`${where}: there's a message without a result`, true);
+  check(`${where}: there's a message if nothing is found`, true);
   same(`${where}: nothing complains`, page.problems, []);
   await page.close();
 }
@@ -399,7 +399,7 @@ async function many() {
   put("torn/package.toml", "name = \n");
 
   const made = await docs("all", tree, "--source", "https://example.org/blob/main/", "--out", result);
-  check("some of the packages contain errors", made.status === 1, `${made.status} ${made.said}`);
+  check("the exit status is 1 if there are errors in some packages", made.status === 1, `${made.status} ${made.said}`);
   const { packages, failed: without } = json(join(result, "results.json"));
   same("manuals are generated for the others", packages.map(({ name, version, at }) => [name, version, at]),
     ["clash", "kit", "plain", "uses"].map((name) => [`test/${name}`, "0.1.0", `/test/${name}/0.1.0/index.html`]));
@@ -429,7 +429,7 @@ async function many() {
   same("there's an address for a revision that was pushed", json(join(pushed, "package.json")).source, { address: `https://github.com/somebody/things/blob/${revision}/plain`, revision, inside: "plain" });
   writeFileSync(join(tree, "plain/README.md"), "# Not in there yet\n");
   await docs("read", join(tree, "plain"), "--out", pushed);
-  same("there's none for one with changes", json(join(pushed, "package.json")).source, null);
+  same("there's no address if the files have changed since", json(join(pushed, "package.json")).source, null);
   await docsIn(tree, "all", "--out", "manuals");
   const again = await docsIn(tree, "all", "--out", "manuals");
   check("generated folders in the tree aren't packages", again.said.startsWith("Reading 6 packages"), again.said);
