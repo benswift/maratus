@@ -18,7 +18,7 @@ work=${MARATUS_CACHE:-build}/$name
 root=$work/root
 clang=$CINCH_HOME/../llvm/bin/clang
 [ -x "$clang" ] || clang=clang
-[ "${RELEASE:-}" != 1 ] || { export CINCH_BASE_ARTIFACT=0 && set -- --opt-level 3 "$@"; }
+[ "${RELEASE:-}" != 1 ] || { export CINCH_BASE_ARTIFACT=0 && set -- --opt-level 3 --no-runtime-dispatch "$@"; }
 made="$main $CINCH_HOME $*"
 beside=$main
 [ "$(basename "$main")" != main.cinch ] || beside=$(dirname "$main")
