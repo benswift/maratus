@@ -349,7 +349,7 @@ IDs of the linked rows:
 needs-author: Outcome Publication -> Option (String, String)
 needs-author after =
   if holds publication.state publication-state.published after.row && is-empty (maybe [] identity (lookup "authors" after.links))
-    then Some ("authors", "A published publication needs an author.")
+    then Some ("authors", "A published publication has to have at least one author.")
     else None
 ```
 

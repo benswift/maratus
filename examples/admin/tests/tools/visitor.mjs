@@ -1,13 +1,13 @@
-// Somebody who uses the admin without a browser: with requests, and with the events of a live
-// page. So a test can send what no page of ours would.
+// A user of the admin without a browser, for tests with requests and with the events of a live
+// page. This way, a test can also send requests and events that aren't sent by any page.
 
-/** Signs in with an account, or stays nobody without one. */
+/** Sign in with an account, or continue without one. */
 export async function visitor(server, account) {
   let cookie = "";
   const received = [];
 
   const me = {
-    /** Every text that the server has sent to this person. */
+    /** All messages from the server for this person. */
     received,
     get cookie() { return cookie; },
 
@@ -23,13 +23,13 @@ export async function visitor(server, account) {
       return { status: answer.status, to: answer.headers.get("location"), headers: answer.headers, text };
     },
 
-    /** Gets a file. */
+    /** Fetch a file. */
     async bytes(path, headers = {}) {
       const answer = await fetch(server.address + path, { redirect: "manual", headers: { cookie, ...headers } });
       return { status: answer.status, headers: answer.headers, bytes: Buffer.from(await answer.arrayBuffer()) };
     },
 
-    /** Opens a live page, as the script in a browser does. */
+    /** Open a live page, like the script in a browser. */
     async open(path) {
       const { status, text } = await me.request("GET", path);
       if (!text.includes('<div id="live"')) throw new Error(`${path} isn't a live page: ${status} ${text.slice(0, 200)}`);
@@ -53,18 +53,18 @@ export async function visitor(server, account) {
       });
       return {
         html: text,
-        /** The first message, which has the whole page. */
+        /** The first message, with the whole page. */
         page,
-        /** The messages that came without being asked for. */
+        /** The messages that aren't responses. */
         news,
         gone,
-        /** Sends an event with these texts, and gives the answer. */
+        /** Send an event with these fields, and return the response. */
         event: (name, texts = {}) => new Promise((done) => {
           if (closed) return done(closed);
           waiting.push(done);
           socket.send(`${encodeURIComponent(name)}?${new URLSearchParams(texts)}`);
         }),
-        /** Sends any text at all. */
+        /** Send any string. */
         send: (words) => socket.send(words),
         close: () => socket.close(),
       };

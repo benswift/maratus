@@ -1,9 +1,10 @@
-// Uses the admin without a browser, on SQLite and on PostgreSQL: who can open and change what,
-// requests and events that no page would send, and what reaches whom.
+// Test the admin without a browser, on SQLite and on PostgreSQL: the permissions for opening and
+// changing entries, requests and events that aren't sent by any page, and the recipients of
+// messages.
 //
 //     maratus postgres run node tests/http.mjs [WORD]...
 //
-// With words, only the parts whose names have one of them run.
+// If there are any words, only the parts with one of them in the name are run.
 import { pause, until } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
 import { picture } from "./tools/picture.mjs";
@@ -15,8 +16,8 @@ const cast = {
   Eno: { id: 3, role: "editor" },
   Ada: { id: 4, role: "admin" },
 };
-// The resources with an owner and a state: the table, the column of the title, and what a form
-// needs besides the title.
+// The resources with an owner and a state: the table, the column of the title, and the other
+// required inputs of a form.
 const resources = {
   people: { table: "person", title: "name", needs: {} },
   publications: {
@@ -29,7 +30,7 @@ const resources = {
   projects: { table: "project", title: "title", needs: { starts_on: "2027-01-02" } },
 };
 
-// The rules of the admin, written a second time, so that a mistake in a declaration shows.
+// The rules of the admin, defined independently, so that errors in the declarations are found.
 const owns = (who, row) => who.role === "admin" || (who.role === "editor" && row.owner === who.id);
 const sees = (who, row) => row.state === "published" || owns(who, row);
 const actions = {
@@ -41,7 +42,7 @@ const actions = {
   delete: (who, row) => owns(who, row) && row.state === "draft",
 };
 
-/** The rows of a resource, as the database has them. */
+/** The rows of a resource, as they are in the database. */
 const rowsOf = (server, resource) =>
   server
     .sql(
@@ -55,7 +56,7 @@ const rowsOf = (server, resource) =>
       version: Number(version),
     }));
 
-/** Everything that somebody could have changed. */
+/** Everything that could have been changed by a request. */
 const everything = (server) =>
   JSON.stringify(
     ["account", "tag", "person", "publication", "event", "talk"]
@@ -74,7 +75,7 @@ const optionsOf = (html, id) =>
       new RegExp(`<select[^>]* id="${id}"[^>]*>([\\s\\S]*?)</select>`).exec(html)?.[1] ?? ""
     ).matchAll(/<option value="(\d+)"/g),
   ].map(([, value]) => Number(value));
-/** What a hidden field of a form has. */
+/** The value of a hidden field in a form. */
 const hidden = (html, name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)[1];
 const sorted = (ids) => [...ids].sort((a, b) => a - b).join();
 const everyone = async (server) =>
@@ -101,7 +102,7 @@ const parts = {
         form: { account: 2, to },
       });
       check(
-        `${name}: after signing in for ${JSON.stringify(to)} comes ${wanted}`,
+        `${name}: after signing in for ${JSON.stringify(to)}, the address is ${wanted}`,
         status === 303 && where === wanted,
         `${status} ${where}`,
       );
@@ -110,7 +111,7 @@ const parts = {
       form: { account: 2, to: "/a\r\nX-Injected: yes" },
     });
     check(
-      `${name}: an address can't add a header`,
+      `${name}: headers can't be added with an address`,
       split.status === 303 && !split.headers.has("x-injected") && split.to === "/",
       `${split.status} ${split.to}`,
     );
@@ -118,7 +119,7 @@ const parts = {
       await nobody.request("POST", "/sign-in", { form: { account: 2 } })
     ).headers.getSetCookie()[0];
     check(
-      `${name}: scripts can't read the cookie, and other sites can't send it with a form`,
+      `${name}: the cookie isn't available to scripts, or sent with a form of another site`,
       /^session=[0-9a-f]{64}; /.test(cookie) &&
         ["Path=/", "HttpOnly", "SameSite=Lax"].every((part) => cookie.split("; ").includes(part)),
       cookie,
@@ -133,7 +134,7 @@ const parts = {
     }
     const token = cookie.split(";")[0];
     check(
-      `${name}: the database only has the digest of the token`,
+      `${name}: only the digest of the token is stored in the database`,
       server.sql("SELECT digest FROM account_token").every(([digest]) => digest !== token.split("=")[1]),
     );
   },
@@ -171,11 +172,11 @@ const parts = {
     });
     if (forged.status !== 303) wrong.push(`a made-up session: ${forged.status}`);
     check(
-      `${name}: without an account, every address leads to the page for signing in`,
+      `${name}: without an account, every address is redirected to the sign-in page`,
       wrong.length === 0,
       wrong.join("\n"),
     );
-    check(`${name}: nobody changes nothing`, everything(server) === before);
+    check(`${name}: without an account, nothing can be changed`, everything(server) === before);
   },
 
   async rights(server, name) {
@@ -238,11 +239,11 @@ const parts = {
       }),
     );
     check(
-      `${name}: ${asked} requests to rows and actions get what the rules say`,
+      `${name}: ${asked} requests for rows and actions have the results from the rules`,
       wrong.length === 0,
       wrong.slice(0, 20).join("\n"),
     );
-    check(`${name}: those that aren't allowed change nothing`, everything(server) === before);
+    check(`${name}: nothing is changed by those that aren't allowed`, everything(server) === before);
   },
 
   async "lists, counts and choices"(server, name) {
@@ -274,11 +275,11 @@ const parts = {
         for (const row of all.filter((row) => !sees(who, row))) {
           const searched = await get(`/${resource}?q=${encodeURIComponent(row.title)}`);
           if (idsIn(searched).includes(row.id))
-            wrong.push(`${person} /${resource}: a search finds ${row.title}`);
+            wrong.push(`${person} /${resource}: a search with the result ${row.title}`);
         }
       }
-      // Links that a list can be narrowed by: the table between the two, its columns, and the
-      // resource of the other rows.
+      // The links by which a list can be filtered: the link table, its columns, and the resource of
+      // the other rows.
       const links = [
         ["publications", "authors", "authorship", "publication_id", "person_id", "people"],
         ["publications", "tags", "publication_tag", "publication_id", "tag_id", "tags"],
@@ -331,7 +332,7 @@ const parts = {
         wrong.push(`${person}: authors to choose: ${sorted(optionsOf(paper, "f-authors-add"))}`);
     }
     check(
-      `${name}: lists, counts, searches and choices only have what somebody may see`,
+      `${name}: lists, counts, searches and choices only contain visible entries`,
       wrong.length === 0,
       wrong.join("\n"),
     );
@@ -394,20 +395,20 @@ const parts = {
         says = "The list has changed since you opened it.";
       await until(() => news().includes(says));
       expect(
-        "an open list says that it has changed",
+        "an open list has a notice after a change",
         news().includes(says) && !news().includes("Fresh"),
         news(),
       );
       list.close();
       check(
-        `${name}: ${resource}: add, publish, edit, take back and delete`,
+        `${name}: ${resource}: add, publish, edit, change back to a draft and delete`,
         wrong.length === 0,
         wrong.join("\n"),
       );
     }
   },
 
-  async "forms with more than they should have"(server, name) {
+  async "forms with additional fields"(server, name) {
     const people = await everyone(server),
       columns = "owner_id, state, version, portrait, id";
     const row = () => server.sql(`SELECT ${columns}, name FROM person WHERE id = 11`)[0].join("|");
@@ -431,7 +432,7 @@ const parts = {
     });
     const after = row().split("|");
     check(
-      `${name}: a form only changes the columns that its action accepts`,
+      `${name}: only the inputs of the action can be changed with a form`,
       saved.status === 303 &&
         saved.to === "/people/11?did=edit" &&
         after[5] === "Changed by its owner" &&
@@ -452,28 +453,28 @@ const parts = {
       );
     };
     await unsaved(
-      "a talk can't be at an event that its owner can't see",
+      "a talk at an event that isn't visible to the owner",
       "Eno",
       "/talks/new",
       { "form.do": "save", title: "At a hidden event", event_id: 5 },
       "Choose one from the list.",
     );
     await unsaved(
-      "nor have a speaker that its owner can't see",
+      "a talk with a speaker who isn't visible to the owner",
       "Eno",
       "/talks/new",
       { "form.do": "save", title: "With a hidden speaker", "speakers[]": 1 },
       "Choose from the list.",
     );
     await unsaved(
-      "nor one that isn't there",
+      "a talk with a speaker who doesn't exist",
       "Eno",
       "/talks/new",
       { "form.do": "save", title: "With nobody", "speakers[]": 9999 },
       "Choose from the list.",
     );
 
-    // Edda can't see 13 and 14. Only 13 is an author of her publication, and nobody is 9999.
+    // Edda can't see 13 and 14. Only 13 is an author of her publication, and 9999 doesn't exist.
     server.sql("INSERT INTO authorship (publication_id, person_id, position) VALUES (4, 13, 9)");
     const [[version]] = server.sql("SELECT version FROM publication WHERE id = 4");
     const answers = await Promise.all(
@@ -489,49 +490,49 @@ const parts = {
     let at = 0;
     while (at < linked.length && others.every((one) => one[at] === linked[at])) at++;
     check(
-      `${name}: the page for a hidden author is the same whether they're linked or not, and for one that isn't there`,
+      `${name}: the page for a hidden author is the same with and without a link, and for one who doesn't exist`,
       linked.startsWith("422") &&
         linked.includes("Choose from the list.") &&
         new Set(answers).size === 1,
       answers.map((one) => one.slice(Math.max(at - 60, 0), at + 60)).join("\n"),
     );
     await unsaved(
-      "a form without the version of its row saves nothing",
+      "a form without the version of the row",
       "Edda",
       "/people/11/edit",
       { "form.do": "save", name: "Without a version" },
       "changed",
     );
     await unsaved(
-      "an option that the column doesn't have",
+      "an option that doesn't exist",
       "Ada",
       "/publications/new",
       { "form.do": "save", title: "A film", kind: "film", year: 2020 },
       "Choose one of the options.",
     );
     await unsaved(
-      "a year that isn't one",
+      "an invalid year",
       "Ada",
       "/publications/new",
       { "form.do": "save", title: "Late", kind: "book", year: "99999999999999999999" },
       "number",
     );
     await unsaved(
-      "a year that the database's column can't hold",
+      "a year outside the range of the column",
       "Ada",
       "/publications/new",
       { "form.do": "save", title: "Late", kind: "book", year: "3000000000" },
       "",
     );
     await unsaved(
-      "a day that isn't one",
+      "an invalid date",
       "Ada",
       "/talks/new",
       { "form.do": "save", title: "Never", given_on: "2026-02-30" },
       "date",
     );
     await unsaved(
-      "a character that a database can't keep",
+      "a character that can't be stored in a database",
       "Edda",
       "/people/11/edit",
       { "form.do": "save", "form.version": after[2], name: "Zero \0 width" },
@@ -539,7 +540,7 @@ const parts = {
     );
   },
 
-  async "events that no page sends"(server, name) {
+  async "events that aren't sent by any page"(server, name) {
     const people = await everyone(server);
     const unchanged = async (what, person, path, tries) => {
       const before = everything(server),
@@ -566,7 +567,7 @@ const parts = {
       "nothing",
     ];
     await unchanged(
-      "a viewer's list can't change rows",
+      "a viewer can't change rows with an event of the list",
       "Vera",
       "/people",
       bulk.map((action) => [
@@ -579,13 +580,13 @@ const parts = {
       ]),
     );
     await unchanged(
-      "a viewer's page of a row can't change it",
+      "a viewer can't change a row with an event of its page",
       "Vera",
       "/people/2",
       bulk.map((action) => ["act", { "form.action": action, "form.version": version(2) }]),
     );
     await unchanged(
-      "an editor's list can't change somebody else's rows",
+      "an editor can't change the rows of others with an event of the list",
       "Eno",
       "/people",
       bulk.map((action) => [
@@ -598,14 +599,14 @@ const parts = {
       ]),
     );
     await unchanged(
-      "an editor's page of somebody else's row can't change it",
+      "an editor can't change the row of another person with an event of its page",
       "Eno",
       "/people/2",
       bulk.map((action) => ["act", { "form.action": action, "form.version": version(2) }]),
     );
     const second = `2:${version(2)}`,
       odd = ["2", "2:", ":1", "2:x", "-2:1", "2:1:1", "99999999999999999999:1", ""];
-    await unchanged("events with other names and other fields do nothing", "Ada", "/people", [
+    await unchanged("events with other names and other fields have no effect", "Ada", "/people", [
       ["delete", { "rows[]": second }],
       ["", {}],
       ["act", {}],
@@ -618,7 +619,7 @@ const parts = {
       ["all", { "rows[]": second }],
       ["act", { "form.do": "unpublish" }],
     ]);
-    await unchanged("nor do they in a form", "Ada", "/people/2/edit", [
+    await unchanged("other fields in a form have no effect", "Ada", "/people/2/edit", [
       ["typed", {}],
       [
         "typed",
@@ -639,14 +640,14 @@ const parts = {
       ["save", { "form.do": "drop:speakers:1" }],
       ["other", { name: "x" }],
     ]);
-    // Vera's page is open while she isn't allowed to see the row any more.
+    // Vera's page remains open after she has lost the right to see the row.
     const page = await people.Vera.open("/people/10"),
       form = { "form.version": version(10), "form.do": "save" };
     const taken = await people.Edda.request("POST", "/people/10/unpublish", { form });
     const code = await Promise.race([page.gone, pause(5000)]),
       again = await people.Vera.request("GET", "/people/10");
     check(
-      `${name}: a page that's open doesn't keep a row that's hidden now`,
+      `${name}: a row that is hidden now isn't left on an open page`,
       taken.status === 303 && code === 4000 && again.status === 404,
       `${taken.status} ${code} ${again.status} ${JSON.stringify(page.news).slice(0, 300)}`,
     );
@@ -656,7 +657,7 @@ const parts = {
     });
   },
 
-  async "what reaches whom"(server, name) {
+  async "the recipients of messages"(server, name) {
     const people = await everyone(server),
       secret = `Hidden-${Math.random().toString(36).slice(2)}`;
     const paths = [
@@ -696,7 +697,7 @@ const parts = {
       });
       if (status !== 303) throw new Error(`${path}: ${status}`);
     };
-    // Drafts of Edda's that are linked with rows that the others have open.
+    // Edda's drafts, with links to rows that are open on the pages of others.
     const person = await add("/people/new", {
       name: `${secret} person`,
       job: secret,
@@ -740,19 +741,19 @@ const parts = {
       await people[one].request("GET", path);
     const told = (one) => people[one].received.some((text) => text.includes(secret));
     check(
-      `${name}: a draft reaches no other person, by page, news, header or error`,
+      `${name}: a draft isn't visible to anybody else, in a page, message, header or error`,
       !told("Vera") && !told("Eno"),
       [people.Vera, people.Eno]
         .map((one) => one.received.find((text) => text.includes(secret))?.slice(0, 500))
         .join("\n"),
     );
     check(
-      `${name}: an admin's open pages show it`,
+      `${name}: it's displayed on the open pages of an admin`,
       adas().includes(secret),
     );
     const news = pages.Vera.concat(pages.Eno).flatMap((page) => page.news);
     check(
-      `${name}: the news for a page is a change of what it shows, and nothing else`,
+      `${name}: a page only receives changes of its content`,
       news.every((one) => Object.keys(one).every((key) => key === "news" || key === "title")),
       JSON.stringify(news.slice(0, 3)),
     );
@@ -760,7 +761,7 @@ const parts = {
     await change(`/people/${person}/publish`);
     await until(() => told("Vera") && told("Eno"));
     check(
-      `${name}: once it's published, open pages show it to everybody`,
+      `${name}: once it's published, it's displayed on the open pages of everybody`,
       told("Vera") && told("Eno"),
     );
     for (const page of Object.values(pages).flat()) page.close();
@@ -792,7 +793,7 @@ const parts = {
       `${first.status} ${second.status}`,
     );
 
-    // Six people save the same version at once. One of them gets it.
+    // Six people save the same version at the same time. Only one of these changes succeeds.
     const now = version(),
       all = await Promise.all(
         Array.from({ length: 6 }, (_, at) =>
@@ -821,7 +822,7 @@ const parts = {
       form.event("save", value),
     ]);
     check(
-      `${name}: an event that arrives three times adds one row`,
+      `${name}: only one row is added if an event arrives three times`,
       count() === before + 1 &&
         answers.every(({ answer }) => answer) &&
         answers.filter(({ go }) => go).length === 1,
@@ -829,8 +830,8 @@ const parts = {
     );
     form.close();
 
-    // After "Add and start another", the version says which new row a form is for. The page also
-    // says so after a new connection, for which the server has started again at 0.
+    // After "Add and start another", the version shows for which new row a form is. It's also sent
+    // after a new connection, for which counting on the server has started again at 0.
     const found = [];
     for (const version of ["0", "-1"]) {
       const next = await people.Ada.open("/tags/new"),
@@ -840,12 +841,12 @@ const parts = {
       next.close();
     }
     check(
-      `${name}: so does one for a row and another after it, also after a new connection`,
+      `${name}: the same applies to a row and another one after it, also after a new connection`,
       found.join(" ") === '2,true,[{"answer":[]},{"answer":[]}] 3,true,[{"answer":[]},{"answer":[]}]',
       found.join(" "),
     );
 
-    // An action that fails in its transaction, after its UPDATE.
+    // An action that fails in its transaction, after the UPDATE.
     const [[lonely]] = server.sql(
       "INSERT INTO publication (owner_id, title, kind, year, changed_at) SELECT owner_id, 'Without an author', kind, year, changed_at FROM publication WHERE id = 1 RETURNING id",
     );
@@ -862,7 +863,7 @@ const parts = {
     await pause(100);
     const states = server.sql(`SELECT state FROM publication WHERE id IN (1, ${lonely})`).flat();
     check(
-      `${name}: if one of two rows can't be published, neither is, and no page hears of it`,
+      `${name}: if one of two rows can't be published, neither is, and there's no message for any page`,
       failed.status === 200 &&
         failed.text.includes("Without an author") &&
         states.join() === "draft,draft" &&
@@ -886,7 +887,7 @@ const parts = {
     });
     const heading = question.text.match(/<h1>.*?<\/h1>/s)?.[0];
     check(
-      `${name}: before rows are deleted, the page only counts those that are still there`,
+      `${name}: before rows are deleted, only those that still exist are counted`,
       heading?.includes("1 chosen") && question.text.split(">Without an author").length === 2,
       `${question.status} ${heading}`,
     );
@@ -909,13 +910,13 @@ const parts = {
       name: "After it ended",
     });
     check(
-      `${name}: an open page can't save after its session has expired`,
+      `${name}: nothing can be saved on an open page after the session has expired`,
       everything(server) === before && late.go === "/sign-in?to=%2Fpeople%2F13%2Fedit",
       JSON.stringify(late).slice(0, 300),
     );
     const refused = await eno.request("GET", "/people");
     check(
-      `${name}: nor can it open another page`,
+      `${name}: no other page can be opened`,
       refused.status === 303 && refused.to.startsWith("/sign-in"),
       refused.status,
     );
@@ -935,7 +936,7 @@ const parts = {
     });
     const code = await Promise.race([open.gone, pause(5000)]);
     check(
-      `${name}: an account that isn't active any more loses its open pages`,
+      `${name}: the open pages of an account are closed when it's deactivated`,
       off.status === 303 &&
         code === 4000 &&
         (await again.request("GET", "/people")).status === 303,
@@ -945,7 +946,7 @@ const parts = {
       form: { ...form, "form.version": Number(form["form.version"]) + 1, active: "yes" },
     });
     check(
-      `${name}: and can sign in again once it's active`,
+      `${name}: signing in is possible again once it's active`,
       back.status === 303 && (await visitor(server, 3)).cookie !== "" && digests() > 0,
       back.status,
     );
@@ -980,14 +981,14 @@ const parts = {
     const page = await people.Vera.request("GET", "/people/11"),
       sent = await people.Vera.bytes(address);
     check(
-      `${name}: whoever sees the person sees it`,
+      `${name}: it's visible to everybody who can see the person`,
       page.text.includes(`<img class="picture" src="${address}"`) &&
         sent.status === 200 &&
         sent.bytes.equals(Buffer.from(await first.arrayBuffer())),
       sent.status,
     );
     check(
-      `${name}: as a picture that can't do anything else`,
+      `${name}: as a picture, without any other permissions`,
       sent.headers.get("content-type") === "image/png" &&
         sent.headers.get("x-content-type-options") === "nosniff" &&
         sent.headers.get("content-security-policy") === "default-src 'none'; sandbox" &&
@@ -996,12 +997,12 @@ const parts = {
     );
     const again = await people.Vera.bytes(address, { "if-none-match": sent.headers.get("etag") });
     check(
-      `${name}: a browser that has it doesn't get it again`,
+      `${name}: it isn't sent again if it's in the cache of the browser`,
       again.status === 304 && again.bytes.length === 0,
       again.status,
     );
 
-    // Person 1 is a draft of Edda's, who gets the same picture.
+    // Person 1 is one of Edda's drafts, with the same picture.
     const draft = await send("Edda", 1, first);
     const hidden = await Promise.all([
       people.Vera.bytes(address.replace("/11/", "/1/")),
@@ -1009,7 +1010,7 @@ const parts = {
       people.Edda.bytes(address.replace("/11/", "/1/")),
     ]);
     check(
-      `${name}: the portrait of a draft is only there for its owner, even if the file is the same`,
+      `${name}: the portrait of a draft is only visible to the owner, even if the file is the same`,
       draft.status === 303 &&
         stored(1)[0] === file &&
         hidden.map(({ status }) => status).join() === "404,404,200",
@@ -1017,7 +1018,7 @@ const parts = {
     );
     const nobody = await visitor(server),
       away = await nobody.request("GET", address);
-    check(`${name}: nobody gets it without an account`, away.status === 303, away.status);
+    check(`${name}: it isn't available without an account`, away.status === 303, away.status);
     const others = await Promise.all(
       [
         "/people/11/portrait/" + "0".repeat(64) + ".png",
@@ -1029,7 +1030,7 @@ const parts = {
       ].map((path) => people.Ada.bytes(path)),
     );
     check(
-      `${name}: other names of files aren't there`,
+      `${name}: other file names aren't found`,
       others.every(({ status }) => status === 404),
       others.map(({ status }) => status).join(),
     );
@@ -1094,7 +1095,7 @@ const parts = {
       send("Edda", 11, null, { fields: { portrait: file } }),
     );
     await refused(
-      "a version from before",
+      "an old version",
       "has changed since you last saw it",
       send("Edda", 11, png(61), { version: 1 }),
     );
@@ -1111,7 +1112,7 @@ const parts = {
       }),
     );
     await refused(
-      "a form that's cut off",
+      "an incomplete form",
       "This form wasn't received completely.",
       people.Edda.request("POST", "/people/11/portrait", {
         body: "--x\r\nContent-Disposition: form-data; name=portrait; filename=a.png\r\n\r\n",
@@ -1119,13 +1120,13 @@ const parts = {
       }),
     );
     check(
-      `${name}: what isn't a portrait changes nothing, and the page says why`,
+      `${name}: nothing is changed with an invalid portrait, and the reason is displayed`,
       wrong.length === 0 && everything(server) === before,
       wrong.join("\n"),
     );
-    // The two with an old version are pictures that could have been kept.
+    // The two with an old version are valid pictures, which could have been stored.
     check(
-      `${name}: only pictures are kept`,
+      `${name}: only pictures are stored`,
       server.uploads().length === kept.length + 1 &&
         server.uploads().every((title) => /^[0-9a-f]{64}\.png$/.test(title)),
       server.uploads().join(),
@@ -1192,17 +1193,17 @@ const parts = {
       "&&&=&==",
     ])
       await expect(`/people?${query}`, 200);
-    check(`${name}: odd addresses get a page or a 404`, wrong.length === 0, wrong.join("\n"));
+    check(`${name}: the response to an unusual address is a page or a 404`, wrong.length === 0, wrong.join("\n"));
     const page = await ada.open("/people?q=%00"),
       { status } = await ada.request("GET", "/people");
-    check(`${name}: and the server still answers`, page.page.page.includes("<table") && status === 200);
+    check(`${name}: the server is still available`, page.page.page.includes("<table") && status === 200);
     page.close();
     for (const method of ["PUT", "DELETE", "PATCH", "OPTIONS"]) {
       const got = await ada.request(method, "/people/2", {
         form: method === "OPTIONS" ? undefined : { "form.do": "save" },
       });
       check(
-        `${name}: ${method} isn't answered with a page`,
+        `${name}: the response to ${method} isn't a page`,
         got.status === 405 && got.headers.get("allow") === "GET, HEAD, POST",
         got.status,
       );
@@ -1220,14 +1221,14 @@ const parts = {
       headers: { origin: "http://evil.example", "sec-fetch-site": "cross-site" },
     });
     check(
-      `${name}: another site can't send a form`,
+      `${name}: a form from another site isn't accepted`,
       other.status === 403 &&
         server.sql("SELECT state FROM person WHERE id = 2")[0][0] === "published",
       other.status,
     );
   },
 
-  async "more linked rows than a page shows"(server, name) {
+  async "more linked rows than are displayed on a page"(server, name) {
     const vera = await visitor(server, 1);
     server.sql(
       "INSERT INTO publication (owner_id, state, title, kind, year, changed_at) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 210) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = 4 RETURNING id",
@@ -1245,7 +1246,7 @@ const parts = {
         )[0][0],
       );
     check(
-      `${name}: the page of a tag shows 200, and leads to a list of all`,
+      `${name}: on the page of a tag, there are 200, and a link to a list of all`,
       address === "/publications?tags=7" &&
         Number(more) === wanted - 200 &&
         pages === Math.ceil(wanted / 25),

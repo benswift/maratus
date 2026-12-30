@@ -1,4 +1,4 @@
--- What the site presents: people, publications, events and talks, and the tags on them.
+-- The content of the site: people, publications, events and talks, and their tags.
 
 CREATE TABLE tag (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -19,7 +19,7 @@ CREATE TABLE person (
     joined_on date,
     -- Markdown
     biography text NOT NULL DEFAULT '',
-    -- The digest of a picture in the folder for uploads, and what kind it is
+    -- The name of a picture in the folder for uploads: the digest of the file, and the extension
     portrait text,
     changed_at timestamptz NOT NULL
 );
@@ -45,7 +45,7 @@ CREATE TABLE publication (
 CREATE UNIQUE INDEX publication_doi_key ON publication (lower(doi));
 CREATE INDEX publication_owner_id_idx ON publication (owner_id);
 
--- The authors of a publication, in their order
+-- The authors of a publication, ordered by position
 CREATE TABLE authorship (
     publication_id bigint NOT NULL REFERENCES publication (id) ON DELETE CASCADE,
     person_id bigint NOT NULL REFERENCES person (id),

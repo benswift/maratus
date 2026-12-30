@@ -1,4 +1,4 @@
--- Research projects, with their members in an order.
+-- Research projects and their members, ordered by position.
 
 CREATE TABLE project (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

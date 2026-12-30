@@ -1,12 +1,12 @@
-// Starts the built admin for a test, on a database with the invented people.
+// Start the compiled admin for a test, with a database that contains the example data.
 import { execFileSync, spawn } from "node:child_process";
 import { resolve } from "node:path";
 
-/** The one for tests. Set ADMIN to try another, such as build/release/admin. */
+/** The program for the tests. Set ADMIN to test another one, such as build/release/admin. */
 const program = resolve(process.env.ADMIN ?? "build/dev/admin");
 export const pause = (time) => new Promise((done) => setTimeout(done, time));
 
-/** Waits until something is so, for up to 10 seconds. */
+/** Wait until a condition is true, for up to 10 seconds. */
 export async function until(isSo) {
   const end = Date.now() + 10_000;
   while (!isSo() && Date.now() < end) await pause(5);
@@ -14,12 +14,12 @@ export async function until(isSo) {
 
 const ended = (child) => new Promise((done) => child.once("exit", done));
 
-/** Runs the program once, and returns its exit status. */
+/** Run the program once, and return its exit status. */
 export const once = (...words) => ended(spawn(program, words, { stdio: "inherit" }));
 
-/** Starts a server that the test can stop, and start again on the same port. */
+/** Start a server that can be stopped in the test, and started again on the same port. */
 export async function admin(database, folder, { seeded = true, uploads = `${folder}/uploads` } = {}) {
-  if (seeded && await once("seed", "--database", database)) throw new Error("the invented people can't be added");
+  if (seeded && await once("seed", "--database", database)) throw new Error("the example data can't be added");
   let child, said = "", port = "0", address;
   const start = async () => {
     child = spawn(program, ["serve", "--database", database, "--port", port, "--uploads", uploads], { stdio: ["ignore", "pipe", "pipe"] });
@@ -46,12 +46,15 @@ export async function admin(database, folder, { seeded = true, uploads = `${fold
   return {
     get address() { return address; },
     get pid() { return child.pid; },
-    /** How much it holds, in megabytes. */
+    /** The size of the memory in megabytes. */
     memory: () => Number(execFileSync("ps", ["-o", "rss=", "-p", child.pid])) / 1024,
     said: () => said,
     start,
     stop,
-    /** Stops the server, calls `between`, starts it again, and calls `after`. Returns ms. */
+    /**
+     * Stop the server, call `between`, start it again, and call `after`. The result is the time in
+     * ms.
+     */
     async again(between = async () => {}, after = async () => {}) {
       await stop();
       await between();

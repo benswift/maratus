@@ -1,10 +1,10 @@
-// Measures the admin on SQLite and then on PostgreSQL: how long pages take, how much goes over
-// the wire, and what thousands of open pages cost.
+// Measure the admin on SQLite and then on PostgreSQL: the response times, the amount of transferred
+// data, and the resources that are used for thousands of open pages.
 //
 //     maratus build --release
 //     ADMIN=build/release/admin maratus postgres run node tests/measure.mjs
 //
-// It fails if one of the numbers with a limit is over it.
+// The test fails if a number is above its limit.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { admin, pause } from "./tools/admin.mjs";
@@ -19,14 +19,14 @@ const say = (name, value, unit, limit = Infinity) => {
 const size = (value) => Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value));
 const versionIn = (html) => /name="form\.version" value="(\d+)"/.exec(html)[1];
 const until = async (done) => { while (!done()) await pause(2); };
-/** Does something many times, 20 at once. */
+/** Call a function many times, with 20 calls in parallel. */
 const crowd = async (count, make) => {
   const all = [];
   while (all.length < count) all.push(...await Promise.all(Array.from({ length: 20 }, make)));
   return all;
 };
 
-/** Changes a person's position in a request of its own. */
+/** Change the position of a person in a separate request. */
 const change = async (who, id, job) => {
   const { text } = await who.request("GET", `/people/${id}/edit`);
   const saved = await who.request("POST", `/people/${id}/edit`, { form: { "form.version": versionIn(text), "form.do": "save", job } });
@@ -47,18 +47,18 @@ async function pages(ada) {
 async function sizes(server, vera, edda) {
   const list = await vera.open("/people"), form = await edda.open("/people/2/edit");
   say("the list of people as HTML", size(list.html), "bytes");
-  say("the page that it gets when it connects", size(list.page), "bytes");
+  say("the page that is sent for the connection", size(list.page), "bytes");
   say("a form as HTML", size(form.html), "bytes");
-  say("the page that it gets when it connects", size(form.page), "bytes");
+  say("the page that is sent for the connection", size(form.page), "bytes");
   const version = versionIn(form.html), about = (name, job) => form.event(name, { "form.version": version, job, _target: "job" });
-  say("the answer to a typed text", size(await about("typed", "Reader in Loops")), "bytes", 1000);
+  say("the response to a typed text", size(await about("typed", "Reader in Loops")), "bytes", 1000);
   await about("typed", "x".repeat(300));
-  say("the answer when somebody leaves one that's too long", size(await about("left", "x".repeat(300))), "bytes", 1000);
-  say("the answer when nothing is different", size(await about("left", "x".repeat(300))), "bytes", 200);
+  say("the response when the focus leaves a field with a text that's too long", size(await about("left", "x".repeat(300))), "bytes", 1000);
+  say("the response without a change", size(await about("left", "x".repeat(300))), "bytes", 200);
   await edda.request("POST", "/people/2/edit", { form: { "form.version": version, "form.do": "save", job: "Reader in Loops" } });
   await until(() => list.news.length && form.news.length);
   say("a changed row, for a list", size(list.news[0]), "bytes", 1000);
-  say("the same, for the form that somebody has open", size(form.news[0]), "bytes", 3000);
+  say("the same, for an open form", size(form.news[0]), "bytes", 3000);
   list.close();
   form.close();
 }
@@ -84,7 +84,7 @@ async function many(server, vera, ada) {
     say(`until all of them have ${name}`, performance.now() - from, "ms");
     on = false;
     await others;
-    say("the longest wait of others meanwhile", Math.max(...waits), "ms", 250);
+    say("the longest time of other requests in the meantime", Math.max(...waits), "ms", 250);
   }
   for (const page of open) page.close();
   await Promise.all(open.map((page) => page.gone));
@@ -97,17 +97,17 @@ async function leaving(server, vera) {
     vera.received.length = 0;
     rounds.push(server.memory());
   }
-  say("memory after 1,000 pages have come and gone", rounds[0], "MB");
+  say("memory after 1,000 pages were opened and closed", rounds[0], "MB");
   say("after 4,000", rounds[3], "MB", rounds[0] + 5);
   await crowd(5000, async () => { await vera.request("GET", "/people/2"); vera.received.length = 0; });
-  say("after 5,000 pages that nobody connects to", server.memory(), "MB", rounds[0] + 5);
+  say("after 5,000 pages without a connection", server.memory(), "MB", rounds[0] + 5);
   await crowd(2000, async () => {
     const stop = new AbortController();
     const asked = fetch(`${server.address}/people`, { headers: { cookie: vera.cookie }, signal: stop.signal }).catch(() => {});
     setTimeout(() => stop.abort(), Math.random() * 10);
     await asked;
   });
-  say("after 2,000 requests that are cut off", server.memory(), "MB", rounds[0] + 5);
+  say("after 2,000 incomplete requests", server.memory(), "MB", rounds[0] + 5);
 }
 
 mkdirSync("build", { recursive: true });

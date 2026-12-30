@@ -1,6 +1,7 @@
--- What the site presents: people, publications, events and talks, and the tags on them.
+-- The content of the site: people, publications, events and talks, and their tags.
 --
--- A day is a text such as 2026-03-01. `date` gives anything else back changed, or as NULL.
+-- Dates are strings such as 2026-03-01. For any other string, the result of `date` is a different
+-- string, or NULL.
 
 CREATE TABLE tag (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21,7 +22,7 @@ CREATE TABLE person (
     joined_on TEXT CONSTRAINT person_joined_on_check CHECK (joined_on IS date(joined_on)),
     -- Markdown
     biography TEXT NOT NULL DEFAULT '',
-    -- The digest of a picture in the folder for uploads, and what kind it is
+    -- The name of a picture in the folder for uploads: the digest of the file, and the extension
     portrait TEXT,
     changed_at INTEGER NOT NULL
 ) STRICT;
@@ -47,7 +48,7 @@ CREATE TABLE publication (
 CREATE UNIQUE INDEX publication_doi_key ON publication (lower(doi));
 CREATE INDEX publication_owner_id_idx ON publication (owner_id);
 
--- The authors of a publication, in their order
+-- The authors of a publication, ordered by position
 CREATE TABLE authorship (
     publication_id INTEGER NOT NULL REFERENCES publication (id) ON DELETE CASCADE,
     person_id INTEGER NOT NULL REFERENCES person (id),

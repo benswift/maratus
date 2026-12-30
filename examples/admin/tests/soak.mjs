@@ -1,10 +1,10 @@
-// Uses the admin like many people at once for a while, on SQLite and on PostgreSQL at the same
-// time, and looks at whether its memory, its open files or its answers get worse:
+// Run the admin with many simulated users for some time, on SQLite and on PostgreSQL in parallel,
+// and check whether the memory, the number of open files or the response times increase:
 //
 //     maratus build --release
 //     ADMIN=build/release/admin maratus postgres run node tests/soak.mjs [MINUTES]
 //
-// It writes a line for each minute, and fails if the last ones are worse than the second.
+// There is a line for each minute, and the test fails if the last ones are worse than the second.
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { admin, pause } from "./tools/admin.mjs";
@@ -47,7 +47,7 @@ async function soak(name, database, folder) {
   let on = true,
     waits = [];
 
-  /** Goes on doing something until the time is up. What goes wrong is counted. */
+  /** Repeat an action until the time is over, and count the errors. */
   const always = async (every, act) => {
     while (on) {
       try {
@@ -58,7 +58,7 @@ async function soak(name, database, folder) {
       await pause(every * (0.5 + Math.random()));
     }
   };
-  // Not everybody may see everything.
+  // Not all entries are visible to everybody.
   const own = new Map();
   for (const who of people) {
     const all = await Promise.all(paths.map((path) => who.request("GET", path)));
@@ -83,7 +83,10 @@ async function soak(name, database, folder) {
       }),
     );
   };
-  /** Two changes of one person can meet. Then the page has to say that the second isn't saved. */
+  /**
+   * Two changes of one person can happen at the same time. The page then has to contain a message
+   * that the second one isn't saved.
+   */
   const count = (what, { status, text }) => {
     if (status === 303) done[what]++;
     else if (status === 422 && /has changed|same moment/.test(text)) done["too late"]++;
@@ -102,7 +105,7 @@ async function soak(name, database, folder) {
   const small = picture(20, 20, 7);
   const work = [
     ...[1, 2, 3, 4].map(() => always(20, () => visit(one(people)))),
-    // Somebody leaves, some of them without saying so, and somebody else comes.
+    // A person leaves, in some cases without closing the connection, and another one arrives.
     ...[1, 2].map(() =>
       always(50, async () => {
         pages.splice(Math.floor(Math.random() * pages.length), 1)[0].close();
@@ -116,7 +119,7 @@ async function soak(name, database, folder) {
         }),
       ),
     ),
-    // Somebody types in a form that others change.
+    // Somebody types in a form for a row that is also changed by others.
     always(100, async () => {
       const page = one(pages);
       if (page.html.includes('name="form.version"'))
@@ -163,7 +166,7 @@ async function soak(name, database, folder) {
   await Promise.all(work);
   for (const page of pages) page.close();
   await Promise.all(pages.map((page) => page.gone));
-  // Node keeps the connections of its requests for a while.
+  // In Node, the connections of requests remain open for some time.
   for (let i = 0; i < 60 && files() > atStart; i++) await pause(500);
   console.log(
     `${name.padEnd(10)} at the end: ${Math.round(server.memory())} MB, ${files()} files, ${Object.entries(
@@ -177,9 +180,9 @@ async function soak(name, database, folder) {
     last = seen.at(-1);
   const worse = [
     ...[...wrong].map(([what, times]) => `${what} (${times} times)`),
-    last.memory > second.memory + 10 && "it holds more and more memory",
+    last.memory > second.memory + 10 && "the memory increases continually",
     files() > atStart && `${files()} files are open, and ${atStart} were at the start`,
-    last.late > Math.max(20, second.late * 2) && "answers take longer and longer",
+    last.late > Math.max(20, second.late * 2) && "the response times increase continually",
   ].filter(Boolean);
   for (const what of worse) console.log(`FAIL ${name}: ${what}`);
   await server.stop();

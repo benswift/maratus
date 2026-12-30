@@ -1,9 +1,9 @@
 #!/bin/sh
-# Run the admin's tests on SQLite and PostgreSQL: tests/run.sh [--release]
-# First the migrations, the program and the suite, at the same time. Then the pages, over HTTP
-# and in Chrome and Firefox, which CHROME and FIREFOX can name, and what happens when a database
-# or a disk fails. With fewer than 12 processors those four run one after the other.
-# With --release the program and the suite are built as for a release.
+# Run the tests of the admin on SQLite and PostgreSQL: tests/run.sh [--release]
+# First, the migrations are checked, and the program and the suite are built, all in parallel. Then
+# the pages are tested over HTTP, in Chrome, in Firefox, and with failures of the database and the
+# disk. CHROME and FIREFOX can be set to the paths of the browsers. With fewer than 12 processors,
+# these four parts run one after the other. With --release, the program and the suite are releases.
 set -eu
 cd "$(dirname "$0")/.."
 logs=$PWD/build/logs
@@ -11,7 +11,8 @@ logs=$PWD/build/logs
 mkdir -p "$logs"
 rm -f "${logs:?}"/*
 
-# start NAME COMMAND...: run it in the background. One that ends with 77 can't run here.
+# start NAME COMMAND...: run a command in the background. If it isn't possible on this computer, the
+# exit status of the command is 77.
 start() {
     name=$1
     shift
@@ -22,7 +23,7 @@ start() {
     } &
 }
 
-# finish NAME...: wait for them, and show the end of the output of each that hasn't passed.
+# finish NAME...: wait for these commands, and print the end of the output of each failed one.
 finish() {
     wait
     failed=0

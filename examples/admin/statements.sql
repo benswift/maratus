@@ -1,7 +1,8 @@
--- Statements of the admin's own, for what its resources don't cover. `maratus schema` checks
--- them on both databases. `may_see(talk.id)` stands for the policy of whoever asks.
+-- Additional statements of the admin, for everything that isn't possible with the resources. They're
+-- checked on both databases with `maratus schema`. `may_see(talk.id)` is replaced by the policy for
+-- the person who is signed in.
 
--- The programme of an event has its talks by day, with a row for each speaker of a talk.
+-- The talks in the programme of an event by day, with a row for each speaker of a talk
 -- name: programme
 -- open: speaker
 SELECT talk.id, talk.version, talk.title, talk.given_on, talk.state, person.id AS speaker_id, person.name AS speaker
@@ -11,7 +12,7 @@ LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
 WHERE talk.event_id = :event AND may_see(talk.id)
 ORDER BY talk.given_on NULLS LAST, talk.id, speaker.position;
 
--- Who somebody is, by the number of their account
+-- The person with this account
 -- name: actor
 -- open: account
 SELECT id, name, role FROM account WHERE id = :id AND active;
