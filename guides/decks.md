@@ -1,10 +1,10 @@
 # Slides
 
-A Markdown file whose name ends in `.deck.mdx` is a slide deck.
-[Reveal](https://revealjs.com/) displays it in the browser, with speaker notes,
-timers and a whiteboard. Maratus includes everything that a deck needs, so
-there's no dependency on Node or npm, and a talk from your own computer needs no
-network connection.
+A Markdown file with a name that ends in `.deck.mdx` is a slide deck. It's
+displayed in the browser with [Reveal](https://revealjs.com/), and there are
+speaker notes, timers and a whiteboard. Everything for a deck is bundled with
+Maratus, so Node and npm aren't required, and neither is a network connection
+for a talk from your own computer.
 
 ```sh
 maratus new lectures
@@ -39,34 +39,36 @@ Flour, water and salt. Nobody adds the yeast.
 maratus dev
 ```
 
-This deck is at `http://localhost:4000/sourdough/`. It appears in the lists and
-under the tags of the site like any other page, and supports [the same
-frontmatter](static-site.md#pages). `title` defaults to the first heading. Feeds
-contain the description of a deck and omit its slides.
+This deck is at `http://localhost:4000/sourdough/`. Like any other page, it's in
+the lists and under the tags of the site. The
+[frontmatter](static-site.md#pages) is also the same, but the default for
+`title` is the first heading. Feeds contain the description of a deck, without
+the slides.
 
-A line with `---` starts a new slide. The URL contains the number of the current
-slide, or its ID if it has one, so `/sourdough/#/3` links to the third slide.
-Links and images work as in any other Markdown file.
+The slides are separated by lines with `---`. The URL contains the number of the
+current slide, or the ID if the slide has one, so `/sourdough/#/3` is a link to
+the third slide. Write links and images as in any other Markdown file.
 
 ## Slide layout
 
-The content of a slide determines its layout:
+The layout of a slide depends on the content:
 
 | Content | Layout |
 | --- | --- |
-| `# …`, and optionally a line of text | a title slide, with its content at the bottom |
-| `## …` with other content | starts at the top |
-| only a heading, a sentence or a quote | large, in the middle of the slide |
+| `# …`, and optionally a line of text | a title slide, with the content at the bottom |
+| `## …` with other content | the content starts at the top |
+| only a heading, a sentence or a quote | the text is large, in the middle of the slide |
 | only an image | the image fills the slide |
 | an image below other content | the image fills the remaining space |
 
 Headings, images, tables and code start at the left margin, and text is
-indented. The column beside the text contains the bullets and numbers of a list,
-and the title of a [callout](markdown.md#callouts).
+indented. The bullets and numbers of a list are in the column beside the text,
+and so is the title of a [callout](markdown.md#callouts).
 
 ## Slide features
 
-The next deck demonstrates one feature on each slide. It uses this image:
+The next example is a deck with one feature on each slide. This is the image for
+it:
 
 ```svg title="content/jar.svg"
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90">
@@ -166,56 +168,58 @@ One sentence to take home
 
 ### Directives
 
-A comment with a blank line before and after it sets an option of the slide that
-contains it:
+The options of a slide are set in comments, with a blank line before and after
+each of them:
 
 | Directive | Effect |
 | --- | --- |
-| `{/* _class: impact */}` | adds a class to the slide. The default theme supports `impact`, `centered`, `small`, `dark` and `light` |
-| `{/* _id: start */}` | sets an ID for links, such as `[back](#start)` |
-| `{/* _if: long */}` | omits the slide unless the address ends in `?long` |
-| `{/* _animate */}` | moves elements to their position on the next slide, if that slide also has the directive |
+| `{/* _class: impact */}` | the slide has this class. There are styles for `impact`, `centered`, `small`, `dark` and `light` in the default theme |
+| `{/* _id: start */}` | the slide has this ID, for links such as `[back](#start)` |
+| `{/* _if: long */}` | the slide is omitted unless the address ends in `?long` |
+| `{/* _animate */}` | elements are moved to their position on the next slide, if that slide also has the directive |
 
-Any other comment that starts with `_` is a build error, which catches misspelt
-directives.
+Any other comment that starts with `_` is a build error, so that misspelt
+directives are found.
 
 ### Columns
 
-`<div class="columns">` contains a `<div>` for each column. If each column
-consists of a heading and one element below it, these elements start in the same
-row, even if one of the headings takes two lines. The blank lines are required,
+Write a `<div>` for each column inside `<div class="columns">`. If each column
+consists of a heading and one element below it, these elements start at the same
+height, even if one of the headings has two lines. The blank lines are required,
 because Markdown inside an HTML element is only parsed after a blank line.
 
 ### Background images
 
-`![bg](jar.svg)` fills the slide with an image. These options can follow `bg`:
+With `![bg](jar.svg)`, the image fills the slide. Options are written after
+`bg`:
 
 | Option | Effect |
 | --- | --- |
-| `left:40%`, `right:40%` | limits the image to this part of the slide, on one side |
-| `contain` | displays the whole image, even if it leaves some of the slide empty |
-| `brightness:0.4`, `saturate:0.5`, `blur:2px` | applies a filter to the image |
+| `left:40%`, `right:40%` | the image is limited to this part of the slide, on one side |
+| `contain` | the whole image is displayed, even if some of the slide remains empty |
+| `brightness:0.4`, `saturate:0.5`, `blur:2px` | this filter is applied to the image |
 
-With `brightness`, text on the image is light. Without it, the text has its own
-background, so it's readable on any image.
+With `brightness`, text on the image is light. Without it, there is a background
+behind the text, so that it's readable on any image.
 
 ### Notes, timers and QR codes
 
-A code block with the language `notes` contains speaker notes, which can use
-Markdown. An address such as `/everything/?showNotes=true` displays the notes
-beside the slides, for people who read them later. A block with the language
-`comment` is a note for the authors, and isn't part of the page.
+Speaker notes are written in a code block with the language `notes`, and can
+contain Markdown. For people who read the slides later, there is a version with
+the notes beside them at an address such as `/everything/?showNotes=true`. A
+block with the language `comment` is a note for the authors, and isn't part of
+the page.
 
-`<Timer minutes={5} />` displays a countdown with a button to start it.
-`<Timer minutes={5} overlay />` puts it in a corner of a slide that has other
-content.
+`<Timer minutes={5} />` is a countdown with a button for starting it. On a slide
+with other content, use `<Timer minutes={5} overlay />` for a countdown in a
+corner.
 
-`![qr](https://example.org/)` displays a QR code with its address below it.
+`![qr](https://example.org/)` is a QR code with the address below it.
 
 ## Sharing slides between decks
 
-`{/* @include _parts/thanks.mdx */}` inserts the slides from another file. Files
-and folders whose names start with `_` don't generate pages of their own:
+Use `{/* @include _parts/thanks.mdx */}` to insert the slides from another file.
+There are no pages for files and folders with names that start with `_`:
 
 ```mdx title="content/_parts/thanks.mdx"
 ## Thank you
@@ -233,28 +237,29 @@ edda@example.org
 
 ## Keyboard shortcuts
 
-| Key | Action |
+| Key | Use it to |
 | --- | --- |
-| <kbd>→</kbd>, <kbd>←</kbd> or a clicker | goes to the next or the previous slide |
-| <kbd>F</kbd> | enters full screen, and keeps the display awake |
-| <kbd>S</kbd> | opens a window with your notes, the next slide and a clock |
-| <kbd>O</kbd> | displays an overview of all slides |
-| <kbd>G</kbd> | opens a field for a slide number |
-| <kbd>B</kbd> | turns the screen black, and back |
-| <kbd>W</kbd> | opens a whiteboard. It keeps its drawing until you clear it with <kbd>C</kbd> |
-| <kbd>Shift</kbd> <kbd>W</kbd> | lets you draw on the slide. Pressing it again ends this, and discards the drawing |
-| <kbd>T</kbd> | displays the time in a corner |
-| <kbd>?</kbd> | lists all shortcuts |
+| <kbd>→</kbd>, <kbd>←</kbd> or a clicker | go to the next or the previous slide |
+| <kbd>F</kbd> | enter full screen. The display then stays awake |
+| <kbd>S</kbd> | open a window with your notes, the next slide and a clock |
+| <kbd>O</kbd> | open an overview of all slides |
+| <kbd>G</kbd> | open a field for a slide number |
+| <kbd>B</kbd> | turn the screen black, and back |
+| <kbd>W</kbd> | open a whiteboard. The drawing stays there until you clear it with <kbd>C</kbd> |
+| <kbd>Shift</kbd> <kbd>W</kbd> | draw on the slide. Press it again to stop and discard the drawing |
+| <kbd>T</kbd> | display the time in a corner |
+| <kbd>?</kbd> | list all shortcuts |
 
-The whiteboard displays its own shortcuts at the bottom. One of them,
-<kbd>D</kbd>, saves the drawing as an image. On a slide, the browser first asks
-for permission to capture its own tab, because a script has no other way to copy
-a slide.
+The shortcuts for the whiteboard are listed at the bottom of it. With
+<kbd>D</kbd>, for example, you can save the drawing as an image. If you save a
+drawing on a slide, you're first asked for permission to capture the tab,
+because there is no other way to copy a slide in a script.
 
 ## Checking for overflow
 
-`maratus slides check` opens every slide of the finished site and reports
-content that doesn't fit, such as this long line of code:
+With `maratus slides check`, every slide of the finished site is opened in
+Chrome, and content that doesn't fit is reported, such as this long line of
+code:
 
 ````mdx title="content/prices.deck.mdx"
 ## What flour costs
@@ -274,9 +279,9 @@ maratus slides check
 /prices/: 1 slide, and one thing doesn't fit
 ```
 
-`maratus slides check short` only checks one deck, and
-`maratus slides check http://localhost:4000/short/` checks the version that
-`maratus dev` serves.
+To check a single deck, add the name, as in `maratus slides check short`. For
+the current version in `maratus dev`, add the URL, as in
+`maratus slides check http://localhost:4000/short/`.
 
 ## Exporting to PDF
 
@@ -294,21 +299,21 @@ everything-handout.pdf: 10 slides, … kB
 | --- | --- |
 | none | one page for each step of a slide |
 | `--notes` | the same, and a page with the notes after each slide that has some |
-| `--handout` | three slides on each A4 page, with their notes beside them |
+| `--handout` | three slides on each A4 page, with the notes beside them |
 
-`maratus slides print everything talk.pdf` sets the name of the file. The PDF
-has working links and an outline of the headings, and large photos are scaled
-down.
+To choose the file name, add it at the end, as in
+`maratus slides print everything talk.pdf`. The PDF contains links and an
+outline of the headings, and large photos are scaled down.
 
-`maratus slides check` and `maratus slides print` need Chrome or Chromium. Set
-`CHROME` to its path if they don't find it. On systems that don't allow Chrome's
-sandbox, such as Ubuntu, they run it without one, so only open slides that you
-trust.
+Chrome or Chromium is required for `maratus slides check` and
+`maratus slides print`. If it isn't found, set `CHROME` to the path of the
+program. On systems where the sandbox of Chrome isn't permitted, such as Ubuntu,
+Chrome is run without it, so only open slides that you trust.
 
 ## Exporting to Markdown
 
-`maratus slides text` converts a deck to plain Markdown, for people who prefer
-to read it or as input for another program:
+Use `maratus slides text` to convert a deck to plain Markdown, for people who
+prefer to read it or as input for another program:
 
 ```sh
 maratus slides text content/short.deck.mdx
@@ -324,20 +329,21 @@ maratus slides text content/short.deck.mdx
 <edda@example.org>
 ```
 
-This needs neither Chrome nor the finished site. Speaker notes become quotes
-that start with "notes:", and a placeholder such as `(image: A jar)` replaces an
-image.
+Neither Chrome nor the finished site is required for this. Speaker notes are
+converted to quotes that start with "notes:", and images to placeholders such as
+`(image: A jar)`.
 
-| Option | What it omits |
+| Option | Omitted |
 | --- | --- |
 | `--no-notes` | the speaker notes |
 | `--no-comments` | the comments for authors |
 | `--no-placeholders` | the placeholders for images, videos and components |
-| `--no-title` | the title of the deck before its first slide |
+| `--no-title` | the title of the deck before the first slide |
 
 ## Custom styles
 
-`public/deck.css` loads after the default theme and can override any part of it:
+Put styles that override the default theme in `public/deck.css`, which is loaded
+after the theme:
 
 ```css title="public/deck.css"
 :root {
@@ -351,28 +357,29 @@ image.
 }
 ```
 
-The default theme is in [cascade
-layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), so your rules
-take precedence regardless of specificity. The exceptions are Reveal's own
-elements, such as the progress bar and the list of shortcuts. The theme has the
-same colours as the default theme for pages. Its custom properties are at the
-top of [look.css](../client/decks/look.css), and those of the whiteboard are in
-[board.js](../client/decks/board.js).
+The rules of the default theme are in [cascade
+layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), so yours take
+precedence regardless of specificity. The exceptions are the rules for elements
+of Reveal itself, such as the progress bar and the list of shortcuts. The
+colours are the same as in the default theme for pages. The custom properties
+for slides are at the top of [look.css](../client/decks/look.css), and those for
+the whiteboard are in [board.js](../client/decks/board.js).
 
-Slides follow the colour scheme of the system that displays them.
-`color-scheme: dark` in `:root` makes them always dark. The default font,
-Overpass, is part of the site, so lines break at the same places on every
-computer.
+The colour scheme of the slides is that of the system where they're displayed.
+For slides that are always dark, set `color-scheme: dark` in `:root`. The files
+of the default font, Overpass, are part of the site, so lines break at the same
+places on every computer.
 
-A slide is 1280 pixels wide and 720 pixels high, and scales with the window. In
+A slide is 1280 pixels wide and 720 pixels high, and is scaled to the window. In
 a `style` attribute, `position: absolute` is relative to the edges of the slide.
-A rule with `position: absolute` in `deck.css` also needs `grid-area: auto`.
+In `deck.css`, `grid-area: auto` is also required in a rule with
+`position: absolute`.
 
 ## In a site with a program
 
-The program that `maratus new --code` adds supports decks. `articles` reads
-them, and this function in `src/layout.cinch` returns the HTML document around
-their slides:
+Decks are also supported in a [site with a program](site-with-a-program.md).
+They're included in the result of `articles`, and this function in
+`src/layout.cinch` returns the HTML document around the slides:
 
 ```cinch
 slides: Around -> Sheet -> Html
@@ -385,8 +392,8 @@ slides around one =
 ```
 
 `player` from [maratus/decks/player](../src/maratus/decks/player.cinch) returns
-the styles and scripts of a deck. Without `shown.look`, a deck has no colours or
-fonts, so you can write a theme from scratch. If the site has a content security
-policy, the speaker notes need `speaker-script` from
-[maratus/decks](../src/maratus/decks.cinch) in `script-src`, and the fonts need
-`'self'` in `font-src`.
+the styles and scripts of a deck. The colours and fonts are in `shown.look`, so
+leave this out to write a theme from scratch. If there is a content security
+policy for the site, `speaker-script` from
+[maratus/decks](../src/maratus/decks.cinch) is required in `script-src` for the
+speaker notes, and `'self'` in `font-src` for the fonts.

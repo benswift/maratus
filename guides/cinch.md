@@ -1,11 +1,12 @@
 # Cinch for web developers
 
-[Cinch](https://cinch.systems/) is a statically typed functional language that
-compiles to native executables. This guide covers what you need to read the code
-in the other guides and to write your own. The [language
-reference](https://github.com/iand675/cinch/blob/main/reference/00-guide.md)
-covers the rest. It describes the newest Cinch, which can be ahead of the
-revision that Maratus uses.
+[Cinch](https://cinch.systems/) is a statically typed functional language,
+compiled to native executables. This guide is an introduction for reading the
+code in the other guides and writing your own. For everything else, see the
+[language
+reference](https://github.com/iand675/cinch/blob/main/reference/00-guide.md),
+which is for the newest version of Cinch and can be ahead of the revision used
+by Maratus.
 
 ```sh
 maratus new lunch --live
@@ -14,8 +15,8 @@ cd lunch
 
 ## A module
 
-This module defines lunch orders, parses them from form fields and calculates
-their prices:
+This module contains the types for lunch orders, and functions for reading an
+order from form fields and calculating prices:
 
 ```cinch title="src/orders.cinch"
 -- Lunch orders and their prices.
@@ -62,27 +63,27 @@ receipt orders =
   in append (map line orders) ["$" <> nat-to-string whole <> " in all"]
 ```
 
-- The file `src/orders.cinch` contains the module `orders`. A file
-  `src/shop/orders.cinch` would contain `shop/orders`.
-- `import text/show (nat-to-string)` imports one name from a module.
-  `import text/scan as scan` imports all of them with a prefix, as in
-  `scan/string-strip`. The prelude, which has `map` and other common functions,
-  needs no import.
-- `export` lists the names that other modules can import. `(..)` after a type
-  also exports its fields or constructors.
-- `data` defines a type. `Order` is a record, and `Size` is a sum type with two
-  constructors.
-- A function's type signature is on the line above its definition.
-  `price: Order -> Nat` takes an `Order` and returns a `Nat`. A function with
-  several parameters has several arrows, and the last type is the return type.
-  The parameter names in a signature, such as `(dish: String)`, are
-  documentation.
+- The module `orders` is in the file `src/orders.cinch`. A module `shop/orders`
+  would be in `src/shop/orders.cinch`.
+- With `import text/show (nat-to-string)`, a single name is imported. With
+  `import text/scan as scan`, all names of the module are imported with a
+  prefix, as in `scan/string-strip`. No import is required for the prelude,
+  which contains `map` and other common functions.
+- The names after `export` can be imported by other modules. With `(..)` after a
+  type, the fields or constructors are exported too.
+- Types are defined with `data`. `Order` is a record, and `Size` is a sum type
+  with two constructors.
+- The type signature of a function is on the line above the definition. In
+  `price: Order -> Nat`, the parameter is an `Order` and the result a `Nat`. If
+  there are several parameters, there are several arrows, and the last type is
+  the return type. The parameter names in a signature, such as `(dish: String)`,
+  are documentation.
 - `case`, `if` and `let … in` are expressions, so there is no `return`
   statement.
 - In a `case`, `Some found | found > 0` only matches if the guard after `|` is
   true. `_` matches anything.
-- Values are immutable. `Order { ..one, count = 2 }` returns a copy of `one`
-  with a different `count`.
+- Values are immutable. `Order { ..one, count = 2 }` is a copy of `one` with a
+  different `count`.
 - `own`, `with`, `module`, `effect` and `meta` are among the reserved words, so
   they can't be used as names.
 
@@ -101,38 +102,40 @@ receipt orders =
 | `throw new Error("Choose a dish.")` | `Err "Choose a dish."`, or `Ok one` for success. The type is `Result String Order` |
 | `const text = await read(file)` | `text <- read file` |
 
-Names can contain hyphens, so a minus sign needs spaces around it. `<>`
-concatenates strings and lists, and needs `import algebra/semigroup`.
+Names can contain hyphens, so put spaces around a minus sign. Strings and lists
+are concatenated with `<>`, for which `import algebra/semigroup` is required.
 
 ## Errors and missing values
 
-`order` returns a `Result`, which is either `Ok` with an order or `Err` with a
-message, and the caller has to handle both. A `case` can match on them. `<-?` is
-a shorthand for use in a `do` block: it unwraps an `Ok`, and returns early from
-the block with an `Err`. It works in the same way with `Some` and `None`.
+The result of `order` is a `Result`: either `Ok` with an order, or `Err` with a
+message. Both have to be handled by the caller, for example with a `case`. In a
+`do` block, `<-?` is a shorthand for this. The value inside an `Ok` is bound to
+the name on the left, and at an `Err` the block ends early with that `Err` as
+the result. The same applies to `Some` and `None`.
 
 ## Effects
 
-`src/poll.cinch` handles a vote with these two lines:
+In `src/poll.cinch`, a vote is handled with these two lines:
 
 ```cinch
         atomically (tvar-modify votes (vote name))
         tell ["votes"] now
 ```
 
-Each line of a `do` block is a step, and the last line is the result.
-`name <- step` binds the result of a step, and `let name = value` binds the
-value of an expression. If `else` starts a line, indent it further than its
-`if`.
+Each line of a `do` block is a step, and the last line is the result. The result
+of a step is bound to a name with `name <- step`, and the value of an expression
+with `let name = value`. If a line starts with `else`, indent it further than
+the `if`.
 
-A function that performs effects lists them in its type, as in `[IO, STM] Int`.
-`IO` covers files, the clock and the database, and `STM` the memory that the
-pages of an application share. `price` lists no effects, so it always returns
-the same result for the same order, and you can test it without a server.
+The effects of a function are part of the type, as in `[IO, STM] Int`. `IO` is
+for files, the clock and the database, and `STM` for memory that is shared
+between the pages of an application. There are no effects in the type of
+`price`, so it always returns the same result for the same order, and you can
+test it without a server.
 
-The prelude's `map` and `filter` only accept functions without effects. To call
-a function with effects for each item of a list, use `each` from
-[maratus/each](../src/maratus/each.cinch):
+Only functions without effects can be passed to `map` and `filter` in the
+prelude. To call a function with effects for each item of a list, use `each`
+from [maratus/each](../src/maratus/each.cinch):
 
 ```cinch
 marks: List String -> [IO] List I64
@@ -144,8 +147,9 @@ To print a value while debugging, use `say` from
 
 ## Recursion
 
-Cinch has no loops. `map`, `filter` and `foldl` replace most of them, and a
-recursive function the others. This one returns the first file that exists:
+There are no loops in Cinch. Use `map`, `filter` and `foldl` in place of most of
+them, and a recursive function for the others. This one returns the first file
+that exists:
 
 ```cinch
 first-there: List String -> [IO] Option String
@@ -156,20 +160,21 @@ first-there names = case names of
     if there then Some name else first-there rest
 ```
 
-The compiler checks that a recursive function terminates, so one of its
-arguments has to get smaller with each call, as `rest` does here. `#[diverges]`
-on the line above a function's signature turns that check off.
+Recursive functions have to terminate, which is checked during compilation. In
+each recursive call, one of the arguments has to be smaller than before, like
+`rest` here. To turn this check off for a function, write `#[diverges]` on the
+line above the signature.
 
 ## Number types
 
 | Type | Values |
 | --- | --- |
-| `Nat` | natural numbers, including 0. A subtraction needs a check that the result isn't negative, as in `if count > 0 then count - 1 else 0` |
+| `Nat` | natural numbers, including 0. A subtraction is only allowed after a check that the result isn't negative, as in `if count > 0 then count - 1 else 0` |
 | `Int` | integers of any size |
-| `I64` | 64-bit integers, which the database uses. There is no `+` for them, because the sum can overflow. `wrapping-add-i64` wraps around |
-| `F64` | 64-bit floating-point numbers. `flt-f64` and `feq-f64` compare them |
+| `I64` | 64-bit integers, as in the database. There is no `+` for them, because the sum can overflow. `wrapping-add-i64` wraps around |
+| `F64` | 64-bit floating-point numbers. Compare them with `flt-f64` and `feq-f64` |
 
-A literal such as `9` has whichever number type its context requires.
+The type of a literal such as `9` depends on the context.
 
 ## Testing the module
 
@@ -205,8 +210,8 @@ ok      no soups
 3 passed
 ```
 
-The compiler stops at the first error. For a type error, it reports the type
-that it found and the type that it needs. In this example, the `?` of
+Compilation stops at the first error. The message for a type error contains the
+type that was found and the type that is required. In this example, the `?` of
 `count <-?` is missing:
 
 ```sh fails
@@ -221,7 +226,7 @@ src/orders.cinch:28:72: this is a Result String Nat, and a Nat is needed here
      |                                                                        ^
 ```
 
-The error is reported where `count` is used, and its cause is a few lines above.
+The error is reported where `count` is used, a few lines below the cause.
 
 ```sh
 perl -pi -e 's/count <-/count <-?/' src/orders.cinch

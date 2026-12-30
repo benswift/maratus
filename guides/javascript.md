@@ -1,32 +1,36 @@
 # JavaScript and WebAssembly
 
-A project needs no JavaScript of its own, and therefore neither Node nor npm.
-This guide covers features that require a script in the browser, such as an
-interactive figure, an editor or a package from npm.
+You don't need to write any JavaScript for a Maratus project, and neither Node
+nor npm is required. This guide is about features for which a script in the
+browser is necessary, such as an interactive figure, an editor or a package from
+npm.
 
 ## Scripts without a build step
 
-A file in `public` keeps its name, so `public/clock.js` is served at
+Each file in `public` is served under the same name, so `public/clock.js` is at
 `/clock.js`. Load it in a Markdown file or in a layout:
 
 ```html skip
 <script type="module" src="/clock.js"></script>
 ```
 
-In a site with a program, [maratus/assets](../src/maratus/assets.cinch) can
-publish the files of another folder with a content hash in their names,
-including scripts that don't import others. On a live page, use a
-[hook](live-application.md#javascript-hooks) to run code when an element is
-added, updated or removed.
+In a site with a program, the files of another folder can be published with a
+content hash in their names, as described in
+[maratus/assets](../src/maratus/assets.cinch). They can be scripts, as long as
+these don't import each other. To run code when an element of a live page is
+added, updated or removed, use a [hook](live-application.md#javascript-hooks).
 
 ## Using Vite
 
-[Vite](https://vite.dev/) bundles TypeScript, Svelte, Vue and packages from npm,
-and compiles Cinch with a plugin. It needs Node and a package manager such as
-pnpm. Keep it in a folder of its own, so that the rest of the project builds
-without them. The plugin also needs `wasm-ld`, which is in Ubuntu's package
-`lld`. On macOS, `brew install llvm lld` installs it and a version of Clang that
-supports WebAssembly.
+Use [Vite](https://vite.dev/) to bundle TypeScript, Svelte, Vue and packages
+from npm. With a plugin, Cinch modules can also be compiled for the browser.
+Node and a package manager such as pnpm are required for this. Put the files for
+Vite in a separate folder, so that the rest of the project can be built without
+them.
+
+The linker `wasm-ld` is also required for the plugin. On Ubuntu, it's in the
+package `lld`. On macOS, install it with `brew install llvm lld`, together with
+a version of Clang that supports WebAssembly.
 
 ```sh
 maratus new garden
@@ -51,12 +55,12 @@ export default {
 };
 ```
 
-Vite writes its output to `public/client`, which is part of the site.
+The output is written to `public/client`, which is part of the site.
 
 ## Cinch in the browser
 
-This module simulates how the ground freezes. For every hour, it mixes the
-temperature of each layer with those of the layers above and below:
+This module is a simulation of how the ground freezes. For every hour, the
+temperature of each layer is mixed with those of the layers above and below:
 
 ```cinch title="client/soil.cinch"
 -- The temperature of the ground at each depth when it freezes from the top.
@@ -97,8 +101,8 @@ mix start count at above = if at >= count then () else do
 foreign export ccall "ground" ground: (layers: I32) -> (air: F32) -> (hours: I32) -> [Global, IO] F32Array
 ```
 
-JavaScript imports the module with the suffix `?wasm`. A custom element displays
-the result:
+In JavaScript, import the module with the suffix `?wasm`. The result is
+displayed in a custom element:
 
 ```js title="client/ground.js"
 // <frozen-ground>: a slider for the days of frost, and the upper three metres of the ground.
@@ -139,7 +143,7 @@ class FrozenGround extends HTMLElement {
 customElements.define("frozen-ground", FrozenGround);
 ```
 
-A post can use the element. The text inside it is the fallback for readers
+Use the element in a post. The text inside it is the fallback for readers
 without JavaScript or WebAssembly:
 
 ```markdown title="content/posts/frost.md"
@@ -166,63 +170,66 @@ cd ..
 maratus dev
 ```
 
-`http://localhost:4000/posts/frost/` now displays the slider.
+The slider is now on the page `http://localhost:4000/posts/frost/`.
 
-- `foreign export` exports a function to JavaScript. Its arguments and its
-  result can be numbers, where 64-bit integers are a `bigint`, or an `F32Array`.
-  The `view` of an `F32Array` is a `Float32Array` on the module's own memory.
-  Nothing is copied, so read `view` again after each call, and copy any data
-  that you need to keep.
-- A module for the browser can't use Cinch's heap. It has no strings, lists,
-  tuples or lambdas, and its records need `#[repr(value)]`. Data that has to
-  last from one call to the next goes into blocks from `browser/memory`, and
-  `release` frees all of them. If a function needs the heap, the build fails and
-  names the function.
-- Each call of `instantiate` creates an instance with its own memory, so two
-  elements on a page don't share any state. `dispose` releases that memory.
+- Functions are exported to JavaScript with `foreign export`. The arguments and
+  the result can be numbers, with a `bigint` for 64-bit integers, or an
+  `F32Array`. The `view` of an `F32Array` is a `Float32Array` on the memory of
+  the module. Nothing is copied, so read `view` again after each call, and copy
+  any data that you want to keep.
+- There is no heap in a module for the browser. Strings, lists, tuples and
+  lambdas aren't available, and `#[repr(value)]` is required for records. Store
+  data that has to last from one call to the next in blocks from
+  `browser/memory`, and free all of them with `release`. Heap allocation in a
+  function is a build error, and the name of the function is in the message.
+- Each call of `instantiate` returns a new instance with separate memory, so no
+  state is shared between two elements on a page. Free the memory with
+  `dispose`.
 
-The plugin's [README](../packages/vite-plugin-cinch/README.md) covers the rest,
-including types for TypeScript and native tests of a module.
+Everything else about the plugin is in the
+[README](../packages/vite-plugin-cinch/README.md), including types for
+TypeScript and native tests of a module.
 
 ## Rebuilding after a change
 
-In the folder `client`, this command rebuilds the output after each change.
-`maratus dev` in another terminal then reloads the page:
+Run this command in the folder `client` to rebuild the output after each change:
 
 ```sh skip
 pnpm exec vite build --watch
 ```
 
-A change in `soil.cinch` appears in the open page within a few seconds.
+If `maratus dev` is running in another terminal, the page is then reloaded. A
+change in `soil.cinch` appears on the open page within a few seconds.
 
 ## In a site with a program
 
-A site with a program can use Vite's hashed file names, which browsers can cache
-indefinitely. With `build.manifest` in its settings, Vite also writes a list of
-its files. [maratus/vite](../src/maratus/vite.cinch) reads this manifest from
-the output folder, `place` in this example, and gives the files addresses that
-start with `/client/`:
+In a site with a program, you can use hashed file names from Vite, so that
+browsers can cache the files indefinitely. Set `build.manifest` in the settings
+of Vite, so that a list of the files is written too. This manifest is read from
+the output folder with [maratus/vite](../src/maratus/vite.cinch). In this
+example, the output folder is `place`, and the addresses of the files start with
+`/client/`:
 
 ```cinch
       built <- vite/bundle "/client/" place
 ```
 
 `outputs built` returns the files for the site. `script "site.ts" built` returns
-the tags for the head of a page, which load the script, its styles and its
-imports. If the manifest doesn't contain the script, the build fails with an
-error.
+the tags for the head of a page, including those for the styles and imports of
+the script. If the script isn't in the manifest, the build fails.
 
-Svelte and Vue can also render HTML during the build, so that a component is
-visible before any script runs. Render it into a file, such as JSON, with a
-script in the client folder, and read that file in the site's program.
+Components of Svelte and Vue can also be rendered to HTML during the build, so
+that they're visible before any script has run. Write the HTML to a file, such
+as JSON, with a script in the client folder, and read this file in the program
+of the site.
 
 ## On a live page
 
-An update from the server would overwrite what a script has changed inside an
-element. `phx-update="ignore"` excludes the element from updates, so a custom
-element such as the one above also works on a live page. To exchange data
+Changes that were made by a script inside an element are overwritten by the next
+update from the server. To use a custom element such as the one above on a live
+page, exclude it from updates with `phx-update="ignore"`. To exchange data
 between the element and the server, use a
 [hook](live-application.md#javascript-hooks).
 
-If your pages have a content security policy, WebAssembly needs
-`'wasm-unsafe-eval'` in its `script-src`.
+If there is a content security policy for your pages, `'wasm-unsafe-eval'` is
+required in `script-src` for WebAssembly.

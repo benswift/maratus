@@ -1,8 +1,8 @@
 # Accounts
 
-People sign in with a passkey, a password, or a link that works once. Maratus
-provides the pages for this, stores the sessions in the application's database,
-and passes the current user to your code.
+People sign in with a passkey, a password, or a single-use link. The pages for
+this are part of Maratus, the sessions are stored in the database of the
+application, and the current user is passed to your code.
 
 ```sh
 maratus new canteen --accounts
@@ -11,29 +11,29 @@ maratus dev
 ```
 
 This is the poll from [A live application](live-application.md), but only people
-with an account can vote, and each of them has one vote. A new database has no
-account that anybody can sign in to, so `maratus dev` prints a link for the
-first one:
+with an account can vote, and each of them has one vote. There is an account for
+the first admin in a new database, but no way to sign in to it yet. A link is
+therefore printed when `maratus dev` starts:
 
 ```text skip
 Sign in as admin@example.org with http://localhost:4000/sign-in/…
 http://localhost:4000/
 ```
 
-The link leads to `/account`, where you add a passkey or a password for the next
-time.
+With this link, you get to `/account`, where you can add a passkey or a password
+for the next time.
 
 | File | Contents |
 | --- | --- |
 | `migrations/sqlite/0001-accounts.sql` | the tables for accounts, sessions, passkeys and passwords |
-| `statements.sql` | the SQL statements, including `member`, which looks up a person |
+| `statements.sql` | the SQL statements, including `member` for looking up a person |
 | `src/members.cinch` | the permissions, and the pages at `/accounts` where admins manage the accounts |
 | `src/site.cinch` | the routes, and the layout with the menu |
 
 ## The current user
 
-`signed-in` calls your function for people who have signed in, and redirects
-everybody else to `/sign-in`:
+The function that you pass to `signed-in` is called for people who have signed
+in. Everybody else is redirected to `/sign-in`:
 
 ```cinch
 answer: Db r -> WireRequest -> [IO, STM] Answer
@@ -48,8 +48,8 @@ for-members db request visit me = case split "/" (http/req-path request) of
   _ -> Live (refused NotFound) (layout (Some me))
 ```
 
-`me` is the row that the statement `member` returns. Add the columns that your
-pages need:
+`me` is the row from the statement `member`. Add the columns that you need on
+your pages:
 
 ```sql
 -- name: member
@@ -57,25 +57,25 @@ pages need:
 SELECT id, name, role FROM account WHERE id = :id AND active;
 ```
 
-A page that's wrapped in `visited` runs this statement again for each event and
-each message. If the session has ended or the account isn't active any more, the
+For a page inside `visited`, this statement is run again for each event and each
+message. If the session has ended or the account is no longer active, the
 browser is redirected to `/sign-in`. A new role applies from the next event. If
-an admin changes it at `/accounts`, the open pages of that person update at
+an admin changes it at `/accounts`, the open pages of that person are updated at
 once.
 
-`members` connects the statement to the framework:
+The statement is passed to the framework in `members`:
 
 ```cinch
 members: Accounts MemberRow
 members = Accounts { ..accounts member, may-invite = is-admin }
 ```
 
-If your code has its own type for people, convert the row with `map`, as the
-[admin example](../examples/admin/src/admin/site.cinch) does.
+If there is a separate type for people in your code, convert the row with `map`,
+as in the [admin example](../examples/admin/src/admin/site.cinch).
 
-The framework's own pages use your layout too. It receives `None` for people who
-haven't signed in. For everybody else, it displays a menu with a link to
-`/account` and a button for signing out:
+Your layout is also used for the pages of the framework. The argument for the
+person is `None` if nobody has signed in. In this layout, there is a menu for
+everybody else, with a link to `/account` and a button for signing out:
 
 ```cinch
       <li><a href="/account">{me.name}</a></li>
@@ -84,21 +84,22 @@ haven't signed in. For everybody else, it displays a menu with a link to
 
 ## Adding people
 
-Admins add accounts at `/accounts`, which is a [resource](resources.md). The
-page of an account has a button that creates a link, and the admin sends this
-link to the person. It works once, and expires after three days. A new link for
-the same account invalidates the previous one. People who have lost their device
-or forgotten their password get a new link in the same way.
+Admins add accounts at `/accounts`, which is a [resource](resources.md). On the
+page of an account, they can create a link and send it to the person. A link can
+be used once within three days, and becomes invalid when another one is created
+for the same account. People who have lost their device or forgotten their
+password get a new link in the same way.
 
-An admin can also deactivate an account, which signs the person out on all
-devices and invalidates their link. Once the account is active again, they sign
-in with their passkey or password as before. A change of an account's email
-address invalidates its link too.
+When an admin deactivates an account, the person is signed out on all devices,
+and their link becomes invalid. Once the account is active again, they sign in
+with their passkey or password as before. A link also becomes invalid when the
+email address of the account is changed.
 
 An admin could open such a link instead of sending it, so whoever can create
-links can sign in as anybody. `may-invite` determines who that is.
+links can sign in as anybody. These people are determined by `may-invite`.
 
-The program can create links as well, for example the first one on a server:
+Links can also be created on the command line, for example the first one on a
+server:
 
 ```sh skip
 build/release/canteen link admin@example.org https://canteen.example.org
@@ -106,10 +107,10 @@ build/release/canteen link admin@example.org https://canteen.example.org
 
 ## Registration
 
-To let everybody register, add a page that creates an account and sends a link
-to the email address. Opening the link also proves that the address belongs to
-the person. `link` creates the link, and returns its path and the account's
-address:
+If everybody should be able to register, add a page where an account is created
+and a link is sent to the email address. Opening the link is also proof that the
+address belongs to the person. `link` returns the path of a new link, and the
+address of the account:
 
 ```cinch title="src/join.cinch"
 -- Sends a link for signing in to an email address, and creates the account the first time.
@@ -169,11 +170,11 @@ show-form sent-to = html!{
 ```
 
 Send the link to `one.email`. The address that somebody enters can differ from
-it in case, and some mail servers treat that as another mailbox.
+it in case, and could then be another mailbox on some mail servers.
 
-The response is the same whether or not the address has an account, so nobody
-can use this page to find out who has one. Before you publish this page, limit
-how many emails it can send.
+The response is the same whether or not there is an account for the address, so
+nobody can use this page to find out who has one. Before you publish this page,
+limit the number of emails that can be sent.
 
 Match a public page before the call of `signed-in`:
 
@@ -232,19 +233,19 @@ ok      everybody can ask for a link
 ok      and vote after opening it
 ```
 
-`tests/lunch.cinch` uses a shortcut for tests with many people. It adds a route
-such as `/as/2`, which calls `begin` to sign somebody in without a password or a
-link.
+For tests with many people, there is a shortcut in `tests/lunch.cinch`: an
+additional route such as `/as/2`, where somebody is signed in with `begin`,
+without a password or a link.
 
 ## Custom authentication
 
-`begin` also connects an application to another way of signing in, such as a
-university's identity provider. It creates a session for the account that you
-pass to it, if that account is active, and redirects the browser. It doesn't
-check who the person is, so your code has to authenticate them first. An ID or
-an email address in a form or a header proves nothing, because anybody can send
-one. The signed token of an identity provider does, once your code has verified
-its signature, audience and expiry:
+Use `begin` for any other way of signing in, such as the identity provider of a
+university. A session is created for the account that you pass to it, if that
+account is active, and the browser is redirected. There is no check of who the
+person is, so authenticate them first. An ID or an email address in a form or a
+header is no proof, because anybody can send one. The signed token of an
+identity provider is proof, once you have verified the signature, audience and
+expiry:
 
 ```cinch skip
 -- | The identity provider redirects the browser to this route with a token.
@@ -255,10 +256,10 @@ returning db request = do
   begin members db request person.id "/"
 ```
 
-To replace the framework's sign-in page with your own, match `/sign-in` in
-`answer` before the call of `signed-in`. The [admin
-example](../examples/admin/README.md#accounts) does this for its demonstration,
-in which everybody can choose who they are.
+To replace the sign-in page of the framework with your own, match `/sign-in` in
+`answer` before the call of `signed-in`. There is an example in the
+[admin](../examples/admin/README.md#accounts), where everybody can choose who
+they are for the demonstration.
 
 ## Adding accounts to an existing project
 
@@ -266,28 +267,31 @@ in which everybody can choose who they are.
    [templates/accounts](../templates/accounts/migrations/sqlite/0001-accounts.sql),
    or for PostgreSQL from
    [packages/accounts](../packages/accounts/migrations/postgres/0001-accounts.sql),
-   and give it the next number. You can change the roles in the table `account`
-   and add columns. Maratus needs its columns `id`, `name`, `email` and
-   `active`, its index and its trigger, and the other tables unchanged.
-2. Insert the first account in a migration, as [the
-   template](../templates/accounts/migrations/sqlite/0002-lunch.sql) does.
-3. Add the statement `member`, and call `signed-in` in `answer`. The statement
-   needs another name if the database has a table called `member`.
+   and change the number to the next one in your project. You can change the
+   roles in the table `account` and add columns. The columns `id`, `name`,
+   `email` and `active`, the index and the trigger of this table are required.
+   Don't change the other tables.
+2. Insert the first account in a migration, as in [the
+   template](../templates/accounts/migrations/sqlite/0002-lunch.sql).
+3. Add the statement `member`, and call `signed-in` in `answer`. If there is a
+   table called `member` in the database, choose another name for the statement.
 4. In `src/main.cinch`, import `start` from `maratus/accounts` instead of
-   `maratus/program`, and pass it the database. This version of `start` prints a
-   link for the first account, and supports the command `link`.
+   `maratus/program`, and pass the database to it. With this version of `start`,
+   a link for the first account is printed, and links can be created with the
+   command `link`.
 5. If you add a resource for the accounts, call it `accounts`, and keep the
-   column `version`. Its messages then reach the open pages of the person whose
-   account has changed.
+   column `version`. The open pages of a person are then updated when the
+   account is changed.
 
 ## Deployment
 
-Browsers only allow passkeys over HTTPS and on `localhost`. Maratus applies the
-same rule to every way of signing in, because others on the network can read a
-session cookie on an unencrypted connection. Run the program behind a proxy with
-TLS. The proxy has to pass on the `Host` header and set `X-Forwarded-Proto`, as
-[Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults)
-does by default. This is a complete `Caddyfile`:
+Passkeys are only available over HTTPS and on `localhost`. In Maratus, the same
+applies to every way of signing in, because a session cookie can be read by
+others on the network if the connection isn't encrypted. Run the program behind
+a proxy with TLS. The proxy has to pass on the `Host` header and set
+`X-Forwarded-Proto`, which is the default in
+[Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults).
+This is a complete `Caddyfile`:
 
 ```text skip
 canteen.example.org {
@@ -296,40 +300,41 @@ canteen.example.org {
 }
 ```
 
-Browsers that have received the header
-[`Strict-Transport-Security`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security)
-use only HTTPS for this host, here for a year. Without it, somebody who controls
-a person's network can impersonate the site at `http://`.
+Once a browser has received the header
+[`Strict-Transport-Security`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security),
+it only uses HTTPS for this host, here for a year. Without this header, somebody
+who controls a person's network can impersonate the site at `http://`.
 
-A phone needs HTTPS too. To try a passkey on one during development, use a
-tunnel or a proxy with a certificate.
+HTTPS is also required on a phone. To try a passkey there during development,
+use a tunnel or a proxy with a certificate.
 
 A passkey belongs to the domain where it was created. After a move to another
 domain, people need a new link.
 
 ## Security
 
-- **Sessions** last for 14 days, which the field `days` of `Accounts` changes.
-  The cookies are `HttpOnly` and `SameSite=Lax`. Over HTTPS they're also
-  `Secure` and have the prefix `__Host-`, so that other hosts of the same domain
-  can't set them. The database stores sessions and links as SHA-256 digests, so
-  a copy of it contains none that work.
-- **`/account`** asks people to sign in again if they last did so more than 20
-  minutes ago. "Sign out everywhere else", a new password, and removing a
-  password or a passkey end all sessions and links of the account. The current
-  browser gets a new session.
-- **Passkeys** require user verification, for example by a fingerprint or a PIN.
-  Maratus supports ES256, EdDSA and RS256, and doesn't request attestation.
-- **Passwords** need at least 15 characters and can have up to 1,000. Maratus
-  rejects common passwords, repetitions, keyboard patterns, and passwords that
-  are built from the name of the site or the person. It stores Argon2id hashes
+- **Sessions** last for 14 days. To change this, set the field `days` of
+  `Accounts`. The cookies are `HttpOnly` and `SameSite=Lax`. Over HTTPS they're
+  also `Secure` and have the prefix `__Host-`, so that they can't be set by
+  other hosts of the same domain. Sessions and links are stored as SHA-256
+  digests, so a copy of the database contains none that work.
+- **`/account`**: people have to sign in again if they last did so more than 20
+  minutes ago. After "Sign out everywhere else", a new password, or the removal
+  of a password or a passkey, all sessions and links of the account are ended,
+  and a new session is started in the current browser.
+- **Passkeys**: user verification is required, for example by a fingerprint or a
+  PIN. ES256, EdDSA and RS256 are supported, and attestation isn't requested.
+- **Passwords** must have between 15 and 1,000 characters. Common passwords,
+  repetitions, keyboard patterns, and passwords that are built from the name of
+  the site or the person are rejected. Passwords are stored as Argon2id hashes
   with the parameters that OWASP recommends.
-- **Guessing** is limited per account. After five wrong passwords, Maratus
-  accepts no password for the account for 30 seconds, and after each further one
-  for twice as long, up to an hour. After a hundred wrong passwords in a row,
-  the password no longer works, and the person has to sign in another way and
-  choose a new one. The server also hashes at most 50 passwords in ten seconds,
-  because hashing blocks all other requests. Somebody who guesses can therefore
-  block passwords for others, but not passkeys or links.
-- **Unknown email addresses** get the same response as wrong passwords, after
-  the same time.
+- **Guessing** is limited per account. After five wrong passwords in a row, no
+  password is accepted for the account for 30 seconds, and after each further
+  one for twice as long, up to an hour. After a hundred wrong passwords in a
+  row, the password can't be used any more, and the person has to sign in
+  another way and choose a new one. At most 50 passwords are hashed in ten
+  seconds, because no other request can be handled while a password is hashed.
+  Somebody who guesses can therefore block passwords for others, but not
+  passkeys or links.
+- **Unknown email addresses**: the response is the same as for a wrong password,
+  after the same time.

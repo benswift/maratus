@@ -1,9 +1,9 @@
 # Databases
 
-An application stores its data in SQLite or in [PostgreSQL](#postgresql). You
-write the SQL: migrations define the tables, and named statements read and
-change them. Maratus runs all of it against a temporary database and generates a
-Cinch module with the types of the tables and statements.
+Application data is stored in SQLite or in [PostgreSQL](#postgresql). You write
+the SQL: tables are defined in migrations, and read and changed with named
+statements. The SQL is run against a temporary database, and a Cinch module with
+the types of the tables and statements is generated from it.
 
 ```sh
 maratus new votes --data
@@ -11,19 +11,19 @@ cd votes
 maratus dev
 ```
 
-This is the poll from [A live application](live-application.md), with its votes
+This is the poll from [A live application](live-application.md), with the votes
 in the SQLite file `build/data.db`.
 
 | File | Contents |
 | --- | --- |
-| `migrations/sqlite` | the migrations, which run in the order of their numbers |
+| `migrations/sqlite` | the migrations, in the order of their numbers |
 | `statements.sql` | the SQL statements of the application, each with a name |
 | `src/schema.cinch` | the generated module. Commit it, but don't edit it. It can also be in a subfolder of `src` |
 
 ## Migrations and statements
 
 In this example, people can add a choice with a note, and one person can offer
-to fetch it. The table needs two more columns, so add a migration:
+to fetch it. Two more columns are required in the table, so add a migration:
 
 ```sql title="migrations/sqlite/0002-notes.sql"
 ALTER TABLE choice ADD COLUMN note TEXT NOT NULL DEFAULT '';
@@ -53,9 +53,9 @@ INSERT INTO choice (name, note) VALUES (:name, :note);
 UPDATE choice SET is_fetched = true WHERE id = :choice AND NOT is_fetched;
 ```
 
-`maratus dev` and every other command that compiles the project generate the
-module again when the SQL has changed. `maratus schema` only generates the
-module:
+If the SQL has changed, the module is generated again whenever the project is
+compiled, for example in `maratus dev`. To generate only the module, run
+`maratus schema`:
 
 ```sh
 maratus schema
@@ -65,14 +65,14 @@ maratus schema
 src/schema.cinch: 1 table and 4 statements
 ```
 
-It uses a temporary database for this and never connects to yours. When the
-program starts, it runs the migrations that its own database lacks, and exits
-with an error if an earlier migration has changed. Every change to a table
-therefore needs a new migration.
+This is done with a temporary database, without a connection to yours. When the
+program starts, new migrations are run on your own database. If an earlier
+migration has changed, the program ends with an error, so add a new migration
+for every change to a table.
 
 ## Queries
 
-`query` runs a statement that reads data, and `run` runs one that changes data:
+Use `query` to read data, and `run` to change it:
 
 ```cinch title="src/poll.cinch"
 -- A poll that stores its votes in a database, and that everybody can add choices to.
@@ -153,24 +153,24 @@ show-poll now = html!{
 ```
 
 `all-choices`, `AllChoicesRow` and `AddChoiceParams` are named after the
-statements in `statements.sql`. A statement with one parameter takes it as an
-argument, and a statement with several takes a record. A nullable column is an
-`Option`. An `Id Choice` can't be passed where the ID of another table is
-expected. If the parameters or columns of a statement change, code that still
-uses the old ones no longer compiles. The module also contains the SQL comments
-above tables, columns and statements. Statements that select the same columns
-can share a row type: with the line `-- row: listed` below its name, a statement
-returns rows of the type `ListedRow`.
+statements in `statements.sql`. A single parameter of a statement is passed as
+an argument, and several as a record. A nullable column is an `Option`. An
+`Id Choice` can't be passed where the ID of another table is expected. If the
+parameters or columns of a statement change, uses of the old ones are compile
+errors. SQL comments above tables, columns and statements are included in the
+module. Statements with the same columns can have the same row type. For the
+type `ListedRow`, write the line `-- row: listed` below the name of each
+statement.
 
 `query` returns a list of rows. `query-one` returns the first row, or
-`Err NotFound` if there is none, which suits the row that an address refers to.
-`run` returns the number of rows that it changed, or the changed rows if the
-statement has a `RETURNING` clause. `fetch` therefore returns 1 for the first
-person and 0 for everybody after that, even if two people click the button at
-the same moment.
+`Err NotFound` if there is none, for example for the ID in an address. `run`
+returns the number of changed rows, or the rows themselves if there is a
+`RETURNING` clause. The result of `fetch` is therefore 1 for the first person
+and 0 for everybody after that, even if two people click the button at the same
+moment.
 
-Each `run` is a transaction. `transaction` groups several steps into one, which
-is committed as a whole or not at all:
+Each `run` is a transaction. Several steps can be combined with `transaction`,
+and are then committed together or not at all:
 
 ```cinch
   transaction db (\_ -> do
@@ -178,23 +178,22 @@ is committed as a whole or not at all:
     start-over db days person.id)
 ```
 
-Everything that uses `db` before this function returns is part of the
-transaction, including the functions that it calls. If a step fails or the
-function returns an `Err`, the transaction is rolled back. The server sends
-messages to other pages after the commit, so they never announce a change that
-was rolled back.
+Everything that's done with `db` in this function, or in a function that's
+called there, is part of the transaction. If a step fails or the result is an
+`Err`, the transaction is rolled back. Messages to other pages are only sent
+after the commit, so they're never about a change that was rolled back.
 
 ## Database failures
 
-A statement can fail for these reasons:
+These are the reasons why a statement can fail:
 
 | Failure | Cause |
 | --- | --- |
-| `Taken` | another row already has this value, which violates a `UNIQUE` or primary key constraint |
-| `Dangling` | the row that a foreign key refers to doesn't exist, or other rows still refer to this one |
-| `Unfit` | a `CHECK`, `NOT NULL` or `EXCLUDE` constraint or a trigger rejects a value |
-| `Busy` | somebody else is changing the same data, or the statement took longer than a second or two. Trying again can succeed |
-| `Away` | the database can't be reached, or its disk is full |
+| `Taken` | there is another row with this value, in violation of a `UNIQUE` or primary key constraint |
+| `Dangling` | there is no row for the value of a foreign key, or there are still references to this row |
+| `Unfit` | a value violates a `CHECK`, `NOT NULL` or `EXCLUDE` constraint, or is rejected by a trigger |
+| `Busy` | the same data is being changed by somebody else, or the statement took longer than a second or two. Trying again can succeed |
+| `Away` | the database can't be reached, or the disk is full |
 | `Unsure` | the connection broke during the commit, so the change may or may not have been saved |
 | `Fault` | an error in the program |
 
@@ -202,20 +201,21 @@ A statement can fail for these reasons:
 the name of the column, such as `choice.name`. `Dangling` contains a name only
 on PostgreSQL.
 
-A rule that involves several rows, such as bookings that can't overlap, needs a
-trigger on SQLite. If the trigger executes `RAISE(ABORT, 'booking_overlap')`,
-the change fails with `Unfit "booking_overlap"`. On PostgreSQL, an `EXCLUDE`
-constraint with this name has the same result, and so does a trigger with
+On SQLite, a trigger is required for a rule about several rows, such as bookings
+that can't overlap. With `RAISE(ABORT, 'booking_overlap')` in the trigger, the
+failure is `Unfit "booking_overlap"`. On PostgreSQL, the failure is the same for
+an `EXCLUDE` constraint with this name, or for a trigger with
 `RAISE EXCEPTION 'booking_overlap'`.
 
-The page of the poll [displays a message](live-application.md#failures) for each
-of these failures. The poll's own code only handles `Taken`, to display the
-message beside the field. If somebody opens the page while the database is
-`Away` or `Busy`, the status is 503.
+For each of these failures, [a message is
+displayed](live-application.md#failures) on the page of the poll. Only `Taken`
+is handled in the code of the poll, so that the message is beside the field. If
+somebody opens the page while the database is `Away` or `Busy`, the status is
+503.
 
-In your own code, `what-to-say` returns a message for people, and `explain`
-returns one for the log. The second one can contain values from the statement,
-so don't display it on a page.
+In your own code, use `what-to-say` for a message to people, and `explain` for
+one in the log. The latter can contain values from the statement, so don't
+display it on a page.
 
 ## SQL errors
 
@@ -235,15 +235,15 @@ perl -pi -e 's/SET vote = votes \+ 1/SET votes = votes + 1/' statements.sql
 maratus schema --check
 ```
 
-`--check` writes nothing, and fails if `src/schema.cinch` is out of date. Use it
-in CI.
+In CI, run `maratus schema --check`. Nothing is written, and the command fails
+if `src/schema.cinch` is out of date.
 
 ## Permissions for rows
 
-Each statement declares who can see the rows of every table that it uses. The
-line `-- open: speaker` declares that everybody can see all rows of the table
-`speaker`. For any other table, the statement needs a condition with `may_see`
-and the ID of the row:
+In each statement, you declare who can see the rows of the tables in it. The
+line `-- open: speaker` means that everybody can see all rows of the table
+`speaker`. For any other table, a condition with `may_see` and the ID of the row
+is required:
 
 ```sql
 -- name: programme
@@ -255,32 +255,32 @@ LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
 WHERE talk.event_id = :event AND may_see(talk.id)
 ```
 
-Every row of the table has to pass `may_see`. Put the condition in the `WHERE`
-clause, or in the `ON` clause of the join that adds the table, and combine it
-with other conditions by `AND`. A table with neither `may_see` nor an `-- open:`
-line is an error. This includes the tables in subqueries, and each occurrence of
-a table that's used twice. A view only supports the `-- open:` line.
+The condition has to apply to every row of the table. Put it in the `WHERE`
+clause, or in the `ON` clause of the join with this table, and combine it with
+other conditions by `AND`. A table with neither `may_see` nor an `-- open:` line
+is an error. This includes the tables in subqueries, and each occurrence of a
+table that's used twice. For a view, only the `-- open:` line is supported.
 
-The program passes a function that returns the condition for each table, as in
-`query db (programme sees event)`. With [resources](resources.md), `policies`
-creates this function from their permissions.
+A function that returns the condition for each table is passed to the statement,
+as in `query db (programme sees event)`. With [resources](resources.md), this
+function is created from the permissions by `policies`.
 
 ## Changes without SQL
 
-Simple changes don't need a statement of their own. The generated module also
-contains every table and column as a value, and the functions in
-[maratus/data/table](../src/maratus/data/table.cinch) insert, update, delete and
-count rows:
+No statement is required for simple changes. The generated module also contains
+every table and column as a value, and rows can be inserted, updated, deleted
+and counted with the functions in
+[maratus/data/table](../src/maratus/data/table.cinch):
 
 ```cinch
     edda <-? add-row db account-table [give account.name "Edda Editor", give account.email "edda@example.org", give account.role account-role.editor]
 ```
 
-They all return a `Result`: `add-row` returns the ID of the new row, and
-`change-rows`, `remove-rows` and `count-rows` return the number of rows.
+They all return a `Result`: the ID of the new row for `add-row`, and the number
+of rows for `change-rows`, `remove-rows` and `count-rows`.
 
-`account-role.editor` is one of the strings that a `CHECK` constraint allows in
-this column, so a string that the database would reject doesn't compile.
+`account-role.editor` is one of the strings in the `CHECK` constraint of this
+column, so any other string is a compile error.
 
 ## Column types
 
@@ -292,30 +292,31 @@ this column, so a string that the database would reject doesn't compile.
 | `Date` | `TEXT CHECK (starts_on IS date(starts_on))` | `date` |
 | `Timestamp` | `INTEGER` with a name that ends in `_at`, in microseconds since 1970 | `timestamptz` |
 | `Id Choice` | `INTEGER PRIMARY KEY AUTOINCREMENT`, or a reference to one | `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, or a reference to one |
-| a type of its own | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
+| a separate type | `TEXT CHECK (state IN ('draft', 'published'))` | `text CHECK (state IN ('draft', 'published'))` |
 
-Maratus reports an error for any other type. It also requires SQLite tables to
-be `STRICT`, because other tables accept a string in a numeric column.
+Any other type is an error. SQLite tables have to be `STRICT`, because otherwise
+a string can be stored in a numeric column.
 
 ## The SQLite file
 
-The program stores its data in `build/data.db`, or in the file that you specify:
+The database is `build/data.db`, or the file that you specify:
 
 ```sh skip
 maratus serve --database /srv/votes/data.db
 ```
 
-The program runs one statement at a time over a single connection. SQLite
-doesn't support concurrent writes in any case. To copy the file while the
-program runs, use `VACUUM INTO` or the `.backup` command of `sqlite3`, because
-the latest changes can be in a second file beside it, the write-ahead log.
+Statements are run one at a time over a single connection. Concurrent writes
+aren't possible with SQLite in any case. To copy the file while the program is
+running, use `VACUUM INTO` or the `.backup` command of `sqlite3`, because the
+latest changes can be in a second file beside it, the write-ahead log.
 
 ## Tests
 
-`on-sqlite` runs stories against a new database in memory. `explore-data` tries
-the steps in every order, with a new database for each.
-[Testing](testing.md#databases) describes both. In the second story, Edda offers
-to fetch the soup while Vera's page still displays the button for it:
+With `on-sqlite`, stories are run against a new database in memory. With
+`explore-data`, the steps are tried in every order, each time with a new
+database. Both are described in [Testing](testing.md#databases). In the second
+story, Edda offers to fetch the soup while the button for it is still on Vera's
+page:
 
 ```cinch title="tests/poll.cinch"
 import effect/stm (STM)
@@ -367,9 +368,9 @@ ok      every list is up to date (all … states up to 3 steps)
 
 ## PostgreSQL
 
-The folder that contains the migrations determines which database a project
-uses. To run the poll on PostgreSQL, replace its two migrations with this one,
-which uses PostgreSQL's types. The statements stay the same:
+Which database is used in a project depends on the folder with the migrations.
+To run the poll on PostgreSQL, replace the two migrations with this one. The
+types are those of PostgreSQL, and the statements stay the same:
 
 ```sh
 rm -r migrations/sqlite
@@ -397,10 +398,9 @@ perl -pi -e 's|testing/sqlite|testing/postgres|; s|on-sqlite|on-postgres|' tests
 maratus test
 ```
 
-`maratus test` starts a temporary PostgreSQL server for the tests, and
-`maratus schema` starts one to generate the module. `maratus postgres` runs a
-server for development. It only listens on a Unix socket, and its user `admin`
-has no password:
+For `maratus test` and `maratus schema`, a temporary PostgreSQL server is
+started. To start a server for development, use `maratus postgres`. It's only
+available through a Unix socket, and there is no password for the user `admin`:
 
 ```sh skip
 maratus postgres start build/postgres
@@ -408,24 +408,26 @@ maratus dev
 maratus postgres stop build/postgres
 ```
 
-To connect to another server, pass `with-database` a setting such as
-`/run/postgresql/.s.PGSQL.5432?user=votes&database=votes`. A program can only
-connect through a Unix socket on the same machine, not over a network. The
-setting can also contain a `password`. Other users of the machine can read the
-arguments of a program, so keep the password in an environment variable or a
-file, and assemble the setting in the program.
+To connect to another server, pass a setting such as
+`/run/postgresql/.s.PGSQL.5432?user=votes&database=votes` to `with-database`.
+The server has to be on the same machine, because only connections through a
+Unix socket are supported. The setting can also contain a `password`. The
+arguments of a program are visible to other users of the machine, so keep the
+password in an environment variable or a file, and assemble the setting in the
+program.
 
-A program uses one connection and runs one statement at a time on PostgreSQL
-too.
+On PostgreSQL too, statements are run one at a time over a single connection.
 
 ## Supporting both databases
 
-An application that others install can leave the choice of database to them. It
-has migrations in both folders. Maratus checks that they create the same tables,
-and that each statement works on both databases with the same types. Constraints
-also need the same names. The names that PostgreSQL generates are accepted, such
-as `choice_name_key` for the `UNIQUE` constraint of the column `name`.
+If other people install your application, you can leave the choice of database
+to them. Write migrations for both, one in each folder. The tables and the names
+of the constraints have to be the same, and each statement has to be valid on
+both databases with the same types. This is checked when the module is
+generated. Names that are generated by PostgreSQL are accepted, such as
+`choice_name_key` for the `UNIQUE` constraint of the column `name`.
 
-`with-database` from [maratus/data/open](../src/maratus/data/open.cinch) then
-accepts `sqlite:FILE` or `postgres:SOCKET`. The [admin
-example](../examples/admin) supports both databases and runs its tests on each.
+Then use `with-database` from
+[maratus/data/open](../src/maratus/data/open.cinch), with `sqlite:FILE` or
+`postgres:SOCKET` as the setting. The [admin example](../examples/admin) can be
+run on both databases, and is tested on each.

@@ -1,7 +1,7 @@
 # Installing
 
-Maratus runs on Linux (x86-64 and ARM) and on macOS (Apple silicon). Continuous
-integration tests it on Ubuntu 26.04 and macOS 26.
+The supported platforms are Linux (x86-64 and ARM) and macOS (Apple silicon).
+Continuous integration runs on Ubuntu 26.04 and macOS 26.
 
 You need Git, curl, [mise](https://mise.jdx.dev/), and a C library and linker:
 
@@ -10,8 +10,8 @@ sudo apt install build-essential   # Ubuntu 26.04
 xcode-select --install             # macOS
 ```
 
-There is no release yet, so you run Maratus from a checkout. mise installs the
-remaining tools:
+There is no release yet, so Maratus is run from a checkout. The remaining tools
+are installed with mise:
 
 ```sh skip
 git clone https://github.com/benswift/maratus.git
@@ -21,48 +21,50 @@ mise run setup
 . ./env.sh
 ```
 
-`mise run setup` builds the Cinch compiler, compiles Maratus as a library, and
-builds the `maratus` command. The first run takes several minutes. Sourcing
-`env.sh` adds `maratus` and the compiler to `PATH` for the current shell. In
-each new terminal, source it in this folder before you change to your project.
+During `mise run setup`, the Cinch compiler and the `maratus` command are built,
+and Maratus is compiled as a library. The first run takes several minutes.
+Source `env.sh` to add `maratus` and the compiler to the `PATH` of the current
+shell. In each new terminal, do this in the Maratus folder before you change to
+your project.
 
 ## Creating a project
 
-`maratus new` creates a project in any folder, from one of five templates:
+Use `maratus new` to create a project in any folder, from one of five templates:
 
 ```sh
 maratus new garden              # a static site from a folder of Markdown
-maratus new kitchen --code      # a static site with its own Cinch program
+maratus new kitchen --code      # a static site with a Cinch program
 maratus new lunch --live        # a live application
 maratus new votes --data        # a live application with a database
 maratus new canteen --accounts  # a live application with a database and user accounts
 ```
 
-All of them use the same commands:
+The commands are the same for all of them:
 
-| Command | Description |
+| Command | Use it to |
 | --- | --- |
-| `maratus dev` | runs a development server, which rebuilds the project and reloads the page after a change |
-| `maratus build` | builds a site into `dist`, or an application into `build/dev` |
-| `maratus serve` | serves the built site, or runs the application |
-| `maratus check` | reports errors in the program, the content and the links, without writing the site |
-| `maratus test` | compiles and runs the programs in `tests` |
+| `maratus dev` | start a development server. After each change, the project is rebuilt and open pages are reloaded |
+| `maratus build` | build a site into `dist`, or an application into `build/dev` |
+| `maratus serve` | serve the built site, or start the application |
+| `maratus check` | find errors in the program, the content and the links, without writing the site |
+| `maratus test` | compile and run the programs in `tests` |
 
-You can leave `maratus dev` running while you use the others. `maratus serve`
-uses the same port, 4000, unless you choose another one with `--port`.
-`maratus COMMAND --help` lists all options.
+You can leave `maratus dev` running while you use the others. The default port
+of both `maratus dev` and `maratus serve` is 4000, so choose another one with
+`--port` if both are running. For a list of all options, run
+`maratus COMMAND --help`.
 
-With `--release`, `maratus build` and `maratus test` compile an optimised
-program, which takes a minute or two. For an application,
-`maratus serve --release` runs it, and `build/release` contains it.
+Add `--release` to `maratus build` or `maratus test` for an optimised program,
+which takes a minute or two to compile. An optimised application is in
+`build/release`, and can be started with `maratus serve --release`.
 
-`maratus slides` checks, prints and exports [slides](decks.md), `maratus schema`
-and `maratus postgres` work with [databases](databases.md), and `maratus docs`
-generates the manual of a Cinch package.
+There are further commands for [slides](decks.md) (`maratus slides`),
+[databases](databases.md) (`maratus schema` and `maratus postgres`), and manuals
+of Cinch packages (`maratus docs`).
 
 ## package.toml
 
-A project with a Cinch program has a manifest, `package.toml`:
+The manifest of a project with a Cinch program is `package.toml`:
 
 ```toml
 schema = 2
@@ -78,15 +80,15 @@ modules = [{ name = "main", path = "src/main.cinch" }]
 site = "src/main.cinch"
 ```
 
-`site` names the program that generates a static site. An application has `main`
-there instead.
+`site` is the path of the program for a static site. For an application, the key
+is `main` instead.
 
-The dependency on Maratus resolves to the checkout that the `maratus` command
-belongs to, or to the one in `MARATUS_HOME` if that's set. These dependencies
-also need only a version:
+The dependency on Maratus is resolved to the checkout of the `maratus` command,
+or to the one in `MARATUS_HOME` if that's set. A version is also enough for
+these dependencies:
 
 - `"cinch/postgres"` and `"benswift/sqlite"`, which are bundled with Maratus
-- the other packages that ship with the compiler, such as `"cinch/cli"`
+- the other packages in the repository of the compiler, such as `"cinch/cli"`
 
-`maratus` doesn't download packages, so any other dependency needs a path, as in
-`"somebody/shapes" = { path = "../shapes" }`.
+Packages aren't downloaded, so a path is required for any other dependency, as
+in `"somebody/shapes" = { path = "../shapes" }`.
