@@ -276,6 +276,20 @@ for (const [name, headers] of [
   ["a page without an origin", {}],
   ["an origin that only starts like ours", { Origin: `${origin}.evil.example` }],
 ]) check(`${name} can't connect`, (await connect(origin, "/", headers)).status === 403);
+// Somebody on the way can show any page at http:// and the name of a site with HTTPS.
+for (const [name, status, headers] of [
+  ["a page with HTTPS", 101, { Origin: "https://lunch.example" }],
+  ["one without it, on a site that has none", 101, { Origin: "http://lunch.example" }],
+  ["the same through a proxy", 101, { Origin: "http://lunch.example", "X-Forwarded-Proto": "http" }],
+  ["one without it, though the proxy has it", 403, { Origin: "http://lunch.example", "X-Forwarded-Proto": "https" }],
+  ["one without it, though the cookie is from one with it", 403, { Origin: "http://lunch.example", Cookie: "__Host-session=somebody" }],
+  ["one without it, as Firefox marks it", 403, { Origin: "http://lunch.example", "Sec-Fetch-Site": "cross-site" }],
+  ["one on this computer", 101, { Origin: origin, Host: new URL(origin).host, "X-Forwarded-Proto": "https" }],
+]) {
+  const one = await connect(origin, "/", { Host: "lunch.example", ...headers });
+  one.socket.destroy();
+  check(`${name} ${status === 101 ? "can" : "can't"} connect`, one.status === status, one.status);
+}
 {
   const cookie = { Cookie: "session=somebody" };
   const [other, same] = await Promise.all([open("/", { Origin: origin, ...cookie }), open("/")]);

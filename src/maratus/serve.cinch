@@ -32,7 +32,7 @@ import text/sha256 as sha256
 import text/url (query-unescape)
 import text/url/query as query
 
-import maratus/addresses (encoded)
+import maratus/addresses (encoded, is-near)
 import maratus/each (each, fold-each)
 import maratus/failure (Elsewhere, Failure, Forbidden, NotFound, Rejected, is-passing)
 import maratus/files as files
@@ -603,12 +603,28 @@ more-from form at left = left == 0 || (
 
 -- | Whether a page of ours sent this, going by `Origin`, which scripts can't change. It's also
 -- the only thing that keeps other sites from opening a WebSocket with the reader's cookie.
+--
+-- Somebody on the way can put any page at `http://` and our name, and Firefox sends our cookie from
+-- there. So a site with HTTPS has no pages at `http://`.
 from-our-site: App s -> WireRequest -> Bool
 from-our-site app request = case http/req-header request "Origin" of
   None -> False
   Some origin ->
     let host = http/req-host request
-    in origin == string/concat "https://" host || origin == string/concat "http://" host || elem origin app.origins
+    in case () of
+      _ | elem origin app.origins || origin == string/concat "https://" host -> True
+      _ | origin == string/concat "http://" host -> is-near host || not (has-https app request)
+      _ -> False
+
+-- | Whether a request from a page at `http://` and our name came to us over HTTPS. A proxy can say
+-- so. The browser shows it with a cookie that it only sends over HTTPS, or by calling the page
+-- another site.
+has-https: App s -> WireRequest -> Bool
+has-https app request =
+  let header = \name -> scan/string-downcase-ascii (maybe "" identity (http/req-header request name))
+  in is-some (http/req-cookie request (string/concat "__Host-" app.cookie))
+    || header "Sec-Fetch-Site" == "cross-site"
+    || scan/string-starts-with "https" (header "X-Forwarded-Proto")
 
 -- Live connections
 
