@@ -1,76 +1,74 @@
-# An administration for a school
+# School administration
 
-This application keeps the people, publications, events, talks, projects and
-tags of an invented school, in SQLite or PostgreSQL. Its lists, forms and pages
-come from the framework, which makes them from a declaration for each table.
-[Resources](../../guides/resources.md) explains how.
+This application manages the people, publications, events, talks, projects and
+tags of a fictional school, in SQLite or PostgreSQL. Maratus generates its
+lists, forms and pages from a declaration for each table, as the guide on
+[resources](../../guides/resources.md) describes.
 
 In this folder:
 
 ```sh
-. ../../env.sh                             # puts maratus on the path
-maratus dev                               # with a new SQLite file and invented people
+. ../../env.sh                            # adds maratus to PATH
+maratus dev                               # creates a SQLite database with sample data
 
 maratus postgres start build/postgres     # starts PostgreSQL, and prints its SOCKET
-maratus dev --database postgres:SOCKET    # the same on PostgreSQL
+maratus dev --database postgres:SOCKET    # runs the application on PostgreSQL
 maratus postgres stop build/postgres
 ```
 
-Both show the application at `http://localhost:4000`. The SQLite file is
-`build/admin.db`. If you delete it, the next start makes a new one with the same
-people.
+The application runs at `http://localhost:4000`. The SQLite database is
+`build/admin.db`. If you delete it, the next start creates a new one with the
+same sample data.
 
 ## Accounts
 
-| Account | Sees | Can change |
+| Account | Can see | Can change |
 | --- | --- | --- |
-| Vera Viewer | what's published | nothing |
-| Edda Editor, Eno Editor | what's published, and their own drafts | what they own. They can also add rows and tags |
+| Vera Viewer | published rows | nothing |
+| Edda Editor, Eno Editor | published rows, and their own drafts | their own rows. They can also add rows and tags |
 | Ada Admin | everything | everything except their own account |
 
-Whoever adds a row owns it, and it starts as a draft. A published row has to
-become a draft again before anybody can delete it. Only admins give a row to
-another owner, rename or delete a tag, and change accounts. When an account
-changes, the pages that are open with it change at once.
+Whoever adds a row becomes its owner, and the row starts as a draft. A published
+row has to become a draft again before anybody can delete it. Only admins can
+change the owner of a row, rename or delete tags, and change accounts. When an
+account changes, the open pages of that person update immediately.
 
-**Signing in is only for a demonstration.** The page lists the accounts, and a
-click on one is enough. Don't let other people reach this server, and don't put
-real data into it. Everything else about [accounts](../../guides/accounts.md) is
-the framework's. Without the two lines for `/sign-in` in `src/admin/site.cinch`,
-people get its page for passkeys and passwords.
+**The sign-in page is only for demonstration.** It lists the accounts, and a
+click on one of them signs you in without a password. Don't expose this server
+to other people, and don't store real data in it. Everything else about
+[accounts](../../guides/accounts.md) comes from the framework. If you remove the
+two routes for `/sign-in` from `src/admin/site.cinch`, the framework's page for
+passkeys and passwords appears instead.
 
-## Where things are
+## Files
 
-- `migrations/sqlite` and `migrations/postgres` have the tables. After a change
-  there or in `statements.sql`, the next build compares both databases, checks
-  the statements on both, and writes `src/admin/schema.cinch`
-- `src/admin/resources.cinch` declares what the tables don't say: labels,
-  checks, links between tables, what a list shows, and the actions
-- `src/admin/subjects.cinch` says which rows of a table somebody may see, and
-  `rights.cinch` has the rules for the three roles that it uses
-- `src/admin/site.cinch` has the addresses. `each-resource` there is the list of
-  all resources
-- `src/admin/programme.cinch` is a page written by hand, the programme of an
-  event at `/events/2/programme`. Its statement is in `statements.sql`
-- `src/admin/seed.cinch` has the invented people
+| File | Contents |
+| --- | --- |
+| `migrations/sqlite`, `migrations/postgres` | the tables. After a change here or in `statements.sql`, the next build compares both databases, checks the statements on each, and generates `src/admin/schema.cinch` |
+| `src/admin/resources.cinch` | the resources, with their labels, validation, relationships, lists and actions |
+| `src/admin/subjects.cinch` | the rows of each table that somebody can see, based on the rules for the three roles in `rights.cinch` |
+| `src/admin/site.cinch` | the routes, and `each-resource`, the list of all resources |
+| `src/admin/programme.cinch` | a handwritten page, the programme of an event at `/events/2/programme`, with its own statement in `statements.sql` |
+| `src/admin/seed.cinch` | the sample data |
 
-Another resource needs a migration for each database, a declaration, and a line
-in `each-resource`. Projects came last, and took 15 lines of Cinch.
+To add a resource, write a migration for each database and a declaration, and
+add a line to `each-resource`. Projects were added last, in 15 lines of Cinch.
 
 ## Tests
 
-`mise run test:admin` runs all of these on both databases, in two to three
-minutes. With `--release` after it, they run against optimised builds. After
-`maratus build`, each also runs by itself. A WORD picks the parts that have it
-in their name:
+`mise run test:admin` runs all tests on both databases, and
+`mise run test:admin --release` runs them against optimised programs. After
+`maratus build`, you can also run each kind of test by itself. `WORD` selects
+the tests whose names contain it:
 
 ```sh
-maratus test                                           # policies and actions, without a server
-maratus postgres run node tests/http.mjs [WORD]...      # what each role gets, and forged requests
+maratus test                                            # permissions and actions, without a server
+maratus postgres run node tests/http.mjs [WORD]...      # responses for each role, and forged requests
 maratus postgres run node tests/browser.mjs [WORD]...   # several people in Chrome
-maratus postgres run node tests/failures.mjs [WORD]...  # databases and disks that fail
+maratus postgres run node tests/failures.mjs [WORD]...  # failing databases and full disks
 ```
 
-`BROWSER=firefox` before `maratus` takes Firefox instead of Chrome.
-`mise run measure:admin` measures times, sizes and memory, and
-`mise run soak:admin` uses the application like 200 people for 10 minutes.
+With `BROWSER=firefox` before `maratus`, the browser tests use Firefox.
+`mise run measure:admin` measures response times, sizes and memory, and
+`mise run soak:admin` simulates 200 people who use the application for 10
+minutes.

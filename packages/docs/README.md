@@ -1,82 +1,86 @@
-# Manuals of Cinch packages
+# Documentation sites for Cinch packages
 
-`maratus docs` makes the manual of a Cinch package as a static site. It has the
-README and guides, a page for each public module with the types that the
-compiler checked and one with its source, and a search by name, by type and in
-the text. The pages work from a disk and in any folder of a site. Without
-JavaScript they only lack the search, and the search field then leads to a list
-of all names.
+`maratus docs` generates the manual of a Cinch package as a static site. A
+manual contains the package's README and guides, and two pages for each public
+module: a reference with the type-checked signatures, and the highlighted
+source. People can search for names, types and words in the text. The pages also
+work from a local disk and in any folder of a web server. Without JavaScript,
+only the search is missing, and the search field leads to an index of all names.
 
 ```sh
-. ./env.sh                                    # in a checkout of Maratus
+. ./env.sh                                   # in a checkout of Maratus
 maratus docs path/to/package                 # writes path/to/package/build/docs
-maratus docs dev path/to/package             # shows it while you work on it
-maratus docs check path/to/package           # what it has, and what's wrong
+maratus docs dev path/to/package             # serves it, and updates open pages
+maratus docs check path/to/package           # lists contents and problems
 maratus docs all path/to/packages --out public
 ```
 
-`maratus docs --help` has the options. `docs all` makes a manual for each
-package that it finds, in `public/NAME/VERSION`, with a page that lists them.
-Their types link to each other's pages. `results.json` says how it went for each
-one, and the command ends with 1 if a package has no manual.
+`maratus docs --help` lists the options. `docs all` generates a manual for each
+package that it finds, in `public/NAME/VERSION`, and an index of the packages.
+Types link to the manuals of the other packages. `results.json` contains the
+result for each package, and the command exits with status 1 if a package has no
+manual.
 
-## What it reads
+## Input files
 
-- `package.toml` for the name, the version and the modules. A module with
-  `exposed = false` has no page. Its source has one if something links to it,
-  such as a public module that exports a name from there
-- `README.md`, `CHANGELOG.md`, and the Markdown files in `guides` and `docs`.
-  Links between them, to modules and to pictures lead to the right page. A link
-  to any other file leads to the package's repository, if the package is a clean
-  checkout of a revision that has been pushed, or `--source` says where it is
-- comments that start with `-- |`. A name in backticks becomes a link if the
-  module knows it, and `symbol:shapes/round.Circle` names something elsewhere.
-  In a module without such comments, any comment above a declaration counts
+- `package.toml` contains the name, the version and the modules. A module with
+  `exposed = false` has no reference page. Its source has a page if something
+  links to it, such as a public module that exports a name from it.
+- `README.md`, `CHANGELOG.md` and the Markdown files in `guides` and `docs`
+  become pages. Links between them, to modules and to images lead to the
+  corresponding pages. A link to any other file leads to the package's
+  repository, if the package is a clean checkout of a pushed revision or
+  `--source` specifies the URL.
+- Doc comments in the source start with `-- |`. A name in backticks becomes a
+  link if it's in scope in the module, and `symbol:shapes/round.Circle` links to
+  a name in another module. In a module without doc comments, any comment above
+  a declaration counts as one.
 
-Comments are Markdown too. Lines that are set off by two spaces after an empty
-line are code, as in Cinch's own library. Each part of it that can be read as
-Cinch has colours. In the README and in guides, code only does after
-` ```cinch `. A table needs `name | sides` without a `|` at the start of its
-lines, because `-- |` begins a new comment.
+Doc comments are Markdown too. As in Cinch's standard library, lines after an
+empty line that are indented by two spaces are code, and each part that can be
+parsed as Cinch is highlighted. In the README and in guides, only blocks that
+start with ` ```cinch ` are highlighted. The lines of a table can't start with
+`|`, because `-- |` starts a new doc comment, so write `name | sides`.
 
-A block of code that starts with ` ```cinch test ` is an example that runs with
-`--examples`. After `--- expect` comes what it should write, and after
-`--- error` a part of the compiler's message. The page of a name says if its
-example fails.
+A block that starts with ` ```cinch test ` is an example, which `--examples`
+runs. The expected output follows a line with `--- expect`, and a part of the
+expected compiler error a line with `--- error`. If an example fails, the page
+says so beside the name that it belongs to.
 
-`report.html` in each manual lists modules with errors, links that lead nowhere,
-examples that fail and names without a comment.
+`report.html` in each manual lists modules with errors, broken links, failed
+examples, and names without a doc comment.
 
 ## How it works
 
 The first step compiles the package, because the types come from the compiler's
-interface files. That runs the package's compile-time rules, and its examples if
-you ask for them. The comments and lines come from the reader that Cinch's own
-website uses, and that one needs Node. The result is a folder of JSON with the
-sources and guides.
+interface files. This runs the package's compile-time rules, and with
+`--examples` its examples. Comments and line numbers come from the parser of
+Cinch's own website, which needs Node. The result is a folder with the sources,
+the guides and JSON files.
 
-The second step makes pages from such a folder, without running anything from
-it. It trusts none of it: HTML in a comment or a guide shows as text, links
-can't run scripts, and a name that would lead out of the manual is an error.
-Pictures can be PNG, JPEG, GIF, WebP or AVIF. SVG files are left out, because
-they can have scripts in them. Pages also have a content security policy that
-only allows the manual's own script.
+The second step generates pages from such a folder, without running anything
+from it. It treats the whole folder as untrusted: HTML in comments and guides is
+escaped, links can't run scripts, and a name that would lead to a path outside
+the manual is an error. Images can be PNG, JPEG, GIF, WebP or AVIF. SVG files
+are omitted, because they can contain scripts. The pages also have a content
+security policy that only allows the manual's own script.
 
-The second step takes the output of the compiler's `cinch doc extract` too. Such
-a manual says that its signatures haven't been checked.
+The second step also accepts the output of the compiler's `cinch doc extract`.
+Such a manual states that its signatures haven't been type-checked.
 
-Colours for Cinch come from the parser that editors use, so a type looks
-different from a constructor, and HTML in `html!{…}` has its own.
-[tree-sitter](https://tree-sitter.github.io/tree-sitter/) makes it from Cinch's
-grammar when `mise run setup` runs.
+The syntax highlighting uses the same parser as editors, so types and
+constructors have different colours, and so does the HTML in `html!{…}`.
+`mise run setup` generates the parser from Cinch's grammar with
+[tree-sitter](https://tree-sitter.github.io/tree-sitter/).
 
-Matching names and types is code from
-[Cinch's website](https://github.com/iand675/cinch/blob/main/website/src/lib/hoogle-search.ts),
-under the Apache License 2.0. `mise run setup` puts it together with
+The search for names and types uses code from [Cinch's
+website](https://github.com/iand675/cinch/blob/main/website/src/lib/hoogle-search.ts),
+under the Apache License 2.0. `mise run setup` combines it with
 `client/search.js`.
 
 ## Tests
 
-`mise run test:docs` makes the manual of the package in `tests/package`, uses it
-in Chrome and Firefox from a disk and from a folder on a server, and then puts
-scripts into all of its data. It takes a minute.
+`mise run test:docs` generates the manual of the package in `tests/package`, and
+uses it in Chrome and Firefox, both from a local disk and from a folder on a
+server. It then injects scripts into all of the manual's data, and checks that
+none of them runs.

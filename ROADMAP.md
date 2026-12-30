@@ -2,32 +2,34 @@
 
 ## Done
 
-- **Sites.** A folder of Markdown is a site. A program can change its look, add
-  pages and check its content.
-- **Slides** in Markdown, with speaker notes, a whiteboard and a timer.
-- **Live pages** over a WebSocket, tested in Chrome and Firefox. A model of the
-  messages is checked in every order whenever the tests run.
-- **Data** in SQLite or PostgreSQL. Each statement in a project gets a type before
+- **Static sites** from a folder of Markdown. A Cinch program can change the
+  layout, add pages and validate the content.
+- **Slides** in Markdown, with speaker notes, a whiteboard and timers.
+- **Live pages** over a WebSocket, tested in Chrome and Firefox. The tests
+  include a model of the protocol that covers every order of its messages.
+- **Databases**: SQLite or PostgreSQL. SQL statements are type-checked before
   the program is compiled.
-- **Resources**: lists, forms, links, actions and rights from a declaration that
-  names each column once. If two people change the same row at the same time, no
-  text is lost.
-- **Accounts** with passkeys, passwords and links that work once, in the
+- **Resources**: lists, forms, relationships, actions and permissions from a
+  declaration of each table. Concurrent edits of the same row are merged field
+  by field.
+- **Accounts** with passkeys, passwords and single-use links, in the
   application's own database.
-- **Tests without a browser**: stories, and random walks through an application.
-- **Manuals** of Cinch packages, and Cinch as WebAssembly in a Vite project.
+- **Tests without a browser**: stories about what people do, and a search
+  through every order of their steps.
+- **Documentation sites** for Cinch packages, and a Vite plugin that compiles
+  Cinch to WebAssembly.
 
 ## Next
 
-**Faster builds.** A program links Maratus as a library that's compiled already.
-Its own modules, and those of Maratus for databases, are compiled after each
-change. Cinch's older compiler only does that with our patches. The one that's
-written in Cinch can build module by module, but not Maratus yet. In a trial, a
-change took 1.5 seconds with it when it stayed in memory. The missing parts belong
-in Cinch itself.
+**Faster builds.** Programs link Maratus as a precompiled library, so a build
+only compiles the project's own modules and Maratus's modules for databases.
+This needs patches to the seed compiler, the older of Cinch's two compilers. The
+newer one, which is written in Cinch, compiles modules separately, but can't
+build Maratus yet. In a trial with a compiler process that stayed in memory, a
+rebuild took 1.5 seconds. The missing features belong in Cinch itself.
 
 ## Later
 
-- **A release** that a project can use without a checkout of this repository.
-- A page in the browser that says why the program ended, and a reader for CSV
+- **A release** that projects can use without a checkout of this repository.
+- An error page in the browser when the program crashes, and a decoder for CSV
   files.
