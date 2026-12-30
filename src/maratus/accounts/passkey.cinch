@@ -9,9 +9,8 @@
 import algebra/semigroup
 import crypto/ecdsa as ecdsa
 import crypto/ed25519 as ed25519
+import crypto/p256 as p256
 import crypto/rsa as rsa
-import crypto/x509 (PubEd25519, PubP256, PubRsa)
-import crypto/x509 as x509
 import data/bytes (sha256-bytes)
 import data/bytes as bytes
 import data/bytes/build as build
@@ -22,6 +21,7 @@ import text/base64 as base64
 import text/hex as hex
 import text/json as json
 import text/parse (Failed, Parsed)
+import text/scan as scan
 
 import maratus/json (listed, object, text-in, within)
 import maratus/serve/parts (between)
@@ -101,13 +101,34 @@ id-in answer = either (\_ -> "") (\whole -> either (\_ -> "") as-text (bytes-in 
 
 -- | Whether the signature is from the key of this passkey.
 is-signed: (key: String) -> Shown -> Bool
-is-signed key answer = case from-text key of
+is-signed key answer = case maybe None key-in (from-text key) of
+  Some (P256 one) -> ecdsa/verify-der one (sha256-bytes answer.signed) answer.seal
+  Some (Ed25519 one) -> ed25519/verify one answer.signed answer.seal
+  Some (Rsa one) -> is-ok (rsa/verify-pkcs1v15 one rsa/Sha256 (sha256-bytes answer.signed) answer.seal)
   None -> False
-  Some known -> case x509/parse-pkix-public-key known of
-    Ok (PubP256 one) -> ecdsa/verify-der one (sha256-bytes answer.signed) answer.seal
-    Ok (PubEd25519 one) -> ed25519/verify (x509/ed25519-public-key-bytes one) answer.signed answer.seal
-    Ok (PubRsa one) -> is-ok (rsa/verify-pkcs1v15 one rsa/Sha256 (sha256-bytes answer.signed) answer.seal)
-    _ -> False
+
+-- | A public key of the kinds that `to-make` asks for.
+data Key
+  | P256 p256/PublicKey
+  | Ed25519 Bytes
+  | Rsa rsa/PublicKey
+
+-- | Read a SubjectPublicKeyInfo. All keys of a kind begin with the same bytes, except that there are
+-- two sizes in the beginning of an RSA key. Those have two bytes each, as from 2048 bits on: a much
+-- shorter key is too weak. The library's `crypto/x509` can read all of them, but brings everything
+-- about certificates into every program.
+key-in: Bytes -> Option Key
+key-in all =
+  let
+    size = bytes/len all
+    has = \at digits -> scan/string-starts-with digits (hex/encode (between all at size))
+  in case () of
+    _ | size > 1024 -> None
+    _ | size == 91 && has 0 "3059301306072a8648ce3d020106082a8648ce3d030107034200" -> to-option (map P256 (p256/public-key (between all 26 size)))
+    _ | size == 44 && has 0 "302a300506032b6570032100" -> Some (Ed25519 (between all 12 size))
+    _ | has 0 "3082" && number-at all 2 + 4 == size && has 4 "300d06092a864886f70d01010105000382" && number-at all 21 + 23 == size && has 23 "00" ->
+      to-option (map Rsa (rsa/parse-pkcs1-public-key (between all 24 size)))
+    _ -> None
 
 -- | The challenge in the client data, and all of it. The browser writes it, so a page can't make
 -- it up.
@@ -143,11 +164,11 @@ byte-at all at = if at < bytes/len all then bytes/get all at else 0
 
 -- | Whether a key can check signatures, and is for the algorithm that the browser names.
 is-usable: (key: Bytes) -> (algorithm: Json) -> Bool
-is-usable key algorithm = bytes/len key <= 1024 && (case (x509/parse-pkix-public-key key, algorithm) of
-  (Ok (PubP256 _), JNum -7) -> True
-  (Ok (PubEd25519 _), JNum -8) -> True
-  (Ok (PubRsa _), JNum -257) -> True
-  _ -> False)
+is-usable key algorithm = case (key-in key, algorithm) of
+  (Some (P256 _), JNum -7) -> True
+  (Some (Ed25519 _), JNum -8) -> True
+  (Some (Rsa _), JNum -257) -> True
+  _ -> False
 
 -- | The domain of an origin, which is the site of its passkeys.
 domain: (origin: String) -> String

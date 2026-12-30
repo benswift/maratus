@@ -25,6 +25,8 @@ const here = "https://lunch.example", site = "lunch.example";
 // Passkeys
 
 const challenge = text(randomBytes(32));
+/** How many bytes each public key of a kind has in common, apart from its sizes. */
+const frames = { "P-256": 27, Ed25519: 12, RSA: 32 };
 for (const kind of Object.keys(kinds)) {
   const mine = device(kind, here), other = device(kind, here);
   const made = (change) => ask("made", here, mine.make(mine.asked, change));
@@ -58,7 +60,15 @@ for (const kind of Object.keys(kinds)) {
   check(`${kind}: a new passkey with another identifier`, made({ id: randomBytes(32) }), "no: the authenticator data is about another passkey");
   check(`${kind}: a new passkey with a shorter identifier`, made({ id: Buffer.alloc(0) }), "no: the authenticator data is about another passkey");
   check(`${kind}: a new passkey for another algorithm`, made({ algorithm: -37 }), "no: the key isn't of a kind that was asked for");
-  check(`${kind}: a new passkey with a broken key`, made({ key: randomBytes(91) }), "no: the key isn't of a kind that was asked for");
+  const key = Buffer.from(mine.key, "base64url"), unusable = "no: the key isn't of a kind that was asked for";
+  check(`${kind}: a new passkey with a broken key`, made({ key: randomBytes(key.length) }), unusable);
+  check(`${kind}: one that has lost its last byte`, made({ key: key.subarray(0, -1) }), unusable);
+  check(`${kind}: one with another byte`, made({ key: Buffer.concat([key, Buffer.alloc(1)]) }), unusable);
+  check(`${kind}: one with a bit changed, for every byte before its numbers`, String(Array.from({ length: frames[kind] }, (_, at) => {
+    const wrong = Buffer.from(key);
+    wrong[at] ^= 1 << at % 8;
+    return made({ key: wrong });
+  }).filter((said) => said !== unusable).length), "0");
   check(`${kind}: a new passkey without a key`, made({ response: { publicKey: null } }), "no: there's no publicKey");
 
   check(`${kind}: somebody else's key`, shown({}, other.key), "no: it's signed by somebody else");
@@ -83,6 +93,15 @@ for (const kind of Object.keys(kinds)) {
 check("P-384, which nobody has asked for", ask("made", here, device("P-256", here).make(challenge, {
   key: generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey.export({ type: "spki", format: "der" }),
 })), "no: the key isn't of a kind that was asked for");
+{
+  const mine = device("P-256", here), off = Buffer.from(mine.key, "base64url");
+  off[90] ^= 1;
+  check("a point that isn't on the curve", ask("made", here, mine.make(challenge, { key: off })), "no: the key isn't of a kind that was asked for");
+}
+for (const [size, expected] of [[1024, "no: the key isn't of a kind that was asked for"], [3072, /^\S+ MIIBojAN/]]) {
+  const key = generateKeyPairSync("rsa", { modulusLength: size }).publicKey.export({ type: "spki", format: "der" });
+  check(`an RSA key with ${size} bits`, ask("made", here, device("RSA", here).make(challenge, { key })), expected);
+}
 check("an RSA key that takes long to check", ask("made", here, device("RSA", here).make(challenge, {
   key: createPublicKey({ key: { kty: "RSA", n: text(Buffer.alloc(2048, 255)), e: "AQAB" }, format: "jwk" }).export({ type: "spki", format: "der" }),
 })), "no: the key isn't of a kind that was asked for");
