@@ -28,7 +28,12 @@ function check(name, found, expected = true) {
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
 /** A person's page, with what these tests do on it. */
-const handy = (page, address) => Object.assign(page, {
+const handy = (page, address, { click } = page) => Object.assign(page, {
+  /** Waits for a button first that only the page's script shows. */
+  async click(selector) {
+    await page.until((selector) => document.querySelector(selector)?.checkVisibility(), { given: [selector] });
+    await click(selector);
+  },
   arrives: (path) => page.until((path) => document.readyState === "complete" && location.pathname === path, { given: [path] }),
   says: (selector, words) => page.until((selector, words) => document.querySelector(selector)?.textContent.includes(words), { given: [selector, words] }),
   visit: (path) => page.go(address + path),
@@ -41,6 +46,9 @@ const handy = (page, address) => Object.assign(page, {
     await page.click('form[action="/sign-out"] button');
     await page.arrives("/sign-in");
   },
+  /** Signs in with a device that somebody touches from now on. It can still answer what the page
+   *  has just asked before, and then there's nothing left to click. */
+  signInWithPasskey: () => page.click(withPasskey).catch(() => {}),
   async signIn(password) {
     await page.fill("#email", "admin@example.org");
     await page.fill("#password", password);
@@ -54,6 +62,15 @@ const savePassword = 'form[action="/account/password"] button', words = "four wo
 
 /** Gives a page a device with passkeys. Somebody touches it whenever it asks, or nobody does. */
 async function device(page) {
+  await page.before(() => {
+    const { credentials } = navigator, { get } = credentials;
+    window.asked = 0;
+    credentials.get = (...options) => {
+      const answer = get.apply(credentials, options);
+      window.asked++;
+      return answer;
+    };
+  });
   await page.send("WebAuthn.enable", { enableUI: false });
   const { authenticatorId } = await page.send("WebAuthn.addVirtualAuthenticator", { options: {
     protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
@@ -62,6 +79,9 @@ async function device(page) {
   const all = async () => (await page.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
   return {
     all,
+    /** Waits until the page has asked so many times for a passkey. It asks once by itself. */
+    asked: (times) => page.until((times) => window.asked >= times, { given: [times] }),
+    /** Counts for what the page asks from now on. */
     touched: (enabled) => page.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled }),
     recognises: (isUserVerified) => page.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified }),
     /** Adds a passkey that no site knows. */
@@ -117,18 +137,21 @@ async function withPasskeys(browser, address, link) {
 
   await phone.touched(false);
   await page.signOut();
+  await phone.asked(1);
   await phone.recognises(false);
   await phone.touched(true);
   await page.click(withPasskey);
   await page.says(".problem", "Nothing has happened");
   check("somebody whom the device doesn't recognise", await page.run(() => location.pathname), "/sign-in");
-  await phone.recognises(true);
+  // In this order, because the page is asking again by now.
   await phone.touched(false);
+  await phone.recognises(true);
   await page.visit("/sign-in?to=%2Faccounts");
+  await phone.asked(1);
   await page.click(withPasskey);
-  await pause(300);
+  await phone.asked(2);
   await phone.touched(true);
-  await page.click(withPasskey);
+  await page.signInWithPasskey();
   await page.arrives("/accounts");
   check("a second click on the button", true);
 
@@ -151,8 +174,9 @@ async function withPasskeys(browser, address, link) {
   await page.run(() => (location.href = "/account"));
   await page.arrives("/sign-in");
   check("the page for signing in says why", await page.run(() => document.querySelector("main p").textContent), "Sign in again to see or change how you do that.");
+  await phone.asked(1);
   await phone.touched(true);
-  await page.click(withPasskey);
+  await page.signInWithPasskey();
   await page.arrives("/account");
   await other.click(".dishes button");
   await other.until(() => document.querySelector(".dishes button").ariaPressed === "true");
@@ -169,8 +193,9 @@ async function withPasskeys(browser, address, link) {
   check("a passkey that's removed here goes from the device too", await phone.until((all) => all.length === 0));
 
   await page.signOut();
+  await phone.asked(1);
   await phone.add();
-  await page.visit("/account").catch(() => {});
+  await page.run(() => (location.href = "/account"));
   await page.says(".notice", "This passkey isn't in your account any more.");
   check("so does one that the site doesn't know", await phone.until((all) => all.length === 0));
   check("no complaints", [...page.complaints(404), ...other.complaints()], []);
