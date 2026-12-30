@@ -334,6 +334,11 @@ tags: [first]
     check("dev: it's gone", server.get("/posts/newer/")[0] == 404 and "newer" not in server.get("/posts/")[2])
     change("a public file", lambda: write(site / "public/robots.txt", "User-agent: x\n"), {"/robots.txt"})
     change("the site's title", lambda: write(site / "site.toml", 'title = "Other"\n'), {"/", "/posts/hello/"})
+    before = server.get("/posts/hello/")[2]
+    at = time.monotonic()
+    write(posts / "hello.md", (posts / "hello.md").read_text())
+    found = server.next("changed", at, 1)
+    check("dev: a file that's saved without a change", not found and server.get("/posts/hello/")[2] == before, found)
     at = time.monotonic()
     write(posts / "hello.md", "---\ntitle: a\ndate: never\n---\n")
     found = server.next("problems", at)
