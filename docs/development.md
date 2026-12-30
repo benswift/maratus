@@ -25,4 +25,4 @@ available tasks.
 - `upstream/` holds external packages and patches for two of them plus the
   compiler; `mise run setup` populates the directory and applies the patches
 - `vendor/` contains the C libraries for parsing Markdown (`cmark-gfm`) and YAML
-  (`libyaml`)
+  (`libyaml`), and for hashing passwords (`argon2`)
