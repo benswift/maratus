@@ -29,7 +29,7 @@ export function findCulprits(ir, exports, missing) {
     else if (current) for (const [, name] of line.matchAll(symbol)) current.add(plain(name));
   }
 
-  /** @type {Map<string, string | null>} each function that can be called, and its first caller */
+  /** @type {Map<string, string | null>} each function that is reachable from the exports, and its first caller */
   const reached = new Map(exports.map((name) => [name, null]));
   /** @type {Culprit[]} */
   const culprits = [];

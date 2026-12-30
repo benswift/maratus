@@ -43,7 +43,8 @@ const linkerFlags = [
   "--gc-sections",
   "--strip-all",
   "--allow-undefined",
-  // The stack is at the start of the memory, so that a stack overflow is an error at address 0.
+  // The stack is at the start of the memory and grows towards address 0, so a stack overflow is an
+  // access outside of the memory, and ends the call with an error.
   "--stack-first",
   "-z",
   "stack-size=65536",
@@ -291,7 +292,7 @@ async function explain({ imports, ir, exports, program, tools }) {
     const what = needs.some((symbol) => /^cinch_(alloc|free|drop)/.test(symbol))
       ? "the heap"
       : needs
-          .map((symbol) => (symbol === "cinch_panic" ? "panics" : `\`${symbol}\``))
+          .map((symbol) => (symbol === "cinch_panic" ? "the runtime function for panics" : `\`${symbol}\``))
           .join(", ");
     return `  ${where}: \`${name}\` depends on ${what}${through ? `, through ${through}` : ""}`;
   });

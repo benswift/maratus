@@ -50,7 +50,7 @@ test("a build contains the module as a hashed asset, without the source", async 
   assert.notDeepEqual(changed, [wasm], "an edit to an import didn't change the hash");
 });
 
-test("instances have separate memory, which can be increased and disposed of", async () => {
+test("instances have separate memory, can still be used after it has grown, and can be disposed of", async () => {
   const site = project(files);
   const { load } = await site.load("/src/count/counter.cinch?wasm");
   assert.equal(load(), load(), "the module is only compiled once");

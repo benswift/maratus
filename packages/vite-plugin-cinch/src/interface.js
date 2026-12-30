@@ -57,8 +57,8 @@ export function describe(module) {
     for (;;) {
       const last = /** @type {string} */ (seen.at(-1));
       if (last === "Handle") {
-        // A type alias for a handle is a separate type in TypeScript, so that a field can't be
-        // passed where a font is required.
+        // A type alias of `Handle` is declared as a separate type in TypeScript, so that a field
+        // can't be passed where a font is required.
         handles.add(name);
         return { typescript: name, wasm: "i32", conversion: "u32" };
       }
