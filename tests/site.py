@@ -564,11 +564,10 @@ main = do
 
 
 MORE = """import category/applicative (pure)
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import maratus/decode (Decoder, number, required, text)
+import maratus/html
+import syntax maratus/html as html
 import maratus/markdown/components (usual)
 import maratus/markdown/tree (Use)
 import maratus/problem (Checked)
@@ -586,14 +585,14 @@ more name = case split "/" name of
   "talks" : _ -> map Talk (required "place" text)
   _ -> pure Neither
 
-shows: Use -> SafeHtml -> Checked SafeHtml
-shows use content = if use.name == "Loud" then Ok (Html/render-html-safe (html!{<strong>{content}</strong>})) else usual use content
+shows: Use -> Html -> Checked Html
+shows use content = if use.name == "Loud" then Ok html!{<strong>{content}</strong>} else usual use content
 
-said: More -> Html/HtmlNode
+said: More -> Html
 said one = case one of
   Walk length -> html!{<b>{shown-number 1 length} km</b>}
   Talk place -> html!{<b>{place}</b>}
-  Neither -> Html/HtmlEmpty
+  Neither -> html!{}
 """
 
 
@@ -686,32 +685,24 @@ def everything(site: Path) -> None:
     write(site / "public/deck.css", ":root { --accent: teal; }\n")
 
 
-# All that markup can have, with a mistake at its end. The compiler makes one line of it, so the
-# place of that mistake is only right if Maratus reads all of it as the compiler does.
-WRONG = {
-    "html!": """
-everything: Html/HtmlNode
-everything = html!{<>
-  <!-- some "words" - and more --><p class="a" title='b "c" \\ &amp; ü' hidden data-x={1 + 2}>ü 🏰 &amp; "d" \\ @ $ &#123; &nope</p>
-  <br><input name="a" disabled><img src="b.png"/> <b>c</b>{" "}<i>d</i>
-  {map (\\one -> html!{<b class={one}>{one}</b> -- text
-    }) ["}", "\\"", "a"]} ${"e"} #{"f"} @{Html/render-html-safe html!{<b>g</b>}}
-  <button on:click={"h"} on-input={"i"}>{if '}' == '\\'' {- } -} then "j" -- }
-    else "k"}</button><b>{nothing-there}</b></>}
-""",
-    "live!": """
-everything: Live/LiveNode
-everything = live!{
-  <!-- some "words" - and more --><p class="a" title='b "c" \\ &amp; ü' hidden data-x={1 + 2} {[Live/live-attr "a" "b"]}>ü 🏰 &amp; "d" \\ @ $ # &#123; &nope</p>
-  <br><input name="a" disabled><hr/> <b>c</b>  <i>d</i>
+# Markup with everything that the grammar allows, and an error at its end. The compiler expands it
+# into a single line, so the position of the error is only right if `maratus/markup` parses all of
+# it as the compiler does.
+WRONG = """
+everything: Html
+everything = html!{
+  <!doctype html>
+  <!-- some "words" - and more --><p class="a" title='b "c" \\ &amp; ü' hidden data-x={1 + 2} lang="en" {[html-attr "a" "b"]}>ü 🏰 &amp; "d" \\ @ $ # &#123; &nope</p>
+  <br><input name="a" disabled><hr/><img src="b.png"/> <b>c</b>{" "}<i>d</i>
   @if {1 < 2} { <b>1</b>} @else {<b>2</b>} @if {1 < 2} {3}
   @for (one, _) in {[("}", 1), ("\\"", 2)]} { <i id={one}>{one}</i>
-    @for two in {map (\\part -> live!{<b>{part}</b>}) ["a"]} {{two}, } }
+    @for two in {map (\\part -> html!{<b>{part}</b>}) ["a"]} {{two}, } }
+  {map (\\one -> html!{<b class={one}>{one}</b> -- text
+    }) ["}", "\\"", "a"]}
   {if '}' == '\\'' {- } -} then "j" -- }
     else "k"} <b>{nothing-there}</b>
 }
-""",
-}
+"""
 
 
 def lunch(project: Path) -> None:
@@ -784,7 +775,7 @@ def code(home: Path) -> None:
     mistakes = {
         name: (source.replace(old, new), words, source.split(old)[0].count("\n") + 1)
         for name, old, new, words in (
-            ("a mistake in a template", "{shown-date (date-part time)}{changed}", "{shown-day (date-part time)}{changed}", "shown-day"),
+            ("a mistake in a template", "{day time}{changed}", "{dya time}{changed}", "dya"),
             ("a field that isn't there", "{one.description}</p>", "{one.descriptoin}</p>", "descriptoin"),
             ("a missing module", "import maratus/theme (", "import maratus/themes (", "no module called maratus/themes"),
         )
@@ -803,7 +794,7 @@ def code(home: Path) -> None:
         changed = pool.submit(club, home)
         same = pool.submit(run, home / "same", "build", "--drafts")
         run(home, "new", "lunch", "--live")
-        # It can name a package that Maratus brings along, and gets the same one.
+        # It can have a package that comes with the compiler, also Cinch's own one for the web.
         manifest = home / "lunch/package.toml"
         ours = '"benswift/maratus" = "0.1.0"\n'
         write(manifest, manifest.read_text().replace(ours, ours + '"cinch/web" = "0.1.0"\n'))
@@ -816,14 +807,13 @@ def code(home: Path) -> None:
             shutil.copytree(site, copy)
             write(copy / "src/pages.cinch", text)
             wrong[name] = pool.submit(run, copy, "build")
-        for name, project, file in (("html!", site, "src/pages.cinch"), ("live!", home / "lunch-tested", "src/poll.cinch")):
-            text = (project / file).read_text() + WRONG[name]
-            place = text.rindex("nothing-there")
-            copy = home / f"wrong-{name[:4]}"
-            shutil.copytree(project, copy, ignore=shutil.ignore_patterns("build"))
-            write(copy / file, text)
-            place = f"{file}:{text.count(chr(10), 0, place) + 1}:{place - text.rindex(chr(10), 0, place)}: unknown name nothing-there"
-            wrong[f"the place of a mistake in {name}"] = pool.submit(lambda copy, place: (place, run(copy, "check")), copy, place)
+        copy = home / "wrong-markup"
+        shutil.copytree(site, copy, ignore=shutil.ignore_patterns("build"))
+        text = (site / "src/pages.cinch").read_text() + WRONG
+        write(copy / "src/pages.cinch", text)
+        place = text.rindex("nothing-there")
+        place = f"src/pages.cinch:{text.count(chr(10), 0, place) + 1}:{place - text.rindex(chr(10), 0, place)}: unknown name nothing-there"
+        wrong_markup = pool.submit(run, copy, "check")
         status, said = run(site, "build")
         check("a build", status == 0 and {"index.html", "posts/hello/index.html"} <= names(site / "dist"), said)
         places = [one.text for one in xml.parse(site / "dist/sitemap-index.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
@@ -867,9 +857,8 @@ def code(home: Path) -> None:
             status, said = wrong[name].result()
             found = re.search(r"^src/pages\.cinch:(\d+)", said, re.M)
             check(name, status == 1 and found and int(found[1]) == line and words in said, said)
-        for name in WRONG:
-            place, (status, said) = wrong[f"the place of a mistake in {name}"].result()
-            check(f"the place of a mistake in {name}", status == 1 and place in said, (place, said))
+        status, said = wrong_markup.result()
+        check("the place of a mistake in markup", status == 1 and place in said, (place, said))
 
     # Its program can't be compiled, and that never worked before.
     at = time.monotonic()

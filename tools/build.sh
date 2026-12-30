@@ -31,7 +31,7 @@ fi
 # The compiler finds modules beside the program, so they're all linked there.
 rm -rf "$root"
 mkdir -p "$root" "$work/native"
-for entry in src/* "$CINCH_HOME"/packages/web/src/*; do
+for entry in src/*; do
     ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
 done
 if [ "$beside" = "$main" ]; then

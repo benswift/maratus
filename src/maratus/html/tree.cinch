@@ -1,0 +1,96 @@
+-- How `maratus/html` represents HTML, and the changes from one version of it to the next.
+import algebra/semigroup
+import data/char as char
+import data/list as list
+import data/string as string
+
+export Html (..), html-raw, html-frag, html-string
+export Change (..), changes
+
+-- | A piece of HTML, such as a page, an element or some text. `html!{…}` makes one.
+data Html = {
+  -- | All of it if there are no parts, and otherwise what comes before them
+  start: String,
+  parts: List Html,
+  end: String,
+}
+
+-- | HTML from a string that's written as it is. Everything else is escaped, so a string from a
+-- user or from another site needs a sanitiser before it can go through here.
+html-raw: String -> Html
+html-raw source = Html { start = source, parts = [], end = "" }
+
+-- | One piece after the other.
+html-frag: List Html -> Html
+html-frag parts = Html { start = "", parts, end = "" }
+
+-- | The HTML as a string.
+html-string: Html -> String
+html-string html = if is-empty html.parts && html.end == "" then html.start else string/concat-all (strings html [])
+
+-- | The strings of some HTML, in front of others.
+strings: Html -> List String -> List String
+strings html others = html.start : list/foldr (\part rest -> strings part rest) (html.end : others) html.parts
+
+-- Changes
+
+-- | A replacement in the HTML of a page: at this position, so many characters give way to a
+-- string. Both numbers count UTF-16 code units, as JavaScript does. The position is the one
+-- after all earlier changes.
+data Change = { at: Nat, gone: Nat, come: String }
+
+-- | The changes that turn the HTML of one version into that of the next, in order. If a list has
+-- another length than before, everything between its common start and its common end is replaced.
+changes: (before: Html) -> (after: Html) -> List Change
+changes before after = let found = (compared (Walk { at = 0, found = [] }) before after).found in reverse found
+
+-- | The position in the HTML of the next version, and the changes up to there, last first.
+data Walk = { at: Nat, found: List Change }
+
+compared: Walk -> Html -> Html -> Walk
+compared now before after =
+  replaced (parts-compared (replaced now before.start after.start) before.parts after.parts) before.end after.end
+
+parts-compared: Walk -> List Html -> List Html -> Walk
+parts-compared now before after =
+  if list/length-nat before == list/length-nat after then each-compared now before after
+  else
+    let
+      (start, old, new) = past-same 0 before after
+      (end, old-reversed, new-reversed) = past-same 0 (reverse old) (reverse new)
+      there = replaced (Walk { ..now, at = now.at + start })
+        (html-string (html-frag (reverse old-reversed))) (html-string (html-frag (reverse new-reversed)))
+    in Walk { ..there, at = there.at + end }
+
+each-compared: Walk -> List Html -> List Html -> Walk
+each-compared now before after = case (before, after) of
+  (old : olds, new : news) -> each-compared (compared now old new) olds news
+  _ -> now
+
+replaced: Walk -> (old: String) -> (new: String) -> Walk
+replaced now old new =
+  let at = now.at + units new
+  in if old == new then Walk { ..now, at }
+    else Walk { at, found = Change { at = now.at, gone = units old, come = new } : now.found }
+
+-- | What's left of two lists after their common start, and the length of that start.
+past-same: Nat -> List Html -> List Html -> (Nat, List Html, List Html)
+past-same length before after = case (before, after) of
+  (old : olds, new : news) | is-same old new -> past-same (length + units (html-string new)) olds news
+  _ -> (length, before, after)
+
+is-same: Html -> Html -> Bool
+is-same a b = a.start == b.start && a.end == b.end && are-same a.parts b.parts
+
+are-same: List Html -> List Html -> Bool
+are-same some others = case (some, others) of
+  ([], []) -> True
+  (a : more, b : rest) -> is-same a b && are-same more rest
+  _ -> False
+
+-- | The length of a string in UTF-16 code units: two for a character beyond U+FFFF, else one.
+units: String -> Nat
+units text =
+  let size = string/byte-length text
+  in if string/length text == size then size
+    else foldl (\count c -> count + (if char/code c > 65535 then 2 else 1)) 0 (string/unpack text)

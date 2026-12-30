@@ -43,8 +43,9 @@ explained root links needed said = do
         source = maybe "" identity there
         at = if found.line == 0 then by-name found source else nearer source found
         words-there = plainer (word-at at.line at.column source) at.what
+        is-vague = found.column > 0 && at.column == 0
       hint <- hint-for at source links needed
-      [Problem { ..at, file = real, what = string/concat-all [words-there, hint, excerpt at.line at.column source] }]
+      [Problem { ..at, file = real, what = string/concat-all [words-there, if is-vague then ", somewhere in the markup that starts here" else "", hint, excerpt at.line at.column source] }]
     (None, Some name) -> do
       found <- importer name links
       case found of
@@ -202,17 +203,33 @@ hint-for at source links needed = case (missing at.what, scan/string-words (befo
   _ | scan/string-contains "type mismatch: " at.what -> do
     let name = word-at at.line at.column source
     known <- modules-of links needed
-    others <- (if name == "" || scan/string-contains (name <> ":") source then [] else having name (filter (\one -> scan/string-starts-with "maratus/" one.name) known))
+    others <- (if name == "" || is-bound name at source then [] else having name (filter (\one -> scan/string-starts-with "maratus/" one.name) known))
     case others of
       place : _ | not (imports name source) -> string/concat-all [". There's another `", name, "` in ", place]
       _ -> ""
   _ -> ""
 
+-- | Whether the file declares this name, or the declaration at this place has it before, as with
+-- a parameter.
+is-bound: (name: String) -> Problem -> (source: String) -> Bool
+is-bound name at source =
+  let
+    lines = scan/string-lines source
+    here = string/slice (maybe "" identity (nth (nat/saturating-sub at.line 1) lines)) 0 (nat/saturating-sub at.column 1)
+    above = reverse (take (nat/saturating-sub at.line 1) lines)
+    (inside, start) = if scan/string-starts-with " " here then span (\line -> line == "" || scan/string-starts-with " " line) above else ([], [])
+  in scan/string-contains (name <> ":") source || any (\line -> elem name (names-in line)) (here : append inside (take 1 start))
+
 -- | Whether a line at the top names this.
 imports: (name: String) -> (source: String) -> Bool
 imports name source =
   let (top, _) = span (\line -> not (scan/string-contains ": " line)) (scan/string-lines source)
-  in elem name (concat-map (\line -> scan/string-words (replace "," " " (replace "(" " " (replace ")" " " line)))) top)
+  in elem name (concat-map names-in top)
+
+-- | The names in some code, each with its module if that's there.
+names-in: String -> List String
+names-in code = scan/string-words
+  (string/pack (map (\one -> if char/is-ascii-alpha-numeric one || one == '-' || one == '/' then one else ' ') (string/unpack code)))
 
 -- | The names of a record's fields, going by its declaration.
 fields-of: (type-name: String) -> (source: String) -> List String
@@ -248,7 +265,10 @@ where-to-find name source links needed = do
       found <- having name all
       case found of
         [] -> ""
-        first : others -> string/concat-all [". It's in ", first, and-others others, ", as in: import ", first, " (", name, ")"]
+        first : others ->
+          -- A list of names isn't enough for markup.
+          let names = if first == "maratus/html" && scan/string-contains "html!{" source then "" else string/concat-all [" (", name, ")"]
+          in string/concat-all [". It's in ", first, and-others others, ", as in: import ", first, names]
     parts -> do
       let
         short = maybe name identity (last parts)

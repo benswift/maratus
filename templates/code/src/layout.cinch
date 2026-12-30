@@ -2,13 +2,12 @@
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import maratus/decks as decks
 import maratus/decks/player (player)
 import maratus/decode (Decoder, only, or-else, site-address, text)
+import maratus/html
+import syntax maratus/html as html
 import maratus/theme (icon, own-styles)
 
 -- | What `site.toml` says.
@@ -41,7 +40,7 @@ data Sheet = {
   is-listed: Bool,
   -- | Whether it's slides, which have the whole window.
   is-deck: Bool,
-  content: SafeHtml,
+  content: Html,
 }
 
 -- | What all pages have in common.
@@ -53,56 +52,58 @@ data Around = {
   files: List String,
 }
 
-layout: Around -> Sheet -> SafeHtml
-layout around one = if one.is-deck then slides around one else Html/render-html-document (html!{
-<html lang={around.about.language}>
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="light dark">
-    <title>{whole-title around one}</title>
-    <link rel="stylesheet" href="/theme.css">
-    {own-styles "/site.css" around.files}
-    {head around one}
-  </head>
-  <body>
-    <a class="skip" href="#Content">Skip to the content</a>
-    <header class="page-head">
-      <a class="site" href="/">{around.about.title}</a>
-      <nav aria-label="Site"><ul>{map (menu-item one.address) around.menu}</ul></nav>
-    </header>
-    <main id="Content">{one.content}</main>
-    <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
-  </body>
-</html>
-})
+layout: Around -> Sheet -> Html
+layout around one = if one.is-deck then slides around one else html!{
+  <!doctype html>
+  <html lang={around.about.language}>
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="color-scheme" content="light dark">
+      <title>{whole-title around one}</title>
+      <link rel="stylesheet" href="/theme.css">
+      {own-styles "/site.css" around.files}
+      {head around one}
+    </head>
+    <body>
+      <a class="skip" href="#Content">Skip to the content</a>
+      <header class="page-head">
+        <a class="site" href="/">{around.about.title}</a>
+        <nav aria-label="Site">
+          <ul>
+            @for (title, address) in {around.menu} {
+              <li><a href={address} aria-current={if address == one.address then Some "page" else None}>{title}</a></li>
+            }
+          </ul>
+        </nav>
+      </header>
+      <main id="Content">{one.content}</main>
+      <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
+    </body>
+  </html>
+}
 
 whole-title: Around -> Sheet -> String
 whole-title around one = if one.title == around.about.title then one.title else one.title <> " · " <> around.about.title
 
-menu-item: (here: String) -> (String, String) -> Html/HtmlNode
-menu-item here (title, address) =
-  let mark = if here == address then [Html/html-attr "aria-current" "page"] else []
-  in html!{<li>{Html/html-el "a" (Html/html-attr "href" address : mark) [Html/html-text title]}</li>}
-
 -- | What search engines and programs for feeds look for.
-head: Around -> Sheet -> Html/HtmlNode
+head: Around -> Sheet -> Html
 head around one =
   let
     known = around.about
     description = if one.description == "" && one.address == "/" then known.description else one.description
-  in html!{<>
-    {if description == "" then Html/HtmlEmpty else html!{<meta name="description" content={description}>}}
-    {if one.is-listed then Html/HtmlEmpty else html!{<meta name="robots" content="noindex">}}
-    {if known.address == "" then Html/HtmlEmpty else html!{<link rel="canonical" href={known.address <> one.address}>}}
-    {if not (elem "/feed.xml" around.files) then Html/HtmlEmpty else html!{<>
+  in html!{
+    @if {description /= ""} {<meta name="description" content={description}>}
+    @if {not one.is-listed} {<meta name="robots" content="noindex">}
+    @if {known.address /= ""} {<link rel="canonical" href={known.address <> one.address}>}
+    @if {elem "/feed.xml" around.files} {
       <link rel="alternate" type="application/atom+xml" title={known.title} href="/feed.xml">
       <link rel="alternate" type="application/rss+xml" title={known.title <> " (RSS)"} href="/rss.xml">
-    </>}}
+    }
     {icon around.files}
-  </>}
+  }
 
-slides: Around -> Sheet -> SafeHtml
+slides: Around -> Sheet -> Html
 slides around one =
   let shown = player "/player/"
   in decks/page (decks/Page

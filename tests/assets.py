@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -83,7 +84,10 @@ def manifest(home: Path) -> None:
     }
     write(home / "built/manifest.json", json.dumps(chunks, indent=2))
     text = "\n".join(run(home, "built", "script", "src/main.ts"))
-    check("what a script needs", text.endswith('<link rel="stylesheet" href="/client/b-5.css">\n<link rel="stylesheet" href="/client/main-4.css">\n<link rel="modulepreload" href="/client/a-2.js">\n<link rel="modulepreload" href="/client/b-3.js">\n<script type="module" src="/client/main-1.js"></script>'), text)
+    check("what a script needs", re.findall(r"<[^/].*?>", text) == [
+        '<link rel="stylesheet" href="/client/b-5.css">', '<link rel="stylesheet" href="/client/main-4.css">',
+        '<link rel="modulepreload" href="/client/a-2.js">', '<link rel="modulepreload" href="/client/b-3.js">',
+        '<script type="module" src="/client/main-1.js">'], text)
     check("all its files", text.count(" < built/") == 6 and "manifest" not in text, text)
     check("a script that isn't there", run(home, "built", "script", "y.ts")[-1] == "Vite built no y.ts")
     styles = {name: run(home, "built", "style", name)[-1] for name in ("site.css", "fonts/a b.woff2", "c/d.css", "b.woff2")}

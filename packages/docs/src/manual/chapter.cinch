@@ -4,10 +4,9 @@ import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat, nub)
 import text/show (nat-to-string)
-import web/html as Html
-import web/types (safe-html-raw)
-import syntax web/html as html
 
+import maratus/html
+import syntax maratus/html as html
 import maratus/site/output (Output)
 
 import manual/cinchdoc (Declaration, Example, Fixity)
@@ -50,93 +49,103 @@ chapter-page manual about known chapter =
     , title = page.name
     , brief = chapter.intro.brief
     , names = map (\item -> (item.entry.declaration.name, "#" <> item.entry.anchor)) shown
-    , content = Html/render-html-safe (html!{<h1>{spaced page.name}</h1>
-<section>
-<p class="about"><a href={source-address page.name}>Source</a></p>
-<div class="text">
-<p><code>import {page.name}</code></p>
-{unchecked page.checked}
-{chapter.intro.html}
-{failures page.name failed}
-</div>
-</section>
-{summary shown}
-{map (item-html manual known page.name page.fixities failed) shown}
-{instance-list manual.places held}
-{map (from-elsewhere manual.places passed-on) (nub (map (\item -> module-of item.entry.declaration.id) passed-on))}})
+    , content = html!{
+        <h1>{spaced page.name}</h1>
+        <section>
+          <p class="about"><a href={source-address page.name}>Source</a></p>
+          <div class="text">
+            <p><code>import {page.name}</code></p>
+            @if {not page.checked} {
+              <p class="remark">These signatures are from the source, with private ones among them. The compiler hasn't checked them.</p>
+            }
+            {chapter.intro.html}
+            {failures page.name failed}
+          </div>
+        </section>
+        {summary shown}
+        {map (item-html manual known page.name page.fixities failed) shown}
+        {instance-list manual.places held}
+        {map (from-elsewhere manual.places passed-on) (nub (map (\item -> module-of item.entry.declaration.id) passed-on))}
+      }
     })
 
-unchecked: Bool -> Html/HtmlNode
-unchecked is-checked = if is-checked then Html/HtmlEmpty
-  else html!{<p class="remark">These signatures are from the source, with private ones among them. The compiler hasn't checked them.</p>}
-
-failures: String -> List Example -> Html/HtmlNode
+failures: String -> List Example -> Html
 failures owner failed = case filter (\one -> one.owner == owner) failed of
-  [] -> Html/HtmlEmpty
+  [] -> html!{}
   found -> html!{<p class="remark">{if length-nat found == 1 then "An example here fails" else nat-to-string (length-nat found) <> " examples here fail"}. <a href="/report.html#Examples">What happens</a></p>}
 
 -- | The names with their first sentences, if there are enough to look for one.
-summary: List Item -> Html/HtmlNode
-summary items = if length-nat items < 4 then Html/HtmlEmpty
-  else html!{<ul class="summary" role="list">{map (\item -> html!{<li><a href={"#" <> item.entry.anchor}>{item.entry.declaration.name}</a>{" "}<span>{item.text.brief}</span></li>
-}) items}</ul>}
+summary: List Item -> Html
+summary items = html!{
+  @if {length-nat items > 3} {
+    <ul class="summary" role="list">
+      @for item in {items} {
+        <li><a href={"#" <> item.entry.anchor}>{item.entry.declaration.name}</a> <span>{item.text.brief}</span></li>
+      }
+    </ul>
+  }
+}
 
 -- A declaration
 
-item-html: Manual -> Instances -> (home: String) -> List Fixity -> List Example -> Item -> Html/HtmlNode
+item-html: Manual -> Instances -> (home: String) -> List Fixity -> List Example -> Item -> Html
 item-html manual known home fixities failed item =
   let
     one = item.entry.declaration
     address = "#" <> item.entry.anchor
-  in html!{<section class="entry" id={item.entry.anchor}>
-<div class="name">
-<h2><a href={address}>{one.name}</a></h2>
-{to-source home one.id one.line}
-</div>
-<div class="text">
-<pre class="signature"><code>{maybe (headline manual.places one) (\code -> [html!{<>{code}</>}]) item.written}</code></pre>
-{map fixity-html (filter (\fixity -> fixity.sign == one.name) fixities)}
-{failures one.id failed}
-{said-html item.text}
-{map tag-html item.tags}
-{parts-html manual.places item.parts}
-{hidden one}
-{also-html (also-in manual.places home one)}
-{instances-of manual.places (maybe [] identity (table/lookup-str one.id known))}
-</div>
-</section>
-}
+  in html!{
+    <section class="entry" id={item.entry.anchor}>
+      <div class="name">
+        <h2><a href={address}>{one.name}</a></h2>
+        {to-source home one.id one.line}
+      </div>
+      <div class="text">
+        <pre class="signature"><code>{maybe (html-frag (headline manual.places one)) identity item.written}</code></pre>
+        {map fixity-html (filter (\fixity -> fixity.sign == one.name) fixities)}
+        {failures one.id failed}
+        {said-html item.text}
+        {map tag-html item.tags}
+        {parts-html manual.places item.parts}
+        {hidden one}
+        {also-html (also-in manual.places home one)}
+        {instances-of manual.places (maybe [] identity (table/lookup-str one.id known))}
+      </div>
+    </section>
+  }
 
 -- | A link to the line that declares it, in the module that does.
-to-source: (home: String) -> (id: String) -> (line: Nat) -> Html/HtmlNode
-to-source home id line = if line == 0 then Html/HtmlEmpty
+to-source: (home: String) -> (id: String) -> (line: Nat) -> Html
+to-source home id line = if line == 0 then html!{}
   else
     let there = if module-of id == "" then home else module-of id
     in html!{<a class="to-source" href={source-address there <> "#L" <> nat-to-string line} aria-label={"Source of " <> short id}>Source</a>}
 
 -- | Other modules to import it from.
-also-html: List String -> Html/HtmlNode
-also-html homes = if is-empty homes then Html/HtmlEmpty
-  else html!{<p class="remark">Also in {between-commas (map (\one -> html!{<a href={module-address one}>{one}</a>}) homes)}</p>}
+also-html: List String -> Html
+also-html homes = html!{
+  @if {not (is-empty homes)} {
+    <p class="remark">Also in {between-commas (map (\one -> html!{<a href={module-address one}>{one}</a>}) homes)}</p>
+  }
+}
 
-between-commas: List Html/HtmlNode -> List Html/HtmlNode
+between-commas: List Html -> List Html
 between-commas items = case items of
-  one : other : rest -> one : Html/html-text ", " : between-commas (other : rest)
+  one : other : rest -> one : html-text ", " : between-commas (other : rest)
   _ -> items
 
-said-html: Said -> Html/HtmlNode
-said-html text = if safe-html-raw text.html == "" then Html/HtmlEmpty else html!{<div class="said">{text.html}</div>}
+said-html: Said -> Html
+said-html text = html!{@if {html-string text.html /= ""} {<div class="said">{text.html}</div>}}
 
-fixity-html: Fixity -> Html/HtmlNode
+fixity-html: Fixity -> Html
 fixity-html one =
   let word = case one.side of
         "left" -> "infixl "
         "right" -> "infixr "
         _ -> "infix "
-  in html!{<p class="remark">{word}{nat-to-string one.strength}</p>}
+  in html!{<p class="remark">{word}{one.strength}</p>}
 
-tag-html: (String, String, Said) -> Html/HtmlNode
-tag-html (kind, name, text) = html!{<div class="tag"><strong>{tag-title kind}</strong> {if name == "" then Html/HtmlEmpty else html!{<code>{name}</code>}} {text.html}</div>}
+tag-html: (String, String, Said) -> Html
+tag-html (kind, name, text) = html!{<div class="tag"><strong>{tag-title kind}</strong> @if {name /= ""} {<code>{name}</code>} {text.html}</div>}
 
 tag-title: String -> String
 tag-title kind = case kind of
@@ -153,107 +162,125 @@ tag-title kind = case kind of
   "experimental" -> "Experimental"
   _ -> kind
 
-hidden: Declaration -> Html/HtmlNode
+hidden: Declaration -> Html
 hidden one = case () of
-  _ | not one.hides -> Html/HtmlEmpty
+  _ | not one.hides -> html!{}
   _ | one.kind == "signature" -> html!{<p class="remark">It has methods that only its module can name.</p>}
   _ -> html!{<p class="remark">Only its module can make one, or look inside.</p>}
 
 -- | Fields and constructors, with their types beside them.
-parts-html: Places -> List (Part, Said) -> Html/HtmlNode
-parts-html known parts = if is-empty parts then Html/HtmlEmpty
-  else html!{<ul class="parts" role="list">{map (\(part, text) -> html!{<li id={part.anchor}><code class="hl-function">{declared part.member.name}</code>{" "}<div>{type-of known part.member.scheme}{said-html text}</div></li>
-}) parts}</ul>}
-
-type-of: Places -> (scheme: String) -> Html/HtmlNode
-type-of known scheme = if scheme == "" then Html/HtmlEmpty else html!{<code class="type">{type-html known scheme}</code>}
-
-instances-of: Places -> List (String, String) -> Html/HtmlNode
-instances-of known found = case found of
-  [] -> Html/HtmlEmpty
-  _ -> html!{<details class="instances"><summary>{nat-to-string (length-nat found)} {if length-nat found == 1 then "instance" else "instances"}</summary>
-<ul>{map (\(scheme, home) -> html!{<li><code>{type-html known scheme}</code>{" "}<a class="home" href={module-address home}>{home}</a></li>
-}) found}</ul></details>}
-
-instance-list: Places -> List Item -> Html/HtmlNode
-instance-list known held = if is-empty held then Html/HtmlEmpty
-  else html!{<section class="entry">
-<div class="name"><h2 id="Instances">Instances</h2></div>
-<div class="text"><ul class="held" role="list">{map (instance-html known) held}</ul></div>
-</section>}
-
-instance-html: Places -> Item -> Html/HtmlNode
-instance-html known item =
-  let
-    one = item.entry.declaration
-    named = if one.kind == "instance" then Html/HtmlEmpty
-      else html!{{" "}<span class="remark">Name it to use it: <code>{one.name}</code></span>}
-  in html!{<li id={item.entry.anchor}><code>{type-html known one.scheme}</code> {to-source "" one.id one.line}{named}{said-html item.text}</li>
+parts-html: Places -> List (Part, Said) -> Html
+parts-html known parts = html!{
+  @if {not (is-empty parts)} {
+    <ul class="parts" role="list">
+      @for (part, text) in {parts} {
+        <li id={part.anchor}>
+          <code class="hl-function">{declared part.member.name}</code>
+          <div>{type-of known part.member.scheme}{said-html text}</div>
+        </li>
+      }
+    </ul>
+  }
 }
 
+type-of: Places -> (scheme: String) -> Html
+type-of known scheme = html!{@if {scheme /= ""} {<code class="type">{type-html known scheme}</code>}}
+
+instances-of: Places -> List (String, String) -> Html
+instances-of known found = case found of
+  [] -> html!{}
+  _ -> html!{
+    <details class="instances">
+      <summary>{length-nat found} {if length-nat found == 1 then "instance" else "instances"}</summary>
+      <ul>
+        @for (scheme, home) in {found} {
+          <li><code>{type-html known scheme}</code> <a class="home" href={module-address home}>{home}</a></li>
+        }
+      </ul>
+    </details>
+  }
+
+instance-list: Places -> List Item -> Html
+instance-list known held = html!{
+  @if {not (is-empty held)} {
+    <section class="entry">
+      <div class="name"><h2 id="Instances">Instances</h2></div>
+      <div class="text"><ul class="held" role="list">{map (instance-html known) held}</ul></div>
+    </section>
+  }
+}
+
+instance-html: Places -> Item -> Html
+instance-html known item =
+  let one = item.entry.declaration
+  in html!{
+    <li id={item.entry.anchor}>
+      <code>{type-html known one.scheme}</code> {to-source "" one.id one.line}
+      @if {one.kind /= "instance"} { <span class="remark">Name it to use it: <code>{one.name}</code></span>}
+      {said-html item.text}
+    </li>
+  }
+
 -- | What this module passes on from another one.
-from-elsewhere: Places -> List Item -> (home: String) -> Html/HtmlNode
+from-elsewhere: Places -> List Item -> (home: String) -> Html
 from-elsewhere known items home =
   let
     here = filter (\item -> module-of item.entry.declaration.id == home) items
-    title = if home == "" then html!{<>the compiler</>} else html!{<code>{home}</code>}
-  in html!{<section class="entry"><h2>From {title}</h2>
-<ul class="summary" role="list">{map (passed-html known) here}</ul></section>
-}
+    title = if home == "" then html!{the compiler} else html!{<code>{home}</code>}
+  in html!{<section class="entry"><h2>From {title}</h2><ul class="summary" role="list">{map (passed-html known) here}</ul></section>}
 
-passed-html: Places -> Item -> Html/HtmlNode
+passed-html: Places -> Item -> Html
 passed-html known item =
   let
     one = item.entry.declaration
     name = case place known one.id of
       Some address -> html!{<a href={address}>{one.name}</a>}
       None -> html!{<code>{typed known one.name one.scheme}</code>}
-  in html!{<li id={item.entry.anchor}>{name}{" "}<span>{item.text.brief}</span></li>
-}
+  in html!{<li id={item.entry.anchor}>{name} <span>{item.text.brief}</span></li>}
 
 -- Types
 
-headline: Places -> Declaration -> List Html/HtmlNode
+headline: Places -> Declaration -> List Html
 headline known one =
   let
-    head = \word -> append [keyword word, Html/html-text " ", html!{<span class="hl-type">{declared one.name}</span>}] (concat-map (parameter known) one.parameters)
-    body = \shown -> Html/html-text " = " : shown
+    head = \word -> append [keyword word, html-text " ", html!{<span class="hl-type">{declared one.name}</span>}] (concat-map (parameter known) one.parameters)
+    body = \shown -> html-text " = " : shown
   in case one.kind of
     "value" -> lines-html known (in-lines 72 one.scheme)
-    "instance" -> keyword "instance" : Html/html-text " " : type-html known one.scheme
+    "instance" -> keyword "instance" : html-text " " : type-html known one.scheme
     "alias" -> append (head "type") (body (type-html known one.scheme))
     "refinement" -> append (head "type") (body (type-html known one.scheme))
     "effect" -> head "effect"
     "signature" -> head "signature"
     _ -> head "data"
 
-parameter: Places -> cinchdoc/Parameter -> List Html/HtmlNode
-parameter known one = if one.kind == "Type" then [Html/html-text " ", variable one.name]
-  else Html/html-text " (" : variable one.name : Html/html-text ": " : append (type-html known one.kind) [Html/html-text ")"]
+parameter: Places -> cinchdoc/Parameter -> List Html
+parameter known one = if one.kind == "Type" then [html-text " ", variable one.name]
+  else html-text " (" : variable one.name : html-text ": " : append (type-html known one.kind) [html-text ")"]
 
-typed: Places -> (name: String) -> (scheme: String) -> List Html/HtmlNode
-typed known name scheme = html!{<span class="hl-function">{declared name}</span>} : (if scheme == "" then [] else Html/html-text ": " : type-html known scheme)
+typed: Places -> (name: String) -> (scheme: String) -> List Html
+typed known name scheme = html!{<span class="hl-function">{declared name}</span>} : (if scheme == "" then [] else html-text ": " : type-html known scheme)
 
-lines-html: Places -> List (List Piece) -> List Html/HtmlNode
+lines-html: Places -> List (List Piece) -> List Html
 lines-html known lines = case lines of
   [only] -> map (piece-html known) only
   _ -> map (\line -> html!{<span class="line">{map (piece-html known) line} </span>}) lines
 
-type-html: Places -> (scheme: String) -> List Html/HtmlNode
+type-html: Places -> (scheme: String) -> List Html
 type-html known scheme = map (piece-html known) (pieces scheme)
 
-piece-html: Places -> Piece -> Html/HtmlNode
+piece-html: Places -> Piece -> Html
 piece-html known piece = case piece of
-  Plain words -> Html/html-text words
+  Plain words -> html-text words
   Keyword words -> keyword words
   Variable name -> variable name
-  Parameter name -> Html/html-text name
+  Parameter name -> html-text name
   Name whole -> case place known whole of
     Some address -> html!{<a href={address} title={whole}>{short whole}</a>}
     None -> html!{<span class="hl-type" title={whole}>{short whole}</span>}
 
-keyword: String -> Html/HtmlNode
+keyword: String -> Html
 keyword word = html!{<span class="hl-keyword">{word}</span>}
 
-variable: String -> Html/HtmlNode
+variable: String -> Html
 variable name = html!{<span class="hl-variable">{name}</span>}

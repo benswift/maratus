@@ -134,22 +134,21 @@ Every text now has a recipe or `None` as its `more`, and the pages show it:
 -type Text = Article Unit
 +type Text = Article (Option Recipe)
 …
-   {about one}
-+  {recipe-line one}
+         {about one}
++        {recipe-line one}
 …
-   <span><a href={one.address}>{one.title}</a>{draft one.is-draft}</span>
-+  {recipe-line one}
+     <span><a href={one.address}>{one.title}</a>{draft one.is-draft}</span>
++    {recipe-line one}
 …
-+recipe-line: Text -> Html/HtmlNode
-+recipe-line one = maybe Html/HtmlEmpty (\recipe -> html!{<p>{time recipe}</p>}) one.more
++recipe-line: Text -> Option Html
++recipe-line one = map (\recipe -> html!{<p>{time recipe}</p>}) one.more
 +
- tag-links: List String -> Html/HtmlNode
+ tag-links: List String -> Html
 ```
 
-`html!` turns markup into a value. What's in braces is a Cinch expression, and a
-text in it is escaped. A file that uses `html!` needs the two imports that name
-`web/html`. A space or a line break right before a tag gets lost if there's
-another tag or a brace before it, so write `{" "}` where one belongs.
+`html!` contains HTML, with Cinch expressions in braces. [Markup](live-application.md#markup)
+lists what else it can contain. A file that uses it needs both imports of
+`maratus/html`.
 
 ```sh
 maratus build
@@ -197,8 +196,8 @@ rm content/recipes/roast.md
 site a footer of its own:
 
 ```diff title="src/layout.cinch"
--    <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
-+    <footer class="page-foot"><p>Cooked and written by Edda</p></footer>
+-      <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
++      <footer class="page-foot"><p>Cooked and written by Edda</p></footer>
 ```
 
 Colours and fonts still belong in `public/site.css`. For a look that starts from
@@ -221,25 +220,28 @@ with a table:
 -- What a cup of something weighs, from `data/cups.yaml`.
 import category/applicative ((<*>))
 import category/functor ((<$>))
-import text/show (nat-to-string)
-import web/html as Html
-import syntax web/html as html
 
 import maratus/decode (Decoder, list, only, required, text, whole)
+import maratus/html
+import syntax maratus/html as html
 
 data Cup = { name: String, grams: Nat }
 
 cups: Decoder (List Cup)
 cups = list (only (Cup <$> required "name" text <*> required "grams" whole))
 
-table: List Cup -> Html/HtmlNode
-table all = html!{<table>
-<thead><tr><th>One cup of</th><th>Grams</th></tr></thead>
-<tbody>{map (\one -> html!{<tr><td>{one.name}</td><td>{nat-to-string one.grams}</td></tr>}) all}</tbody>
-</table>}
+table: List Cup -> Html
+table all = html!{
+  <table>
+    <thead><tr><th>One cup of</th><th>Grams</th></tr></thead>
+    <tbody>
+      @for one in {all} {<tr><td>{one.name}</td><td>{one.grams}</td></tr>}
+    </tbody>
+  </table>
+}
 ```
 
-`page` in `pages.cinch` makes a page from an address, a title and what's below it.
+`page` in `pages.cinch` makes a page from an address, a title and its content.
 The menu only knows the texts, so this one has to be added:
 
 ```diff title="src/main.cinch"

@@ -365,7 +365,7 @@ The program that `maratus new --code` adds has slides already. `articles` reads
 them, and in `src/layout.cinch` this is what's around them:
 
 ```cinch
-slides: Around -> Sheet -> SafeHtml
+slides: Around -> Sheet -> Html
 slides around one =
   let shown = player "/player/"
   in decks/page (decks/Page

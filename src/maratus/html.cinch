@@ -1,0 +1,270 @@
+-- HTML in Cinch. `html!{…}` contains HTML, with Cinch expressions in braces:
+--
+--     import maratus/html
+--     import syntax maratus/html as html
+--
+--     menu: List Dish -> Html
+--     menu dishes = html!{
+--       <ul>
+--         @for dish in {dishes} {
+--           <li id={"dish-" <> dish.name}><button disabled={dish.is-gone}>{dish.name}</button></li>
+--         }
+--       </ul>
+--       @if {is-empty dishes} {<p>Nothing yet</p>} @else {<p>That's all.</p>}
+--     }
+--
+-- Between tags, an expression can be a string, a number, `Html` or a list of `Html`. As the value
+-- of an attribute, it can be a string, a number, an `Id` or a `Bool`: `True` writes the attribute
+-- without a value, and `False` omits it. Both also accept an `Option`, and omit a `None`. Braces
+-- between the attributes contain a `List HtmlAttr`.
+--
+-- Strings from expressions are escaped, and an address that would run a script is omitted.
+-- Everything outside braces is HTML already and stays as it is, white space too. Only comments
+-- are dropped, and a line break with its indentation at the start or the end of an element or of
+-- braces. The one at the start of a loop's braces comes between the items instead.
+import algebra/semigroup
+import data/char as char
+import data/list (intersperse)
+import data/string as string
+import text/html as html
+import text/scan (string-starts-with)
+import text/show (nat-to-string)
+
+import maratus/html/tree (Html, html-frag, html-raw, html-string)
+import maratus/id (Id, id-text)
+
+export Html, html-raw, html-string
+export HtmlChild, html-child, HtmlValue, html-value
+export HtmlAttr, html-attr, html-attrs, html-attrs-raw, html-el, html-text, html-frag, html-each
+
+-- | The types that an expression between tags can have.
+signature HtmlChild a
+  html-child: a -> Html
+
+instance HtmlChild_Html: HtmlChild Html
+  html-child html = html
+
+instance HtmlChild_List: HtmlChild (List Html)
+  html-child parts = html-frag parts
+
+instance HtmlChild_Option: (inside: HtmlChild a) => HtmlChild (Option a)
+  html-child found = maybe (html-raw "") (\one -> html-child one) found
+
+instance HtmlChild_String: HtmlChild String
+  html-child text = html-text text
+
+instance HtmlChild_Nat: HtmlChild Nat
+  html-child number = html-raw (nat-to-string number)
+
+instance HtmlChild_Int: HtmlChild Int
+  html-child number = html-raw (string/from-int number)
+
+instance HtmlChild_I64: HtmlChild I64
+  html-child number = html-raw (string/from-i64 number)
+
+-- | Text, with the characters escaped that have a meaning in HTML.
+html-text: String -> Html
+html-text text = html-raw (html/escape text)
+
+-- | What `@for` does: the HTML for each item of a list, with white space between them.
+html-each: List a -> (a -> Html) -> (between: String) -> Html
+html-each items show between =
+  html-frag (if between == "" then map show items else intersperse (html-raw between) (map show items))
+
+-- | Attributes as they're written in a tag, with a space before each.
+data HtmlAttr
+  | Written String
+
+-- | The types that the value of an attribute can have.
+signature HtmlValue a
+  html-value: (name: String) -> a -> HtmlAttr
+
+instance HtmlValue_String: HtmlValue String
+  html-value name text = Written (string/concat-all [" ", name, "=\"", html/escape text, "\""])
+
+instance HtmlValue_Nat: HtmlValue Nat
+  html-value name number = html-value name (nat-to-string number)
+
+instance HtmlValue_Int: HtmlValue Int
+  html-value name number = html-value name (string/from-int number)
+
+instance HtmlValue_I64: HtmlValue I64
+  html-value name number = html-value name (string/from-i64 number)
+
+instance HtmlValue_Id: HtmlValue (Id r)
+  html-value name id = html-value name (id-text id)
+
+-- | An ARIA attribute has the strings `true` and `false`.
+instance HtmlValue_Bool: HtmlValue Bool
+  html-value name is-there =
+    if string-starts-with "aria-" name then html-value name (if is-there then "true" else "false")
+      else Written (if is-there then " " <> name else "")
+
+instance HtmlValue_Option: (inside: HtmlValue a) => HtmlValue (Option a)
+  html-value name found = maybe (Written "") (\value -> html-value name value) found
+
+-- | An attribute with a computed value. It's omitted if the name isn't valid, or if a browser
+-- would run the address as a script, as in `href="javascript:…"`.
+html-attr: (inside: HtmlValue a) => (name: String) -> a -> HtmlAttr
+html-attr name value = case html-value name value of
+  Written text | is-name name && not (is-address name && is-script (string/slice-bytes text (string/byte-length name + 3) (string/byte-length text))) -> Written text
+  _ -> Written ""
+
+-- | Several attributes as one.
+html-attrs: List HtmlAttr -> HtmlAttr
+html-attrs attributes = Written (together attributes)
+
+-- | Attributes from a string that's written as it is, such as ` class="menu" lang="en"`.
+html-attrs-raw: String -> HtmlAttr
+html-attrs-raw source = Written source
+
+together: List HtmlAttr -> String
+together attributes = string/concat-all (map (\one -> case one of Written text -> text) attributes)
+
+-- | An element, for a tag whose name is computed. A void element such as `input` has no content.
+html-el: (name: String) -> List HtmlAttr -> List Html -> Html
+html-el name attributes content =
+  let
+    tag = if is-name name then name else "div"
+    start = string/concat-all ["<", tag, together attributes, ">"]
+  in if is-void tag then html-raw start
+    else Html { start, parts = content, end = string/concat-all ["</", tag, ">"] }
+
+is-void: (tag: String) -> Bool
+is-void tag = case tag of
+  "area" -> True
+  "base" -> True
+  "br" -> True
+  "col" -> True
+  "embed" -> True
+  "hr" -> True
+  "img" -> True
+  "input" -> True
+  "link" -> True
+  "meta" -> True
+  "param" -> True
+  "source" -> True
+  "track" -> True
+  "wbr" -> True
+  _ -> False
+
+-- | Whether a string can be the name of an element or an attribute. Characters such as a space
+-- or `>` would end the name, and what follows could become other markup.
+is-name: String -> Bool
+is-name name = let size = string/byte-length-i64 name in 0 < size && is-name-from name 0 size
+
+is-name-from: String -> (at: I64) -> (size: I64) -> Bool
+is-name-from name at size =
+  if at < size then
+    if is-in-name (u8-to-nat (string/get-u8-at name at)) then is-name-from name (wrapping-add-i64 at 1) size
+    else False
+  else True
+
+-- | Letters, digits and `-`, `.`, `:` and `_`.
+is-in-name: Nat -> Bool
+is-in-name byte = (97 <= byte && byte <= 122) || (45 <= byte && byte <= 58 && byte /= 47) || (65 <= byte && byte <= 90) || byte == 95
+
+-- | Whether a browser navigates to the value of an attribute, or loads it.
+is-address: (name: String) -> Bool
+is-address name = case name of
+  "href" -> True
+  "src" -> True
+  "action" -> True
+  "formaction" -> True
+  "xlink:href" -> True
+  _ -> False
+
+-- | Whether an address starts with `javascript:`, in any case. Browsers ignore line breaks, tabs
+-- and leading control characters there, so this skips every byte up to a space.
+is-script: (address: String) -> Bool
+is-script address = starts-with (map char/code (string/unpack "javascript:")) address 0 (string/byte-length-i64 address)
+
+starts-with: (lower-case: List Nat) -> String -> (at: I64) -> (size: I64) -> Bool
+starts-with left text at size = case left of
+  [] -> True
+  wanted : rest ->
+    if at < size then
+      let byte = u8-to-nat (string/get-u8-at text at)
+      in if byte <= 32 then starts-with left text (wrapping-add-i64 at 1) size
+        else (byte == wanted || byte + 32 == wanted) && starts-with rest text (wrapping-add-i64 at 1) size
+    else False
+
+-- The grammar
+
+syntax html where
+  entry root
+
+  helpers
+    frag = maratus/html/html-frag
+    raw = maratus/html/html-raw
+    child = maratus/html/html-child
+    each = maratus/html/html-each
+    el = maratus/html/html-el
+    attr = maratus/html/html-attr
+    attrs = maratus/html/html-attrs
+    attrs-raw = maratus/html/html-attrs-raw
+
+  rule root = (many edge) nodes:(many node join ", ") "}"
+    => "(${@frag} [${nodes}])"
+  -- This drops a line break at the start of an element or of braces. The token that ends them
+  -- skips the one before it.
+  rule edge = /\n[ \t\r\n]*|\r\n[ \t\r\n]*/ raw label "line break"
+  rule node = text
+    | gap
+    | space
+    | tag
+    | expression
+    | at-sign
+  rule text = body:(quote (/[^<{}@]*[^ \t\r\n<{}@]/ raw label "text"))
+    => "(${@raw} ${body})"
+  rule gap = body:(quote (/[ \t\r\n]+/ raw label "white space")) next:node
+    => "(${@raw} ${body}), ${next}"
+  rule space = body:(quote (/[ \t]+/ raw label "white space"))
+    => "(${@raw} ${body})"
+  rule tag = doctype
+    | comment
+    | if-block
+    | for-block
+    | self-closing
+    | void-element
+    | element
+  rule doctype = /<![dD][oO][cC][tT][yY][pP][eE] [hH][tT][mM][lL]>/ label "doctype"
+    => "(${@raw} \"<!doctype html>\")"
+  rule comment = "<!--" (many comment-part) "-->"
+    => "(${@frag} [])"
+  rule comment-part = /[^-]+/ raw label "comment text" | /-[^-]/ raw label "comment dash"
+  rule if-block = "@if" cond:host "{" (many edge) then-nodes:(many node join ", ") "}" else-part:(many else-clause join ", ")
+    => "(if (${cond}) then (${@frag} [${then-nodes}]) else (${@frag} [${else-part}]))"
+  rule else-clause = "@else" "{" (many edge) else-nodes:(many node join ", ") "}"
+    => "${else-nodes}"
+  rule for-block = "@for" binder:(/[a-z][a-zA-Z0-9_-]*|\([a-zA-Z0-9_, -]+\)/ label "loop binder") "in" items:host "{" between:(quote (many edge join "")) body:(many node join ", ") "}"
+    => "(${@each} (${items}) (\\${binder} -> (${@frag} [${body}])) ${between})"
+  rule element = "<" tag:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "HTML tag name")) attrs:(many attribute join ", ") ">" (many edge) children:(many node join ", ") "</" end:(quote (/[a-z][a-zA-Z0-9-]*/ label "closing HTML tag name")) ">"
+    where equal tag end
+    => "(${@el} ${tag} [${attrs}] [${children}])"
+  rule self-closing = "<" tag:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "HTML tag name")) attrs:(many attribute join ", ") "/>"
+    => "(${@el} ${tag} [${attrs}] [])"
+  rule void-element = "<" tag:(quote (/area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr/ raw label "HTML5 void tag name")) attrs:(many void-attribute join ", ") ">"
+    => "(${@el} ${tag} [${attrs}] [])"
+  -- Without the space, `<colgroup>` would be a `col` with an attribute.
+  rule void-attribute = quoted-attributes | spaced-attribute
+  rule spaced-attribute = /[ \t\r\n]+/ raw label "attribute whitespace" item:attribute
+    => "${item}"
+  rule attribute = quoted-attributes
+    | computed-attribute
+    | boolean-attribute
+    | more-attributes
+  rule quoted-attributes = source:(quote (many quoted-attribute min 1 join ""))
+    => "(${@attrs-raw} ${source})"
+  rule quoted-attribute = /[ \t\r\n]+/ raw label "attribute whitespace" name:(/[a-z][a-zA-Z0-9:_-]*/ raw label "attribute name") "=" value:(/"[^"\n]*"/ label "attribute value" | /'[^'\n]*'/ label "attribute value")
+    => " ${name}=${value}"
+  rule computed-attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "attribute name")) "=" value:host
+    => "(${@attr} ${name} (${value}))"
+  rule boolean-attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "boolean attribute name"))
+    => "(${@attr} ${name} True)"
+  rule more-attributes = body:host
+    => "(${@attrs} (${body}))"
+  rule expression = body:host
+    => "(${@child} (${body}))"
+  rule at-sign = body:(quote (/@/ raw label "at sign"))
+    => "(${@raw} ${body})"

@@ -79,8 +79,7 @@ for an application.
 This finds the Maratus that the command belongs to. `MARATUS_HOME` can name
 the folder of another one. These also work with a version alone:
 
-- `"cinch/web"`, `"cinch/postgres"` and `"benswift/sqlite"`, which Maratus
-  brings along
+- `"cinch/postgres"` and `"benswift/sqlite"`, which Maratus brings along
 - the other packages that come with the compiler, such as `"cinch/cli"`
 
 `maratus` doesn't download packages, so any other one needs a folder, as in

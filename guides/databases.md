@@ -79,9 +79,9 @@ import effect/stm (STM)
 import text/scan as scan
 
 import maratus/data (Db, Failure, Rejected, Taken, query, run)
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (Event, Page, Step, View, field, id-field, page, stay, tell, view)
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 
 import schema (AddChoiceParams, AllChoicesRow, add-choice, all-choices, fetch, vote-for)
 
@@ -127,8 +127,8 @@ on-event db event now = case (event.name, id-field "choice" event, field "name" 
         Err why -> Err why
   _ -> stay now
 
-show-poll: Poll -> Live/LiveNode
-show-poll now = live!{
+show-poll: Poll -> Html
+show-poll now = html!{
   <main>
     <h1>What's for lunch?</h1>
     <ul role="list">

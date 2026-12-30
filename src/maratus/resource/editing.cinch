@@ -8,14 +8,13 @@ import algebra/semigroup
 import data/list (nub)
 import data/string as string
 import effect/stm (STM)
-import web/types (SafeHtml)
 
 import maratus/data (Db, Failure, Id, explain, what-to-say)
 import maratus/data/table (Nothing)
 import maratus/each (each)
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (Event, Forbidden, Go, Message, NotFound, Stay, Step, View, stay)
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 import maratus/resource (
   Action, Adds, Changes, In, Input, Invalid, Markdown, Missing, Removes, Resource, Seen, Stale,
   Target, Through
@@ -32,7 +31,7 @@ import maratus/resource/form (
   theirs-in, typed-into
 )
 import maratus/resource/look (
-  Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer, nothing,
+  Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer,
   notice-part, titled
 )
 import maratus/resource/record (rendered)
@@ -53,7 +52,7 @@ data Editing t = {
   -- | What there is to choose from, by the name of the input.
   offers: List (String, Offer),
   -- | The open previews of Markdown fields, by name.
-  previews: List (String, SafeHtml),
+  previews: List (String, Html),
   notice: Notice,
   -- | Whether somebody has tried to save, and couldn't. The page then lists what's wrong.
   is-tried: Bool,
@@ -166,7 +165,7 @@ renewed db about doing actor before after = do
 search-of: (name: String) -> Editing t -> String
 search-of name state = maybe "" (\offer -> offer.search) (lookup name state.offers)
 
-previewed: (before: Form) -> (after: Form) -> List (String, SafeHtml) -> [IO] List (String, SafeHtml)
+previewed: (before: Form) -> (after: Form) -> List (String, Html) -> [IO] List (String, Html)
 previewed before after previews = each (\(name, html) -> do
   let text = text-of name after
   now <- (if text == text-of name before then html else rendered text)
@@ -355,12 +354,15 @@ title-of about doing state = heading-of about doing state <> " · " <> about.man
 heading-of: Resource actor t -> Action actor t -> Editing t -> String
 heading-of about doing state = doing.label <> " " <> maybe (with-article about.known.one) (\seen -> seen.title) state.seen
 
-show-editing: Resource actor t -> Action actor t -> Editing t -> Live/LiveNode
+show-editing: Resource actor t -> Action actor t -> Editing t -> Html
 show-editing about doing state =
   let back = maybe (everything-address about) (\seen -> row-address about.known.name (number-of seen.row.id)) state.seen
-  in live!{
+  in html!{
     <div class="page">
-      <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a>{maybe nothing (\seen -> if state.is-gone then nothing else live!{ <span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}</nav>
+      <nav class="trail" aria-label="Back">
+        <a href={everything-address about}>{about.many}</a>
+        @if {not state.is-gone} {{map (\seen -> html!{<span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}}
+      </nav>
       {if state.is-gone then left-over about doing state else form-node about doing back state}
     </div>
   }
@@ -368,57 +370,65 @@ show-editing about doing state =
 -- | The version has an element of its own. The page keeps what's hidden right beside a field for
 -- as long as the field has a change that the server hasn't answered, and the version is always the
 -- one that the page shows.
-form-node: Resource actor t -> Action actor t -> (back: String) -> Editing t -> Live/LiveNode
+form-node: Resource actor t -> Action actor t -> (back: String) -> Editing t -> Html
 form-node about doing back state =
   let
     form = state.form
     address = maybe (new-address about.known.name doing.name state.starts) (\seen -> action-address about.known.name (number-of seen.row.id) doing.name) state.seen
     label = if doing.does == Changes && not (is-empty form.entries) then "Save" else doing.label
-  in live!{
+  in html!{
     <h1>{heading-of about doing state}</h1>
     {notice-part state.notice}
-    {if state.is-tried then problems about form else nothing}
+    @if {state.is-tried} {{problems about form}}
     @if {doing.asks /= ""} {<p>{doing.asks}</p>}
     <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.is-done then "no" else "yes"}>
       <div hidden><input type="hidden" name="form.version" value={form.version}></div>
       {first-button}
       {map (\one -> field-node one state) (inputs-of about doing)}
-      {if state.is-allowed then save-buttons doing label back else live!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>}}
-    </form>}
+      {if state.is-allowed then save-buttons doing label back else html!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>}}
+    </form>
+  }
 
-save-buttons: Action actor t -> (label: String) -> (back: String) -> Live/LiveNode
-save-buttons doing label back = live!{
+save-buttons: Action actor t -> (label: String) -> (back: String) -> Html
+save-buttons doing label back = html!{
   <p class="buttons">
     <button class={if doing.does == Removes then "main danger" else "main"} name="form.do" value="save" phx-disable-with="Wait…">{label}</button>
     @if {doing.does == Adds} {<button name="form.do" value="another" phx-disable-with="Wait…">{label} and start another</button>}
     <a href={back}>Cancel</a>
-  </p>}
+  </p>
+}
 
-field-node: Input actor t -> Editing t -> Live/LiveNode
+field-node: Input actor t -> Editing t -> Html
 field-node input state =
   let
     name = input.name
     more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup name seen.links) state.seen)
-  in if more > 0 then live!{<div class="field"><p class="name">{input.label}</p><p class="value quiet">These are too many to change here.</p></div>}
-    else maybe nothing (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (state.next == name)) (entry-called name state.form)
+  in if more > 0 then html!{<div class="field"><p class="name">{input.label}</p><p class="value quiet">These are too many to change here.</p></div>}
+    else html!{{map (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (state.next == name)) (entry-called name state.form)}}
 
 -- | The errors of the form in the order of its fields, with links to them.
-problems: Resource actor t -> Form -> Live/LiveNode
+problems: Resource actor t -> Form -> Html
 problems about form =
   let wrong = concat-map (\entry -> append
     (if is-some (theirs-in entry) then [(entry.name, "Choose which text to keep.")] else [])
     (if entry.problem == "" then [] else [(entry.name, entry.problem)])) form.entries
-  in if is-empty wrong then nothing
-    else live!{<ul class="problems">{map (\(name, why) -> live!{<li><a href={"#" <> field-id name}>{label-of about name}</a>: {why}</li>}) wrong}</ul>}
+  in if is-empty wrong then html!{}
+    else html!{<ul class="problems">@for (name, why) in {wrong} {<li><a href={"#" <> field-id name}>{label-of about name}</a>: {why}</li>}</ul>}
 
 -- | What somebody has typed for a row that isn't there any more, so that they can copy it.
-left-over: Resource actor t -> Action actor t -> Editing t -> Live/LiveNode
+left-over: Resource actor t -> Action actor t -> Editing t -> Html
 left-over about doing state =
   let mine = filter (\entry -> not entry.is-picked) (changed state.form)
-  in live!{
+  in html!{
     <h1>This isn't here any more</h1>
     <p role="status">Somebody has just deleted this {about.known.one}, or you can't see it any more.</p>
     @if {not (is-empty mine)} {
       <p>This is what you had typed:</p>
-      {map (\entry -> live!{<div class="field"><label class="name" for={field-id entry.name}>{label-of about entry.name}</label><div class="value"><textarea id={field-id entry.name} rows="4" readonly>{entry.typed}</textarea></div></div>}) mine}}
+      @for entry in {mine} {
+        <div class="field">
+          <label class="name" for={field-id entry.name}>{label-of about entry.name}</label>
+          <div class="value"><textarea id={field-id entry.name} rows="4" readonly>{entry.typed}</textarea></div>
+        </div>
+      }
+    }
   }

@@ -12,9 +12,9 @@ import effect/stm (STM)
 import text/time/strtime (date-strftime)
 
 import maratus/data (Db, Failure, Id, query)
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (Stay, Step, View, stay)
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 import maratus/resource (Linked, Seen, action-called, may-ever)
 import maratus/resource/pages (
   Bad, Good, Notice, Quiet, everything-address, new-address, notice-part, row-address,
@@ -91,43 +91,53 @@ published db actor chosen state = if is-empty chosen then stay ({ ..state, notic
 -- Rendering
 
 -- | What the page of an event links to.
-programme-link: Actor -> Seen Event -> Live/LiveNode
-programme-link _ event = live!{<p><a class="button" href={address-of event}>Programme</a></p>}
+programme-link: Actor -> Seen Event -> Html
+programme-link _ event = html!{<p><a class="button" href={address-of event}>Programme</a></p>}
 
 address-of: Seen Event -> String
 address-of event = row-address "events" (number event.row.id) <> "/programme"
 
-show-programme: Actor -> Programme -> Live/LiveNode
+show-programme: Actor -> Programme -> Html
 show-programme actor state =
   let event = state.event
-  in live!{
+  in html!{
     <div class="page">
-      <nav class="trail" aria-label="Back"><a href={everything-address events}>Events</a> <span aria-hidden="true">›</span> <a href={row-address "events" (number event.row.id)}>{event.title}</a></nav>
+      <nav class="trail" aria-label="Back">
+        <a href={everything-address events}>Events</a>
+        <span aria-hidden="true">›</span>
+        <a href={row-address "events" (number event.row.id)}>{event.title}</a>
+      </nav>
       <header class="head">
         <h1>Programme</h1>
         <div class="buttons">{adding event actor}{publishing state}</div>
       </header>
       {notice-part state.notice}
-      {if is-empty state.talks then live!{<p class="empty">There are no talks yet that you can see.</p>}
-        else live!{<div class="programme">{map (\(day, speeches) -> day-part day speeches) (by-day state.talks)}</div>}}
+      @if {is-empty state.talks} {
+        <p class="empty">There are no talks yet that you can see.</p>
+      } @else {
+        <div class="programme">
+          @for (day, speeches) in {by-day state.talks} {{day-part day speeches}}
+        </div>
+      }
     </div>
   }
 
-adding: Seen Event -> Actor -> Live/LiveNode
+adding: Seen Event -> Actor -> Html
 adding event actor =
   if maybe False (\doing -> may-ever doing actor) (action-called talks "new")
-    then live!{<a class="button" href={new-address "talks" "new" [("event_id", string/from-i64 (number event.row.id))]}>Add a talk</a>}
-    else live!{}
+    then html!{<a class="button" href={new-address "talks" "new" [("event_id", string/from-i64 (number event.row.id))]}>Add a talk</a>}
+    else html!{}
 
 -- | A button for all drafts on the page. Whoever can see a draft can publish it.
-publishing: Programme -> Live/LiveNode
+publishing: Programme -> Html
 publishing state = case filter (\talk -> talk.is-draft) state.talks of
-  [] -> live!{}
-  drafts -> live!{
+  [] -> html!{}
+  drafts -> html!{
     <form method="post" action={address-of state.event} phx-submit="publish">
-      {map (\talk -> live!{<input type="hidden" name="talks[]" value={chosen-text talk.chosen}>}) drafts}
+      @for talk in {drafts} {<input type="hidden" name="talks[]" value={chosen-text talk.chosen}>}
       <button phx-disable-with="Wait…">{if is-empty (drop 1 drafts) then "Publish the draft" else "Publish all drafts"}</button>
-    </form>}
+    </form>
+  }
 
 -- | The talks of each day, in the order of the list.
 by-day: List Speech -> List (Option Date, List Speech)
@@ -135,16 +145,21 @@ by-day speeches = foldr (\talk after -> (case after of
   (day, others) : rest | day == talk.day -> (day, talk : others) : rest
   _ -> (talk.day, [talk]) : after)) [] speeches
 
-day-part: Option Date -> List Speech -> Live/LiveNode
-day-part day speeches = live!{
+day-part: Option Date -> List Speech -> Html
+day-part day speeches = html!{
   <section>
     <h2>{maybe "Without a day" day-text day}</h2>
-    <ol role="list">{map (\talk -> live!{
-      <li id={"talk-" <> string/from-i64 (number talk.chosen.id)}>
-        <a href={row-address "talks" (number talk.chosen.id)}>{talk.title}</a>@if {talk.is-draft} { <span class="option" data-option="draft">Draft</span>}
-        {shown-references "people" None (Linked { rows = talk.speakers, more = 0 })}
-      </li>}) speeches}</ol>
-  </section>}
+    <ol role="list">
+      @for talk in {speeches} {
+        <li id={"talk-" <> string/from-i64 (number talk.chosen.id)}>
+          <a href={row-address "talks" (number talk.chosen.id)}>{talk.title}</a>
+          @if {talk.is-draft} {<span class="option" data-option="draft">Draft</span>}
+          {shown-references "people" None (Linked { rows = talk.speakers, more = 0 })}
+        </li>
+      }
+    </ol>
+  </section>
+}
 
 day-text: Date -> String
 day-text day = maybe "" identity (to-option (date-strftime "%A, %-d %B %Y" day))

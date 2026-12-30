@@ -3,14 +3,13 @@ import algebra/semigroup
 import data/list (nub)
 import data/string as string
 import effect/stm (STM)
-import web/types (SafeHtml)
 
 import maratus/data (Db, Failure, Id)
 import maratus/data/sql (Whole, Words)
 import maratus/each (each)
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (Stay, Step, View, stay)
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 import maratus/markdown as markdown
 import maratus/markdown/html as markdown-html
 import maratus/markdown/untrusted (untrusted)
@@ -21,7 +20,7 @@ import maratus/resource/addresses (action-address, everything-address, narrowed-
 import maratus/resource/declared (inputs-of, links-in, references, shown-to, text-in)
 import maratus/resource/form (sent)
 import maratus/resource/look (
-  Bad, Good, Notice, Quiet, nothing, notice-part, shown-cell, shown-references, titled
+  Bad, Good, Notice, Quiet, notice-part, shown-cell, shown-references, titled
 )
 import maratus/resource/store (Chosen, act, one, topic-of)
 import maratus/resource/visit (trouble-text)
@@ -32,7 +31,7 @@ export Record (..), showing, rendered
 data Record t = {
   seen: Seen t,
   -- | Its Markdown as HTML, by column.
-  texts: List (String, SafeHtml),
+  texts: List (String, Html),
   notice: Notice,
 }
 
@@ -70,12 +69,12 @@ read db about actor notice id = do
   Ok (Record { seen, texts, notice })
 
 -- | Render Markdown from a person as HTML that's safe to show to others.
-rendered: String -> [IO] SafeHtml
+rendered: String -> [IO] Html
 rendered text = do
   found <- markdown/read markdown/usual text
   case found of
     Ok document -> markdown-html/document (untrusted document)
-    Err _ -> Live/live-html (live!{<pre>{text}</pre>})
+    Err _ -> html!{<pre>{text}</pre>}
 
 -- | Do what a button on the page asks for.
 pressed-on: Db r -> Resource actor t -> actor -> List (String, String) -> Record t -> [IO, STM] Result Failure (Step (Record t))
@@ -98,7 +97,7 @@ is-direct about doing = doing.does /= Adds && is-empty (inputs-of about doing) &
 
 -- Rendering
 
-show-record: Resource actor t -> actor -> Record t -> Live/LiveNode
+show-record: Resource actor t -> actor -> Record t -> Html
 show-record about actor state =
   let
     seen = state.seen
@@ -109,7 +108,7 @@ show-record about actor state =
     links = filter (\input -> (case input.source of
       Through _ -> True
       _ -> False)) about.inputs
-  in live!{
+  in html!{
     <div class="page">
       <nav class="trail" aria-label="Back"><a href={everything-address about}>{about.many}</a></nav>
       <header class="head">
@@ -118,38 +117,50 @@ show-record about actor state =
       </header>
       {notice-part state.notice}
       <dl class="facts">{map (\input -> detail about.known.name input seen) facts}</dl>
-      <div class="texts">{map (\input -> maybe nothing (\text -> live!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.name state.texts)) about.inputs}</div>
+      <div class="texts">
+        @for input in {about.inputs} {
+          {map (\text -> html!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.name state.texts)}
+        }
+      </div>
       {about.more actor seen}
       {map (\input -> linked-part input seen) links}
     </div>
   }
 
-detail: (name: String) -> Input actor t -> Seen t -> Live/LiveNode
+detail: (name: String) -> Input actor t -> Seen t -> Html
 detail name input seen =
-  live!{<div><dt>{input.label}</dt><dd>{if text-in input seen == "" then live!{<span class="quiet">none</span>} else shown-cell name input seen}</dd></div>}
+  html!{<div><dt>{input.label}</dt><dd>{if text-in input seen == "" then html!{<span class="quiet">none</span>} else shown-cell name input seen}</dd></div>}
 
-buttons: Resource actor t -> Seen t -> Live/LiveNode
+buttons: Resource actor t -> Seen t -> Html
 buttons about seen =
   let
     id = number-of seen.row.id
     allowed = filter (\doing -> elem doing.name seen.may) about.actions
-  in live!{<div class="buttons">{map (\doing ->
-      if is-direct about doing then live!{
-        <form method="post" action={action-address about.known.name id doing.name} phx-submit="act">
-          <input type="hidden" name="form.version" value={seen.row.version}>
-          <button name="form.action" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>
-        </form>}
-      else live!{<a class={if doing.does == Removes then "button danger" else "button"} href={action-address about.known.name id doing.name}>{doing.label}</a>}) allowed}</div>}
+  in html!{
+    <div class="buttons">
+      @for doing in {allowed} {
+        @if {is-direct about doing} {
+          <form method="post" action={action-address about.known.name id doing.name} phx-submit="act">
+            <input type="hidden" name="form.version" value={seen.row.version}>
+            <button name="form.action" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>
+          </form>
+        } @else {
+          <a class={if doing.does == Removes then "button danger" else "button"} href={action-address about.known.name id doing.name}>{doing.label}</a>
+        }
+      }
+    </div>
+  }
 
-linked-part: Input actor t -> Seen t -> Live/LiveNode
+linked-part: Input actor t -> Seen t -> Html
 linked-part input seen = case input.source of
   Through link ->
     let
       linked = maybe (Linked { rows = [], more = 0 }) identity (lookup input.name seen.links)
       all = maybe None (\by -> Some (narrowed-address link.to.name by (number-of seen.row.id))) link.by
-    in live!{
+    in html!{
       <section class="linked">
         <h2>{input.label}</h2>
-        {if is-empty linked.rows then live!{<p class="quiet">None.</p>} else shown-references link.to.name all linked}
-      </section>}
-  _ -> nothing
+        {if is-empty linked.rows then html!{<p class="quiet">None.</p>} else shown-references link.to.name all linked}
+      </section>
+    }
+  _ -> html!{}

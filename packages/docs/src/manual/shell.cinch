@@ -4,11 +4,10 @@ import data/char as char
 import data/list (length-nat, nub, sort-by)
 import data/string as string
 import text/scan as scan
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import maratus/addresses (relative)
+import maratus/html
+import syntax maratus/html as html
 import maratus/site/output (Output, Page)
 import maratus/words (split)
 
@@ -88,7 +87,7 @@ data Sheet = {
   brief: String,
   -- | The names on this page with their addresses, for the menu.
   names: List (String, String),
-  content: SafeHtml,
+  content: Html,
 }
 
 -- | What a page may load. The form of the search leads to a file, which only counts as `'self'`
@@ -98,106 +97,103 @@ policy = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self
 
 -- | A page with links that work in any folder, and from a disk.
 sheet: Around -> Sheet -> Output
-sheet about page = Page page.address (Html/render-html-document (html!{<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content={policy}>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>{whole-title about page.title}</title>
-{described page.brief}
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/theme.css">
-<link rel="stylesheet" href="/manual.css">
-<script src="/manual.js" defer></script>
-</head>
-<body>
-<a class="skip" href="#Content">Skip to the content</a>
-<div class="panel">
-<header>
-<a class="package" href="/index.html">{about.name}{" "}<span class="version">{about.version}</span></a>
-<button type="button" class="menu-button" popovertarget="Menu">Menu</button>
-<form role="search" action={relative page.address "/names.html"}>
-<label for="Search" class="unseen">Search</label>
-<input id="Search" name="q" type="search" placeholder="Name, type or words" autocomplete="off" autocapitalize="off" spellcheck="false">
-</form>
-</header>
-<nav id="Menu" popover="auto" aria-label="Manual">
-{guide-links about page.address}
-{map (group about page) about.groups}
-<ul class="more">
-{menu-link page.address ("All names", "/names.html")}
-{menu-link page.address ("About this manual", "/report.html")}
-</ul>
-</nav>
-</div>
-<main id="Content">
-{page.content}
-</main>
-</body>
-</html>}))
+sheet about page = Page page.address html!{
+  <!doctype html>
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content={policy}>
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="color-scheme" content="light dark">
+      <title>{whole-title about page.title}</title>
+      @if {page.brief /= ""} {<meta name="description" content={page.brief}>}
+      <link rel="icon" href="data:,">
+      <link rel="stylesheet" href="/theme.css">
+      <link rel="stylesheet" href="/manual.css">
+      <script src="/manual.js" defer></script>
+    </head>
+    <body>
+      <a class="skip" href="#Content">Skip to the content</a>
+      <div class="panel">
+        <header>
+          <a class="package" href="/index.html">{about.name} <span class="version">{about.version}</span></a>
+          <button type="button" class="menu-button" popovertarget="Menu">Menu</button>
+          <form role="search" action={relative page.address "/names.html"}>
+            <label for="Search" class="unseen">Search</label>
+            <input id="Search" name="q" type="search" placeholder="Name, type or words" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </form>
+        </header>
+        <nav id="Menu" popover="auto" aria-label="Manual">
+          {guide-links about page.address}
+          {map (group about page) about.groups}
+          <ul class="more">
+            {menu-link page.address ("All names", "/names.html")}
+            {menu-link page.address ("About this manual", "/report.html")}
+          </ul>
+        </nav>
+      </div>
+      <main id="Content">{page.content}</main>
+    </body>
+  </html>
+}
 
 whole-title: Around -> String -> String
 whole-title about title = scan/string-strip (if title == about.name then title <> " " <> about.version else title <> " · " <> about.name <> " " <> about.version)
 
-described: String -> Html/HtmlNode
-described words = if words == "" then Html/HtmlEmpty else html!{<meta name="description" content={words}>}
-
-guide-links: Around -> (here: String) -> Html/HtmlNode
-guide-links about here = if is-empty about.guides then html!{<ul>{menu-link here (about.name, "/index.html")}</ul>}
-  else html!{<h2>Guides</h2>
-{map (guide-group here) about.guides}}
-
-guide-group: (here: String) -> (String, List (String, String)) -> Html/HtmlNode
-guide-group here (folder, guides) =
-  let
-    links = html!{<ul>{map (menu-link here) guides}</ul>}
-    open = if any (\(_, address) -> address == here) guides then [Html/html-bool-attr "open"] else []
-  in if folder == "" then links
-    else Html/html-el "details" open [html!{<summary>{folder}</summary>}, links]
-
-menu-link: (here: String) -> (String, String) -> Html/HtmlNode
-menu-link here (title, address) = html!{<li>{marked here address [Html/html-text title]}</li>
+guide-links: Around -> (here: String) -> Html
+guide-links about here = html!{
+  @if {is-empty about.guides} {
+    <ul>{menu-link here (about.name, "/index.html")}</ul>
+  } @else {
+    <h2>Guides</h2>
+    {map (guide-group here) about.guides}
+  }
 }
 
-marked: (here: String) -> (address: String) -> List Html/HtmlNode -> Html/HtmlNode
-marked here address content =
-  let mark = if here == address then [Html/html-attr "aria-current" "page"] else []
-  in Html/html-el "a" (Html/html-attr "href" address : mark) content
+guide-group: (here: String) -> (String, List (String, String)) -> Html
+guide-group here (folder, guides) =
+  let links = html!{<ul>{map (menu-link here) guides}</ul>}
+  in if folder == "" then links
+    else html!{<details open={any (\(_, address) -> address == here) guides}><summary>{folder}</summary>{links}</details>}
 
-group: Around -> Sheet -> (Option String, List String) -> Html/HtmlNode
+menu-link: (here: String) -> (String, String) -> Html
+menu-link here (title, address) = html!{<li>{marked here address (html-text title)}</li>}
+
+marked: (here: String) -> (address: String) -> Html -> Html
+marked here address content = html!{<a href={address} aria-current={if here == address then Some "page" else None}>{content}</a>}
+
+group: Around -> Sheet -> (Option String, List String) -> Html
 group about page (folder, names) =
   let links = html!{<ul>{map (module-link page) names}</ul>}
   in case folder of
-    None -> html!{<h2>Modules</h2>
-{links}}
+    None -> html!{<h2>Modules</h2>{links}}
     Some one ->
-      let
-        is-here = any (\name -> module-address name == page.address) names
-        open = if is-here || is-small about.groups then [Html/html-bool-attr "open"] else []
-      in Html/html-el "details" open [html!{<summary>{spaced one}</summary>}, links]
+      let is-here = any (\name -> module-address name == page.address) names
+      in html!{<details open={is-here || is-small about.groups}><summary>{spaced one}</summary>{links}</details>}
 
 -- | Whether all modules fit on a screen or so.
 is-small: List (Option String, List String) -> Bool
 is-small groups = length-nat (concat-map (\(_, names) -> names) groups) <= 40
 
-module-link: Sheet -> String -> Html/HtmlNode
+module-link: Sheet -> String -> Html
 module-link page name =
-  let
-    address = module-address name
-    inside = if address == page.address && not (is-empty page.names)
-      then html!{<ul class="names">{map (\(one, to) -> html!{<li><a href={to}>{one}</a></li>}) page.names}</ul>}
-      else Html/HtmlEmpty
-  in html!{<li>{marked page.address address [spaced name]}{inside}</li>
-}
+  let address = module-address name
+  in html!{
+    <li>
+      {marked page.address address (spaced name)}
+      @if {address == page.address && not (is-empty page.names)} {
+        <ul class="names">@for (one, to) in {page.names} {<li><a href={to}>{one}</a></li>}</ul>
+      }
+    </li>
+  }
 
 -- | A path that can break after each slash.
-spaced: String -> Html/HtmlNode
-spaced path = Html/html-frag (between (map Html/html-text (split "/" path)))
+spaced: String -> Html
+spaced path = html-frag (between (map html-text (split "/" path)))
 
-between: List Html/HtmlNode -> List Html/HtmlNode
+between: List Html -> List Html
 between parts = case parts of
-  one : other : rest -> one : Html/html-text "/" : html!{<wbr>} : between (other : rest)
+  one : other : rest -> one : html-text "/" : html!{<wbr>} : between (other : rest)
   _ -> parts
 
 -- | An operator is in brackets wherever a type follows it.

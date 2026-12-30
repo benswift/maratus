@@ -117,11 +117,10 @@ Action { ..add (changed-by about), sets = \_ actor -> [give about.owner actor.id
 import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import maratus/data (Db)
+import maratus/html
+import syntax maratus/html as html
 import maratus/resource/pages (anybody, head, pages)
 import maratus/serve (Answer, Reply, redirect)
 import maratus/serve/folder (from-folder)
@@ -137,8 +136,9 @@ answer db request = case split "/" (http/req-path request) of
   "" : "books" : _ -> pages db anybody books layout request
   _ -> from-folder "public" request
 
-layout: (title: String) -> SafeHtml -> SafeHtml
-layout title content = Html/render-html-document (html!{
+layout: (title: String) -> Html -> Html
+layout title content = html!{
+  <!doctype html>
   <html lang="en">
     <head>
       <meta charset="utf-8">
@@ -149,7 +149,7 @@ layout title content = Html/render-html-document (html!{
     </head>
     <body><main>{content}</main></body>
   </html>
-})
+}
 ```
 
 The links on these pages start with the first parameter of `subject`, so
@@ -352,8 +352,8 @@ of a row:
 ```
 
 ```cinch
-programme-link: Actor -> Seen Event -> Live/LiveNode
-programme-link _ event = live!{<p><a class="button" href={address-of event}>Programme</a></p>}
+programme-link: Actor -> Seen Event -> Html
+programme-link _ event = html!{<p><a class="button" href={address-of event}>Programme</a></p>}
 ```
 
 The admin's

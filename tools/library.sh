@@ -41,7 +41,7 @@ root=$work/root
 new=$work/new
 mkdir -p "$root" "$new/build"
 sources | xargs cksum >"$new/started"
-for entry in src/* "$CINCH_HOME"/packages/web/src/* upstream/cinch-sqlite/src/*; do
+for entry in src/* upstream/cinch-sqlite/src/*; do
     ln -s "$(cd "$(dirname "$entry")" && pwd)/$(basename "$entry")" "$root/"
 done
 printf 'schema = 2\nname = "maratus/build"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"

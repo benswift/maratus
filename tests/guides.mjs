@@ -385,7 +385,7 @@ const checks = {
     );
     expect(
       "its own layout, with everything in the menu",
-      page("").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li><li><a href="/cups/">Cups</a></li></ul></nav>') &&
+      page("").replace(/>\s+</g, "><").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li><li><a href="/cups/">Cups</a></li></ul></nav>') &&
         page("").includes('<footer class="page-foot"><p>Cooked and written by Edda</p></footer>'),
       page(""),
     );

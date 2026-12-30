@@ -1,9 +1,9 @@
--- Messages about mistakes in `html!{…}` and `live!{…}`.
+-- Error messages about `html!{…}`.
 --
--- The compiler puts all the code that some markup becomes on one line, and gives a mistake its
--- column there. If a tag isn't closed, it only says that it expected a `}`. This reads the markup
--- by the same rules, which are in `web/html` and `maratus/live/template`, so it finds the place in
--- the file, and which tag or bracket is wrong.
+-- The compiler expands the markup into code on a single line, and reports the column of an error
+-- in that line. If a tag isn't closed, it only says that it expected a `}`. This parses the markup
+-- with the same grammar, which is in `maratus/html`, to find the position in the file, and the tag
+-- or bracket that's wrong.
 import algebra/semigroup
 import data/list (length-nat)
 import data/nat as nat
@@ -17,20 +17,14 @@ import maratus/words (before, replace, split, with-article, without-end, without
 
 export nearer
 
--- | What to read, and by whose rules.
+-- | A file, and what's known at a position in it.
 data Around = {
   text: String,
-  -- | The syntaxes that the file imports, by their names there
-  names: List (String, Rules),
-  rules: Rules,
-  -- | How the tags and braces that are open here end, the innermost first: `</li>`, `</>` or `}`
+  -- | The names of the syntaxes that the file imports, and whether each is the one here
+  names: List (String, Bool),
+  -- | The ends of the tags and braces that are open here, innermost first: `</li>` or `}`
   ends: List String,
 }
-
-data Rules
-  | Html
-  | Live
-  | Others
 
 -- | What's wrong at a byte of the file. Without words, it's something that this can't read.
 data Fault = { at: Nat, what: String }
@@ -45,12 +39,13 @@ data Read = { pieces: List Piece, at: Nat }
 -- | Some markup: the byte where its name starts, and what came of reading it.
 data Island = { start: Nat, read: Result Fault Read }
 
--- | The compiler's message, at the place in the markup that it's about.
+-- | The compiler's message, at the place in the markup that it's about. The column is 0 if it's
+-- only known that this is in the markup that starts in this line.
 nearer: (source: String) -> Problem -> Problem
 nearer source found =
   let
     names = imported source
-    file = Around { text = source, names, rules = Others, ends = [] }
+    file = Around { text = source, names, ends = [] }
     all = islands file 0 []
     here = filter (\one -> line-of source one.start == found.line) all
     -- It starts with the name of the syntax if the compiler couldn't read the markup at all.
@@ -62,10 +57,12 @@ nearer source found =
     moved = \at what -> Problem { ..found, line = line-of source at, column = column-of source at, what }
   in case (reverse (filter-map fault-of suspects), placed file found.line (line-start source found.line) found.column all) of
     (fault : _, _) -> moved fault.at fault.what
+    (_, Some (at, _)) | starts source at "html!{" && take 3 (scan/string-words found.what) == ["unknown", "name", "html"] ->
+      moved at "markup needs the line `import syntax maratus/html as html`"
     _ | is-unread || is-empty all -> found
     (_, Some (at, is-inside)) -> moved at (if is-inside then clearer (one-at source at) found.what else found.what)
     _ | is-empty here -> found
-    _ -> Problem { ..found, column = 0, what = found.what <> ", somewhere in the markup that starts here" }
+    _ -> Problem { ..found, column = 0 }
 
 fault-of: Island -> Option Fault
 fault-of island = case island.read of
@@ -78,15 +75,14 @@ clearer there what = case scan/string-words what of
   "no" : "instance" : "for" : name : other | not (any (scan/string-contains "?") other) -> case lookup name fitting of
     Some instead -> string/concat-all ["this is ", with-article (without-brackets (scan/join " " other)), ". ", instead]
     None -> what
+  "unknown" : "name" : name : _ | scan/string-starts-with "maratus/html/" name -> "markup needs the line `import maratus/html` too, without a list of names"
   "expected" : "`;`" : "or" : _ -> "line breaks in markup count as spaces, so write a `;` between two alternatives or definitions, or move this into a function"
   _ -> replace "found RParen" (string/concat-all ["found `", there, "`"]) what
 
 fitting: List (String, String)
 fitting =
-  [("LiveChild", "A String, Nat, Int, I64 or markup can stand here, or a List or an Option with markup")
-  , ("LiveValue", "An attribute can have a String, Nat, Int, I64, Bool, Href or Id, or an Option String")
-  , ("HtmlChild", "A String, Nat, I64, Bool or markup can stand here, or a List or an Option with markup")
-  , ("HtmlAttrValue", "An attribute can have a String, Nat, I64, Bool or Href")
+  [("HtmlChild", "Between tags, an expression can be a String, a Nat, an Int, an I64, Html or a List Html, or an Option of one of them")
+  , ("HtmlValue", "An attribute can be a String, a Nat, an Int, an I64, a Bool or an Id, or an Option of one of them")
   ]
 
 without-brackets: String -> String
@@ -124,18 +120,12 @@ within file skip last pieces = case pieces of
 
 -- The markup of a file
 
--- | The syntaxes that a file imports, as in `import syntax web/html as html`.
-imported: String -> List (String, Rules)
+-- | The syntaxes that a file imports, as in `import syntax maratus/html as html`.
+imported: String -> List (String, Bool)
 imported source = filter-map (\line -> case maybe [] scan/string-words (without-start "import syntax " line) of
-  from : "as" : name : _ -> Some (name, rules-of from)
-  [from, name] -> Some (without-brackets name, rules-of from)
+  from : "as" : name : _ -> Some (name, from == "maratus/html")
+  [from, name] -> Some (without-brackets name, from == "maratus/html")
   _ -> None) (scan/string-lines source)
-
-rules-of: (from: String) -> Rules
-rules-of from = case from of
-  "web/html" -> Html
-  "maratus/live/template" -> Live
-  _ -> Others
 
 #[diverges]
 islands: Around -> (at: Nat) -> List Island -> List Island
@@ -144,39 +134,31 @@ islands file at found =
   in case island-at file at of
     _ | at >= string/byte-length file.text -> reverse found
     _ | after > at -> islands file after found
-    Some (rules, inside) ->
-      let read = markup file rules at (Read { pieces = [], at = inside })
+    Some (is-known, inside) ->
+      let read = markup file is-known at (Read { pieces = [], at = inside })
       in islands file (either (\_ -> inside) (\done -> done.at) read) (Island { start = at, read } : found)
     None -> islands file (at + 1) found
 
--- | The rules for the markup that starts here, and the byte after its `!{`.
-island-at: Around -> (at: Nat) -> Option (Rules, Nat)
+-- | Whether the markup that starts here has the grammar of `maratus/html`, and the byte after its
+-- `!{`.
+island-at: Around -> (at: Nat) -> Option (Bool, Nat)
 island-at file at =
   let
     text = file.text
     before = if at == 0 then "" else one-at text (nat/saturating-sub at 1)
-  in if not (is-small (one-at text at)) || is-in-word before || elem before ["_", ".", "'"] then None else
+  in if not (is-lower (one-at text at)) || is-in-word before || elem before ["_", ".", "'"] then None else
     let end = word-end text at
-    in if starts text end "!{" then map (\rules -> (rules, end + 2)) (lookup (string/slice-bytes text at end) file.names) else None
+    in if starts text end "!{" then map (\is-known -> (is-known, end + 2)) (lookup (string/slice-bytes text at end) file.names) else None
 
 -- | What's between `!{` and its `}`.
-markup: Around -> Rules -> (start: Nat) -> Read -> Result Fault Read
-markup around rules start read = case rules of
-  Others -> Err (Fault { at = start, what = "" })
-  _ -> do
-    let inside = Around { ..around, rules, ends = [] }
-    done <-? content inside "}" (nat/saturating-sub read.at 1) (made start (called inside "frag" "[") read)
-    Ok (made start "])" done)
+markup: Around -> (is-known: Bool) -> (start: Nat) -> Read -> Result Fault Read
+markup around is-known start read = if not is-known then Err (Fault { at = start, what = "" }) else do
+  done <-? content (Around { ..around, ends = [] }) "}" (nat/saturating-sub read.at 1) (made start (called "frag" "[") read)
+  Ok (made start "])" done)
 
--- | The start of a call in the code, such as `(Live/live-text `.
-called: Around -> (function: String) -> (given: String) -> String
-called around function given =
-  string/concat-all [if is-live around then "(Live/live-" else "(Html/html-", function, " ", given]
-
-is-live: Around -> Bool
-is-live around = case around.rules of
-  Live -> True
-  _ -> False
+-- | The start of a call in the expansion, such as `(maratus/html/html-raw `.
+called: (function: String) -> (given: String) -> String
+called function given = string/concat-all ["(maratus/html/html-", function, " ", given]
 
 made: (from: Nat) -> String -> Read -> Read
 made from code read = Read { ..read, pieces = Piece { size = string/length code, from, is-copy = False } : read.pieces }
@@ -188,7 +170,7 @@ made from code read = Read { ..read, pieces = Piece { size = string/length code,
 content: Around -> (end: String) -> (start: Nat) -> Read -> Result Fault Read
 content around end start read = do
   let inside = Around { ..around, ends = end : around.ends }
-  done <-? nodes inside True read
+  done <-? nodes inside True (Read { ..read, at = after-line-break around.text read.at })
   closed inside end start done
 
 #[diverges]
@@ -204,7 +186,7 @@ closed: Around -> (end: String) -> (start: Nat) -> Read -> Result Fault Read
 closed around end start read =
   let
     text = around.text
-    at = read.at
+    at = after-space text read.at
     from = after-space text (at + 2)
     name = string/slice-bytes text from (word-end text from)
     close = after-space text (word-end text from)
@@ -213,7 +195,7 @@ closed around end start read =
     beginning = \end -> if end == "}" then "`{`" else string/concat-all ["`", replace "/" "" end, "`"]
     wrong = \at words -> Err (Fault { at, what = string/concat-all words })
   in case () of
-    _ | is-over text (after-space text at) -> wrong start ["this ", beginning end, " isn't closed"]
+    _ | is-over text at -> wrong start ["this ", beginning end, " isn't closed"]
     _ | here == end && here == "}" -> Ok (Read { ..read, at = at + 1 })
     _ | here == end && starts text close ">" -> Ok (Read { ..read, at = close + 1 })
     _ | here == end -> wrong at ["this has no `>`"]
@@ -223,59 +205,55 @@ closed around end start read =
     _ | end == "}" -> wrong at ["there's no ", beginning here, " that this could close"]
     _ -> wrong at ["there's no ", beginning here, " that this could close. The ", beginning end, " from line ", line start, " is open here"]
 
--- | The next thing in the markup, if it doesn't end here.
+-- | The next node of the markup, if it doesn't end here.
 #[diverges]
 node: Around -> Read -> Result Fault (Option Read)
 node around read =
   let
     text = around.text
-    live = is-live around
     at = read.at
     start = after-space text at
-    one = one-at text at
-    text-end = past (\one -> not (elem one (["<", "{", "}", "@", "&"] <> (if live then [] else ["$", "#"])))) text at
-    words = \end content -> Ok (Some (Read { ..made at (called around "text" (quoted content <> ")")) read, at = end }))
+    first = one-at text start
+    text-end = visible-end text at at
+    space-end = past (\one -> one == " " || one == "\t") text at
+    raw = \end -> Read { ..made at (called "raw" (quoted (string/slice-bytes text at end) <> ")")) read, at = end }
+    copied = \end -> Ok (Some (raw end))
     wrong = \what -> Err (Fault { at = start, what })
-  in case (one-at text start, one-at text (start + 1)) of
-    _ | is-over text start || starts text at "</" || one == "}" -> Ok None
-    _ | starts text start "<!--" -> map Some (spaced around start read comment)
-    ("<", next) | is-small next -> map Some (spaced around start read element)
-    _ | live && is-word text start "@if" -> map Some (spaced around start read choice)
-    _ | live && is-word text start "@for" -> map Some (spaced around start read loop)
-    _ | text-end > at -> words text-end (string/slice-bytes text at text-end)
-    ("{", _) -> map Some (wrapped around "node" start read)
-    ("&", _) -> let end = after-entity text at in words end (html/unescape (string/slice-bytes text at end))
-    ("<", ">") | not live -> do
-      done <-? content around "</>" start (Read { ..made start (called around "frag" "[") read, at = start + 2 })
-      Ok (Some (made start "])" done))
-    ("<", next) | is-capital next -> wrong (if live then "the name of a tag starts with a small letter" else "")
+  in case (first, one-at text (start + 1)) of
+    _ | is-over text start -> Ok None
+    _ | text-end > at -> copied text-end
+    _ | starts text start "</" || first == "}" -> if space-end > at then copied space-end else Ok None
+    _ | start > at -> node around (made start ", " (raw start))
+    _ | starts text start "<!--" -> map Some (comment around start read)
+    ("<", "!") -> map Some (doctype around start read)
+    ("<", next) | is-lower next -> map Some (element around start read)
+    _ | is-word text start "@if" -> map Some (choice around start read)
+    _ | is-word text start "@for" -> map Some (loop around start read)
+    ("{", _) -> map Some (wrapped around "child" start read)
+    ("<", ">") -> wrong "`<>` isn't needed, because markup can have several elements next to each other"
+    ("<", next) | is-upper next -> wrong "tag names are lower case. A component is a function call in braces, such as `{card \"Title\"}`"
     ("<", _) -> wrong "a tag needs a name. For a `<` in the text, write `&lt;`"
-    _ | live && is-word text start "@else" -> wrong "`@else` has to follow the `}` of an `@if`"
-    _ | any (is-word text start) ["@if", "@else", "@for"] -> wrong "this is for `live!`. In `html!`, write an `if`, a `case` or a `map` in braces"
-    -- `@{…}`, `${…}` and `#{…}` in HTML
-    _ | not live && starts text (after-space text (at + 1)) "{" ->
-      map Some (wrapped around (if one == "@" then "raw" else "text") start (Read { ..read, at = at + 1 }))
-    _ -> words (at + 1) "@"
-
--- | In `live!`, spaces before a tag count.
-spaced: Around -> (start: Nat) -> Read -> (Around -> Nat -> Read -> Result Fault Read) -> Result Fault Read
-spaced around start read next =
-  let end = past (\one -> one == " " || one == "\t") around.text read.at
-  in if not (is-live around) || end == read.at then next around start read else do
-    let space = quoted (string/slice-bytes around.text read.at end)
-    done <-? next around start (made start (string/concat-all ["(Live/live-frag [(Live/live-text ", space, "), "]) read)
-    Ok (made start "])" done)
+    _ | is-word text start "@else" -> wrong "`@else` has to follow the `}` of an `@if`"
+    _ -> copied (at + 1)
 
 comment: Around -> (start: Nat) -> Read -> Result Fault Read
 comment around start read =
   let
     text = around.text
     end = find-from text (start + 4) "--"
-    code = if is-live around then "(Live/live-frag [])" else called around "comment" (quoted (string/slice-bytes text (start + 4) end) <> ")")
   in case () of
     _ | not (starts text end "--") -> Err (Fault { at = start, what = "this comment has no `-->`" })
-    _ | not (starts text end "-->") -> Err (Fault { at = end, what = "a comment can't have `--` in it" })
-    _ -> Ok (Read { ..made start code read, at = end + 3 })
+    _ | not (starts text end "-->") -> Err (Fault { at = end, what = "a comment can't contain `--`" })
+    _ -> Ok (Read { ..made start (called "frag" "[])") read, at = end + 3 })
+
+doctype: Around -> (start: Nat) -> Read -> Result Fault Read
+doctype around start read =
+  let
+    usual = "<!doctype html>"
+    end = start + string/byte-length usual
+  in if scan/string-downcase-ascii (string/slice-bytes around.text start end) == usual
+    then Ok (Read { ..made start (called "raw" (quoted usual <> ")")) read, at = end })
+    else Err (Fault { at = start, what = "the only doctype is `<!doctype html>`" })
 
 #[diverges]
 element: Around -> (start: Nat) -> Read -> Result Fault Read
@@ -284,7 +262,7 @@ element around start read = do
     text = around.text
     end = word-end text (start + 1)
     name = string/slice-bytes text (start + 1) end
-  tag <-? attributes around start True (Read { ..made start (called around "el" (string/concat-all ["\"", name, "\" ["])) read, at = end })
+  tag <-? attributes around start True (Read { ..made start (called "el" (string/concat-all ["\"", name, "\" ["])) read, at = end })
   let close = after-space text tag.at
   case () of
     _ | starts text close "/" -> Ok (Read { ..made start "] [])" tag, at = close + 2 })
@@ -301,44 +279,66 @@ attributes around tag is-first read =
     start = after-space text read.at
     one = one-at text start
     ready = if is-first then read else made start ", " read
+    (source, end) = quoted-attributes text read.at ""
     wrong = \at what -> Err (Fault { at, what })
   in if one == ">" || starts text start "/>" then Ok read else do
     done <-? (case () of
-      _ | is-small one -> attribute around start ready
-      _ | one == "{" && is-live around -> wrapped around "attrs" start ready
-      _ | one == "{" -> wrong start "this needs a name before it, as in `class={…}`"
+      _ | end > read.at -> Ok (Read { ..made start (called "attrs-raw" (quoted source <> ")")) ready, at = end })
+      _ | is-lower one -> attribute around (start == read.at) start ready
+      _ | one == "{" -> wrapped around "attrs" start ready
       _ | one == "\"" || one == "'" -> wrong start "there's a quote missing before this one, or this is one too many"
       _ | one == "<" || one == "}" || is-over text start -> wrong tag "this tag has no `>`"
       _ -> wrong start "this can't be in a tag")
     attributes around tag False done
 
+-- | The attributes with a quoted value that start here, after `source`, and where they end. They
+-- become a single string.
 #[diverges]
-attribute: Around -> (start: Nat) -> Read -> Result Fault Read
-attribute around start read =
+quoted-attributes: String -> (at: Nat) -> (source: String) -> (String, Nat)
+quoted-attributes text at source =
+  let
+    start = after-space text at
+    end = name-end text start
+    sign = after-space text end
+    value = after-space text (sign + 1)
+    close = value-end text value
+  in if start > at && is-lower (one-at text start) && starts text sign "=" && close > value
+    then quoted-attributes text close (string/concat-all [source, " ", string/slice-bytes text start end, "=", string/slice-bytes text value close])
+    else (source, at)
+
+-- | The byte after a quoted value, or the same one if there's none, or if the quote isn't closed
+-- in its line.
+value-end: String -> (at: Nat) -> Nat
+value-end text at =
+  let
+    mark = one-at text at
+    close = past (\one -> one /= mark && one /= "\n") text (at + 1)
+  in if (mark == "\"" || mark == "'") && one-at text close == mark then close + 1 else at
+
+name-end: String -> (at: Nat) -> Nat
+name-end text at = past (\one -> is-in-word one || one == "_" || one == ":") text at
+
+-- | An attribute with a computed value or without one.
+#[diverges]
+attribute: Around -> (is-joined: Bool) -> (start: Nat) -> Read -> Result Fault Read
+attribute around is-joined start read =
   let
     text = around.text
-    live = is-live around
-    end = past (\one -> is-in-word one || one == "_" || one == ":") text start
+    end = name-end text start
     name = string/slice-bytes text start end
     sign = after-space text end
     value = after-space text (sign + 1)
     mark = one-at text value
-    close = past (\one -> one /= mark && one /= "\n") text (value + 1)
-    given = \function name -> called around function (string/concat-all ["\"", name, "\" ("])
-    event = if live then None else maybe (without-start "on-" name) Some (without-start "on:" name)
-    alone = if live then called around "attr" (string/concat-all ["\"", name, "\" True)"])
-      else called around "bool-attr" (string/concat-all ["\"", name, "\")"])
+    given = called "attr" (string/concat-all ["\"", name, "\" "])
+    wrong = \at words -> Err (Fault { at, what = string/concat-all words })
   in case () of
-    _ | not (starts text sign "=") -> Ok (Read { ..made start alone read, at = end })
+    _ | not (starts text sign "=") -> Ok (Read { ..made start (given <> "True)") read, at = end })
     _ | mark == "{" -> do
-      done <-? code around "" (Read { ..made start (maybe (given "attr" name) (given "on") event) read, at = value })
+      done <-? code around "" (Read { ..made start (given <> "(") read, at = value })
       Ok (made (nat/saturating-sub done.at 1) "))" done)
-    _ | mark /= "\"" && mark /= "'" -> Err (Fault { at = value, what = string/concat-all ["the value of `", name, "` needs quotes or braces"] })
-    _ | one-at text close /= mark -> Err (Fault { at = value, what = "this quote isn't closed in its line" })
-    _ -> Ok (Read
-      { ..made start (string/concat-all [given "attr" name, quoted (html/unescape (string/slice-bytes text (value + 1) close)), "))"]) read
-      , at = close + 1
-      })
+    _ | is-joined && value-end text value > value -> wrong start ["`", name, "` needs a space before it"]
+    _ | mark == "\"" || mark == "'" -> wrong value ["this quote isn't closed in its line"]
+    _ -> wrong value ["the value of `", name, "` needs quotes or braces"]
 
 -- `@if` and `@for`
 
@@ -347,11 +347,11 @@ choice: Around -> (start: Nat) -> Read -> Result Fault Read
 choice around start read = do
   let usage = "`@if` needs braces around both, as in `@if {votes > 0} {<p>…</p>}`"
   tested <-? code around usage (Read { ..made start "(if (" read, at = start + 3 })
-  inside <-? block around ") then (Live/live-frag [" usage tested
+  inside <-? block around (") then " <> called "frag" "[") usage tested
   let next = after-space around.text inside.at
   other <-? (if is-word around.text next "@else"
-      then block around "]) else (Live/live-frag [" "`@else` needs braces, as in `@else {<p>…</p>}`" (Read { ..inside, at = next + 5 })
-      else Ok (made start "]) else (Live/live-frag [" inside))
+      then block around ("]) else " <> called "frag" "[") "`@else` needs braces, as in `@else {<p>…</p>}`" (Read { ..inside, at = next + 5 })
+      else Ok (made start ("]) else " <> called "frag" "[") inside))
   Ok (made start "]))" other)
 
 #[diverges]
@@ -364,9 +364,10 @@ loop around start read =
     word = after-space text end
     usage = "`@for` goes like this: `@for one in {all} {<li>{one}</li>}`"
   in if end == name || not (is-word text word "in") then Err (Fault { at = name, what = usage }) else do
-    listed <-? code around usage (Read { ..made start "(Live/live-each (" read, at = word + 2 })
-    done <-? block around (string/concat-all [") (\\", string/slice-bytes text name end, " -> (Live/live-frag ["]) usage listed
-    Ok (made start "])))" done)
+    listed <-? code around usage (Read { ..made start (called "each" "(") read, at = word + 2 })
+    done <-? block around (string/concat-all [") (\\", string/slice-bytes text name end, " -> ", called "frag" "["]) usage listed
+    let inside = after-space text listed.at + 1
+    Ok (made start (string/concat-all ["])) ", quoted (string/slice-bytes text inside (after-line-break text inside)), ")"]) done)
 
 -- | The markup in the braces that come next.
 #[diverges]
@@ -381,7 +382,7 @@ block around before usage read =
 #[diverges]
 wrapped: Around -> (function: String) -> (start: Nat) -> Read -> Result Fault Read
 wrapped around function start read = do
-  done <-? code around "" (made start (called around function "(") read)
+  done <-? code around "" (made start (called function "(") read)
   Ok (made (nat/saturating-sub done.at 1) "))" done)
 
 -- | The code in the braces that come next.
@@ -410,8 +411,8 @@ code-from around bracket outer from at read =
     -- The compiler makes a space out of a comment and the end of its line.
     _ | after > at && starts text at "--" -> code-from around bracket outer after after copied
     _ | after > at -> code-from around bracket outer from after read
-    Some (rules, inside) -> do
-      done <-? markup around rules at (Read { ..made at "( " copied, at = inside })
+    Some (is-known, inside) -> do
+      done <-? markup around is-known at (Read { ..made at "( " copied, at = inside })
       code-from around bracket outer done.at done.at (made at " )" done)
     _ | elem one ["(", "[", "{"] -> code-from around at (bracket : outer) from (at + 1) read
     _ | not (elem one [")", "]", "}"]) -> code-from around bracket outer from (at + 1) read
@@ -468,33 +469,42 @@ find-from text at wanted = at + string/byte-length (before wanted (string/slice-
 past: (String -> Bool) -> String -> (at: Nat) -> Nat
 past fits text at = if at < string/byte-length text then if fits (one-at text at) then past fits text (at + 1) else at else at
 
+-- | Where a text ends that starts here: after its last character that isn't white space.
+#[diverges]
+visible-end: String -> (at: Nat) -> (end: Nat) -> Nat
+visible-end text at end =
+  let one = one-at text at
+  in case () of
+    _ | at >= string/byte-length text || elem one ["<", "{", "}", "@"] -> end
+    _ | elem one spaces -> visible-end text (at + 1) end
+    _ -> visible-end text (at + 1) (at + 1)
+
+-- | Where it goes on after a line break and the white space after that, if there's one here.
+after-line-break: String -> (at: Nat) -> Nat
+after-line-break text at = if starts text at "\n" || starts text at "\r\n" then after-space text at else at
+
+spaces: List String
+spaces = [" ", "\n", "\t", "\r"]
+
 after-space: String -> (at: Nat) -> Nat
-after-space text at = past (\one -> elem one [" ", "\n", "\t", "\r"]) text at
+after-space text at = past (\one -> elem one spaces) text at
 
 word-end: String -> (at: Nat) -> Nat
 word-end text at = past is-in-word text at
 
 is-in-word: String -> Bool
-is-in-word one = is-small one || is-capital one || "0" <= one && one <= "9" || one == "-"
+is-in-word one = is-lower one || is-upper one || "0" <= one && one <= "9" || one == "-"
 
-is-small: String -> Bool
-is-small one = "a" <= one && one <= "z"
+is-lower: String -> Bool
+is-lower one = "a" <= one && one <= "z"
 
-is-capital: String -> Bool
-is-capital one = "A" <= one && one <= "Z"
-
--- | The end of `&amp;` or `&#123;`, or of a `&` alone.
-after-entity: String -> (at: Nat) -> Nat
-after-entity text at =
-  let
-    start = if starts text at "&#" then at + 2 else at + 1
-    end = word-end text start
-  in if end > start && starts text end ";" then end + 1 else at + 1
+is-upper: String -> Bool
+is-upper one = "A" <= one && one <= "Z"
 
 -- | Whether the file ends here, or a new declaration starts. Then something isn't closed.
 is-over: String -> (at: Nat) -> Bool
 is-over text at = at >= string/byte-length text || at > 0 && starts text (nat/saturating-sub at 1) "\n" && (
-  is-small (one-at text at) && starts text (word-end text at) ": " || starts text at "-- " || starts text at "data ")
+  is-lower (one-at text at) && starts text (word-end text at) ": " || starts text at "-- " || starts text at "data ")
 
 is-void: String -> Bool
 is-void name = elem name

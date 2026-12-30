@@ -29,6 +29,8 @@ ACT = "act: Int -> [IO] Int\nact n = n\n\n"
 TAKE = "take-text: String -> Int\ntake-text _ = 1\n\n"
 SOUP = "data Choice = { name: String, votes: Nat }\n\n"
 KIND = "data Kind\n  | One\n  | Two Int\n\n"
+SYNTAX = "import syntax maratus/html as html\n\n"
+HTML = "import maratus/html\n" + SYNTAX
 
 # The program without its `main`, the place of the mistake, and the message
 CASES = {
@@ -70,6 +72,15 @@ CASES = {
     "a name with its module": ('wrong: Int\nwrong = string/length "a"\n', "2:9", "unknown name string/length. Write: import data/string as string"),
     "a name that a module hasn't got": ("import maratus/data (Step)\n\nwrong: Int\nwrong = 1\n", "1:8", "`maratus/data` has no member `Step` to import (as `Step`). It's in maratus/live, maratus/testing/story and data/producer, as in: import maratus/live (Step)"),
     "a name that nothing has": ("wrong: Int\nwrong = nothing-there\n", "2:9", "unknown name nothing-there"),
+    # Markup
+    "a name in markup": (HTML + "wrong: List String -> Html\nwrong names = html!{\n  <ul>\n    @for name in {names} {\n      <li>{nam}</li>\n    }\n  </ul>\n}\n", "8:12", "unknown name nam"),
+    "a type between tags": (HTML + "wrong: Bool -> Html\nwrong is-new = html!{\n  <p>\n    {is-new}\n  </p>\n}\n", "7:5", "this is a Bool. Between tags, an expression can be a String, a Nat, an Int, an I64, Html or a List Html, or an Option of one of them"),
+    "a type of an attribute": (HTML + "wrong: List String -> Html\nwrong names = html!{<p id=\"a\" class={names}>b</p>}\n", "5:31", "this is a List String. An attribute can be a String, a Nat, an Int, an I64, a Bool or an Id, or an Option of one of them"),
+    "a test in markup": (HTML + "wrong: Option Int -> Html\nwrong n = html!{\n  @if {n} {<b>a</b>}\n}\n", "6:8", "this is an Option Int, and a Bool is needed here"),
+    "a string for markup": (HTML + "wrong: String -> Html\nwrong text = text\n", "5:14", "this is a String, and an Html is needed here"),
+    "markup without its syntax": ("import maratus/html\n\nwrong: Html\nwrong = html!{<p>a</p>}\n", "4:9", "markup needs the line `import syntax maratus/html as html`"),
+    "markup with a list of names": ("import maratus/html (Html)\n" + SYNTAX + "wrong: Html\nwrong = html!{<p>a</p>}\n", "5:9", "markup needs the line `import maratus/html` too, without a list of names"),
+    "markup without its type": (SYNTAX + "wrong: Html\nwrong = html!{<p>a</p>}\n", "3:8", "unknown type Html. It's in maratus/html, as in: import maratus/html"),
     # Forms
     "a missing alternative": (KIND + "wrong: Kind -> Int\nwrong one = case one of\n  One -> 1\n", "6:13", "there's no alternative for Two"),
     "an else below its if": (ACT + "wrong: Int -> [IO] Int\nwrong n = do\n  m <- act n\n  if m == 1 then 1\n  else 2\n", "8:3", "indent `else` further than its `if`"),

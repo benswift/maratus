@@ -7,17 +7,14 @@ import effect/stm (STM)
 import effect/test (Check, assert-eq)
 import text/scan as scan
 import text/show (nat-to-string)
-import web/html as Html
-import web/types (SafeHtml, safe-html-raw)
-import syntax web/html as html
 
 import maratus/addresses (absolute, attributes, ids, in-html, is-local, relative)
 import maratus/each (each)
+import maratus/html
+import maratus/html/tree (Change, changes)
+import syntax maratus/html as html
 import maratus/markup (nearer)
 import maratus/decode (only, or-else, required, text)
-import maratus/live/template as Live
-import maratus/live/template (Change)
-import syntax maratus/live/template as live
 import maratus/markdown as markdown
 import maratus/markdown/components (place, usual)
 import maratus/markdown/html as markdown-html
@@ -48,10 +45,11 @@ tests =
   , ("a number as people write it", map (\(decimals, number, text) -> assert-eq text text (shown-number decimals number)) numbers)
   , ("addresses and ids in HTML", in-page)
   , ("spaces in markup", spaces "A" "B")
-  , ("names in markup", concat-map (\(name, html, live) -> [assert-eq name html (element name), assert-eq (name <> ", live") live (live-element name)]) names)
-  , ("values in live markup", values "A<b\"" True 3)
+  , ("names in markup", map (\(name, wanted) -> assert-eq name wanted (html-string (html-el name [html-attr name "1"] []))) names)
+  , ("values in markup", values "A<b\"" True 3)
+  , ("addresses in markup", map (\(address, is-kept) -> assert-eq address is-kept (html-string html!{<a href={address}></a>} /= "<a></a>")) links)
   , ("mistakes in markup", map noticed mistakes)
-  , ("changes of a page", map (\(before, after, wanted) -> assert-eq wanted wanted (shown-changes (Live/changes (rows before) (rows after)))) versions)
+  , ("changes of a page", map (\(before, after, wanted) -> assert-eq wanted wanted (shown-changes (changes (rows before) (rows after)))) versions)
   ]
 
 ways: List (String, String, String)
@@ -115,17 +113,42 @@ in-yaml (text, wanted) = do
         Err _ -> "a mistake"
   assert-eq text wanted kind
 
--- | A space on one line stays, and a line break before a tag that begins doesn't.
+-- | White space stays, apart from a line break with its indentation at the start or the end of an
+-- element or of braces. In a loop, that's what separates the items.
 spaces: String -> String -> List Check
 spaces a b =
-  let wanted = "<ul><li>A B <b>A</b> <i>B</i> and <b>x</b> <i>y</i></li><li>A</li></ul>"
-  in
-    [ assert-eq "html!" wanted (Html/render-html html!{<ul>
-        <li>{a} {b}{" "}<b>{a}</b>{" "}<i>{b}</i> and <b>x</b>{" "}<i>y</i></li>
-        <li>{a}</li></ul>})
-    , assert-eq "live!" wanted (written live!{<ul>
-        <li>{a} {b} <b>{a}</b> <i>{b}</i> and <b>x</b> <i>y</i></li>
-        <li>{a}</li></ul>}) ]
+  [ assert-eq "on one line" "<p>A B <b>A</b> <i>B</i> and <b>x</b> <i>y</i> </p>" (html-string html!{<p>{a} {b} <b>{a}</b> <i>{b}</i> and <b>x</b> <i>y</i> </p>})
+  , assert-eq "at the ends of a line" " (<b>A</b>) , " (string/concat-all [html-string html!{ (<b>{a}</b>) }, html-string html!{, }])
+  , assert-eq "between elements" "<p><b>A</b>\n        <i>B</i>\n        and A\n        B</p>\n      <br>" (html-string html!{
+      <p>
+        <b>{a}</b>
+        <i>{b}</i>
+        and {a}
+        {b}
+      </p>
+      <br>
+    })
+  , assert-eq "around a condition and a loop" "<ul><li>A</li></ul>\n      <p>One\n        <b>A</b>\n          <b>B</b></p>" (html-string html!{
+      <ul>
+        @if {a /= b} {
+          <li>{a}</li>
+        }
+      </ul>
+      <p>
+        One
+        @for one in {[a, b]} {
+          <b>{one}</b>
+        }
+      </p>
+    })
+  , assert-eq "in an element without content" "<ul></ul>" (html-string html!{
+      <ul>
+      </ul>
+    })
+  , assert-eq "in preformatted text" "<pre>a\n    b\n      c</pre>" (html-string html!{<pre>a
+    b
+      c</pre>})
+  ]
 
 in-page: List Check
 in-page =
@@ -139,13 +162,13 @@ in-page =
 data Video = { id: String, title: String }
 
 -- The guide on Markdown shows these two.
-shown: Use -> SafeHtml -> Checked SafeHtml
+shown: Use -> Html -> Checked Html
 shown use content = case use.name of
   "YouTube" -> map video ((only (Video <$> required "id" text <*> or-else "A video" "title" text)).run use.given)
   _ -> usual use content
 
-video: Video -> SafeHtml
-video one = Html/render-html-safe (html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>})
+video: Video -> Html
+video one = html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>}
 
 components: [IO] List Check
 components = do
@@ -158,90 +181,101 @@ with-components: String -> [IO] String
 with-components source = do
   read <- markdown/read (markdown/Options { ..markdown/usual, components = True }) source
   case either Err (place shown) read of
-    Ok document -> scan/string-rstrip (safe-html-raw (markdown-html/document document))
+    Ok document -> scan/string-rstrip (html-string (markdown-html/document document))
     Err problems -> string/join (map describe problems) "\n"
 
--- | A name for an element and an attribute, and what it becomes in a site and in a live page. It
--- could end a tag otherwise. In a site, some of it is left.
-names: List (String, String, String)
+-- | A name for an element and an attribute, and the HTML. A name that isn't valid could end the tag.
+names: List (String, String)
 names =
-  [ ("x-a:b_1", "<x-a:b_1 x-a:b_1=\"1\"></x-a:b_1>", "<x-a:b_1 x-a:b_1=\"1\"></x-a:b_1>")
-  , ("a><b", "<ab ab=\"1\"></ab>", "<div></div>")
-  , ("a \"é", "<a a=\"1\"></a>", "<div></div>")
-  , ("a.b", "<ab a.b=\"1\"></ab>", "<a.b a.b=\"1\"></a.b>")
-  , ("", "<div></div>", "<div></div>")
-  , ("=", "<div></div>", "<div></div>") ]
+  [ ("x-a:b_1", "<x-a:b_1 x-a:b_1=\"1\"></x-a:b_1>")
+  , ("a.b", "<a.b a.b=\"1\"></a.b>")
+  , ("a><b", "<div></div>")
+  , ("a \"é", "<div></div>")
+  , ("a/b", "<div></div>")
+  , ("", "<div></div>")
+  , ("=", "<div></div>") ]
 
-element: String -> String
-element name = Html/render-html (Html/HtmlEl name [Html/HtmlAttrKV name "1"] [])
+-- | Addresses, and whether a link keeps them.
+links: List (String, Bool)
+links =
+  [ ("/a?b=javascript:c", True)
+  , ("java", True)
+  , ("javascripts:a", True)
 
-live-element: String -> String
-live-element name = written (Live/live-el name [Live/live-attr name "1"] [])
-
-written: Live/LiveNode -> String
-written node = safe-html-raw (Live/live-html node)
+  , ("javascript:alert(1)", False)
+  , ("JavaScript:alert(1)", False)
+  , (" \n java\tscript:alert(1)", False) ]
 
 values: String -> Bool -> Nat -> List Check
 values words yes number =
   let nobody: Option String
       nobody = None
-  in [ assert-eq "in the text" "A&lt;b&#34; 3 -4 @ $5 #1 { } &lt; <b>bold</b> <i>1</i><i>2</i>"
-        (written live!{{words} {number} {-4} @ $5 #1 &#123; &#125; &lt; {live!{<b>bold</b>}} {[live!{<i>1</i>}, live!{<i>2</i>}]}})
+      somebody: Option (Option String)
+      somebody = Some (Some "<Ann>")
+  in [ assert-eq "in the text" "A&lt;b&#34; 3 -4 @ $5 #1 &#123; &#125; &lt; <b>bold</b> <i>1</i><i>2</i>"
+        (html-string html!{{words} {number} {-4} @ $5 #1 &#123; &#125; &lt; {html!{<b>bold</b>}} {[html!{<i>1</i>}, html!{<i>2</i>}]}})
      , assert-eq "in attributes" "<p title=\"A&lt;b&#34;\" data-a=\"3\" hidden aria-busy=\"true\" aria-live=\"false\" lang=\"en\">x</p>"
-        (written live!{<p title={words} data-a={number} hidden={yes} draggable={not yes} aria-busy={yes} aria-live={not yes} id={nobody} lang={Some "en"}>x</p>})
+        (html-string html!{<p title={words} data-a={number} hidden={yes} draggable={not yes} aria-busy={yes} aria-live={not yes} id={nobody} lang={Some "en"}>x</p>})
+     , assert-eq "nobody and somebody" "<p>&lt;Ann&gt;</p>" (html-string html!{<p>{nobody}{somebody}</p>})
+     , assert-eq "attributes as they're written" "<p class=\"a  b\" title='\"' data-a=\"&amp;{x}\" hidden lang=\"en\">x</p>"
+        (html-string html!{<p class="a  b"   title='"'
+          data-a="&amp;{x}" hidden lang="en">x</p>})
      , assert-eq "a list of attributes" "<p class=\"a\" b=\"A&lt;b&#34;\">x</p>"
-        (written live!{<p class="a" {[Live/live-attr "b" words, Live/live-attr "c d" words]}>x</p>})
-     , assert-eq "a condition" "<i>1</i>" (written live!{@if {yes} {<i>1</i>} @else {<i>2</i>}})
-     , assert-eq "and without an else" "" (written live!{@if {not yes} {<i>1</i>}})
-     , assert-eq "and with a space inside" "<b>1</b> <i>2</i>" (written live!{<b>1</b>@if {yes} { <i>2</i>}})
-     , assert-eq "a loop" "<i id=\"a\">1</i><i id=\"b\">2</i>" (written live!{@for (id, text) in {[("a", "1"), ("b", "2")]} {<i id={id}>{text}</i>}})
-     , assert-eq "elements without content" "<br><input name=\"a\"><hr>" (written live!{<br><input name="a"/><hr/>})
-     , assert-eq "a comment" "ab" (written live!{a<!-- not - this -->b})
+        (html-string html!{<p class="a" {[html-attr "b" words, html-attr "c d" words]}>x</p>})
+     , assert-eq "a condition" "<i>1</i>" (html-string html!{@if {yes} {<i>1</i>} @else {<i>2</i>}})
+     , assert-eq "and without an else" "" (html-string html!{@if {not yes} {<i>1</i>}})
+     , assert-eq "and with a space inside" "<b>1</b> <i>2</i>" (html-string html!{<b>1</b>@if {yes} { <i>2</i>}})
+     , assert-eq "a loop" "<i id=\"a\">1</i><i id=\"b\">2</i>" (html-string html!{@for (id, text) in {[("a", "1"), ("b", "2")]} {<i id={id}>{text}</i>}})
+     , assert-eq "elements without content" "<br><input name=\"a\"><hr>" (html-string html!{<br><input name="a"/><hr/>})
+     , assert-eq "names that start like theirs" "<colgroup><col></colgroup><x-br></x-br>" (html-string html!{<colgroup><col></colgroup><x-br></x-br>})
+     , assert-eq "a whole page" "<!doctype html>\n          <html lang=\"en\"><title>A</title></html>"
+        (html-string html!{
+          <!DOCTYPE html>
+          <html lang="en"><title>A</title></html>
+        })
+     , assert-eq "a comment" "ab" (html-string html!{a<!-- not - this -->b})
      ]
 
 -- | Some markup, and what Maratus says about it where the compiler only expects a `}`.
-mistakes: List (String, String, String)
+mistakes: List (String, String)
 mistakes =
-  [ ("live", "<ul>\n  <li>a\n</ul>", "4:3 this `<li>` isn't closed. The `</ul>` in line 5 comes first")
-  , ("html", "<><b>a</b>\n  <i>b</>", "4:3 this `<i>` isn't closed. The `</>` in line 4 comes first")
-  , ("live", "<h1>a</h2>", "3:12 there's no `<h2>` that this could close. The `<h1>` from line 3 is open here")
-  , ("live", "a</p>", "3:8 there's no `<p>` that this could close")
-  , ("live", "a<br></br>", "3:12 `<br>` has no end, so leave this out")
-  , ("live", "<p>{a</p>", "3:10 this `{` isn't closed")
-  , ("live", "<p>{(a}</p>", "3:11 this `(` isn't closed")
-  , ("live", "<p>{a)}</p>", "3:12 there's no bracket that this `)` could close")
-  , ("live", "<p>a}</p>", "3:11 this `}` comes before the `</p>` for line 3. For one in the text, write `{\"}\"}`")
-  , ("live", "<p>\n  a\n</p>\n\nmore: Nat\nmore = {1}", "3:6 this `{` isn't closed")
-  , ("html", "<p title=\"a>b</p>", "3:16 this quote isn't closed in its line")
-  , ("html", "<p title=a>b</p>", "3:16 the value of `title` needs quotes or braces")
-  , ("html", "<p {a}>b</p>", "3:10 this needs a name before it, as in `class={…}`")
-  , ("html", "<p a\"\">b</p>", "3:11 there's a quote missing before this one, or this is one too many")
-  , ("live", "<p class=\"a\"\n  <b>c</b></p>", "3:7 this tag has no `>`")
-  , ("live", "1 < 2", "3:9 a tag needs a name. For a `<` in the text, write `&lt;`")
-  , ("live", "<P>a</P>", "3:7 the name of a tag starts with a small letter")
-  , ("live", "@if a {b}", "3:11 `@if` needs braces around both, as in `@if {votes > 0} {<p>…</p>}`")
-  , ("live", "@for a in b {c}", "3:17 `@for` goes like this: `@for one in {all} {<li>{one}</li>}`")
-  , ("live", "@if {a} {b} c @else {d}", "3:21 `@else` has to follow the `}` of an `@if`")
-  , ("html", "@if {a} {b}", "3:7 this is for `live!`. In `html!`, write an `if`, a `case` or a `map` in braces")
-  , ("html", "<!-- a -- b -->", "3:14 a comment can't have `--` in it")
-  , ("html", "<!-- a", "3:7 this comment has no `-->`")
+  [ ("<ul>\n  <li>a\n</ul>", "4:3 this `<li>` isn't closed. The `</ul>` in line 5 comes first")
+  , ("<h1>a</h2>", "3:12 there's no `<h2>` that this could close. The `<h1>` from line 3 is open here")
+  , ("a</p>", "3:8 there's no `<p>` that this could close")
+  , ("a<br></br>", "3:12 `<br>` has no end, so leave this out")
+  , ("<p>{a</p>", "3:10 this `{` isn't closed")
+  , ("<p>{(a}</p>", "3:11 this `(` isn't closed")
+  , ("<p>{a)}</p>", "3:12 there's no bracket that this `)` could close")
+  , ("<p>a}</p>", "3:11 this `}` comes before the `</p>` for line 3. For one in the text, write `{\"}\"}`")
+  , ("<p>\n  a\n</p>\n\nmore: Nat\nmore = {1}", "3:6 this `{` isn't closed")
+  , ("<p title=\"a>b</p>", "3:16 this quote isn't closed in its line")
+  , ("<p title=a>b</p>", "3:16 the value of `title` needs quotes or braces")
+  , ("<p a\"\">b</p>", "3:11 there's a quote missing before this one, or this is one too many")
+  , ("<p class=\"a\"id=\"b\">c</p>", "3:19 `id` needs a space before it")
+  , ("<p class={a}id=\"b\">c</p>", "3:19 `id` needs a space before it")
+  , ("<p class=\"a\"\n  <b>c</b></p>", "3:7 this tag has no `>`")
+  , ("1 < 2", "3:9 a tag needs a name. For a `<` in the text, write `&lt;`")
+  , ("<P>a</P>", "3:7 tag names are lower case. A component is a function call in braces, such as `{card \"Title\"}`")
+  , ("<><b>a</b></>", "3:7 `<>` isn't needed, because markup can have several elements next to each other")
+  , ("<!doctype html public>", "3:7 the only doctype is `<!doctype html>`")
+  , ("@if a {b}", "3:11 `@if` needs braces around both, as in `@if {votes > 0} {<p>…</p>}`")
+  , ("@for a in b {c}", "3:17 `@for` goes like this: `@for one in {all} {<li>{one}</li>}`")
+  , ("@if {a} {b} c @else {d}", "3:21 `@else` has to follow the `}` of an `@if`")
+  , ("<!-- a -- b -->", "3:14 a comment can't contain `--`")
+  , ("<!-- a", "3:7 this comment has no `-->`")
   -- The compiler's own words stay, at the place where it stopped, if this finds nothing.
-  , ("html", "<Part a={1}/>", "3:1 expected `}`")
-  , ("html", "<p>a</p>", "3:1 expected `}`")
+  , ("<!DOCTYPE html>\n<p {a} b=\"c\" d='e' f>a &amp; b <!-- c --></p>", "3:1 expected `}`")
   ]
 
-noticed: (String, String, String) -> Check
-noticed (syntax, written, wanted) = assert-eq written wanted (said-of (Problem { file = "", line = 3, column = 1, what = syntax <> ": expected `}`" }) syntax written)
-
-said-of: Problem -> (syntax: String) -> String -> String
-said-of found syntax written =
+noticed: (String, String) -> Check
+noticed (written, wanted) =
   let
-    source = string/concat-all ["import syntax web/html as html\nimport syntax maratus/live/template as live\n", syntax, "!{", written, "}\n"]
-    said = nearer source found
-  in string/concat-all [nat-to-string said.line, ":", nat-to-string said.column, " ", replace (syntax <> ": ") "" said.what]
+    source = string/concat-all ["import syntax maratus/html as html\n\nhtml!{", written, "}\n"]
+    said = nearer source (Problem { file = "", line = 3, column = 1, what = "html: expected `}`" })
+  in assert-eq written wanted (string/concat-all [nat-to-string said.line, ":", nat-to-string said.column, " ", replace "html: " "" said.what])
 
-rows: List String -> Live/LiveNode
-rows items = live!{<ul>@for one in {items} {<li id={one}>{one}</li>}</ul>}
+rows: List String -> Html
+rows items = html!{<ul>@for one in {items} {<li id={one}>{one}</li>}</ul>}
 
 -- | A list before and after, and what has changed in the page. The first row is `<li id="a">` from
 -- 4 on, with 11 characters, then its text, and `</li>`, so the second row begins at 21.

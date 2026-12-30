@@ -12,9 +12,9 @@ import effect/stm (STM)
 import maratus/data (Db, Failure, Id)
 import maratus/data/sql (Whole)
 import maratus/each (each-ok)
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (Message, Stay, Step, View, stay)
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 import maratus/resource (
   Action, Adds, Changes, In, Input, Listed, Options, Refers, Removes, Resource, Seen, Tallied,
   Target, Through, Tick, action-called, may-ever
@@ -25,7 +25,7 @@ import maratus/resource/declared (
   used-as
 )
 import maratus/resource/look (
-  Bad, Good, Notice, Quiet, nothing, notice-part, shown-cell, titled
+  Bad, Good, Notice, Quiet, notice-part, option-list, shown-cell, titled
 )
 import maratus/resource/store (
   Chosen, Search, act, again, choices, chosen-in, chosen-text, find-rows, news-ids, numbers, order-of,
@@ -67,7 +67,7 @@ listing db about search said actor = View
   , news = \news state -> heard db about actor news state
   , topics = \_ -> about.known.name : targets about
   , title = \state -> titled state.notice about.many
-  , show = \state -> live!{<div class="page">{show-listing (shown-to actor about) actor state}</div>}
+  , show = \state -> html!{<div class="page">{show-listing (shown-to actor about) actor state}</div>}
   }
 
 -- | The other resources whose rows are shown here. The page follows their news too.
@@ -231,10 +231,10 @@ count-of list = foldl (\count _ -> wrapping-add-i64 count 1) 0 list
 
 -- Rendering
 
-show-listing: Resource actor t -> actor -> Listing t -> Live/LiveNode
+show-listing: Resource actor t -> actor -> Listing t -> Html
 show-listing about actor state = case maybe None (\name -> action-called about name) state.asks of
   Some doing -> question about doing state
-  None -> live!{
+  None -> html!{
     <header class="head">
       <h1>{about.many}</h1>
       {adding-links about actor}
@@ -242,22 +242,28 @@ show-listing about actor state = case maybe None (\name -> action-called about n
     {notice-part state.notice}
     {tabs about state}
     {search-form about state}
-    {if state.total == state.found then nothing else moved about state}
+    @if {state.total /= state.found} {{moved about state}}
     {rows-form about state}
     {page-links about state}
   }
 
-adding-links: Resource actor t -> actor -> Live/LiveNode
-adding-links about actor = live!{<p class="buttons">{map (\doing -> live!{<a class="button" href={new-address about.known.name doing.name []}>{doing.label}<span class="unseen"> {with-article about.known.one}</span></a>}) (filter (\one -> one.does == Adds && may-ever one actor) about.actions)}</p>}
+adding-links: Resource actor t -> actor -> Html
+adding-links about actor = html!{
+  <p class="buttons">
+    @for doing in {filter (\one -> one.does == Adds && may-ever one actor) about.actions} {
+      <a class="button" href={new-address about.known.name doing.name []}>{doing.label}<span class="unseen"> {with-article about.known.one}</span></a>
+    }
+  </p>
+}
 
-moved: Resource actor t -> Listing t -> Live/LiveNode
-moved about state = live!{<p class="notice">The list has changed since you opened it. <a href={list-address about state.search}>Show it as it is now</a></p>}
+moved: Resource actor t -> Listing t -> Html
+moved about state = html!{<p class="notice">The list has changed since you opened it. <a href={list-address about state.search}>Show it as it is now</a></p>}
 
 -- | How many there are of each option, as links that narrow the list to it. If all rows have
 -- the same option, there are no links.
-tabs: Resource actor t -> Listing t -> Live/LiveNode
+tabs: Resource actor t -> Listing t -> Html
 tabs about state = case used-as Tallied about of
-  [] -> nothing
+  [] -> html!{}
   input : _ ->
     let
       name = input.name
@@ -267,16 +273,24 @@ tabs about state = case used-as Tallied about of
         In _ (Options all) -> all
         _ -> []
       all = foldl (\sum (_, count) -> wrapping-add-i64 sum count) 0 state.tally
-      tab = \option label count -> live!{<li>{link-to-list about ({ ..state.search, only = append others (if option == "" then [] else [(name, option)]), page = 1 }) (option == chosen) label} <span class="count">{count}</span></li>}
+      tab = \option label count -> html!{<li>{link-to-list about ({ ..state.search, only = append others (if option == "" then [] else [(name, option)]), page = 1 }) (option == chosen) label} <span class="count">{count}</span></li>}
       used = filter (\(_, count) -> count > 0) state.tally
-    in if chosen == "" && is-empty (drop 1 used) then nothing
-      else live!{<nav class="tabs" aria-labelledby="tabs-name"><span class="name" id="tabs-name">{input.label}</span><ul role="list">{map (\(option, label) -> tab option label (maybe 0 identity (lookup option state.tally))) options |> append [tab "" "All" all]}</ul></nav>}
+    in if chosen == "" && is-empty (drop 1 used) then html!{}
+      else html!{
+        <nav class="tabs" aria-labelledby="tabs-name">
+          <span class="name" id="tabs-name">{input.label}</span>
+          <ul role="list">
+            {tab "" "All" all}
+            @for (option, label) in {options} {{tab option label (maybe 0 identity (lookup option state.tally))}}
+          </ul>
+        </nav>
+      }
 
-link-to-list: Resource actor t -> Search -> (is-here: Bool) -> (label: String) -> Live/LiveNode
+link-to-list: Resource actor t -> Search -> (is-here: Bool) -> (label: String) -> Html
 link-to-list about search is-here label =
-  live!{<a href={list-address about search} aria-current={if is-here then Some "true" else None}>{label}</a>}
+  html!{<a href={list-address about search} aria-current={if is-here then Some "true" else None}>{label}</a>}
 
-search-form: Resource actor t -> Listing t -> Live/LiveNode
+search-form: Resource actor t -> Listing t -> Html
 search-form about state =
   let
     search = state.search
@@ -284,10 +298,10 @@ search-form about state =
     kept = append (filter (\(name, _) -> name == tallied) search.only)
       (if search.by == "" then [] else [("sort", (if search.falling then "-" else "") <> search.by)])
     is-narrowed = search.words /= "" || any (\(name, _) -> name /= tallied) search.only
-  in live!{
+  in html!{
     <search>
       <form class="search" method="get" action={"/" <> about.known.name}>
-        {map (\(name, text) -> live!{<input type="hidden" name={name} value={text}>}) kept}
+        @for (name, text) in {kept} {<input type="hidden" name={name} value={text}>}
         <label class="name" for="search-q">Search</label>
         <div class="value">
           <input type="search" id="search-q" name="q" value={search.words}>
@@ -296,9 +310,10 @@ search-form about state =
           @if {is-narrowed} {<a href={list-address about ({ ..search, words = "", only = filter (\(name, _) -> name == tallied) search.only, page = 1 })}>Clear</a>}
         </div>
       </form>
-    </search>}
+    </search>
+  }
 
-filter-field: Input actor t -> Listing t -> Live/LiveNode
+filter-field: Input actor t -> Listing t -> Html
 filter-field one state =
   let
     name = one.name
@@ -307,39 +322,46 @@ filter-field one state =
     -- An address can name a row that this person can't see. Then the list is empty.
     unknown = if chosen == "" || is-some (lookup chosen given) then [] else [(chosen, "one that you can't see")]
     options = ("", "Any") : append unknown given
-  in live!{<div><label for={"search-" <> name}>{one.label}</label><select id={"search-" <> name} name={name}>@for (option, label) in {options} {<option value={option} selected={option == chosen}>{label}</option>}</select></div>}
+  in html!{
+    <div>
+      <label for={"search-" <> name}>{one.label}</label>
+      <select id={"search-" <> name} name={name}>{option-list chosen options}</select>
+    </div>
+  }
 
 -- | The rows in a form, so that something can be done with those that are ticked.
-rows-form: Resource actor t -> Listing t -> Live/LiveNode
+rows-form: Resource actor t -> Listing t -> Html
 rows-form about state =
   let
     doable = filter (\doing -> any (\seen -> elem doing.name seen.may) state.rows) (for-many about)
     can-tick = not (is-empty doable)
-  in if is-empty state.rows then live!{<p class="empty">{if state.search.page > 1 then "There's nothing on this page." else "There's nothing here that you can see."}</p>}
-    else live!{
+  in if is-empty state.rows then html!{<p class="empty">{if state.search.page > 1 then "There's nothing on this page." else "There's nothing here that you can see."}</p>}
+    else html!{
       <form class="rows" method="post" action={list-address about state.search} phx-change="tick" phx-submit="act">
-        {if can-tick then bar doable state else nothing}
+        @if {can-tick} {{bar doable state}}
         <div class="scroll" role="region" aria-label={about.many} tabindex="0">
           <table>
             <thead><tr>@if {can-tick} {<td class="tick"></td>}{map (\one -> heading about one state.search) (append (maybe [] (\one -> [one]) (title-input about)) (columns about))}</tr></thead>
             <tbody>{map (\seen -> table-row about can-tick state seen) state.rows}</tbody>
           </table>
         </div>
-      </form>}
+      </form>
+    }
 
 -- | The box for all rows, how many are ticked, and what can be done with them.
-bar: List (Action actor t) -> Listing t -> Live/LiveNode
+bar: List (Action actor t) -> Listing t -> Html
 bar doable state =
   let all = not (is-empty state.ticked) && wrapping-add-i64 (count-of state.ticked) (count-of state.gone) >= count-of state.rows
-  in live!{
+  in html!{
     <div class="bar">
       <label><input type="checkbox" name="form.all" value="yes" checked={all} phx-change="all"> All on this page</label>
       <span class="count" role="status">{count-of state.ticked} chosen</span>
-      {map (\doing -> live!{<button name="form.do" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>}) doable}
-    </div>}
+      @for doing in {doable} {<button name="form.do" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>}
+    </div>
+  }
 
-tick-box: (name: String) -> (text: String) -> (label: String) -> (is-ticked: Bool) -> Live/LiveNode
-tick-box name text label is-ticked = live!{<input type="checkbox" name={name} value={text} aria-label={label} checked={is-ticked}>}
+tick-box: (name: String) -> (text: String) -> (label: String) -> (is-ticked: Bool) -> Html
+tick-box name text label is-ticked = html!{<input type="checkbox" name={name} value={text} aria-label={label} checked={is-ticked}>}
 
 -- | What a list shows after the title.
 columns: Resource actor t -> List (Input actor t)
@@ -347,55 +369,62 @@ columns about = filter (\one -> one.name /= about.known.title.name) (used-as Lis
 
 -- | The heading of a column is a link that sorts by it, or the other way round if the list has
 -- that order already.
-heading: Resource actor t -> Input actor t -> Search -> Live/LiveNode
+heading: Resource actor t -> Input actor t -> Search -> Html
 heading about one search = case one.source of
-  Through _ -> live!{<th scope="col">{one.label}</th>}
+  Through _ -> html!{<th scope="col">{one.label}</th>}
   In column _ ->
     let
       (by, is-falling) = order-of about search
       direction = if by /= column.name then "none" else if is-falling then "descending" else "ascending"
       next = { ..search, by = column.name, falling = by == column.name && not is-falling, page = 1 }
-    in live!{<th scope="col" aria-sort={direction}><a href={list-address about next}>{one.label}</a></th>}
+    in html!{<th scope="col" aria-sort={direction}><a href={list-address about next}>{one.label}</a></th>}
 
-table-row: Resource actor t -> (can-tick: Bool) -> Listing t -> Seen t -> Live/LiveNode
+table-row: Resource actor t -> (can-tick: Bool) -> Listing t -> Seen t -> Html
 table-row about can-tick state seen =
   let
     id = id-of seen
     key = "row-" <> string/from-i64 id
-  in if elem id state.gone then live!{<tr id={key} class="gone"><td colspan="99">This isn't here any more.</td></tr>}
-    else live!{
+  in if elem id state.gone then html!{<tr id={key} class="gone"><td colspan="99">This isn't here any more.</td></tr>}
+    else html!{
       <tr id={key}>
-        @if {can-tick} {<td class="tick">{if is-empty (filter (\one -> elem one.name seen.may) (for-many about)) then nothing else tick-box "rows[]" (as-chosen seen) seen.title (elem id state.ticked)}</td>}
+        @if {can-tick} {
+          <td class="tick">
+            @if {any (\one -> elem one.name seen.may) (for-many about)} {{tick-box "rows[]" (as-chosen seen) seen.title (elem id state.ticked)}}
+          </td>
+        }
         <th scope="row"><a href={row-address about.known.name id}>{seen.title}</a></th>
-        {map (\one -> live!{<td data-label={one.label}>{shown-cell about.known.name one seen}</td>}) (columns about)}
-      </tr>}
+        @for one in {columns about} {<td data-label={one.label}>{shown-cell about.known.name one seen}</td>}
+      </tr>
+    }
 
-page-links: Resource actor t -> Listing t -> Live/LiveNode
+page-links: Resource actor t -> Listing t -> Html
 page-links about state =
   let
     search = state.search
     pages = maybe 1 identity (checked-div-i64 (wrapping-add-i64 state.total (wrapping-sub-i64 page-size 1)) page-size)
-    to = \page label -> live!{<a href={list-address about ({ ..search, page })}>{label}</a>}
-  in if pages <= 1 && search.page == 1 then nothing
-    else live!{
+    to = \page label -> html!{<a href={list-address about ({ ..search, page })}>{label}</a>}
+  in if pages <= 1 && search.page == 1 then html!{}
+    else html!{
       <nav class="pages" aria-label="Pages">
-        {if search.page > 1 then to (wrapping-sub-i64 search.page 1) "Previous page" else nothing}
+        @if {search.page > 1} {{to (wrapping-sub-i64 search.page 1) "Previous page"}}
         <span>Page {search.page} of {pages}</span>
-        {if search.page < pages then to (wrapping-add-i64 search.page 1) "Next page" else nothing}
-      </nav>}
+        @if {search.page < pages} {{to (wrapping-add-i64 search.page 1) "Next page"}}
+      </nav>
+    }
 
 -- | The confirmation before an action, with the rows that it's about.
-question: Resource actor t -> Action actor t -> Listing t -> Live/LiveNode
+question: Resource actor t -> Action actor t -> Listing t -> Html
 question about doing state =
   let chosen = filter (\seen -> elem (id-of seen) state.ticked) state.rows
-  in live!{
+  in html!{
     <h1>{doing.label}: {count-of state.ticked} chosen</h1>
     <p>{doing.asks}</p>
-    <ul>{map (\seen -> live!{<li>{seen.title}</li>}) chosen}</ul>
+    <ul>@for seen in {chosen} {<li>{seen.title}</li>}</ul>
     <form method="post" action={list-address about state.search} phx-submit="act">
-      {map (\seen -> live!{<input type="hidden" name="rows[]" value={as-chosen seen}>}) chosen}
+      @for seen in {chosen} {<input type="hidden" name="rows[]" value={as-chosen seen}>}
       <p class="buttons">
         <button class={if doing.does == Removes then "main danger" else "main"} name="form.do" value={"sure:" <> doing.name} phx-disable-with="Wait…">{doing.label}</button>
         <button name="form.do" value="">Cancel</button>
       </p>
-    </form>}
+    </form>
+  }

@@ -32,7 +32,6 @@ comes next.
   unless its name and type say it all
 - effects are thin. Parsing, checking, rendering and deciding are pure functions
 - a mistake that a user can make has an error with the file and the line
-- in `html!`, a space on the same line before a tag gets lost. Write `{" "}`
 
 ## Other people's code
 

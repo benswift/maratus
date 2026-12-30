@@ -13,12 +13,11 @@ import data/list (iterate, length-nat)
 import data/nat as nat
 import data/string as string
 import text/scan as scan
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import maratus/content (Entry)
 import maratus/decode (flag, only, or-else, required, text, whole)
+import maratus/html
+import syntax maratus/html as html
 import maratus/markdown/code (with-code)
 import maratus/markdown/components (place)
 import maratus/markdown/headings (with-ids)
@@ -35,7 +34,7 @@ export folder, sections, with-parts, Page (..), page, slide-show, speaker-script
 
 -- | The slides of a deck, for `page`. The function shows the site's own components, as it does for
 -- `maratus/markdown/components`.
-sections: (Use -> SafeHtml -> Checked SafeHtml) -> Entry a -> Checked SafeHtml
+sections: (Use -> Html -> Checked Html) -> Entry a -> Checked Html
 sections shown deck = do
   all <-? slides deck
   in-file deck.file (map markdown-html/document
@@ -46,8 +45,7 @@ sections shown deck = do
 with-room: Slide -> Slide
 with-room slide = Slide { ..slide, content = map (\node -> case node.block of
   Paragraph (Image target alt : []) -> Node
-    { line = node.line, block = Made (Html/render-html-safe (html!{<p class="picture">{markdown-html/inlines [Image target alt]}</p>
-})) }
+    { line = node.line, block = Made html!{<p class="picture">{markdown-html/inlines [Image target alt]}</p>} }
   _ -> node) slide.content }
 
 -- | The slides with an id for each heading, which isn't the `_id` of a slide.
@@ -60,20 +58,19 @@ numbered all =
 
 -- | What a slide can have besides Markdown: the speaker's notes, QR codes, `<Timer minutes={5} />`,
 -- and what the other function shows.
-with-parts: (Use -> SafeHtml -> Checked SafeHtml) -> Use -> SafeHtml -> Checked SafeHtml
+with-parts: (Use -> Html -> Checked Html) -> Use -> Html -> Checked Html
 with-parts others use content = case use.name of
   -- Reveal's window for the speaker reads this. Everybody else doesn't see it.
-  "notes" -> Ok (Html/render-html-safe (html!{<aside class="notes" aria-hidden="true">{content}</aside>
-}))
+  "notes" -> Ok html!{<aside class="notes" aria-hidden="true">{content}</aside>}
   "qr" -> do
     address <-? (only (required "address" text)).run use.given
     code address
-  "Timer" -> map Html/render-html-safe ((only (timer <$> or-else 10 "minutes" whole <*> or-else False "overlay" flag)).run use.given)
+  "Timer" -> (only (timer <$> or-else 10 "minutes" whole <*> or-else False "overlay" flag)).run use.given
   _ -> others use content
 
 -- | A code as a link to its address. Its dots are in a few groups, which can move at different
 -- times.
-code: (address: String) -> Checked SafeHtml
+code: (address: String) -> Checked Html
 code address = if not (scan/string-contains ":" address)
   then Err [problem "" 0 "a QR code needs a whole address, such as https://example.org/"]
   else case grid address of
@@ -84,11 +81,17 @@ code address = if not (scan/string-contains ":" address)
         end = nat/saturating-sub found.size 7
         dots = filter (\(row, column) -> not (row < 7 && (column < 7 || end <= column) || end <= row && column < 7)) (dark-ones found)
         group = \turn -> html!{<path style={"--turn:" <> string/from-nat turn} d={string/concat-all (map dot (filter (\place -> turn-of place == turn) dots))}></path>}
-      in Ok (Html/render-html-safe (html!{<div class="deck-code"><a href={address}><svg aria-hidden="true" viewBox={whole}>
-<path class="corners" fill="currentColor" fill-rule="evenodd" d={string/concat-all (map corner [(0, 0), (0, end), (end, 0)])}></path>
-<g class="dots" fill="none" stroke="currentColor" stroke-linecap="round">{map group (iterate 12 (_ + 1) 0)}</g>
-</svg><span>{without-scheme address}</span></a></div>
-}))
+      in Ok html!{
+        <div class="deck-code">
+          <a href={address}>
+            <svg aria-hidden="true" viewBox={whole}>
+              <path class="corners" fill="currentColor" fill-rule="evenodd" d={string/concat-all (map corner [(0, 0), (0, end), (end, 0)])}></path>
+              <g class="dots" fill="none" stroke="currentColor" stroke-linecap="round">{map group (iterate 12 (_ + 1) 0)}</g>
+            </svg>
+            <span>{without-scheme address}</span>
+          </a>
+        </div>
+      }
 
 -- | A round end of a line without a length
 dot: (Nat, Nat) -> String
@@ -110,16 +113,17 @@ without-scheme: String -> String
 without-scheme address = maybe address identity (find-map (\start -> without-start start address) ["https://www.", "https://", "http://www.", "http://"])
 
 -- | A clock that counts down, in the text or large in the corner of the slide.
-timer: (minutes: Nat) -> (overlay: Bool) -> Html/HtmlNode
-timer minutes overlay = html!{<div class={if overlay then "deck-timer overlay" else "deck-timer"} data-deck-timer={60 * minutes} role="timer">
-<span>{minutes}:00</span>
-<div>
-<button type="button" value="start" aria-label="Start timer">start</button>{" "}
-<button type="button" value="reset" aria-label="Reset timer">reset</button>{" "}
-<button type="button" value="60" aria-label="+1 minute">+1</button>{" "}
-<button type="button" value="-60" aria-label="−1 minute">−1</button>
-</div>
-</div>
+timer: (minutes: Nat) -> (overlay: Bool) -> Html
+timer minutes overlay = html!{
+  <div class={if overlay then "deck-timer overlay" else "deck-timer"} data-deck-timer={60 * minutes} role="timer">
+    <span>{minutes}:00</span>
+    <div>
+      <button type="button" value="start" aria-label="Start timer">start</button>
+      <button type="button" value="reset" aria-label="Reset timer">reset</button>
+      <button type="button" value="60" aria-label="+1 minute">+1</button>
+      <button type="button" value="-60" aria-label="−1 minute">−1</button>
+    </div>
+  </div>
 }
 
 -- | What's around the slides.
@@ -128,30 +132,28 @@ data Page = {
   language: String,
   description: String,
   -- | Styles, scripts, and what else goes into the head.
-  head: List Html/HtmlNode,
+  head: List Html,
 }
 
 -- | The whole page of a deck, around the HTML of its slides.
-page: Page -> (slides: SafeHtml) -> SafeHtml
-page about slides = Html/render-html-document (html!{<html lang={about.language}>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{about.title}</title>
-{if about.description == "" then Html/HtmlEmpty else html!{<meta name="description" content={about.description}>}}
-{about.head}
-</head>
-<body>
-{slide-show slides}
-</body>
-</html>})
+page: Page -> (slides: Html) -> Html
+page about slides = html!{
+  <!doctype html>
+  <html lang={about.language}>
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>{about.title}</title>
+      @if {about.description /= ""} {<meta name="description" content={about.description}>}
+      {about.head}
+    </head>
+    <body>{slide-show slides}</body>
+  </html>
+}
 
 -- | The element in which Reveal shows the slides. A page can only have one.
-slide-show: (slides: SafeHtml) -> Html/HtmlNode
-slide-show slides = html!{<div class="reveal" role="main">
-<div class="slides">
-{slides}</div>
-</div>}
+slide-show: (slides: Html) -> Html
+slide-show slides = html!{<div class="reveal" role="main"><div class="slides">{slides}</div></div>}
 
 -- | What `script-src` in the policy of a deck's page has to allow, besides the scripts of the page
 -- itself. Reveal writes a script into the window with the speaker's notes, and a window has the

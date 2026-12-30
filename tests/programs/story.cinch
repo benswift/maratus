@@ -8,17 +8,14 @@ import text/cookie as cookie
 import text/http as http
 import text/http (WireRequest)
 import text/show (nat-to-string)
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
 import maratus/each (each)
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (
   Away, Elsewhere, Event, Message, NotFound, Page, Rejected, View, field, go, message, page,
   refused, soon, stay, tell, view
 )
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 import maratus/serve (Answer, Reply, Telling, Live as LivePage, html-response, redirect)
 import maratus/testing (Test, suite)
 import maratus/testing/explore (Exploration, broken, explore, usual)
@@ -51,12 +48,14 @@ notes-site: TVar (List Note) -> (is-told: Bool) -> Site
 notes-site notes is-told = \request ->
   let who = maybe "" cookie/value (http/req-cookie request "who")
   in case (http/req-method request, http/req-path request) of
-    ("GET", "/") -> shown 200 "Notes" (html!{
+    ("GET", "/") -> shown 200 "Notes" html!{
       <h1>Notes  <small>of the week</small></h1>
       <p>You're {if who == "" then "a guest" else who}.</p>
-      <nav><a href="/list">List</a>{" "}<a href="forms?from=home">Forms</a>{" "}<a href="#end">The end</a>{" "}<a href="/old">Old address</a>
-        <a href="/loop">Loop</a>{" "}<a href="https://example.org/">Elsewhere</a>{" "}<a href="mailto:ada@example.org">Write to Ada</a>
-        <a href="/a%20b">With a space</a>{" "}<a href="/plain">Plain</a>{" "}<a href="/refused">Refused</a>{" "}<a href="/moved">Moved</a></nav>
+      <nav>
+        <a href="/list">List</a> <a href="forms?from=home">Forms</a> <a href="#end">The end</a> <a href="/old">Old address</a>
+        <a href="/loop">Loop</a> <a href="https://example.org/">Elsewhere</a> <a href="mailto:ada@example.org">Write to Ada</a>
+        <a href="/a%20b">With a space</a> <a href="/plain">Plain</a> <a href="/refused">Refused</a> <a href="/moved">Moved</a>
+      </nav>
       <form method="post" action="/sign-in"><label>Name <input name="who" required></label><button>Sign in</button></form>
       <form method="post" action="/sign-out"><button>Sign out</button></form>
       <table>
@@ -65,15 +64,15 @@ notes-site notes is-told = \request ->
       </table>
       <p hidden>A secret</p><script>"a script"</script>
       <p id="end"><img src="/x.png" alt="A loaf"> The end</p>
-    })
+    }
     ("GET", "/forms") -> shown 200 "Forms" (forms request)
-    ("GET", "/found") -> shown 200 "Found" (html!{<h1>Found</h1><p id="given">{maybe "nothing" identity (after "?" (http/req-request-uri request))}</p>})
-    ("POST", "/said") -> shown 200 "Said" (html!{<h1>Said</h1><p id="given">{maybe "" identity (string/from-bytes (http/req-body request))}</p>})
+    ("GET", "/found") -> shown 200 "Found" html!{<h1>Found</h1><p id="given">{maybe "nothing" identity (after "?" (http/req-request-uri request))}</p>}
+    ("POST", "/said") -> shown 200 "Said" html!{<h1>Said</h1><p id="given">{maybe "" identity (string/from-bytes (http/req-body request))}</p>}
     ("POST", "/sign-in") -> Reply (http/resp-with-header (redirect "/") "Set-Cookie" ("who=" <> maybe "" (\words -> maybe "" identity (after "=" words)) (string/from-bytes (http/req-body request)) <> "; Path=/; HttpOnly"))
     ("POST", "/sign-out") -> Reply (http/resp-with-header (redirect "/") "Set-Cookie" "who=; Path=/; Max-Age=0")
     ("GET", "/old") -> Reply (redirect "/found?old")
     ("GET", "/loop") -> Reply (redirect "/loop")
-    ("GET", "/a b") -> shown 200 "A b" (html!{<h1>A b</h1>})
+    ("GET", "/a b") -> shown 200 "A b" html!{<h1>A b</h1>}
     ("GET", "/plain") -> Reply (http/response-text 200 "a < b & c")
     ("GET", "/refused") -> LivePage (refused NotFound) layout
     ("GET", "/moved") -> LivePage (refused (Elsewhere "/found?moved")) layout
@@ -82,22 +81,26 @@ notes-site notes is-told = \request ->
     ("POST", "/clear") -> do
       atomically (tvar-modify notes (\_ -> []))
       Telling [message ["notes"]] (redirect "/list")
-    _ -> shown 404 "Not found" (html!{<h1>Not found</h1>})
+    _ -> shown 404 "Not found" html!{<h1>Not found</h1>}
 
-shown: Nat -> String -> Html/HtmlNode -> Answer
-shown status title content = Reply (html-response status (layout title (Html/render-html-safe content)))
+shown: Nat -> String -> Html -> Answer
+shown status title content = Reply (html-response status (layout title content))
 
-layout: (title: String) -> SafeHtml -> SafeHtml
-layout title content = Html/render-html-document (html!{<html lang="en"><head><title>{title}</title></head><body>{content}</body></html>})
+layout: (title: String) -> Html -> Html
+layout title content = html!{
+  <!doctype html>
+  <html lang="en"><head><title>{title}</title></head><body>{content}</body></html>
+}
 
-forms: WireRequest -> Html/HtmlNode
+forms: WireRequest -> Html
 forms request = html!{
   <h1>Forms</h1>
   <form action="/found">
-    <label for="q">Words</label>{" "}<input id="q" name="q" value="milk">
+    <label for="q">Words</label> <input id="q" name="q" value="milk">
     <label>In <select name="in"><option value="n">Notes</option><option value="p" selected>People</option></select></label>
     <label><input type="checkbox" name="old" checked> Also old ones</label>
-    <fieldset><legend>Order</legend>
+    <fieldset>
+      <legend>Order</legend>
       <label><input type="radio" name="by" value="date" checked> By date</label>
       <label><input type="radio" name="by" value="name"> By name</label>
     </fieldset>
@@ -105,17 +108,19 @@ forms request = html!{
   </form>
   <form id="note" method="post" action="/said" aria-label="Note">
     <input type="hidden" name="key" value="k 1">
-    <label>Text <textarea name="text">
-Old text</textarea></label>
+    <label>
+      Text <textarea name="text">
+Old text</textarea>
+    </label>
     <label>Title <input name="title" required></label>
     <label>Number <input name="number" value="7" readonly></label>
     <label>Off <input name="off" value="x" disabled></label>
     <label>Tags <select name="tag" multiple><option selected>a</option><option>b</option><option selected>c</option></select></label>
-    <button name="do" value="save">Save</button>{" "}<button name="do" value="publish">Publish</button>
-    <button type="button">Preview</button>{" "}<button disabled>Delete</button>
+    <button name="do" value="save">Save</button> <button name="do" value="publish">Publish</button>
+    <button type="button">Preview</button> <button disabled>Delete</button>
   </form>
   <form action="/found"><label>Only <input name="only"></label></form>
-  <form action="/found"><label>First <input name="first"></label>{" "}<label>Second <input name="second"></label></form>
+  <form action="/found"><label>First <input name="first"></label> <label>Second <input name="second"></label></form>
   <label>Lost <span>field</span></label>
   <label for="nowhere">Astray</label>
 }
@@ -152,8 +157,8 @@ next-id all = foldl (\most one -> if one.id >= most then one.id + 1 else most) 1
 length-of: List Note -> Nat
 length-of all = foldl (\count _ -> count + 1) 0 all
 
-show-list: List-state -> Live/LiveNode
-show-list now = live!{
+show-list: List-state -> Html
+show-list now = html!{
   <h1>List</h1>
   <ul>
     @for one in {now.notes} {
@@ -187,8 +192,8 @@ moody = page (View
   , topics = \_ -> ["moods"]
   })
 
-show-moody: Nat -> Live/LiveNode
-show-moody now = live!{
+show-moody: Nat -> Html
+show-moody now = html!{
   <p id="count">{now}</p>
   <button phx-click="fine">Fine</button> <button phx-click="reject">Reject</button> <button phx-click="sign-in">Sign in first</button>
 }

@@ -89,13 +89,13 @@ a value in braces is a text, a number, `true` or `false`, or a list or an object
 of these. The program of the site says how it shows each one:
 
 ```cinch
-shown: Use -> SafeHtml -> Checked SafeHtml
+shown: Use -> Html -> Checked Html
 shown use content = case use.name of
   "YouTube" -> map video ((only (Video <$> required "id" text <*> or-else "A video" "title" text)).run use.given)
   _ -> usual use content
 
-video: Video -> SafeHtml
-video one = Html/render-html-safe (html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>})
+video: Video -> Html
+video one = html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.id} title={one.title}></iframe>}
 ```
 
 `use.given` has the attributes, for the same decoders that read the lines at the
@@ -116,7 +116,7 @@ with-anchors: Document -> Document
 with-anchors document = in-document (each-block (\node -> case node.block of
   Heading level (Some id) content ->
 …
-    in [Node { line = node.line, block = Heading level (Some id) (append content [MadeText (Html/render-html-safe link)]) }]
+    in [Node { line = node.line, block = Heading level (Some id) (append content [MadeText link]) }]
   _ -> [node])) document
 ```
 

@@ -1,13 +1,13 @@
 -- The pages: each text, and the lists that lead to them.
 import algebra/semigroup
 import data/list (concat, nub, sort)
-import data/time/date-time (date-part)
-import web/html as Html
-import syntax web/html as html
+import data/time/date-time (DateTime, date-part)
 
 import maratus/addresses (link-to)
 import maratus/articles (Article, folders, inside, stories)
 import maratus/feed (Feed, atom, rss)
+import maratus/html
+import syntax maratus/html as html
 import maratus/markdown/headings (slug)
 import maratus/site (File, Output)
 import maratus/sitemap (sitemap)
@@ -33,15 +33,15 @@ pages title all =
     , map (\tag -> page (tag-address tag) tag (links (filter (\one -> elem tag one.tags) listed))) tags
     , [missing] ]
 
-page: (address: String) -> (title: String) -> Html/HtmlNode -> Sheet
+page: (address: String) -> (title: String) -> Html -> Sheet
 page address title content = Sheet
   { address, title, description = "", is-listed = True, is-deck = False
-  , content = Html/render-html-safe (html!{<><h1>{title}</h1>{content}</>}) }
+  , content = html!{<h1>{title}</h1>{content}} }
 
 -- | What people get at an address that has no page.
 missing: Sheet
 missing = Sheet
-  { ..page "/404.html" "Not found" (html!{<p>There's no page at this address. <a href="/">Go to the start</a>.</p>})
+  { ..page "/404.html" "Not found" html!{<p>There's no page at this address. <a href="/">Go to the start</a>.</p>}
   , is-listed = False }
 
 -- | A text, with a list of what's below it. Slides are alone on their page.
@@ -49,48 +49,67 @@ article-page: List Text -> Text -> Sheet
 article-page listed one = Sheet
   { address = one.address, title = one.title, description = one.description
   , is-listed = one.is-listed, is-deck = one.is-deck
-  , content = if one.is-deck then one.text else Html/render-html-safe (html!{<>
-<article>
-  {one.heading}
-  {about one}
-  <div class="text">{one.text}</div>
-</article>
-{if one.address == "/" then latest listed else links (inside one.address listed)}
-</>}) }
+  , content = if one.is-deck then one.text else html!{
+      <article>
+        {one.heading}
+        {about one}
+        <div class="text">{one.text}</div>
+      </article>
+      {if one.address == "/" then latest listed else links (inside one.address listed)}
+    }
+  }
 
 -- | When somebody wrote a text, and its tags.
-about: Text -> Html/HtmlNode
+about: Text -> Html
 about one =
   let
-    changed = maybe Html/HtmlEmpty (\time -> html!{<>, changed {shown-date (date-part time)}</>}) one.updated
-    written = maybe Html/HtmlEmpty (\time -> html!{<>{shown-date (date-part time)}{changed}</>}) one.date
-    when = if is-none one.date && not one.is-draft then [] else [html!{<p>{written}{draft one.is-draft}</p>}]
+    changed = map (\time -> html!{, changed {day time}}) one.updated
+    written = map (\time -> html!{{day time}{changed}}) one.date
+    is-dated = is-some one.date || one.is-draft
     -- Nothing leads to a page that isn't listed, and its tags may have no page.
-    tags = if one.is-listed && not (is-empty one.tags) then [tag-links one.tags] else []
-  in if is-empty when && is-empty tags then Html/HtmlEmpty else html!{<div class="about">{when}{tags}</div>}
+    is-tagged = one.is-listed && not (is-empty one.tags)
+  in html!{
+    @if {is-dated || is-tagged} {
+      <div class="about">
+        @if {is-dated} {
+          <p>{written}{draft one.is-draft}</p>
+        }
+        @if {is-tagged} {{tag-links one.tags}}
+      </div>
+    }
+  }
 
-draft: Bool -> Html/HtmlNode
-draft is-draft = if is-draft then html!{<>{" "}<span class="draft">draft</span></>} else Html/HtmlEmpty
+day: DateTime -> Html
+day time = shown-date (date-part time)
 
-latest: List Text -> Html/HtmlNode
+draft: Bool -> Html
+draft is-draft = html!{@if {is-draft} { <span class="draft">draft</span>}}
+
+latest: List Text -> Html
 latest listed = case take 10 (filter (\one -> is-some one.date) listed) of
-  [] -> Html/HtmlEmpty
+  [] -> html!{}
   newest -> html!{<section aria-labelledby="latest"><h2 id="latest">Latest</h2>{links newest}</section>}
 
-links: List Text -> Html/HtmlNode
-links all = if is-empty all then Html/HtmlEmpty
-  else html!{<ul class="stories" role="list">{map link all}</ul>}
+links: List Text -> Html
+links all = html!{
+  @if {not (is-empty all)} {<ul class="stories" role="list">{map link all}</ul>}
+}
 
-link: Text -> Html/HtmlNode
-link one = html!{<li>
-  <span><a href={one.address}>{one.title}</a>{draft one.is-draft}</span>
-  {maybe Html/HtmlEmpty (\time -> shown-date (date-part time)) one.date}
-  {if one.description == "" then Html/HtmlEmpty else html!{<p>{one.description}</p>}}
-</li>}
+link: Text -> Html
+link one = html!{
+  <li>
+    <span><a href={one.address}>{one.title}</a>{draft one.is-draft}</span>
+    {map day one.date}
+    @if {one.description /= ""} {<p>{one.description}</p>}
+  </li>
+}
 
-tag-links: List String -> Html/HtmlNode
-tag-links tags = html!{<ul class="tags" role="list" aria-label="Tags">{map (\tag ->
-  html!{<li><a href={tag-address tag} rel="tag">{tag}</a></li>}) tags}</ul>}
+tag-links: List String -> Html
+tag-links tags = html!{
+  <ul class="tags" role="list" aria-label="Tags">
+    @for tag in {tags} {<li><a href={tag-address tag} rel="tag">{tag}</a></li>}
+  </ul>
+}
 
 tag-address: String -> String
 tag-address tag = "/tags/" <> link-to (slug tag) <> "/"

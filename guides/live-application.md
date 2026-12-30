@@ -25,9 +25,9 @@ This version of the page also has a form:
 import effect/stm (STM, atomically, tvar-modify, tvar-read-io)
 import text/scan as scan
 
+import maratus/html
+import syntax maratus/html as html
 import maratus/live (Event, Failure, Page, Step, View, field, page, stay, tell, view)
-import maratus/live/template as Live
-import syntax maratus/live/template as live
 
 export Choice, choices, poll, vote
 
@@ -73,8 +73,8 @@ new-choice name all = case () of
   _ | any (\one -> one.name == name) all -> Err "This is there already."
   _ -> Ok (Choice { name, votes = 0 })
 
-show-poll: Poll -> Live/LiveNode
-show-poll now = live!{
+show-poll: Poll -> Html
+show-poll now = html!{
   <main>
     <h1>What's for lunch?</h1>
     <ul role="list">
@@ -137,21 +137,27 @@ that everybody waits for a slow function.
 
 ## Markup
 
-Between the braces of `live!` is Cinch:
+`html!` contains HTML. Expressions in braces are Cinch:
 
-| Write | For |
+| Syntax | Meaning |
 | --- | --- |
-| `{part}` | a text, a number, a `SafeHtml` such as rendered Markdown, or other markup with `live!`, also a list of it |
-| `name={value}` | an attribute with a text or a number. `True` gives one without a value, and `False` or `None` leaves it out |
-| `@if {test} { … } @else { … }` | one or the other |
-| `@for one in {list} { … }` | something for each entry of a list |
+| `{value}` | a string, a number, `Html` such as other markup or rendered Markdown, or a list of `Html`. `None` adds nothing |
+| `name={value}` | an attribute whose value is a string or a number. `True` writes the attribute without a value. `False` and `None` omit it |
+| `{attributes}` in a tag | several attributes, as a `List HtmlAttr` |
+| `@if {test} { … } @else { … }` | one of two parts. `@else` is optional |
+| `@for item in {list} { … }` | the same part for each item of a list |
+
+Strings from expressions are escaped. The rest is HTML already, so write `&amp;`
+for an ampersand. White space is preserved, except for a line break and its
+indentation at the start or the end of an element or of braces. At the start of
+an `@for`, they separate the items instead.
 
 The browser gets the whole page when it connects, and after that only what's
 different. This is all that the server sends if somebody adds a choice that's
 there already:
 
 ```json
-{"answer":[[665,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[783,0,"This is there already."]]}
+{"answer":[[673,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[798,0,"This is there already."]]}
 ```
 
 Each part says at which character something changes, how many characters go, and
@@ -275,10 +281,9 @@ connection has been gone for two seconds.
 import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
-import web/html as Html
-import web/types (SafeHtml)
-import syntax web/html as html
 
+import maratus/html
+import syntax maratus/html as html
 import maratus/serve (Answer, Live)
 import maratus/serve/folder (from-folder)
 
@@ -292,8 +297,9 @@ answer votes request = case http/req-path request of
   _ -> from-folder "public" request
 
 -- | The first script connects the page. Any others go after it.
-layout: (title: String) -> SafeHtml -> SafeHtml
-layout title content = Html/render-html-document (html!{
+layout: (title: String) -> Html -> Html
+layout title content = html!{
+  <!doctype html>
   <html lang="en">
     <head>
       <meta charset="utf-8">
@@ -307,7 +313,7 @@ layout title content = Html/render-html-document (html!{
     </head>
     <body>{content}</body>
   </html>
-})
+}
 ```
 
 | Answer | What the browser gets |
