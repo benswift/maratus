@@ -1,8 +1,8 @@
 -- A database, and the statements of a project for it.
 --
--- `maratus schema` checks the statements in `statements.sql`, and writes a module `schema` that
--- has each of them with its types. One that reads is a `Lookup`, for `query`, and one that
--- changes something is a `Command`, for `run`:
+-- The statements in `statements.sql` are checked by `maratus schema`, and written to a module
+-- `schema` together with their types. A statement that reads is a `Lookup`, for `query`, and one
+-- that changes something is a `Command`, for `run`:
 --
 --     import maratus/data (Db, query, run, transaction)
 --     import schema (all-choices, vote-for)
@@ -10,8 +10,9 @@
 --     choices <- query db all-choices
 --     votes <- run db (vote-for id)
 --
--- `maratus/data/sqlite` and `maratus/data/postgres` lend a program its `Db`. All that applies
--- to both is in the functions here, so the rest of a program is the same for either.
+-- The functions for opening a database are in `maratus/data/sqlite` and `maratus/data/postgres`.
+-- Everything in this module works with both, so the rest of a program is the same for either of
+-- them.
 import category/functor (Functor)
 import data/time/timestamp (Timestamp, epoch, from-unix-micros)
 import effect/clock (wall-ns)
@@ -30,42 +31,43 @@ export Id (..), id-from, id-text
 export Lookup (..), Command, counting, returning, now, Sees
 export Migration (..), Migrations (..)
 
--- | A statement that only reads, with the values in it. `map` makes something else of each row,
--- such as a type of the program.
+-- | A statement that only reads, including the values for it. With `map`, you can convert each row,
+-- such as to a type of your own.
 data Lookup a = { kinds: List Kind, sql: Sql, read: List Cell -> a }
 
 instance Functor_Lookup: Functor Lookup
   map change statement = Lookup { kinds = statement.kinds, sql = statement.sql, read = \row -> change (statement.read row) }
   (<$>) change statement = map change statement
 
--- | One that changes something, and what `run` gives for it.
+-- | A statement that changes something, and the type of the result of `run`.
 data Command a
   | Counted Sql (I64 -> a)
   | Returned (List Kind) Sql (List (List Cell) -> a)
 
--- | A command that gives how many rows it has changed.
+-- | A command for which the result is the number of changed rows.
 counting: Sql -> Command I64
 counting sql = Counted sql (\count -> count)
 
--- | A command with a RETURNING, which gives those rows.
+-- | A command with a RETURNING, for which the result is the returned rows.
 returning: Lookup a -> Command (List a)
 returning statement = Returned statement.kinds statement.sql (\all -> map (\row -> statement.read row) all)
 
--- | The rows that a statement finds.
+-- | The rows that are found by a statement.
 query: Db r -> Lookup a -> [IO, STM] Result Failure (List a)
 query db statement = do
   found <-? rows db statement.kinds statement.sql
   Ok (map (\row -> statement.read row) found)
 
--- | The first row, or `NotFound` if there is none. A page whose `start` ends with that answers
--- with a 404.
+-- | The first row, or `NotFound` if there is none. If this is the result of `start` for a page, the
+-- response is a 404.
 query-one: Db r -> Lookup a -> [IO, STM] Result Failure a
 query-one db statement = do
   found <-? query db statement
   maybe (Err NotFound) (\row -> Ok row) (head found)
 
--- | Change something, and get the rows of the RETURNING, or how many rows have changed if there
--- is none. Outside a `transaction`, it's one by itself.
+-- | Run a statement that changes something. The result is the rows of the RETURNING, or if there is
+-- none, the number of changed rows. Outside a `transaction`, the statement is a transaction by
+-- itself.
 run: Db r -> Command a -> [IO, STM] Result Failure a
 run db command = case command of
   Counted sql give -> do
@@ -75,20 +77,20 @@ run db command = case command of
     found <-? transaction db (\_ -> rows db kinds sql)
     Ok (give found)
 
--- | The time in the form that a column for it takes, to the microsecond.
+-- | The current time in the precision of a column for timestamps, which is a microsecond.
 now: [IO] Timestamp
 now = do
   nanos <- wall-ns
   maybe epoch identity (from-unix-micros (maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000))))
 
--- | Which rows of a table somebody may see, as SQL for a statement that calls it `row`. A
--- statement with `may_see(…)` takes one of these first.
+-- | The rows of a table that somebody can see, as SQL for a statement in which `row` is the name of
+-- the table. For a statement with `may_see(…)`, this is the first argument.
 type Sees = (table: String) -> (row: String) -> Sql
 
--- | A file of migrations. The checksum and the fingerprint are those of cinch-sqlite, and
--- empty for PostgreSQL.
+-- | A migration file. The checksum and the fingerprint are those of cinch-sqlite, and empty for
+-- PostgreSQL.
 data Migration = { number: I64, name: String, checksum: String, fingerprint: String, sql: String }
 
--- | `shape` is SQLite's schema after the last one, as cinch-sqlite describes it, with a line
--- for each part.
+-- | `shape` is the schema of the SQLite database after the last migration, in the format of
+-- cinch-sqlite, with a line for each part.
 data Migrations = { sqlite: List Migration, shape: String, postgres: List Migration }

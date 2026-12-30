@@ -1,6 +1,6 @@
--- A Markdown document as Markdown again, for somebody who reads or changes a text away from the
--- site. Reading that gives the same document. It has few backslashes: `2 * 3` and `snake_case`
--- stay as they are. Like the HTML, it shows what's inside components, and no comments.
+-- Convert a Markdown document back to Markdown, for reading or editing it outside the site. The
+-- result represents the same document, and contains few backslashes: `2 * 3` and `snake_case`
+-- aren't changed. As in HTML, the content of components is included, and comments are left out.
 import algebra/semigroup
 import data/char (code, is-ascii-alpha, is-ascii-alpha-numeric, is-ascii-digit)
 import data/list (indexed, length-nat, replicate, span, transpose)
@@ -20,7 +20,7 @@ import maratus/words (replace, split, without-start)
 
 export document
 
--- | The text, and its footnotes at the end.
+-- | The text, with the footnotes at the end.
 document: Document -> String
 document whole =
   let
@@ -30,12 +30,12 @@ document whole =
 
 -- Blocks, as lines
 
--- | What the blocks are in: the item of a list without empty lines, and whether a dash or a star is
--- right before the first of them, which is a list's or could be that of front matter.
+-- | The context of blocks: whether they're in an item of a tight list, and whether there is a dash
+-- or a star directly before the first one, either from a list or from what could be parsed as
+-- frontmatter.
 data Around = { tight: Bool, marker: Bool }
 
--- | Blocks that somebody can see. What's in a component is one of them, and paragraphs with
--- nothing in them aren't.
+-- | Visible blocks. The content of a component is included, and empty paragraphs are left out.
 #[diverges]
 shown: List Node -> List Block
 shown nodes = concat-map (\node -> case node.block of
@@ -51,15 +51,15 @@ shown-text content = case trimmed content of
   [] -> []
   text -> [Paragraph text]
 
--- | One block after another, with an empty line between them. `before` is the last one, and how
--- its list was marked.
+-- | Blocks with an empty line between them. `before` is the previous block, and whether it's a list
+-- with the second kind of markers.
 #[diverges]
 stacked: Around -> (before: Option (Block, Bool)) -> List Block -> List String
 stacked around before blocks = case blocks of
   [] -> []
   block : rest ->
     let
-      -- Two lists in a row would be one, if they had the same marks.
+      -- Two consecutive lists with the same markers would be parsed as one.
       other = case before of
         Some (last, marks) -> are-one last block && not marks
         None -> False
@@ -70,7 +70,8 @@ stacked around before blocks = case blocks of
         None -> around.marker
         Some _ -> around.tight
       lines = case block of
-        -- `---` could be a list, the start of front matter or the line below a heading.
+        -- `---` could be parsed as a list, as the start of frontmatter or as the line below a
+        -- heading.
         Rule | odd -> ["___"]
         _ -> block-lines other block
     in concat-map identity [gap, lines, stacked around (Some (block, other)) rest]
@@ -81,7 +82,7 @@ are-one first second = case (first, second) of
   (Items None _ _, Items None _ _) -> True
   _ -> False
 
--- | Whether the second block would become part of the first one without an empty line.
+-- | Whether the second block would be parsed as a part of the first one if there was no empty line.
 needs-room: Block -> Block -> Bool
 needs-room first second = case (first, second) of
   (Paragraph _, Paragraph _) -> True
@@ -115,7 +116,7 @@ block-lines other block = case block of
   HtmlBlock source -> html-lines source
   Table aligned rows -> table-lines aligned rows
   Made html -> html-lines (html-string html)
-  -- `shown` has dealt with these.
+  -- These have already been handled in `shown`.
   Component _ -> []
   Comment _ -> []
 
@@ -125,7 +126,7 @@ with-gaps parts = case parts of
   [one] -> one
   one : rest -> append one ("" : with-gaps rest)
 
--- | A closing row of `#` doesn't show, so one that does needs a backslash.
+-- | A closing sequence of `#` isn't displayed, so one that is part of the text has to be escaped.
 heading: (level: Nat) -> (text: String) -> String
 heading level text =
   let
@@ -137,7 +138,7 @@ heading level text =
     _ | end > 0 && (start == "" || scan/string-ends-with " " start) -> string/concat-all [marks, " ", start, "\\", repeated end "#"]
     _ -> string/concat-all [marks, " ", text]
 
--- | How many of this character are at the end.
+-- | The number of times that this character is repeated at the end.
 ending-with: Char -> String -> Nat
 ending-with char text =
   let (same, _) = span (_ == char) (reverse (string/unpack text))
@@ -149,8 +150,7 @@ larger one other = if one < other then other else one
 repeated: Nat -> String -> String
 repeated count text = string/concat-all (replicate count text)
 
--- | Code between two rows of backticks, or of tildes if the words after the first row have a
--- backtick.
+-- | Code between two lines of backticks, or of tildes if there is a backtick in the info string.
 fenced: (info: String) -> (code: String) -> List String
 fenced info code =
   let
@@ -163,7 +163,7 @@ without-last-end: String -> Option String
 without-last-end text =
   if scan/string-ends-with "\n" text then Some (string/slice-bytes text 0 (nat/saturating-sub (string/byte-length text) 1)) else None
 
--- | How many of these are in a row, at most.
+-- | The length of the longest sequence of this character.
 longest: (mark: String) -> String -> Nat
 longest mark text =
   let (most, _) = foldl (\(most, now) char ->
@@ -171,11 +171,12 @@ longest mark text =
         in (larger most next, next)) (0, 0) (string/unpack text)
   in most
 
--- | HTML as it is. Spaces before it would be taken for those of a list.
+-- | Unchanged HTML. The spaces before it could be parsed as those of a list.
 html-lines: String -> List String
 html-lines source = split "\n" (scan/string-strip source)
 
--- | An item with its mark, and what's in it below each other. A box can have any block after it.
+-- | An item with its marker, and its blocks on the following lines. After the checkbox of a task,
+-- any kind of block is possible.
 item-lines: (mark: String) -> (tight: Bool) -> Item -> List String
 #[diverges]
 item-lines mark tight item =
@@ -185,7 +186,7 @@ item-lines mark tight item =
       Some done -> if done then " [x]" else " [ ]"
     indent = repeated (string/byte-length mark + 1) " "
   in case stacked (Around { tight, marker = True }) None (shown item.content) of
-    -- A box needs a space after it, even if nothing follows.
+    -- A space is required after a checkbox, even if the item is empty.
     [] -> [if box == "" then mark else string/concat-all [mark, box, " "]]
     first : rest -> string/concat-all [mark, box, " ", first] : map (indented indent) rest
 
@@ -200,7 +201,7 @@ note-lines note =
     [line] -> [string/concat-all [mark, " ", line]]
     lines -> mark : map (indented "    ") lines
 
--- | A table whose columns line up.
+-- | A table with aligned columns.
 table-lines: List Alignment -> List (List (List Inline)) -> List String
 table-lines aligned rows =
   let
@@ -221,8 +222,8 @@ padded (alignment, width) text =
     AlignCentre -> string/concat-all [repeated (nat/div room 2) " ", text, repeated (nat/saturating-sub room (nat/div room 2)) " "]
     _ -> text <> repeated room " "
 
--- | How many letters wide a text is where all letters have the same width. Signs of East Asia and
--- emoji are as wide as two.
+-- | The width of a string in a monospaced font. East Asian characters and emoji have the width of
+-- two letters.
 width-of: String -> Nat
 width-of text = foldl (\sum char -> sum + (if is-in char wide then 2 else 1)) 0 (string/unpack text)
 
@@ -231,7 +232,7 @@ wide =
   [(4352, 4447), (11904, 42191), (44032, 55203), (63744, 64255), (65072, 65135), (65280, 65376), (65504, 65510)
   , (127744, 128591), (128640, 128767), (129280, 129535), (131072, 262141)]
 
--- | What stands below a heading, and says how the column is aligned.
+-- | The line below a heading, which defines the alignment of the column.
 under: (Alignment, Nat) -> String
 under (alignment, width) =
   let dashes = \less -> repeated (nat/saturating-sub width less) "-"
@@ -241,16 +242,16 @@ under (alignment, width) =
     AlignCentre -> string/concat-all [":", dashes 2, ":"]
     AlignRight -> dashes 1 <> ":"
 
--- Text, before it's written
+-- Preparing text
 
--- | The text without what doesn't show: comments, empty emphasis, and spaces and line breaks at
--- both ends of it and of its lines.
+-- | The text without everything that isn't displayed: comments, empty emphasis, and spaces and line
+-- breaks at both ends of the text and of each line.
 trimmed: List Inline -> List Inline
 trimmed content =
   let (_, inside, _) = edges (joined (concat-map tidy content))
   in inside
 
--- | Emphasis can't start or end with a space, so those go out of it.
+-- | Emphasis can't start or end with a space, so these spaces are moved outside.
 #[diverges]
 tidy: Inline -> List Inline
 tidy inline = case inline of
@@ -271,14 +272,15 @@ within make content =
   let (start, inside, end) = edges (joined (concat-map tidy content))
   in concat-map identity [start, if is-empty inside then [] else [make inside], end]
 
--- | Texts in one piece, one line break at a time, and no spaces around those.
+-- | Adjacent strings are combined, repeated line breaks are reduced to one, and spaces around line
+-- breaks are removed.
 joined: List Inline -> List Inline
 joined content = reverse (foldl (\found inline -> case (found, inline) of
   (_, Text "") -> found
   (Text before : rest, Text text) -> Text (before <> text) : rest
   (LineEnd : _, Text text) -> with-text (scan/string-drop-while is-blank text) found
   (LineBreak : _, Text text) -> with-text (scan/string-drop-while is-blank text) found
-  -- At the start of a line, a comment would end the paragraph.
+  -- At the start of a line, a comment would interrupt the paragraph.
   (LineEnd : rest, HtmlInline source) | scan/string-starts-with "<!" source -> HtmlInline source : Text " " : rest
   (_, LineEnd) -> case without-blanks found of
     LineEnd : rest -> LineEnd : rest
@@ -292,7 +294,7 @@ joined content = reverse (foldl (\found inline -> case (found, inline) of
 with-text: String -> List Inline -> List Inline
 with-text text found = if text == "" then found else Text text : found
 
--- | The same without spaces at the end, which is the first of these.
+-- | The same without the spaces at the end, which is the start of this reversed list.
 without-blanks: List Inline -> List Inline
 without-blanks found = case found of
   Text text : rest ->
@@ -303,7 +305,7 @@ without-blanks found = case found of
 is-blank: Char -> Bool
 is-blank char = char == ' ' || char == '\t'
 
--- | The spaces and line breaks at the start, what's between them, and those at the end.
+-- | The spaces and line breaks at the start, the content between them, and those at the end.
 edges: List Inline -> (List Inline, List Inline, List Inline)
 edges content =
   let
@@ -326,7 +328,7 @@ space-first content = case content of
       _ -> ([Text space], Text after : rest)
   _ -> ([], content)
 
--- | The same for the end of a list whose order has been turned around.
+-- | The same for the end, with the list in reverse order.
 space-last: (content: List Inline) -> (found: List Inline) -> (List Inline, List Inline)
 space-last content found = case content of
   LineEnd : rest -> space-last rest (LineEnd : found)
@@ -342,26 +344,27 @@ space-last content found = case content of
       _ -> (Text space : found, Text before : rest)
   _ -> (found, content)
 
--- Text, in pieces
+-- Splitting text into pieces
 
--- | What stands in a line, as far as its neighbours matter.
+-- | A part of a line. The pieces are distinguished by what is relevant for escaping the adjacent
+-- ones.
 data Piece
   -- | Text, and whether it's in the brackets of a link.
   | Words Bool String
-  -- | Some of `*`, `_` or `~` in the text: which one, how many, and whether emphasis could start
-  -- and end there.
+  -- | A sequence of `*`, `_` or `~` in the text: the character, the length, and whether it could be
+  -- parsed as the start or as the end of emphasis.
   | Run Char Nat Bool Bool
-  -- | The same as a mark of ours, at the start or at the end of emphasis.
+  -- | A delimiter that was added here, and whether it's at the start of the emphasis or at the end.
   | Ours Char Nat Bool
-  -- | What stays as it is.
+  -- | A string that is already in its final form.
   | Raw String
 
 data Place = {
-  -- | Whether all of it has to be in one line, as in a heading or a table.
+  -- | Whether everything has to be on a single line, as in a heading or a table.
   one-line: Bool,
   -- | Whether it's in the brackets of a link or a picture.
   in-brackets: Bool,
-  -- | The marks of the emphasis that it's in.
+  -- | The delimiters of the emphasis around it.
   marks: List (Char, Nat),
 }
 
@@ -371,12 +374,12 @@ paragraph = Place { one-line = False, in-brackets = False, marks = [] }
 one-line: Place
 one-line = Place { one-line = True, in-brackets = False, marks = [] }
 
--- | What's written so far, with the last piece first.
+-- | The result so far, with the last piece first.
 data Written = {
   pieces: List Piece,
   -- | The last character that isn't a `~`, or a line break.
   before: Char,
-  -- | Whether this is the start of a line, and of a paragraph.
+  -- | Whether this is the start of a line, and the start of the paragraph.
   fresh: Bool,
   first: Bool,
 }
@@ -392,8 +395,8 @@ with-each place after written content = case content of
   [] -> written
   inline : rest -> with-each place after (with-one place (first-of after rest) written inline) rest
 
--- | The first character of what follows, as the parser sees it, which looks past any `~`. All that
--- isn't text starts with some kind of punctuation.
+-- | The first character of the following text according to the rules of the parser, in which `~` is
+-- skipped. For everything other than text, it's punctuation.
 #[diverges]
 first-of: (after: Char) -> List Inline -> Char
 first-of after content = case content of
@@ -403,7 +406,7 @@ first-of after content = case content of
   Text text : rest -> maybe (first-of after rest) identity (head (string/unpack (scan/string-drop-while is-tilde text)))
   _ -> '['
 
--- | The same from the other end.
+-- | The same for the last character.
 #[diverges]
 last-of: (before: Char) -> (turned: List Inline) -> Char
 last-of before turned = case turned of
@@ -422,7 +425,7 @@ with-piece piece last written = Written { pieces = piece : written.pieces, befor
 raw: String -> Written -> Written
 raw text written = with-piece (Raw text) (maybe written.before identity (last (string/unpack text))) written
 
--- | The end of a line, which all but the last one have.
+-- | End a line. This isn't called for the last one.
 next-line: Written -> Written
 next-line written = Written { pieces = Raw "\n" : written.pieces, before = '\n', fresh = True, first = False }
 
@@ -440,9 +443,9 @@ with-one place after written inline = case inline of
   Link target content | is-bare target content -> raw (string/concat-all ["<", plain-text content, ">"]) written
   Link target content -> bracketed "[" target place written content
   Image target content -> bracketed "![" target place written content
-  -- With a colon after it, this would be the start of the note itself.
+  -- With a colon after it, this would be parsed as the definition of the footnote.
   NoteMark mark -> raw (string/concat-all ["[^", mark.name, "]", if written.fresh && after == ':' then "\\" else ""]) written
-  -- `tidy` has dealt with these.
+  -- These have already been handled in `tidy`.
   MadeText _ -> written
   ComponentText _ -> written
   CommentText _ -> written
@@ -453,12 +456,13 @@ bracketed start target place written content =
   raw (string/concat-all ["](", destination target, ")"])
     (with-each (Place { ..place, in-brackets = True }) ']' (raw start written) content)
 
--- | Emphasis with the first marks that work here, or else with tags.
+-- | Emphasis with the first of these delimiters that is possible here, or else with HTML tags.
 #[diverges]
 emphasised: Place -> (after: Char) -> Written -> (marks: List (Char, Nat)) -> (tag: String) -> List Inline -> Written
 emphasised place after written marks tag content =
   let
-    -- The same marks inside each other or in a row are read in another way.
+    -- The same delimiters would have another meaning if they were nested or directly next to each
+    -- other.
     free = \(char, count) -> not (elem (char, count) place.marks) && (case written.pieces of
       Ours last _ _ : _ -> last /= char
       _ -> True)
@@ -473,7 +477,7 @@ emphasised place after written marks tag content =
       let inside = with-each (Place { ..place, marks = (char, count) : place.marks }) (if is-tilde char then after else char) (with-piece (Ours char count True) char written) content
       in with-piece (Ours char count False) char inside
 
--- | Whether emphasis can start and end with such marks between these two characters.
+-- | Whether emphasis can start and end with this delimiter between these two characters.
 flanks: (char: Char) -> (before: Char) -> (after: Char) -> (Bool, Bool)
 flanks char before after =
   let
@@ -482,13 +486,13 @@ flanks char before after =
   in if char == '_' then (left && (not right || is-punctuation before), right && (not left || is-punctuation after))
     else (left, right)
 
--- | Text at the start of a line, or somewhere in it.
+-- | Text at the start of a line, or somewhere within it.
 with-words: Place -> (after: Char) -> Written -> String -> Written
 with-words place after written text =
   let (start, rest) = if written.fresh then guarded written.first (after == '\n') text else ("", text)
   in in-runs place after (if start == "" then written else raw start written) [] (string/unpack rest)
 
--- | Text in pieces, with its marks of emphasis apart from the rest.
+-- | Split text into pieces, with one for each sequence of delimiters.
 #[diverges]
 in-runs: Place -> (after: Char) -> Written -> (words: List Char) -> List Char -> Written
 in-runs place after written words text =
@@ -501,21 +505,21 @@ in-runs place after written words text =
       let
         (same, others) = span (_ == char) rest
         count = length-nat same + 1
-        -- A line break in a text is written as an entity.
+        -- A line break within text is written as a character reference.
         next = maybe after (\one -> if one == '\n' then '&' else one) (find (\one -> not (is-tilde one)) others)
         (opens, closes) = flanks char so-far.before next
       in in-runs place after (with-piece (Run char count opens closes) char so-far) [] others
-    -- Only an entity can be the end of a line in the middle of a text.
+    -- A line that ends within text can only be represented with a character reference.
     char : rest | char == '\n' -> in-runs place after (raw "&#10;" so-far) [] rest
     char : rest -> in-runs place after written (char : words) rest
 
--- | The start of a line that would make it a list, a heading or something else, with a backslash
--- that keeps it a text, and the rest. `whole` says whether this is all of the line.
+-- | The start of a line with a backslash if it would otherwise be parsed as a list, a heading or
+-- another block, and the rest of the line. `whole` is whether this is the complete line.
 guarded: (first: Bool) -> (whole: Bool) -> String -> (String, String)
 guarded first whole text =
   let
     at = \count -> (string/concat-all [string/slice-bytes text 0 count, "\\", string/slice-bytes text count (count + 1)], string/slice-bytes text (count + 1) (string/byte-length text))
-    -- What follows a mark that starts something
+    -- The end of a marker that starts a block
     is-end = \rest -> if rest == "" then whole else scan/string-starts-with " " rest || scan/string-starts-with "\t" rest
     after = \mark -> maybe False is-end (without-start mark text)
     marks = scan/string-take-while (_ == '#') text
@@ -529,11 +533,12 @@ guarded first whole text =
     _ | string/byte-length marks <= 6 && marks /= "" && after marks -> at 0
     _ | 1 <= count && count <= 9 && (first || digits == "1") && (after (digits <> ".") || after (digits <> ")")) -> at count
     _ | 3 <= string/byte-length tildes -> each-escaped tildes text
-    -- The rows below a heading and between the head and the body of a table, and rules
+    -- The line below a heading, the one between the head and the body of a table, and a thematic
+    -- break
     _ | only ['-', ':', '|', ' '] && scan/string-contains "-" text -> at 0
     _ | only ['=', ' '] && not first -> at 0
     _ | only ['*', ' '] || only ['_', ' '] -> each-escaped text text
-    -- Where a link leads, and the box of a task
+    -- A link reference definition, and the checkbox of a task
     _ | first && scan/string-starts-with "[" text && scan/string-contains "]:" text -> at 0
     _ | first && any (\box -> scan/string-starts-with box text) ["[ ]", "[x]", "[X]"] -> at 0
     _ -> ("", text)
@@ -543,9 +548,10 @@ each-escaped start text =
   (string/concat-all (concat-map (\char -> if char == ' ' then [" "] else ["\\", string/pack [char]]) (string/unpack start))
   , string/slice-bytes text (string/byte-length start) (string/byte-length text))
 
--- Pieces, as a text
+-- Combining the pieces
 
--- | Where emphasis could start first and end last, for one of its marks.
+-- | The first position at which emphasis could start and the last one at which it could end, for
+-- one of the delimiters.
 data Reach = { char: Char, opens: Option Nat, closes: Option Nat }
 
 source-of: List Piece -> String
@@ -579,13 +585,14 @@ each-piece reach before pieces = case pieces of
         Words in-brackets words -> escaped in-brackets (maybe False starts-link after) words
     in text : each-piece reach (Some piece) rest
 
--- | Whether a mark of ours is right beside this one, which would make them one.
+-- | Whether there is a delimiter that was added here directly next to this one. The two would be
+-- parsed as a single sequence.
 touches: Char -> Option Piece -> Bool
 touches char beside = case beside of
   Some (Ours one _ _) -> one == char
   _ -> False
 
--- | Marks without a partner are only text.
+-- | Delimiters without a matching one are parsed as text.
 has-partner: List Reach -> (at: Nat) -> Char -> (opens: Bool) -> (closes: Bool) -> Bool
 has-partner reach at char opens closes = case find (\one -> one.char == char) reach of
   None -> False
@@ -596,11 +603,11 @@ starts-link piece = case piece of
   Raw source -> source == "["
   _ -> False
 
--- | Text with a backslash wherever it could be something else.
+-- | Text with a backslash before each character that would otherwise have another meaning.
 escaped: (in-brackets: Bool) -> (link-next: Bool) -> String -> String
 escaped in-brackets link-next text = string/pack (reverse (with-escapes in-brackets link-next (string/unpack text) []))
 
--- `found` has what's written so far, with the last character first.
+-- `found` is the result so far, with the last character first.
 with-escapes: (in-brackets: Bool) -> (link-next: Bool) -> List Char -> (found: List Char) -> List Char
 with-escapes in-brackets link-next text found = case text of
   [] -> found
@@ -617,22 +624,22 @@ with-escapes in-brackets link-next text found = case text of
         _ | char == '!' -> link-next && is-empty rest
         _ | char == '<' -> is-ascii-alpha next || elem next ['/', '!', '?']
         _ | char == '&' -> is-reference rest
-        -- The star of a comment is a piece of its own.
+        -- The star of a comment is a separate piece.
         _ | char == '{' -> rest == ['/'] || follows ['"', ' ', '"', '}']
-        -- The parser makes links of addresses, but not in brackets.
+        -- Addresses are converted to links by the parser, except in brackets.
         _ | char == ':' -> not in-brackets && follows ['/', '/'] && any after [['p', 't', 't', 'h'], ['s', 'p', 't', 't', 'h'], ['p', 't', 'f']]
         _ | char == '.' -> not in-brackets && after ['w', 'w', 'w'] && not (maybe False is-ascii-alpha-numeric (head (drop 3 found)))
         _ -> False
     in with-escapes in-brackets link-next rest (if needed then char : '\\' : found else char : found)
 
--- | Whether this goes on like `&amp;` or `&#10;`.
+-- | Whether this is the rest of a character reference such as `&amp;` or `&#10;`.
 is-reference: List Char -> Bool
 is-reference text =
   let (name, rest) = span (\char -> is-ascii-alpha-numeric char || char == '#') text
   in not (is-empty name) && head rest == Some ';'
 
--- | The same for words that the parser takes as they are, such as an address. Only backslashes,
--- entities and these characters mean something there.
+-- | The same for strings that aren't parsed as Markdown, such as an address. Only backslashes,
+-- character references and these characters have to be escaped.
 literal: (marks: List Char) -> String -> String
 literal marks text = string/pack (reverse (with-few marks (string/unpack text) []))
 
@@ -643,12 +650,12 @@ with-few marks text found = case text of
     let next = maybe '*' identity (head rest)
     in with-few marks rest (case () of
       _ | char == '\n' -> append (reverse (string/unpack "&#10;")) found
-      -- cmark looks for entities first here, whatever is before them.
+      -- Character references are parsed first by cmark in this case, even after a backslash.
       _ | char == '&' && is-reference rest -> append (reverse (string/unpack "&amp;")) found
       _ | elem char marks || char == '\\' && is-ascii-punctuation next -> char : '\\' : found
       _ -> char : found)
 
--- | Where a link leads, as it stands in its brackets, with its title.
+-- | The address and the title of a link, as written in the parentheses.
 destination: Target -> String
 destination target =
   let
@@ -658,7 +665,7 @@ destination target =
     place = if odd || address == "" && target.title /= "" then string/concat-all ["<", literal ['<', '>'] address, ">"] else literal [] address
   in if target.title == "" then place else string/concat-all [place, " \"", literal ['"'] target.title, "\""]
 
--- | Whether each bracket has its partner.
+-- | Whether all parentheses are balanced.
 is-balanced: (open: Nat) -> List Char -> Bool
 is-balanced open text = case text of
   [] -> open == 0
@@ -666,14 +673,14 @@ is-balanced open text = case text of
   char : rest | char == ')' -> if open > 0 then is-balanced (open - 1) rest else False
   _ : rest -> is-balanced open rest
 
--- | Whether a link only shows its own address, such as `<https://example.org>`.
+-- | Whether the text of a link is its address, such as `<https://example.org>`.
 is-bare: Target -> List Inline -> Bool
 is-bare target content = case content of
   [Text text] ->
     let
       scheme = scan/string-take-while (\char -> is-ascii-alpha-numeric char || elem char ['+', '.', '-']) text
       chars = string/unpack text
-      -- Something like `&amp;` would be read as one character.
+      -- A part such as `&amp;` would be parsed as a character reference.
       is-plain = all (\char -> code char > 32 && not (elem char ['<', '>', '\\'])) chars && not (elem '&' chars && elem ';' chars)
       is-mail = \char -> is-ascii-alpha-numeric char || elem char ['.', '-', '_', '+']
     in target.title == "" && is-plain && (case () of
@@ -689,7 +696,7 @@ is-host part =
   part /= "" && all (\char -> is-ascii-alpha-numeric char || char == '-') (string/unpack part)
     && not (scan/string-starts-with "-" part) && not (scan/string-ends-with "-" part)
 
--- | Code between more backticks than there are in it.
+-- | Code between backticks, one more than the longest sequence of backticks in it.
 code-span: String -> String
 code-span code =
   let
@@ -699,13 +706,13 @@ code-span code =
     space = if has scan/string-starts-with || has scan/string-ends-with || is-spaced then " " else ""
   in string/concat-all [row, space, code, space, row]
 
--- Kinds of characters
+-- Character classes
 
--- | White space as CommonMark means it.
+-- | White space according to CommonMark.
 is-space: Char -> Bool
 is-space char = is-in char [(9, 10), (12, 13), (32, 32), (160, 160), (5760, 5760), (8192, 8202), (8239, 8239), (8287, 8287), (12288, 12288)]
 
--- | Punctuation as CommonMark means it, in the scripts of most languages of Europe and East Asia.
+-- | Punctuation according to CommonMark, for the scripts of most languages in Europe and East Asia.
 is-punctuation: Char -> Bool
 is-punctuation char = is-ascii-punctuation char || is-in char
   [(161, 161), (167, 167), (171, 171), (182, 183), (187, 187), (191, 191), (8208, 8231), (8240, 8259), (8261, 8273), (8275, 8286)

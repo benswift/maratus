@@ -1,17 +1,19 @@
--- Do what people can do on a site in every order, up to a number of steps, and look after each
--- step whether something is wrong. This finds what nobody has thought of writing a story
--- about, such as news that doesn't reach a page:
+-- Tests of all possible sequences of steps on a site, up to a maximum length, with checks after
+-- each step. With them, you can find errors that nobody has thought of writing a story about, such
+-- as a message that isn't sent to a page:
 --
 --     explore "every open page is up to date" usual (\run -> do
 --       votes <- tvar-new-io choices
 --       run (only (poll votes)))
 --
--- It starts from a new site for each order, and with the shortest ones, so what it finds is
--- the shortest way there. Two orders lead to the same state if everybody has the same HTML
--- after them, and would have if they loaded their pages again. If a page or the server keeps
--- something else, put it in the HTML too, such as in a hidden field.
+-- A new site is created for each sequence. The shortest sequences are tried first, so there is no
+-- shorter way to an error than the one in the error message. After two sequences, the state is
+-- considered the same if the HTML of all open pages is the same, and would still be the same after
+-- loading them again. If there is any other state on a page or on the server, add it to the HTML,
+-- such as in a hidden field.
 --
--- `machine` in Cinch does this for functions without effects, when a program is compiled.
+-- For functions without effects, you can use `machine` in Cinch, which is run when a program is
+-- compiled.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat)
@@ -29,51 +31,51 @@ import maratus/testing/story (
 
 export Exploration (..), usual, explore, Ran, broken
 
--- | Who's there, what they can do, and how far to go.
+-- | The people, the possible steps, and the limits.
 data Exploration = {
-  -- | Who's there, and what they do at the start, one after the other.
+  -- | The people, and the first steps of each, which are performed one after the other.
   people: List (String, List Step),
-  -- | What any of them can do next. A step that isn't possible at the time, such as a click on
-  -- a button that isn't there, is left out.
+  -- | The steps that each of them can perform next. A step that isn't possible at the time, such as
+  -- a click on a button that isn't there, is left out.
   steps: List Step,
-  -- | Whether they can also click any link and button that's there.
+  -- | Whether they can also click all links and buttons on their page.
   clicks: Bool,
-  -- | What has to be so for everybody after each step, on the pages where it's possible.
+  -- | Checks for each person after each step, on the pages where they are possible.
   always: List Step,
-  -- | The most steps in a row.
+  -- | The maximum number of steps in a sequence.
   longest: Nat,
-  -- | The most states to look at.
+  -- | The maximum number of states.
   most: Nat,
 }
 
--- | For a site with live pages. Two people open the one at `/`, click anything that's there,
--- lose their connection and get it back. No link leads to an error, and connected pages are up
--- to date all the time.
+-- | For a site with live pages. Two people open the page at `/`, click anything on it, lose their
+-- connection and get it back. No link may lead to an error, and connected pages have to be up to
+-- date after each step.
 usual: Exploration
 usual = Exploration
   { people = [("Vera", [visit "/"]), ("Edda", [visit "/"])], steps = [disconnect, reconnect], clicks = True
   , always = [answers 200, up-to-date], longest = 4, most = 1000 }
 
--- | What one attempt has led to.
+-- | The result of one attempt.
 data Ran
   | Broken String
-  -- | What it looks like there, the last step, the number of the choice after it, and which
-  -- checks were possible
+  -- | The digest of the state, the last step, the number of the choice after it, and the checks
+  -- that were possible
   | Reached String (Option Deed) Nat (List String)
   | Nothing-left
 
--- | For a site that couldn't be got ready, with the reason.
+-- | For a site that couldn't be created, with the reason.
 broken: String -> Ran
 broken why = Broken why
 
 type Start = (Site -> [IO, STM] Ran) -> [IO, STM] Ran
 
--- | What's known so far: the states, their number, whether there are more than the plan
--- allows, and the steps and checks that haven't been possible anywhere.
+-- | The results so far: the states, the number of them, whether there are more than the maximum,
+-- and the steps and checks that haven't been possible anywhere.
 data Known = { states: table/HashMap String Unit, count: Nat, is-cut: Bool, unused: List String }
 
--- | Look for the shortest way to something that's wrong. The function gets a new site ready,
--- with the same content each time, and hands it over.
+-- | Search for the shortest sequence of steps to an error. In the function, create a new site, with
+-- the same content each time, and pass it on.
 explore: (name: String) -> Exploration -> ((Site -> [IO, STM] Ran) -> [IO, STM] Ran) -> [IO, STM] Test
 explore name plan with-site = do
   start <- with-site (\site -> attempt plan [] None site)
@@ -94,7 +96,7 @@ explore name plan with-site = do
 without: List String -> List String -> List String
 without some all = filter (\one -> not (elem one some)) all
 
--- Go on from each of these ways, the shortest first.
+-- Continue from each of these sequences, the shortest first.
 #[diverges]
 search: Exploration -> Start -> List (List Deed) -> Known -> [IO, STM] Result String Known
 search plan with-site ways known = case ways of
@@ -107,7 +109,7 @@ search plan with-site ways known = case ways of
         Err message -> Err message
         Ok (more, after) -> search plan with-site (append rest (reverse more)) after
 
--- Every step after this way, and those that lead to something new
+-- Try every step after this sequence, and return the sequences that lead to a new state
 #[diverges]
 branch: Exploration -> Start -> List Deed -> Nat -> List (List Deed) -> Known -> [IO, STM] Result String (List (List Deed), Known)
 branch plan with-site way from more known = do
@@ -122,8 +124,8 @@ branch plan with-site way from more known = do
           (Known { ..now, states = table/insert-str state () known.states, count = known.count + 1 })
     _ -> Ok (more, known)
 
--- Go this way on a new site, and then on with the first choice from this number that's
--- possible. Without a number, only look.
+-- Perform this sequence on a new site, and then the first possible choice from this number on.
+-- Without a number, only the checks are made.
 attempt: Exploration -> List Deed -> Option Nat -> Site -> [IO, STM] Ran
 attempt plan way from site = do
   let opening = deeds (map (\(who, first) -> person who first) plan.people)
@@ -149,7 +151,7 @@ choose plan before now choices number = case choices of
       Wrong why -> Broken (trouble now before deed why)
       Done after -> settled plan before after (Some deed) (number + 1)
 
--- See whether everything is as it has to be, and what it looks like.
+-- Make the checks, and compute the digest of the state.
 settled: Exploration -> List Deed -> World -> Option Deed -> Nat -> [IO, STM] Ran
 settled plan before now last next = do
   let way = append before (maybe [] (\deed -> [deed]) last)

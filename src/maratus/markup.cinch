@@ -1,9 +1,9 @@
--- Error messages about `html!{…}`.
+-- Error messages for `html!{…}`.
 --
--- The compiler expands the markup into code on a single line, and reports the column of an error
--- in that line. If a tag isn't closed, it only says that it expected a `}`. This parses the markup
--- with the same grammar, which is in `maratus/html`, to find the position in the file, and the tag
--- or bracket that's wrong.
+-- Markup is expanded by the compiler to code on a single line, and the column of an error refers to
+-- this line. For an unclosed tag, the message is only that a `}` was expected. In this module, the
+-- markup is parsed with the grammar from `maratus/html`, in order to find the position in the file,
+-- and the tag or bracket with the error.
 import algebra/semigroup
 import data/list (length-nat)
 import data/nat as nat
@@ -17,30 +17,33 @@ import maratus/words (before, replace, split, with-article, without-end, without
 
 export nearer
 
--- | A file, and what's known at a position in it.
+-- | The context of a position in a file.
 data Around = {
   text: String,
-  -- | The names of the syntaxes that the file imports, and whether each is the one here
+  -- | The names of the syntaxes that are imported in the file, and whether each is the one from
+  -- `maratus/html`
   names: List (String, Bool),
-  -- | The ends of the tags and braces that are open here, innermost first: `</li>` or `}`
+  -- | The closing tags and braces that are still missing at this position, starting with the
+  -- innermost: `</li>` or `}`
   ends: List String,
 }
 
--- | What's wrong at a byte of the file. Without words, it's something that this can't read.
+-- | An error at a byte offset in the file. If the message is empty, the markup can't be parsed
+-- here.
 data Fault = { at: Nat, what: String }
 
--- | So many characters of the code, and the byte that they come from. What's in braces is copied,
--- so each of its characters has a place of its own.
+-- | A part of the expanded code: the number of characters, and the byte offset of the source.
+-- Expressions in braces are copied, so there is a separate position for each of their characters.
 data Piece = { size: Nat, from: Nat, is-copy: Bool }
 
--- | The code so far, with the last piece first, and the byte where the reading goes on.
+-- | The expanded code so far with the last piece first, and the current byte offset.
 data Read = { pieces: List Piece, at: Nat }
 
--- | Some markup: the byte where its name starts, and what came of reading it.
+-- | Some markup: the byte offset of its start, and the result of parsing it.
 data Island = { start: Nat, read: Result Fault Read }
 
--- | The compiler's message, at the place in the markup that it's about. The column is 0 if it's
--- only known that this is in the markup that starts in this line.
+-- | The compiler's message with its position in the markup. The column is 0 if it's only known that
+-- the error is in the markup that starts on this line.
 nearer: (source: String) -> Problem -> Problem
 nearer source found =
   let
@@ -48,7 +51,8 @@ nearer source found =
     file = Around { text = source, names, ends = [] }
     all = islands file 0 []
     here = filter (\one -> line-of source one.start == found.line) all
-    -- It starts with the name of the syntax if the compiler couldn't read the markup at all.
+    -- If the markup couldn't be parsed by the compiler at all, the message starts with the name of
+    -- the syntax.
     is-unread = any (\(name, _) -> scan/string-starts-with (name <> ": ") found.what) names
     suspects = case () of
       _ | is-unread -> filter (\one -> line-of source one.start <= found.line) all
@@ -69,7 +73,7 @@ fault-of island = case island.read of
   Err fault | fault.what /= "" -> Some fault
   _ -> None
 
--- | The compiler's words, for somebody who hasn't seen the code that it's about.
+-- | Rewrite a message so that it can be understood without the expanded code.
 clearer: (there: String) -> String -> String
 clearer there what = case scan/string-words what of
   "no" : "instance" : "for" : name : other | not (any (scan/string-contains "?") other) -> case lookup name fitting of
@@ -88,8 +92,8 @@ fitting =
 without-brackets: String -> String
 without-brackets name = maybe name identity (without-end ")" (maybe name identity (without-start "(" name)))
 
--- | The byte that a column of the code comes from, and whether it's in some markup. The code of
--- all markup stands in its first line, after `( `. The ` )` at its end is in its last line.
+-- | The byte offset for a column in the expanded code, and whether it's in markup. The code for
+-- some markup is on its first line, after `( `. The ` )` at the end is on its last line.
 placed: Around -> (line: Nat) -> (from: Nat) -> (column: Nat) -> List Island -> Option (Nat, Bool)
 placed file line from column all =
   let outside = Some (forward file.text from (nat/saturating-sub column 1), False)
@@ -118,9 +122,9 @@ within file skip last pieces = case pieces of
   one : rest | skip >= one.size -> within file (nat/saturating-sub skip one.size) one.from rest
   one : _ -> if one.is-copy then forward file.text one.from skip else one.from
 
--- The markup of a file
+-- Finding markup in a file
 
--- | The syntaxes that a file imports, as in `import syntax maratus/html as html`.
+-- | The syntaxes that are imported in a file, as in `import syntax maratus/html as html`.
 imported: String -> List (String, Bool)
 imported source = filter-map (\line -> case maybe [] scan/string-words (without-start "import syntax " line) of
   from : "as" : name : _ -> Some (name, from == "maratus/html")
@@ -139,8 +143,8 @@ islands file at found =
       in islands file (either (\_ -> inside) (\done -> done.at) read) (Island { start = at, read } : found)
     None -> islands file (at + 1) found
 
--- | Whether the markup that starts here has the grammar of `maratus/html`, and the byte after its
--- `!{`.
+-- | Whether the markup that starts here has the grammar from `maratus/html`, and the byte offset
+-- after `!{`.
 island-at: Around -> (at: Nat) -> Option (Bool, Nat)
 island-at file at =
   let
@@ -150,22 +154,22 @@ island-at file at =
     let end = word-end text at
     in if starts text end "!{" then map (\is-known -> (is-known, end + 2)) (lookup (string/slice-bytes text at end) file.names) else None
 
--- | What's between `!{` and its `}`.
+-- | The content between `!{` and the matching `}`.
 markup: Around -> (is-known: Bool) -> (start: Nat) -> Read -> Result Fault Read
 markup around is-known start read = if not is-known then Err (Fault { at = start, what = "" }) else do
   done <-? content (Around { ..around, ends = [] }) "}" (nat/saturating-sub read.at 1) (made start (called "frag" "[") read)
   Ok (made start "])" done)
 
--- | The start of a call in the expansion, such as `(maratus/html/html-raw `.
+-- | The start of a function call in the expanded code, such as `(maratus/html/html-raw `.
 called: (function: String) -> (given: String) -> String
 called function given = string/concat-all ["(maratus/html/html-", function, " ", given]
 
 made: (from: Nat) -> String -> Read -> Read
 made from code read = Read { ..read, pieces = Piece { size = string/length code, from, is-copy = False } : read.pieces }
 
--- Tags and texts
+-- Tags and text
 
--- | Everything up to the end of a tag or a brace, and that end.
+-- | The content up to the end of a tag or a brace, including this end.
 #[diverges]
 content: Around -> (end: String) -> (start: Nat) -> Read -> Result Fault Read
 content around end start read = do
@@ -181,7 +185,7 @@ nodes around is-first read = do
     None -> Ok read
     Some more -> nodes around False more
 
--- | Go past the end of what's open.
+-- | Skip the closing tag or brace.
 closed: Around -> (end: String) -> (start: Nat) -> Read -> Result Fault Read
 closed around end start read =
   let
@@ -205,7 +209,7 @@ closed around end start read =
     _ | end == "}" -> wrong at ["there's no ", beginning here, " that this could close"]
     _ -> wrong at ["there's no ", beginning here, " that this could close. The ", beginning end, " from line ", line start, " is open here"]
 
--- | The next node of the markup, if it doesn't end here.
+-- | The next node of the markup, or `None` at the end of the content.
 #[diverges]
 node: Around -> Read -> Result Fault (Option Read)
 node around read =
@@ -291,8 +295,8 @@ attributes around tag is-first read =
       _ -> wrong start "this can't be in a tag")
     attributes around tag False done
 
--- | The attributes with a quoted value that start here, after `source`, and where they end. They
--- become a single string.
+-- | The attributes with quoted values that start here, appended to `source`, and the offset after
+-- them. They're combined to a single string.
 #[diverges]
 quoted-attributes: String -> (at: Nat) -> (source: String) -> (String, Nat)
 quoted-attributes text at source =
@@ -306,8 +310,8 @@ quoted-attributes text at source =
     then quoted-attributes text close (string/concat-all [source, " ", string/slice-bytes text start end, "=", string/slice-bytes text value close])
     else (source, at)
 
--- | The byte after a quoted value, or the same one if there's none, or if the quote isn't closed
--- in its line.
+-- | The offset after a quoted value, or the same offset if there is none, or if the quote isn't
+-- closed on the same line.
 value-end: String -> (at: Nat) -> Nat
 value-end text at =
   let
@@ -318,7 +322,7 @@ value-end text at =
 name-end: String -> (at: Nat) -> Nat
 name-end text at = past (\one -> is-in-word one || one == "_" || one == ":") text at
 
--- | An attribute with a computed value or without one.
+-- | An attribute with a computed value, or without a value.
 #[diverges]
 attribute: Around -> (is-joined: Bool) -> (start: Nat) -> Read -> Result Fault Read
 attribute around is-joined start read =
@@ -369,7 +373,7 @@ loop around start read =
     let inside = after-space text listed.at + 1
     Ok (made start (string/concat-all ["])) ", quoted (string/slice-bytes text inside (after-line-break text inside)), ")"]) done)
 
--- | The markup in the braces that come next.
+-- | The markup in the following braces.
 #[diverges]
 block: Around -> (before: String) -> (usage: String) -> Read -> Result Fault Read
 block around before usage read =
@@ -385,7 +389,7 @@ wrapped around function start read = do
   done <-? code around "" (made start (called function "(") read)
   Ok (made (nat/saturating-sub done.at 1) "))" done)
 
--- | The code in the braces that come next.
+-- | The code in the following braces.
 #[diverges]
 code: Around -> (usage: String) -> Read -> Result Fault Read
 code around usage read =
@@ -393,8 +397,8 @@ code around usage read =
   in if not (starts around.text brace "{") then Err (Fault { at = brace, what = usage })
     else code-from around brace [] (brace + 1) (brace + 1) read
 
--- | Code goes on until its first bracket is closed. The last one that's open is `bracket`, and
--- `outer` has those around it. What starts at `from` isn't among the pieces yet.
+-- | Parse code until the first bracket is closed. `bracket` is the innermost open one, and `outer`
+-- contains those around it. The code from `from` on hasn't been added to the pieces yet.
 #[diverges]
 code-from: Around -> (bracket: Nat) -> (outer: List Nat) -> (from: Nat) -> (at: Nat) -> Read -> Result Fault Read
 code-from around bracket outer from at read =
@@ -408,7 +412,7 @@ code-from around bracket outer from at read =
   in case island-at around at of
     _ | is-over text at || starts text at "</" -> unclosed
     _ | one == "\"" && after == at -> Err (Fault { at, what = "this quote isn't closed" })
-    -- The compiler makes a space out of a comment and the end of its line.
+    -- A comment and the line break after it are replaced by a space in the expanded code.
     _ | after > at && starts text at "--" -> code-from around bracket outer after after copied
     _ | after > at -> code-from around bracket outer from after read
     Some (is-known, inside) -> do
@@ -422,8 +426,8 @@ code-from around bracket outer from at read =
     _ | any closes outer -> unclosed
     _ -> Err (Fault { at, what = string/concat-all ["there's no bracket that this `", one, "` could close"] })
 
--- | The byte after a text, a character or a comment in code, or the same one if there's none, or
--- if it isn't closed.
+-- | The offset after a string, a character literal or a comment in code, or the same offset if
+-- there is none, or if it isn't closed.
 after-token: String -> (at: Nat) -> Nat
 after-token text at =
   let closing = \mark end -> if starts text end mark then end + 1 else at
@@ -436,7 +440,7 @@ after-token text at =
     _ | starts text at "{-" -> find-from text at "-}" + 2
     _ -> at
 
--- | The next quote of this kind, or the end of the line.
+-- | The position of the next quote of this kind, or the end of the line.
 #[diverges]
 quote-end: (mark: String) -> String -> (at: Nat) -> Nat
 quote-end mark text at = if at < string/byte-length text then
@@ -447,29 +451,30 @@ quote-end mark text at = if at < string/byte-length text then
       _ -> quote-end mark text (at + 1)
   else at
 
--- Reading
+-- Scanning
 
--- | The character at a byte, or nothing if it isn't ASCII, or at the end.
+-- | The character at an offset, or an empty string if it isn't ASCII, or at the end.
 one-at: String -> (at: Nat) -> String
 one-at text at = string/slice-bytes text at (at + 1)
 
 starts: String -> (at: Nat) -> (wanted: String) -> Bool
 starts text at wanted = string/slice-bytes text at (at + string/byte-length wanted) == wanted
 
--- | The same for a word such as `@if`, which no letter follows.
+-- | Whether there is this word at an offset, such as `@if`, without a letter after it.
 is-word: String -> (at: Nat) -> (word: String) -> Bool
 is-word text at word = starts text at word && not (is-in-word (one-at text (at + string/byte-length word)))
 
--- | Where this comes next, or the end.
+-- | The offset of the next occurrence, or the end.
 find-from: String -> (at: Nat) -> (wanted: String) -> Nat
 find-from text at wanted = at + string/byte-length (before wanted (string/slice-bytes text at (string/byte-length text)))
 
--- | Where it goes on after all characters of a kind.
+-- | The offset after all consecutive characters for which a condition is true.
 #[diverges]
 past: (String -> Bool) -> String -> (at: Nat) -> Nat
 past fits text at = if at < string/byte-length text then if fits (one-at text at) then past fits text (at + 1) else at else at
 
--- | Where a text ends that starts here: after its last character that isn't white space.
+-- | The end of the text that starts here: the offset after the last character that isn't white
+-- space.
 #[diverges]
 visible-end: String -> (at: Nat) -> (end: Nat) -> Nat
 visible-end text at end =
@@ -479,7 +484,7 @@ visible-end text at end =
     _ | elem one spaces -> visible-end text (at + 1) end
     _ -> visible-end text (at + 1) (at + 1)
 
--- | Where it goes on after a line break and the white space after that, if there's one here.
+-- | The offset after a line break and the following white space, if there is a line break here.
 after-line-break: String -> (at: Nat) -> Nat
 after-line-break text at = if starts text at "\n" || starts text at "\r\n" then after-space text at else at
 
@@ -501,7 +506,8 @@ is-lower one = "a" <= one && one <= "z"
 is-upper: String -> Bool
 is-upper one = "A" <= one && one <= "Z"
 
--- | Whether the file ends here, or a new declaration starts. Then something isn't closed.
+-- | Whether this is the end of the file or the start of a new declaration, which means that
+-- something hasn't been closed.
 is-over: String -> (at: Nat) -> Bool
 is-over text at = at >= string/byte-length text || at > 0 && starts text (nat/saturating-sub at 1) "\n" && (
   is-lower (one-at text at) && starts text (word-end text at) ": " || starts text at "-- " || starts text at "data ")
@@ -510,12 +516,12 @@ is-void: String -> Bool
 is-void name = elem name
   ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
 
--- | A text as the code has it.
+-- | A string as a literal in code.
 quoted: String -> String
 quoted text = string/concat-all
   ["\"", foldl (\done (old, new) -> replace old new done) text [("\\", "\\\\"), ("\"", "\\\""), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")], "\""]
 
--- Lines and columns, which count characters
+-- Lines and columns, which are counted in characters
 
 line-of: String -> (at: Nat) -> Nat
 line-of text at = length-nat (split "\n" (string/slice-bytes text 0 at))
@@ -526,6 +532,6 @@ column-of text at = 1 + string/length (string/slice-bytes text (line-start text 
 line-start: String -> (line: Nat) -> Nat
 line-start text line = foldl (\sum one -> sum + string/byte-length one + 1) 0 (take (nat/saturating-sub line 1) (split "\n" text))
 
--- | The byte so many characters after another one.
+-- | The byte offset after this many further characters.
 forward: String -> (from: Nat) -> (count: Nat) -> Nat
 forward text from count = from + string/byte-length (string/slice (string/slice-bytes text from (string/byte-length text)) 0 count)

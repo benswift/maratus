@@ -14,14 +14,16 @@
 --     }
 --
 -- Between tags, an expression can be a string, a number, `Html` or a list of `Html`. As the value
--- of an attribute, it can be a string, a number, an `Id` or a `Bool`: `True` writes the attribute
--- without a value, and `False` omits it. Both also accept an `Option`, and omit a `None`. Braces
--- between the attributes contain a `List HtmlAttr`.
+-- of an attribute, it can be a string, a number, an `Id` or a `Bool`. With `True`, only the name of
+-- the attribute is written, and with `False`, the attribute is omitted. In both places, an `Option`
+-- is also possible, and `None` is omitted. Braces between the attributes contain a
+-- `List HtmlAttr`.
 --
--- Strings from expressions are escaped, and an address that would run a script is omitted.
--- Everything outside braces is HTML already and stays as it is, white space too. Only comments
--- are dropped, and a line break with its indentation at the start or the end of an element or of
--- braces. The one at the start of a loop's braces comes between the items instead.
+-- Strings from expressions are escaped, and an address that would be run as a script is omitted.
+-- Everything outside braces is HTML, and is copied without changes, including white space. The
+-- only exceptions are comments, and a line break with its indentation at the start or the end of an
+-- element or of braces, which are dropped. In a loop, the line break at the start of the braces is
+-- inserted between the items.
 import algebra/semigroup
 import data/char as char
 import data/list (intersperse)
@@ -37,7 +39,7 @@ export Html, html-raw, html-string
 export HtmlChild, html-child, HtmlValue, html-value
 export HtmlAttr, html-attr, html-attrs, html-attrs-raw, html-el, html-text, html-frag, html-each
 
--- | The types that an expression between tags can have.
+-- | The types of expressions that are allowed between tags.
 signature HtmlChild a
   html-child: a -> Html
 
@@ -66,21 +68,23 @@ instance HtmlChild_I64: HtmlChild I64
 html-text: String -> Html
 html-text text = html-raw (html/escape text)
 
--- | What `@for` does: the HTML for each item of a list, with white space between them.
+-- | The implementation of `@for`: the HTML for each item of a list, with white space between the
+-- items.
 html-each: List a -> (a -> Html) -> (between: String) -> Html
 html-each items show between =
   html-frag (if between == "" then map show items else intersperse (html-raw between) (map show items))
 
--- | Attributes as they're written in a tag, with a space before each.
+-- | Attributes in the form in which they're written in a tag, with a space before each.
 data HtmlAttr
   | Written String
 
--- | The types that the value of an attribute can have.
+-- | The types of expressions that are allowed as the value of an attribute.
 signature HtmlValue a
   html-value: (name: String) -> a -> HtmlAttr
 
--- This has to come before at least two others. As the last one it's searched first, and then a
--- function with an attribute whose type isn't known yet takes over a second to check.
+-- At least two others have to come after this one. The last instance is the first one that the
+-- compiler tries, and if it was this one, checking a function with an attribute of a type that
+-- isn't known yet would take over a second.
 instance HtmlValue_Option: (inside: HtmlValue a) => HtmlValue (Option a)
   html-value name found = maybe (Written "") (\value -> html-value name value) found
 
@@ -99,31 +103,31 @@ instance HtmlValue_I64: HtmlValue I64
 instance HtmlValue_Id: HtmlValue (Id r)
   html-value name id = html-value name (id-text id)
 
--- | An ARIA attribute has the strings `true` and `false`.
+-- | The value of an ARIA attribute is the string `true` or `false`.
 instance HtmlValue_Bool: HtmlValue Bool
   html-value name is-there =
     if string-starts-with "aria-" name then html-value name (if is-there then "true" else "false")
       else Written (if is-there then " " <> name else "")
 
--- | An attribute with a computed value. It's omitted if the name isn't valid, or if a browser
--- would run the address as a script, as in `href="javascript:…"`.
+-- | An attribute with a computed value. It's omitted if the name isn't valid, or if the address
+-- would be run as a script by a browser, as in `href="javascript:…"`.
 html-attr: (inside: HtmlValue a) => (name: String) -> a -> HtmlAttr
 html-attr name value = case html-value name value of
   Written text | is-name name && not (is-address name && is-script (string/slice-bytes text (string/byte-length name + 3) (string/byte-length text))) -> Written text
   _ -> Written ""
 
--- | Several attributes as one.
+-- | Several attributes as a single value.
 html-attrs: List HtmlAttr -> HtmlAttr
 html-attrs attributes = Written (together attributes)
 
--- | Attributes from a string that's written as it is, such as ` class="menu" lang="en"`.
+-- | Attributes from a string that isn't escaped, such as ` class="menu" lang="en"`.
 html-attrs-raw: String -> HtmlAttr
 html-attrs-raw source = Written source
 
 together: List HtmlAttr -> String
 together attributes = string/concat-all (map (\one -> case one of Written text -> text) attributes)
 
--- | An element, for a tag whose name is computed. A void element such as `input` has no content.
+-- | An element with a computed name. A void element such as `input` has no content.
 html-el: (name: String) -> List HtmlAttr -> List Html -> Html
 html-el name attributes content =
   let
@@ -150,8 +154,8 @@ is-void tag = case tag of
   "wbr" -> True
   _ -> False
 
--- | Whether a string can be the name of an element or an attribute. Characters such as a space
--- or `>` would end the name, and what follows could become other markup.
+-- | Whether a string is valid as the name of an element or an attribute. Characters such as a space
+-- or `>` would end the name, and the rest could be parsed as other markup.
 is-name: String -> Bool
 is-name name = let size = string/byte-length-i64 name in 0 < size && is-name-from name 0 size
 
@@ -166,7 +170,7 @@ is-name-from name at size =
 is-in-name: Nat -> Bool
 is-in-name byte = (97 <= byte && byte <= 122) || (45 <= byte && byte <= 58 && byte /= 47) || (65 <= byte && byte <= 90) || byte == 95
 
--- | Whether a browser navigates to the value of an attribute, or loads it.
+-- | Whether an attribute contains an address that can be opened or loaded by a browser.
 is-address: (name: String) -> Bool
 is-address name = case name of
   "href" -> True
@@ -176,8 +180,9 @@ is-address name = case name of
   "xlink:href" -> True
   _ -> False
 
--- | Whether an address starts with `javascript:`, in any case. Browsers ignore line breaks, tabs
--- and leading control characters there, so this skips every byte up to a space.
+-- | Whether an address starts with `javascript:`, in upper or lower case. Line breaks, tabs and
+-- leading control characters are ignored by browsers in this position, so every byte up to a space
+-- is skipped here.
 is-script: (address: String) -> Bool
 is-script address = starts-with (map char/code (string/unpack "javascript:")) address 0 (string/byte-length-i64 address)
 
@@ -208,8 +213,8 @@ syntax html where
 
   rule root = (many edge) nodes:(many node join ", ") "}"
     => "(${@frag} [${nodes}])"
-  -- This drops a line break at the start of an element or of braces. The token that ends them
-  -- skips the one before it.
+  -- A line break at the start of an element or of braces is dropped by this rule. The one before
+  -- the end is skipped by the token for the end.
   rule edge = /\n[ \t\r\n]*|\r\n[ \t\r\n]*/ raw label "line break"
   rule node = text
     | gap
@@ -248,7 +253,7 @@ syntax html where
     => "(${@el} ${tag} [${attrs}] [])"
   rule void-element = "<" tag:(quote (/area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr/ raw label "HTML5 void tag name")) attrs:(many void-attribute join ", ") ">"
     => "(${@el} ${tag} [${attrs}] [])"
-  -- Without the space, `<colgroup>` would be a `col` with an attribute.
+  -- Without the space, `<colgroup>` would be parsed as a `col` with an attribute.
   rule void-attribute = quoted-attributes | spaced-attribute
   rule spaced-attribute = /[ \t\r\n]+/ raw label "attribute whitespace" item:attribute
     => "${item}"

@@ -1,5 +1,5 @@
--- cmark-gfm, which parses CommonMark with GitHub's additions. Parsers, nodes and extensions are
--- addresses, and 0 is none.
+-- Bindings for cmark-gfm, a parser for CommonMark with GitHub's extensions. Parsers, nodes and
+-- extensions are pointers, and 0 is the null pointer.
 import maratus/memory (text-at, with-text)
 
 export new-parser, feed, finish, free-parser, free-node
@@ -14,10 +14,10 @@ export indent, first-nonspace, offset, column, add-child, advance
 
 foreign import ccall "cmark_parser_new" new-parser: (options: I32) -> [IO] I64
 foreign import ccall "cmark_parser_feed" feed: (parser: I64) -> (text: I64) -> (size: I64) -> [IO] Unit
--- | Gives the document.
+-- | Returns the document.
 foreign import ccall "cmark_parser_finish" finish: (parser: I64) -> [IO] I64
 foreign import ccall "cmark_parser_free" free-parser: (parser: I64) -> [IO] Unit
--- | Free a node and all that's in it.
+-- | Free a node and all of its descendants.
 foreign import ccall "cmark_node_free" free-node: (node: I64) -> [IO] Unit
 
 -- Extensions
@@ -26,12 +26,13 @@ foreign import ccall "cmark_syntax_extension_new" raw-new-extension: (name: I64)
 foreign import ccall "cmark_gfm_core_extensions_ensure_registered" ensure-registered: [IO] Unit
 foreign import ccall "cmark_find_syntax_extension" raw-find-extension: (name: I64) -> [IO] I64
 foreign import ccall "cmark_parser_attach_syntax_extension" raw-attach: (parser: I64) -> (extension: I64) -> [IO] I32
--- | What to call for a line that could start a block, with the extension, 1 if the line is
--- indented as code, the parser, the node around it, the line and its size. The function gives the
--- new node.
+-- | Set the function that is called for a line that could start a block. Its arguments are the
+-- extension, 1 if the line is indented as code, the parser, the parent node, the line and its size.
+-- The result is the new node.
 foreign import ccall "cmark_syntax_extension_set_open_block_func" on-line: (extension: I64) -> (function: I64) -> [IO] Unit
--- | What to call for the next line after a node of the extension, with the extension, the parser,
--- the line, its size and the node. The function says whether the line still belongs to it.
+-- | Set the function that is called for the line after a node of the extension. Its arguments are
+-- the extension, the parser, the line, its size and the node. The result is whether the line
+-- belongs to the node.
 foreign import ccall "cmark_syntax_extension_set_match_block_func" on-next-line: (extension: I64) -> (function: I64) -> [IO] Unit
 foreign import ccall "cmark_get_default_mem_allocator" allocator: [IO] I64
 foreign import ccall "cmark_syntax_extension_free" raw-free-extension: (allocator: I64) -> (extension: I64) -> [IO] Unit
@@ -39,7 +40,7 @@ foreign import ccall "cmark_syntax_extension_free" raw-free-extension: (allocato
 new-extension: (name: String) -> [IO] I64
 new-extension name = with-text name raw-new-extension
 
--- | One that cmark-gfm has itself.
+-- | One of the extensions that are part of cmark-gfm.
 extension-named: (name: String) -> [IO] I64
 extension-named name = do
   ensure-registered
@@ -50,7 +51,7 @@ attach parser extension = do
   _ <- raw-attach parser extension
   ()
 
--- | Free one from `new-extension`, after all nodes that it has made.
+-- | Free an extension from `new-extension`. All of its nodes have to be freed before.
 free-extension: (extension: I64) -> [IO] Unit
 free-extension extension = do
   memory <- allocator
@@ -65,33 +66,33 @@ foreign import ccall "cmark_node_get_start_line" line-of: (node: I64) -> [IO] I3
 foreign import ccall "cmark_node_get_literal" raw-literal: (node: I64) -> [IO] I64
 foreign import ccall "cmark_node_get_heading_level" heading-level: (node: I64) -> [IO] I32
 foreign import ccall "cmark_node_get_fence_info" raw-fence-info: (node: I64) -> [IO] I64
--- | 1 with bullets, and 2 with numbers.
+-- | 1 for a list with bullets, and 2 for one with numbers.
 foreign import ccall "cmark_node_get_list_type" list-type: (node: I64) -> [IO] I32
 foreign import ccall "cmark_node_get_list_start" list-start: (node: I64) -> [IO] I32
 foreign import ccall "cmark_node_get_list_tight" is-tight: (node: I64) -> [IO] I32
 foreign import ccall "cmark_gfm_extensions_get_tasklist_item_checked" is-done: (node: I64) -> [IO] U8
 foreign import ccall "cmark_node_get_url" raw-address: (node: I64) -> [IO] I64
 foreign import ccall "cmark_node_get_title" raw-title: (node: I64) -> [IO] I64
--- | The footnote that a mark belongs to.
+-- | The footnote to which a reference belongs.
 foreign import ccall "cmark_node_parent_footnote_def" note-of: (mark: I64) -> [IO] I64
 foreign import ccall "cmark_gfm_extensions_get_table_columns" table-columns: (node: I64) -> [IO] U16
--- | The address of a byte for each column: l, c, r or 0.
+-- | The address of an array with a byte for each column: l, c, r or 0.
 foreign import ccall "cmark_gfm_extensions_get_table_alignments" table-alignments: (node: I64) -> [IO] I64
--- | The address of its `content`.
+-- | The address of the field `content`.
 foreign import ccall "cmark_node_get_string_content" raw-content: (node: I64) -> [IO] I64
 foreign import ccall "cmark_node_set_string_content" raw-set-content: (node: I64) -> (text: I64) -> [IO] I32
 foreign import ccall "cmark_node_new" new-node: (kind: I32) -> [IO] I64
 foreign import ccall "cmark_node_append_child" append-child: (node: I64) -> (child: I64) -> [IO] I32
 foreign import ccall "cmark_node_set_syntax_extension" set-extension: (node: I64) -> (extension: I64) -> [IO] I32
 
--- | What a node is, such as `heading`. cmark has no word for a footnote or its mark, and says
--- `<unknown>`.
+-- | The type of a node, such as `heading`. For footnotes and references to them, it's `<unknown>`.
 kind-of: (node: I64) -> [IO] String
 kind-of node = do
   found <- raw-kind node
   text-at found
 
--- | What a text, code, HTML, a footnote or its mark says.
+-- | The content of a text, code or HTML node, or the name of a footnote for the footnote and
+-- references to it.
 literal: (node: I64) -> [IO] String
 literal node = do
   found <- raw-literal node
@@ -112,8 +113,8 @@ title-of node = do
   found <- raw-title node
   text-at found
 
--- | The source of a paragraph or a heading until it's parsed. Other blocks can keep something
--- there.
+-- | The source of a paragraph or a heading before its inline elements are parsed. In other blocks,
+-- this can be used by an extension.
 content: (node: I64) -> [IO] String
 content node = do
   found <- raw-content node
@@ -124,10 +125,11 @@ set-content node words = do
   _ <- with-text words (raw-set-content node)
   ()
 
--- For the functions of an extension
+-- Functions for extensions
 
 foreign import ccall "cmark_parser_get_indent" indent: (parser: I64) -> [IO] I32
--- | Where in its line the parser is, and where the next character is that isn't a space.
+-- | The current position of the parser in the line, and the position of the next character that
+-- isn't a space.
 foreign import ccall "cmark_parser_get_offset" offset: (parser: I64) -> [IO] I32
 foreign import ccall "cmark_parser_get_first_nonspace" first-nonspace: (parser: I64) -> [IO] I32
 foreign import ccall "cmark_parser_get_column" column: (parser: I64) -> [IO] I32

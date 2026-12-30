@@ -1,6 +1,6 @@
--- A deck as plain Markdown, for reading it away from its slides, such as on paper. What only says
--- how a slide looks is gone. The speaker's notes are quotes, and `(image: A castle)` stands where
--- there's something to see.
+-- Convert a deck to plain Markdown, for reading it without slides, such as on paper. Settings for
+-- the appearance of a slide are left out. Speaker notes are block quotes, and there is a text such
+-- as `(image: A castle)` in place of each picture.
 import algebra/semigroup
 import data/char (is-ascii-alpha)
 import data/machine
@@ -22,13 +22,13 @@ import maratus/words (before, pieces, split, without-end, without-start)
 
 export Keep (..), everything, as-text
 
--- | What to keep, apart from the text of the slides.
+-- | What to include in addition to the text of the slides.
 data Keep = {
-  -- | What the speaker says.
+  -- | The speaker notes.
   notes: Bool,
-  -- | What's only for those who edit the deck.
+  -- | The comments for people who edit the deck.
   comments: Bool,
-  -- | The words that stand for pictures, films and components.
+  -- | Texts in place of pictures, videos and components.
   pictures: Bool,
 }
 
@@ -36,7 +36,8 @@ data Keep = {
 everything: Keep
 everything = Keep { notes = True, comments = True, pictures = True }
 
--- | The text, with a line of `---` between two slides. The title comes first, unless it's empty.
+-- | The text, with a line of `---` between two slides. The title is at the start, unless it's
+-- empty.
 as-text: Keep -> (title: String) -> Entry a -> String
 as-text keep title deck =
   let
@@ -44,7 +45,7 @@ as-text keep title deck =
     named = if title == "" then slides else [Heading 1 None [Text title]] <> (if is-empty slides then [] else Rule : slides)
   in document (Document { content = map (\block -> Node { line = 0, block }) named, notes = [] })
 
--- | What's left of the slides, without rules that have nothing before or after them.
+-- | The blocks of the slides, without a thematic break if there is nothing before or after it.
 without-empty: List Node -> List Block
 without-empty nodes =
   let kept = foldl (\found node -> case (found, node.block) of
@@ -55,7 +56,7 @@ without-empty nodes =
     Rule : rest -> reverse rest
     _ -> reverse kept
 
--- Blocks. `each-block` starts with those inside of others.
+-- Blocks. In `each-block`, the innermost blocks are changed first.
 
 kept: Keep -> Node -> List Node
 kept keep node =
@@ -66,7 +67,7 @@ kept keep node =
     paragraphs = \source -> map (\content -> at-line (Paragraph content)) (filter (\content -> not (is-blank content)) (from-html keep source))
   in case node.block of
     Paragraph content -> if is-blank content then [] else [node]
-    -- A heading is one line.
+    -- A heading has to be on a single line.
     Heading level _ content -> if is-blank content then [] else [at-line (Heading level None (map (\inline -> case inline of
       LineBreak -> LineEnd
       _ -> inline) content))]
@@ -84,7 +85,7 @@ kept keep node =
     Component use -> (if is-blank use.label then [] else [at-line (Paragraph use.label)]) <> use.content
     _ -> [node]
 
--- | A quote starts with what it is, in the same paragraph if there's one.
+-- | A block quote that starts with a label, in the same paragraph as the text if there is one.
 labelled: (line: Nat) -> (label: String) -> List Node -> List Node
 labelled line label content = case content of
   first : rest -> case first.block of
@@ -92,7 +93,7 @@ labelled line label content = case content of
     _ -> Node { line, block = Paragraph [Strong [Text label]] } : content
   [] -> []
 
--- | Comments that start with `_` say what a slide looks like, and others are for a formatter.
+-- | Comments that start with `_` are settings for a slide, and some others are for a formatter.
 is-for-readers: (comment: String) -> Bool
 is-for-readers comment = not (any (\start -> scan/string-starts-with start comment) ["_", "prettier-ignore"])
 
@@ -117,36 +118,36 @@ shown keep inline = case inline of
   ComponentText use | is-blank use.label -> if keep.pictures then instead "component" use.name else []
   ComponentText use -> use.label
   CommentText said -> if keep.comments && is-for-readers said then instead "comment" said else []
-  -- What was in these may be gone.
+  -- The content of these may have been removed.
   Emphasis content | is-blank content -> content
   Strong content | is-blank content -> content
   Struck content | is-blank content -> content
   Link _ content | is-blank content -> content
   _ -> [inline]
 
--- | A picture of Markdown can also be the background of its slide, or a QR code.
+-- | A picture in Markdown can also be the background of the slide, or a QR code.
 picture: Target -> (alt: String) -> List Inline
 picture target alt = case pieces alt of
   ["qr"] -> with-address "qr" target.address
   "bg" : _ -> instead "background image" (file-of target.address)
   _ -> instead "image" (if scan/string-strip alt == "" then file-of target.address else alt)
 
--- | The words that stand for something else.
+-- | A text in place of something that can't be displayed.
 instead: (what: String) -> (which: String) -> List Inline
 instead what which = [Text (string/concat-all (if which == "" then ["(", what, ")"] else ["(", what, ": ", which, ")"]))]
 
--- | The same with an address that a reader can follow.
+-- | The same with an address for readers.
 with-address: (what: String) -> (address: String) -> List Inline
 with-address what address =
   [Text (string/concat-all ["(", what, ": "]), Link (Target { address, title = "", line = 0 }) [Text address], Text ")"]
 
--- | The name of a file in an address.
+-- | The file name in an address.
 file-of: (address: String) -> String
 file-of address = maybe address identity (last (split "/" (before "?" (before "#" address))))
 
 -- HTML
 
--- | The paragraphs in a piece of HTML, which can be a single tag.
+-- | The paragraphs in a part of HTML, which can be a single tag.
 from-html: Keep -> String -> List (List Inline)
 from-html keep source =
   let read = foldl (with-token keep) (Reading { paragraphs = [], now = [], until = "" }) (tokens (string/to-bytes source) 0 Data [])
@@ -158,17 +159,17 @@ tokens source at mode found = case token source at mode of
   (End, _) -> reverse found
   (SourceText from to, next) -> tokens source next mode (Characters (text-span source from to) : found)
   (StartTag name given closed, next) ->
-    -- What's in these isn't HTML.
+    -- The content of these elements isn't HTML.
     let inside = if elem name ["script", "style"] then RawText name else Data
     in tokens source next inside (StartTag name given closed : found)
   (one, next) -> tokens source next Data (one : found)
 
 data Reading = {
-  -- | Those that are complete, with the last one first.
+  -- | The complete paragraphs in reverse order.
   paragraphs: List (List Inline),
-  -- | The one that this is in, turned around as well.
+  -- | The current paragraph, also in reverse order.
   now: List Inline,
-  -- | The end tag up to which nothing counts, or nothing.
+  -- | If this isn't empty, everything before this end tag is ignored.
   until: String,
 }
 
@@ -190,7 +191,8 @@ with-token keep reading one =
           words = case name-of of
             Some said -> instead what said
             None | scan/string-starts-with "http" source && what == "page" -> with-address what source
-            -- In MDX, `src={castle}` has the name of something that only its site knows.
+            -- In MDX, `src={castle}` contains the name of a variable, which is only defined on the
+            -- site.
             None -> instead what (if scan/string-starts-with "{" source then "" else file-of source)
           seen = add (if keep.pictures && what /= "" then words else [])
         in if closed || elem name ["img", "embed"] then seen else Reading { ..seen, until = name }
@@ -198,25 +200,25 @@ with-token keep reading one =
     EndTag name -> if elem name in-line then reading else next
     _ -> reading
 
--- | What to call the elements that show something else than their text. Nobody sees the last ones.
+-- | The labels for elements that aren't displayed as text. The last ones aren't visible.
 things: List (String, String)
 things =
   [("img", "image"), ("video", "video"), ("audio", "sound"), ("iframe", "page"), ("embed", "page"), ("object", "page")
   , ("svg", "drawing"), ("canvas", "drawing"), ("script", ""), ("style", ""), ("template", "")]
 
--- | Whether this is like `<name>` in `talks/<name>/slides.deck.mdx`, which isn't HTML.
+-- | Whether this isn't an HTML element, such as `<name>` in `talks/<name>/slides.deck.mdx`.
 is-made-up: (tag: String) -> Bool
 is-made-up tag = case map (without-end ">") (without-start "<" tag) of
   Some (Some name) -> all is-ascii-alpha (string/unpack name) && not (elem (scan/string-downcase-ascii name) (concat-map identity [in-line, map (\(one, _) -> one) things, others]))
   _ -> False
 
--- | The elements that stand in a line of text. Any other starts a paragraph.
+-- | The inline elements. Any other element starts a paragraph.
 in-line: List String
 in-line =
   ["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "font", "i", "ins", "kbd", "label", "mark"
   , "q", "ruby", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr"]
 
--- | All others that HTML has, apart from `h1` to `h6`.
+-- | All other elements of HTML, except for `h1` to `h6`.
 others: List String
 others =
   ["address", "article", "aside", "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup", "dd"

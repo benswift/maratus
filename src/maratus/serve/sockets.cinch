@@ -1,5 +1,4 @@
--- What a server asks of the system: sockets, and a wait for something to happen on any of
--- them. Only `wait` waits.
+-- Sockets, and waiting for events on any of them. `wait` is the only function that blocks.
 import data/bytes as bytes
 import foreign/managed (with-alive)
 import prim/sys/io as sys
@@ -24,8 +23,8 @@ foreign import ccall "setrlimit" set-limit: I32 -> I64 -> [IO] I32
 foreign import ccall "pipe" make-pipe: I64 -> [IO] I32
 foreign import ccall "poll" poll: I64 -> I64 -> I32 -> [IO] I32
 
--- | Listen on a port, or on any free one if it's 0, and give its number. Only this computer
--- can connect unless `everywhere` is set.
+-- | Listen on a port, or on any free one if it's 0, and return the number. Only connections from
+-- this computer are accepted, unless `everywhere` is true.
 #[inline(never)]
 listen: (port: I64) -> (everywhere: Bool) -> [IO] Option (Socket, I64)
 listen port everywhere = if port < 0 || port > 65535 then None else do
@@ -42,7 +41,7 @@ listen port everywhere = if port < 0 || port > 65535 then None else do
         None
       else Some (Socket made, found)
 
--- | A port that nobody uses now.
+-- | An unused port.
 free-port: [IO] Option I64
 free-port = do
   found <- listen 0 False
@@ -52,7 +51,7 @@ free-port = do
       shut socket
       Some port
 
--- | The address 0.0.0.0 stands for every one that this computer has.
+-- | The address 0.0.0.0 represents all addresses of this computer.
 bind: (descriptor: I64) -> (address: I64) -> (everywhere: Bool) -> [IO] I64
 bind descriptor address everywhere = do
   _ <- (if everywhere then set-int address 4 0 else 0)
@@ -67,8 +66,8 @@ port-of descriptor = do
   free place
   if done == 0 then u32-to-i64 (u16-to-u32 (sys/sockaddr-in-port found)) else 0
 
--- | Small pieces are sent at once, programs that this one starts don't get the socket, and
--- nothing waits for it.
+-- | Send small pieces immediately, don't pass the socket on to child processes, and make its
+-- functions non-blocking.
 prepare: (descriptor: I64) -> [IO] Bool
 prepare descriptor = do
   switch-on descriptor sys/ipproto-tcp sys/tcp-nodelay
@@ -86,10 +85,10 @@ switch-on descriptor level option = do
 data Arrival
   | Nobody
   | Somebody Socket
-  -- | The system has no socket for whoever is there.
+  -- | There is a new connection, but the system has no more sockets.
   | Full
 
--- | Somebody who wants to connect.
+-- | Accept a new connection, if there is one.
 arrival: (listener: Socket) -> [IO] Arrival
 arrival (Socket listener) = do
   came <- accept listener
@@ -110,7 +109,7 @@ accept: I64 -> [IO] I64
 #[when(target/os == Darwin)]
 accept listener = sys/accept listener 0 0
 
--- | Memory for what comes in.
+-- | A buffer for input.
 data Buffer
   | Buffer I64
 
@@ -128,7 +127,7 @@ buffer-size = 65536
 data Input
   | Input Bytes
   | Silence
-  -- | The peer says nothing more, or is gone.
+  -- | The peer has closed the connection or its sending direction, or the connection was lost.
   | End
 
 receive: Buffer -> Socket -> [IO] Input
@@ -140,8 +139,8 @@ receive (Buffer place) (Socket descriptor) = do
     else if sys/is-would-block size || sys/is-interrupted size then Silence
     else End
 
--- | Send bytes from this one on, until the socket takes no more, and give the place of the
--- first one that isn't sent. None means that the peer is gone.
+-- | Send bytes from this index on until the socket accepts no more, and return the index of the
+-- first one that wasn't sent, or `None` if the connection was lost.
 #[inline(never)]
 #[diverges]
 push: Socket -> Bytes -> (from: I64) -> [IO] Option I64
@@ -153,13 +152,13 @@ push (Socket descriptor) output from = if from >= bytes/len-i64 output then Some
     else if sys/is-would-block sent then Some from
     else None
 
--- | Tell the peer that nothing more comes.
+-- | Shut down the sending direction.
 say-no-more: Socket -> [IO] Unit
 say-no-more (Socket descriptor) = do
   _ <- shutdown (wrapping-i64-to-i32 descriptor) 1
   ()
 
--- | End what goes on in both directions. The next wait says that something has happened here.
+-- | Shut down both directions. The next wait then returns a result for this socket.
 hang-up: Socket -> [IO] Unit
 hang-up (Socket descriptor) = do
   _ <- shutdown (wrapping-i64-to-i32 descriptor) 2
@@ -170,15 +169,15 @@ shut (Socket descriptor) = do
   _ <- sys/close descriptor
   ()
 
--- | How many files and sockets the program may have open. If that's fewer than it wants, it asks
--- for more first: many systems allow 1,024 or 256, unless a program asks.
+-- | The number of files and sockets that the process can open. If the limit is lower than `wanted`,
+-- it's increased first: on many systems, it's 1,024 or 256 by default.
 files-allowed: (wanted: I64) -> [IO] I64
 files-allowed wanted = do
   limits <- zeroed 16
   _ <- limit-of open-files limits
   now <- word-at limits 0
   most <- word-at limits 8
-  -- A limit below zero is none at all.
+  -- A negative number represents no limit.
   let
     may-have = \limit -> limit < 0 || limit >= wanted
     better = if may-have most then wanted else most
@@ -198,9 +197,9 @@ open-files: I32
 #[when(target/os == Darwin)]
 open-files = 8
 
--- | What becomes readable when the system asks the program to stop. The signal can arrive on
--- another thread than the one that waits, and then doesn't end the wait. A byte in a pipe does.
--- The byte stays there, so everybody who waits sees it.
+-- | A socket that becomes readable when the process receives a signal to end. The signal can be
+-- handled in another thread, in which case it doesn't interrupt the wait. A byte is therefore
+-- written to a pipe. It's never read, so the socket stays readable.
 asked-to-stop: [IO] Option Socket
 asked-to-stop = do
   ends <- shared 16
@@ -213,8 +212,8 @@ asked-to-stop = do
     target-ready <- prepare-pipe target
     stop <- stop-address 0
     on-ending stop
-    -- These would end the program when a browser hangs up, or when a file can't get longer. The
-    -- write fails instead.
+    -- By default, the process would be ended by these signals when the browser closes a connection,
+    -- or when a file reaches the size limit. Without them, the write fails.
     on-signal 13 1
     on-signal 25 1
     if source-ready && target-ready then Some (Socket source) else None
@@ -240,12 +239,12 @@ prim stop-address: I64 -> [IO] I64
     ret i64 %address
   } uses (maratus_serve_stop: I32 -> Unit)
 
--- | Sockets that the program waits for, each at a place of its own. The system reads this, and
--- writes a sign to each place where something has happened.
+-- | A table of sockets for `poll`. The system reads the table, and sets the result at each index
+-- where something has happened.
 data Table
   | Table I64
 
--- | What the program wants to do with a socket.
+-- | The event to wait for on a socket.
 data Wish
   | Reading
   | Writing
@@ -258,7 +257,7 @@ table places = do
 forget: Table -> [IO] Unit
 forget (Table records) = free records
 
--- | Wait for this socket from now on, at this place.
+-- | Set the socket and the event at this index.
 watch: Table -> (place: I64) -> Socket -> Wish -> [IO] Unit
 watch (Table records) place (Socket descriptor) wish = do
   let record = wrapping-add-i64 records (wrapping-mul-i64 place 8)
@@ -268,21 +267,21 @@ watch (Table records) place (Socket descriptor) wish = do
     Writing -> 4)
   ()
 
--- | Wait for nothing at this place.
+-- | Clear this index.
 ignore: Table -> (place: I64) -> [IO] Unit
 ignore records place = watch records place (Socket (-1)) Reading
 
--- | Wait until something has happened at one of the first places, or for this long, and give the
--- number of places with a sign. None means that waiting isn't possible.
+-- | Wait for events at the first `places` indices, for at most this time, and return the number of
+-- indices with a result. `None` is an error.
 wait: Table -> (places: I64) -> (millis: I64) -> [IO] Option I64
 wait (Table records) places millis = do
   found <- poll records places (wrapping-i64-to-i32 millis)
   if 0 <= found then Some (i32-to-i64 found) else do
     error <- last-error ()
-    -- A signal has ended the wait early.
+    -- The wait was interrupted by a signal.
     if error == 4 then Some 0 else None
 
--- | The first place from this one on with a sign, or `end` if there's none before that.
+-- | The first index from this one on with a result, or `end` if there is none.
 next-with-signs: Table -> (from: I64) -> (end: I64) -> [IO] I64
 next-with-signs (Table records) from end = if from >= end then end else do
   record <- int-at records (wrapping-add-i64 (wrapping-mul-i64 from 8) 4)

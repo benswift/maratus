@@ -1,6 +1,6 @@
--- What the store and the pages get out of a declaration: which inputs an action asks for, what a
--- list can do with them, what a text means as a value, and what's wrong with the declaration
--- itself. All of it is pure.
+-- Functions for declarations that are used by the store and the pages: the inputs of an action, the
+-- possible uses of an input in a list, parsing values, and errors in the declaration. All of them
+-- are pure.
 import data/string as string
 import data/time/date (year)
 import data/time/timestamp (Timestamp)
@@ -28,12 +28,12 @@ export used-as, columns-in, links-in, references, can-narrow, usual-order, can-s
 export text-in, ids-in, parsed, Meant (..), prepared, mistake-in, is-left-out
 export gaps
 
--- | The column with the number of a row.
+-- | The column with the ID of a row.
 row-id: Table r -> Field r (Id r)
 row-id of-rows = field of-rows.name "id" table/id |> with-default
 
--- | The resource as its pages show it to somebody: without the inputs for rows that this person
--- may never see.
+-- | The resource as it's displayed to a person, without the inputs for rows that this person can
+-- never see.
 shown-to: actor -> Resource actor r -> Resource actor r
 shown-to actor about =
   let is-open = \one -> maybe True (\to -> not (to.is-closed actor)) (target-of one)
@@ -43,11 +43,11 @@ shown-to actor about =
 input-called: Resource actor r -> String -> Option (Input actor r)
 input-called about name = find (\one -> one.name == name) about.inputs
 
--- | What people call the input with this name.
+-- | The label of the input with this name.
 label-of: Resource actor r -> (name: String) -> String
 label-of about name = maybe name (\one -> one.label) (input-called about name)
 
--- | What the form of an action asks for.
+-- | The inputs of an action.
 inputs-of: Resource actor r -> Action actor r -> List (Input actor r)
 inputs-of about doing = filter (\one -> case (one.forms, one.source) of
   (Some names, _) -> elem doing.name names
@@ -59,18 +59,18 @@ inputs-of about doing = filter (\one -> case (one.forms, one.source) of
 is-usual: Action actor r -> Bool
 is-usual doing = doing.name == "new" || doing.name == "edit"
 
--- | The input for the column that serves as a title.
+-- | The input for the column that is used as the title.
 title-input: Resource actor r -> Option (Input actor r)
 title-input about = input-called about about.known.title.name
 
--- | The inputs that are used in this way.
+-- | The inputs with this use.
 used-as: Use -> Resource actor r -> List (Input actor r)
 used-as use about = filter (is-used use) about.inputs
 
 is-used: Use -> Input actor r -> Bool
 is-used use one = elem use one.uses
 
--- | The columns of these inputs, without the links.
+-- | The columns of these inputs, without links.
 columns-in: List (Input actor r) -> List (Column r)
 columns-in inputs = filter-map (\one -> case one.source of
   In column _ -> Some column
@@ -82,31 +82,32 @@ links-in inputs = filter-map (\one -> case one.source of
   Through link -> Some (one.name, link)
   _ -> None) inputs
 
--- | The columns among these inputs that refer to another row.
+-- | The columns among these inputs with references to other rows.
 references: List (Input actor r) -> List (Column r, Target actor)
 references inputs = filter-map (\one -> case one.source of
   In column (Refers to) -> Some (column, to)
   _ -> None) inputs
 
--- | What an input has other rows of, if it has any.
+-- | The target of an input, if it refers to other rows.
 target-of: Input actor r -> Option (Target actor)
 target-of one = case one.source of
   In _ (Refers to) -> Some to
   Through link -> Some link.to
   _ -> None
 
--- | Whether there are values to choose from.
+-- | Whether there is a fixed set of values, or rows to select from.
 is-choice: Input actor r -> Bool
 is-choice one = case one.source of
   In _ (Options _) -> True
   In _ Tick -> True
   _ -> is-some (target-of one)
 
--- | Whether a list can be narrowed by it.
+-- | Whether a list can be filtered by it.
 can-narrow: Input actor r -> Bool
 can-narrow one = is-used Filtered one || is-used Tallied one
 
--- | The name of the column whose order a list has at first, and whether it's falling.
+-- | The name of the column by which a list is sorted by default, and whether the order is
+-- descending.
 usual-order: Resource actor r -> (String, Bool)
 usual-order about = case (used-as Rising about, used-as Falling about) of
   (first : _, _) -> (first.name, False)
@@ -119,24 +120,24 @@ can-sort about name =
   let (usual, _) = usual-order about
   in name == about.known.title.name || name == usual || any (\column -> column.name == name) (columns-in (used-as Listed about))
 
--- | What an input has in a row, as text for a form.
+-- | The value of an input in a row, as a string for a form.
 text-in: Input actor r -> Seen r -> String
 text-in one seen = case one.source of
   In _ _ -> maybe "" shown-text (lookup one.name seen.row.cells)
   Through _ -> maybe "" (\linked -> ids-text (map (\(id, _) -> id) linked.rows)) (lookup one.name seen.links)
 
--- | The ids in the text of a link, such as `12,5`.
+-- | Parse the IDs in the value of a link, such as `12,5`.
 ids-in: String -> List I64
 ids-in text = filter-map (\word -> whole-number (scan/string-strip word)) (split "," text)
 
 -- Values for an action
 
--- | What a text means for an input.
+-- | The parsed value of an input.
 data Meant actor r
   | Value (Given r)
   | Links (Link actor) (List I64)
 
--- | A text for an input as its value, or what's wrong with it.
+-- | Parse the value of an input, or return an error message.
 parsed: Input actor r -> String -> Result String (Meant actor r)
 parsed one typed = case one.source of
   Through link ->
@@ -163,11 +164,12 @@ is-long shape = case shape of
   Markdown -> True
   _ -> False
 
--- | A limit for texts that have no other, in characters.
+-- | The maximum number of characters for strings without another limit.
 longest: Shape actor -> Nat
 longest shape = if is-long shape then 100000 else 1000
 
--- | Control characters. PostgreSQL can't keep the first of them, and none has a use here.
+-- | Control characters. The first of them can't be stored in PostgreSQL, and there is no use for
+-- the others here.
 has-odd-characters: (long: Bool) -> String -> Bool
 has-odd-characters long text = not (all-bytes (\byte -> byte >= 32 || long && (byte == 10 || byte == 9)) text)
 
@@ -201,18 +203,19 @@ of-kind column shape text = case column.kind of
     Ok moment -> Ok (Moment (timestamp/to-unix-micros moment))
     Err _ -> Err "Write a time such as 2026-03-01T09:30:00Z."
 
--- | What's wrong with the text of a field, or an empty text.
+-- | The error message for the value of a field, or an empty string.
 mistake-in: Action actor r -> Input actor r -> String -> String
 mistake-in doing one text = if is-left-out doing one text then "" else either identity (\_ -> "") (parsed one text)
 
--- | Whether a new row can do without an empty field, because the table has a value for it.
+-- | Whether an empty field can be left out for a new row, because the column has a default value.
 is-left-out: Action actor r -> Input actor r -> (text: String) -> Bool
 is-left-out doing one text = text == "" && doing.does == Adds && (case one.source of
   In column _ -> column.has-default
   _ -> not one.is-needed)
 
--- | What an action is given, by the names of the inputs. A new row needs all that the action asks
--- for, unless the table has a value for it. A change only has to name what it changes.
+-- | The values for an action, by the names of the inputs. For a new row, all inputs of the action
+-- are required, except for columns with a default value. For a change, only the changed inputs have
+-- to be included.
 prepared: Resource actor r -> Action actor r -> List (String, String) -> Result (Problem r) (List (String, Meant actor r))
 prepared about doing texts =
   let
@@ -231,11 +234,11 @@ prepared about doing texts =
       Ok found -> Some (name, found)
       Err _ -> None) results)
 
--- Mistakes in a declaration
+-- Errors in a declaration
 
--- | Mistakes in a resource that its types don't show. Its pages look for them too, and say in the
--- log what they are. `actor` is somebody who may do everything, because some of the values that
--- an action sets depend on the actor.
+-- | Errors in a resource that can't be found by the type checker. They're also detected on its
+-- pages, and logged. `actor` is somebody who can perform all actions, because some of the values
+-- that are set by an action depend on the actor.
 gaps: actor -> Resource actor r -> List String
 gaps actor about =
   let
@@ -257,8 +260,8 @@ repeated names = case names of
   [] -> []
   name : rest -> if elem name rest then name : repeated rest else repeated rest
 
--- | What the address of a list says besides the inputs that narrow it: a search, how it's
--- sorted, the page, and what somebody has just done.
+-- | Parameters in the address of a list that aren't inputs: the search, the order, the page, and
+-- the last action.
 reserved-names: List String
 reserved-names = ["q", "sort", "page", "did"]
 
@@ -301,7 +304,7 @@ action-gaps actor about doing =
       , (case one.source of
           In _ Clock -> [", and forms can't ask for a time"]
           In _ Picture | doing.does /= Changes || names /= [one.name] -> [", so it has to be a change that asks for nothing else"]
-          -- To replace its rows would delete those of the other resource.
+          -- Replacing its rows would delete those of the other resource.
           Through link | link.through == link.to.table -> [", which can only be shown, because there's no table in between"]
           _ -> [])
       ])) asked

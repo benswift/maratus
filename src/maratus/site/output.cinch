@@ -1,4 +1,4 @@
--- What a static site consists of, and the folder that it's written to.
+-- The files of a static site, and writing them to a folder.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat)
@@ -17,21 +17,22 @@ import maratus/words (split)
 export Output (..), address-of, file-of, file-name, is-safe, distinct, faults
 export Written (..), write-all
 
--- | Something at an address, which is what a link to it says: `/posts/f%C3%BCr%20dich/` for a
--- folder `für dich`. It starts with `/`, and one that ends with `/` is the file `index.html` in
--- a folder.
+-- | A part of a site at an address, encoded as in a link: `/posts/f%C3%BCr%20dich/` for a folder
+-- `für dich`. An address starts with `/`. If it ends with `/`, it's the file `index.html` in this
+-- folder.
 data Output
   | Page String Html
   | File String Bytes
-  -- | A file as it is, from a place on the disk.
+  -- | A copy of this file.
   | Copy String String
-  -- | An old address, and the one that readers should go to.
+  -- | A redirect from an old address to a new one.
   | Moved String String
-  -- | No file of the site: the page at this address comes from this file, which has these links
-  -- in these lines. That's where `check-links` finds one that leads nowhere.
+  -- | Not a file of the site, but the source file of the page at this address, and the links in it
+  -- with their line numbers. This is used by `check-links` for reporting the location of a broken
+  -- link.
   | From String String (List (String, Nat))
 
--- | Where it's on the site.
+-- | The address of an output.
 address-of: Output -> String
 address-of output = case output of
   Page address _ -> address
@@ -40,18 +41,18 @@ address-of output = case output of
   Moved address _ -> address
   From address _ _ -> address
 
--- | Its file, below the folder of the site.
+-- | The path of the file in the folder of the site.
 file-of: Output -> String
 file-of output = file-name (decoded (address-of output))
 
--- | The file for an address that has been decoded.
+-- | The path of the file for a decoded address.
 file-name: (address: String) -> String
 file-name address =
   let inner = string/slice-bytes address 1 (string/byte-length address)
   in if scan/string-ends-with "/" address then inner <> "index.html" else inner
 
--- | The same without a second copy of a file to one address. There can be one for each text that
--- shows a picture.
+-- | Remove repeated copies of the same file to the same address. There is one for each article that
+-- contains the picture.
 distinct: List Output -> List Output
 distinct outputs =
   let (_, kept) = foldl (\(copied, kept) output -> case output of
@@ -60,11 +61,12 @@ distinct outputs =
         _ -> (copied, output : kept)) (table/empty, []) outputs
   in reverse kept
 
--- | Addresses that can't be written, or that two things have.
+-- | Addresses that are invalid, or that are used more than once.
 faults: List Output -> List Problem
 faults outputs = reverse (faults-in outputs table/empty [])
 
--- The table has what's at an address already, or nothing once that's a problem.
+-- The table contains the output at each address, or `None` if a problem has already been reported
+-- for it.
 faults-in: List Output -> table/HashMap String (Option Output) -> List Problem -> List Problem
 faults-in outputs seen found = case outputs of
   [] -> found
@@ -91,7 +93,7 @@ shown output = case output of
   Moved _ to -> "what leads to " <> to
   From _ file _ -> file
 
--- | Whether an address that has been decoded stays inside the site.
+-- | Whether a decoded address is inside the site.
 is-safe: String -> Bool
 is-safe address = case split "/" address of
   "" : parts -> all is-name (init-of parts) && (scan/string-ends-with "/" address || is-name (last-of parts))
@@ -106,7 +108,7 @@ init-of parts = maybe [] identity (init parts)
 last-of: List String -> String
 last-of parts = maybe "" identity (last parts)
 
--- | A page that sends a browser on, for hosts that only have files.
+-- | A page that redirects the browser, for hosts on which only files can be published.
 redirect-page: (to: String) -> String
 redirect-page to =
   let safe = html/escape (encoded to)
@@ -119,22 +121,23 @@ redirect-page to =
 
 -- Writing
 
--- | What a build has done with the folder of the finished site.
+-- | The result of writing a site to a folder.
 data Written = {
   pages: Nat,
   others: Nat,
-  -- | How many files are new or different.
+  -- | The number of files that are new or have changed.
   changed: Nat,
-  -- | How many files that an earlier build wrote are gone.
+  -- | The number of files from an earlier build that were removed.
   removed: Nat,
 }
 
--- | The names of all that a build wrote, in the folder of the site. Only those are ever
--- removed again.
+-- | A file in the folder of the site with the names of all files that were written in a build. No
+-- other files are ever removed.
 record-name: String
 record-name = ".maratus"
 
--- | Make a folder hold exactly this. Files that are already right stay as they are.
+-- | Write these files to a folder, and remove those from earlier builds that aren't part of the
+-- site any more. Unchanged files aren't written again.
 write-all: (folder: String) -> List Output -> [IO] Checked Written
 write-all folder outputs = case faults outputs of
   first : rest -> Err (first : rest)
@@ -169,7 +172,7 @@ is-page output = case output of
   Page _ _ -> True
   _ -> False
 
--- | It gives whether the file is new or different.
+-- | The result is whether the file is new or has changed.
 write-one: String -> table/HashMap String files/File -> Output -> [IO] Result String Bool
 write-one folder now output =
   let
@@ -182,7 +185,7 @@ write-one folder now output =
     From _ _ _ -> Ok False
     Copy _ from -> copy-newer from place (table/lookup-str name now)
 
--- | Whether it had to be written.
+-- | Write a file if it has changed. The result is whether it was written.
 put: String -> Bytes -> [IO] Result String Bool
 put name content = do
   there <- files/read name
@@ -210,8 +213,8 @@ remove-one folder name = do
   files/remove (under folder name)
   remove-folders folder (reverse (init-of (split "/" name)))
 
--- | Remove a folder that has nothing in it any more, and those above it. The names of the
--- innermost ones come first.
+-- | Remove empty folders, and the folders above them if they're also empty. The innermost folders
+-- have to be first in the list.
 remove-folders: String -> List String -> [IO] Unit
 remove-folders folder names = case names of
   [] -> ()

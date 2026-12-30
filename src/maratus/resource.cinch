@@ -1,12 +1,13 @@
--- Resources: what an application declares about a table beyond its columns.
+-- Declarations of how tables are used in an application, in addition to their columns.
 --
--- A resource has inputs and actions. An input is something about a row that people can see: a
--- column, or the rows of another table that belong to it. It says what that's called, what
--- people can put in it, and what a list does with it. An action says what it sets by itself,
--- and who may do it with which rows.
+-- A resource consists of inputs and actions. An input is a visible property of a row: a column, or
+-- the rows of another table that belong to it. The declaration of an input contains the label, the
+-- rules for valid values, and how the input is used in lists. The declaration of an action contains
+-- the values that are set automatically, and who can perform it on which rows.
 --
--- Everything here is a value or a pure function. `maratus/resource/store` does the actions
--- and reads the rows, without a server. `maratus/resource/pages` has pages for any resource.
+-- There are only values and pure functions in this module. The functions for performing actions and
+-- reading rows are in `maratus/resource/store`, and work without a server. The pages for any
+-- resource are in `maratus/resource/pages`.
 import data/string as string
 import data/time/timestamp (Timestamp)
 import data/time/timestamp as timestamp
@@ -36,25 +37,27 @@ export Problem (..)
 
 -- Subjects
 
--- | What a reference to a row of a table needs. It's separate from the resource, because two
--- resources can refer to each other, and two constants can't.
+-- | The properties of a table that are required for references to its rows. They're separate from
+-- the resource, because two resources can refer to each other, and two constants can't.
 data Subject actor r = {
-  -- | In addresses and in news, such as `people`.
+  -- | The name in addresses and in the topics of messages, such as `people`.
   name: String,
-  -- | What to call one of them, such as `person`.
+  -- | The singular of the name, such as `person`.
   one: String,
   table: Table r,
-  -- | The column that tells people which row it is.
+  -- | The column by which people can recognise a row.
   title: Column r,
-  -- | Which rows somebody may see, or know of.
+  -- | The rows that somebody can see, or know about.
   seen: actor -> Reach r,
 }
 
--- | The table needs an `id`, and a `version` that goes up with each change.
+-- | The columns `id` and `version` are required in the table. The version is incremented whenever a
+-- row is changed.
 subject: (name: String) -> (one: String) -> Table r -> (title: Field r String) -> (seen: actor -> Reach r) -> Subject actor r
 subject name one table title seen = Subject { name, one, table, title = title.column, seen }
 
--- | The column that goes up with each change. A change names the version that somebody saw.
+-- | The column that is incremented whenever a row is changed. The version that somebody has seen is
+-- part of each change.
 row-version: Table r -> Field r I64
 row-version of-rows = field of-rows.name "version" whole |> with-default
 
@@ -64,15 +67,16 @@ data Target actor = {
   one: String,
   table: String,
   title: String,
-  -- | Whether somebody may never see any of its rows.
+  -- | Whether somebody can never see any of the rows.
   is-closed: actor -> Bool,
-  -- | The condition for the rows that somebody may see, where the statement calls one `row`.
+  -- | The condition for the rows that somebody can see. `row` is the name of a row in the
+  -- statement.
   seen: actor -> (row: String) -> Sql,
-  -- | The condition for those whose title has these words.
+  -- | The condition for the rows with these words in the title.
   matching: (search: String) -> (row: String) -> Sql,
 }
 
--- | Rows of this kind, as something that others can link to.
+-- | Convert a subject to a target for references to its rows.
 as-target: Subject actor r -> Target actor
 as-target known = Target
   { name = known.name
@@ -86,9 +90,9 @@ as-target known = Target
   , matching = \search row -> written (has-words [known.title] search) row
   }
 
--- | The policies of these subjects for an application's own statements. `may_see(talk.id)`
--- becomes the condition for the talks that somebody may see. Nobody may see the rows of a
--- table that isn't here.
+-- | The policies of these subjects, for the statements of an application. `may_see(talk.id)` is
+-- replaced by the condition for the talks that somebody can see. If the subject of a table isn't in
+-- the list, nobody can see its rows.
 policies: List (Target actor) -> actor -> Sees
 policies subjects actor of-rows row = case find (\one -> one.table == of-rows) subjects of
   Some known -> known.seen actor row
@@ -96,37 +100,39 @@ policies subjects actor of-rows row = case find (\one -> one.table == of-rows) s
 
 -- Inputs
 
--- | Something about a row that people can see, and what they can put in it.
+-- | A visible property of a row, and the values that people can enter for it.
 data Input actor r = {
-  -- | The name of the column. A link has one of its own.
+  -- | The name of the column. A link has a name of its own.
   name: String,
   label: String,
-  -- | A line below the label.
+  -- | A help text below the label.
   help: String,
   source: Source actor r,
   is-needed: Bool,
-  -- | What a new form starts with.
+  -- | The initial value in a form for a new row.
   starts: String,
-  -- | Each gives what's wrong with a text that isn't empty.
+  -- | Each function returns an error message if a value is invalid. They aren't called for an empty
+  -- value.
   checks: List (String -> Option String),
-  -- | What to say when a constraint of the table stops an action, by its name.
+  -- | The error messages for constraints of the table that are violated by an action, by the name
+  -- of the constraint.
   explains: List (String, String),
-  -- | The names of the actions whose forms ask for it. With `None` it's `new` and `edit`, but not
-  -- for a time, a picture, or a link that people choose on its other side.
+  -- | The names of the actions with this input in their form. With `None`, these are `new` and
+  -- `edit`, except for a time, a picture, or a link that people choose on the other side.
   forms: Option (List String),
   uses: List Use,
-  -- | What was declared for it and can't be. `gaps` tells about it.
+  -- | Errors in the declaration of this input, which are part of the result of `gaps`.
   mistakes: List String,
 }
 
--- | Where the values of an input are.
+-- | Where the values of an input are stored.
 data Source actor r
-  -- | In a column. The shape is the kind of field that a form has for it.
+  -- | In a column. The shape is the kind of field in a form.
   | In (Column r) (Shape actor)
   -- | In another table.
   | Through (Link actor)
 
--- | What kind of field a form has for a column, and how it's shown.
+-- | The kind of field for a column in a form, and how the value is displayed.
 data Shape actor
   | Line
   | Lines
@@ -135,30 +141,31 @@ data Shape actor
   | Number
   | Tick
   | Calendar
-  -- | A moment. Forms have no field for it.
+  -- | A time. There is no field for it in forms.
   | Clock
-  -- | Texts that the column can hold, and what to call them.
+  -- | The possible strings in the column, and the label of each.
   | Options (List (String, String))
   | Refers (Target actor)
-  -- | A picture that somebody uploads, by the name that it's kept under. An action that asks for
-  -- one asks for nothing else, and its page has a form for the file.
+  -- | A picture that can be uploaded. The column contains the name of the stored file. If this is
+  -- in the form of an action, there can't be any other inputs in it, because the page of the action
+  -- is a form for the file.
   | Picture
 
--- | Rows of another table that belong to a row of this one, through a table with the ids of
--- both. If that's the other table itself, people can only see them here.
+-- | Rows of another table that belong to a row of this one, through a table with the IDs of both.
+-- If that's the other table itself, people can see these rows here, but not choose them.
 data Link actor = {
   through: String,
-  -- | The columns of `through`: the id of this row, that of the other, and its place in the
-  -- list, if the order matters.
+  -- | The columns of `through`: the ID of this row, the ID of the other one, and the position in
+  -- the list if the order matters.
   mine: String,
   theirs: String,
   place: Option String,
   to: Target actor,
-  -- | The input by which the list of the other resource can be narrowed to these rows.
+  -- | The input by which the list of the other resource can be filtered for these rows.
   by: Option String,
 }
 
--- | What else happens with an input.
+-- | How an input is used, in addition to the page and the forms of a row.
 data Use
   | Listed
   | Searched
@@ -169,8 +176,8 @@ data Use
   | Stamped
   deriving (Eq)
 
--- | An input for a column. Its kind of field suits the column, and it has to be filled in if the
--- column can't be NULL, unless it's a text or a tick.
+-- | An input for a column. The kind of field depends on the type of the column. A value is required
+-- if the column can't be NULL, unless it's a string or a boolean.
 input: (label: String) -> Field r a -> Input actor r
 input label field = Input { ..plain field.column.name label (In field.column (shape-of field.column)), is-needed = must-have field.column }
 
@@ -190,72 +197,73 @@ shape-of column = case (column.kind, column.options) of
   (Days, _) -> Calendar
   (Moments, _) -> Clock
 
--- | `not-found` as `Not found`.
+-- | For example, `Not found` for `not-found`.
 option-label: String -> String
 option-label option = scan/string-capitalize-ascii (string/pack (map (\c -> if c == '-' || c == '_' then ' ' else c) (string/unpack option)))
 
--- | A column that can't be NULL needs a value. An empty text counts as one, and a box without
--- a tick means no.
+-- | Whether a value is required, because the column can't be NULL. An empty string is also a value,
+-- and a checkbox that isn't checked means no.
 must-have: Column r -> Bool
 must-have column = not column.is-optional && (case (column.kind, column.options) of
   (Texts, []) -> False
   (Flags, _) -> False
   _ -> True)
 
--- | A column with the id of another row.
+-- | A column with the ID of a row in another table.
 refers: (label: String) -> Field r (Id t) -> Subject actor t -> Input actor r
 refers label field to = Input { ..input label field, source = In field.column (Refers (as-target to)) }
 
--- | The same for one that can be NULL.
+-- | The same for a column that can be NULL.
 may-refer: (label: String) -> Field r (Option (Id t)) -> Subject actor t -> Input actor r
 may-refer label field to = Input { ..input label field, source = In field.column (Refers (as-target to)) }
 
--- | A column that gets the time each time that an action adds or changes the row.
+-- | A column that is set to the current time whenever a row is added or changed by an action.
 stamped: (label: String) -> Field r Timestamp -> Input actor r
 stamped label field = used Stamped (input label field)
 
--- | Rows of another table, through a table with the ids of both, such as
--- `linked "authors" "Authors" authorship.publication-id authorship.person-id people`. An action
--- that changes them writes all of a row's entries in the table between them again.
+-- | Rows of another table, through a table with the IDs of both, such as
+-- `linked "authors" "Authors" authorship.publication-id authorship.person-id people`. When they're
+-- changed by an action, all entries for a row in the table between them are written again.
 --
--- With `linked "talks" "Talks" (not-null talk.event-id) talk.id talks`, an event has its talks.
--- People can't choose those here.
+-- With `linked "talks" "Talks" (not-null talk.event-id) talk.id talks`, the talks of an event are
+-- displayed. People can't choose them there.
 linked: (name: String) -> (label: String) -> (mine: Field j (Id r)) -> (theirs: Field j (Id t)) -> Subject actor t -> Input actor r
 linked name label mine theirs to = plain name label (Through (Link
   { through = mine.column.table, mine = mine.column.name, theirs = theirs.column.name, place = None, to = as-target to, by = None }))
 
--- | The rows of a link have an order, which this column of the table between them keeps.
+-- | Store the order of the linked rows in this column of the table between them.
 in-order: Field j I64 -> Input actor r -> Input actor r
 in-order place one = case one.source of
   Through link | link.through == place.column.table -> { ..one, source = Through (Link { ..link, place = Some place.column.name }) }
   _ -> mistaken (string/concat-all ["can't be in the order of ", place.column.table, ".", place.column.name]) one
 
--- | People choose these rows on the other side, where the input has this name. The list there can
--- be narrowed to them, so the page here leads to all of them if it doesn't show them.
+-- | Choose these rows on the other side of the link, where the input has this name. The list there
+-- can be filtered for them. If they aren't all displayed on the page here, there is a link to that
+-- list.
 found-by: (name: String) -> Input actor r -> Input actor r
 found-by name one = case one.source of
   Through link -> { ..one, source = Through (Link { ..link, by = Some name }) }
   _ -> mistaken "isn't a link, so it has no other side" one
 
--- | It has to be filled in, whatever the column says. A link needs at least one row.
+-- | Require a value, independently of the column. For a link, at least one row is required.
 needed: Input actor r -> Input actor r
 needed one = { ..one, is-needed = True }
 
--- | Put a line of help below the label.
+-- | Add a help text below the label.
 with-help: String -> Input actor r -> Input actor r
 with-help help one = { ..one, help }
 
--- | What the field has in a new form.
+-- | Set the initial value in a form for a new row.
 starting: String -> Input actor r -> Input actor r
 starting starts one = { ..one, starts }
 
--- | Another kind of field than the usual one for the column, such as `Lines` for a long text.
+-- | Use another kind of field than the default for the column, such as `Lines` for a long text.
 shaped: Shape actor -> Input actor r -> Input actor r
 shaped shape one = case one.source of
   In column _ | suits shape column.kind -> { ..one, source = In column shape }
   _ -> mistaken "can't have this kind of field" one
 
--- | Whether a column of this kind can hold what the field gives.
+-- | Whether the values from this kind of field can be stored in a column of this type.
 suits: Shape actor -> Kind -> Bool
 suits shape kind = kind == (case shape of
   Number -> Wholes
@@ -265,20 +273,20 @@ suits shape kind = kind == (case shape of
   Clock -> Moments
   _ -> Texts)
 
--- | Other names for the texts that a column can hold.
+-- | Set the labels of the possible strings in a column.
 labelled: List (String, String) -> Input actor r -> Input actor r
 labelled options = shaped (Options options)
 
--- | A check of the text, which gives what's wrong with it.
+-- | Add a check of the value, which returns an error message if the value is invalid.
 that: (String -> Option String) -> Input actor r -> Input actor r
 that check one = { ..one, checks = append one.checks [check] }
 
--- | A limit in characters.
+-- | Limit the number of characters.
 up-to: Nat -> Input actor r -> Input actor r
 up-to limit = that (\text ->
   if string/length text <= limit then None else Some (string/concat-all ["Use at most ", string/from-nat limit, " characters."]))
 
--- | An address for email. This only rejects texts that can't be one, and doesn't find out
+-- | An email address. Only strings that can't be an address are rejected, and it isn't checked
 -- whether the address exists.
 email: Input actor r -> Input actor r
 email one = that looks-like-email (shaped Email one)
@@ -295,41 +303,44 @@ looks-like-email text =
 is-space: Char -> Bool
 is-space c = c == ' ' || c == '\t' || c == '\n'
 
--- | What to say when the constraint of the table with this name stops an action.
+-- | Set the error message for the constraint of the table with this name, if it's violated by an
+-- action.
 explained: (rule: String) -> (words: String) -> Input actor r -> Input actor r
 explained rule words one = { ..one, explains = append one.explains [(rule, words)] }
 
--- | Only the forms of these actions ask for it, instead of `new` and `edit`.
+-- | Include the input only in the forms of these actions, instead of `new` and `edit`.
 only-in: (actions: List String) -> Input actor r -> Input actor r
 only-in actions one = { ..one, forms = Some actions }
 
--- | No form asks for it.
+-- | Don't include the input in any form.
 only-shown: Input actor r -> Input actor r
 only-shown = only-in []
 
--- | A list shows it after the title. People can sort the list by it if it's a column.
+-- | Display the input in the list, after the title. If it's a column, people can sort the list by
+-- it.
 listed: Input actor r -> Input actor r
 listed = used Listed
 
--- | A search of the list looks in this text as well as in the title.
+-- | Include this column in the search of the list, as well as the title.
 searched: Input actor r -> Input actor r
 searched = used Searched
 
--- | A list starts in the order of this column, with the first day or the smallest number at the
--- top. Without `rising` or `falling` on any, it starts in the order of the title.
+-- | Sort the list by this column by default, with the first day or the smallest number at the top.
+-- Without `rising` or `falling` for any input, the list is sorted by title.
 rising: Input actor r -> Input actor r
 rising = used Rising
 
--- | The other way round, such as the newest first.
+-- | Sort in the opposite direction, such as the newest first.
 falling: Input actor r -> Input actor r
 falling = used Falling
 
--- | People can narrow a list to the rows with one value of it. It has to be a column with
--- options, with a yes or a no, or with the id of another row, or a link.
+-- | People can filter the list by a value of this input. It has to be a link, or a column with
+-- options, a boolean or the ID of a row.
 filtered: Input actor r -> Input actor r
 filtered = used Filtered
 
--- | The same for one column with options. The list has the number of rows for each above it.
+-- | The same for one column with options. The number of rows for each option is displayed above the
+-- list.
 tallied: Input actor r -> Input actor r
 tallied = used Tallied
 
@@ -338,68 +349,70 @@ used use one = { ..one, uses = use : one.uses }
 
 -- Actions
 
--- | Whether an action makes a new row, or does something with rows that are there.
+-- | Whether a new row is created by an action, or existing rows are changed or removed.
 data Does
   | Adds
   | Changes
   | Removes
   deriving (Eq)
 
--- | Something that people can do with rows, such as to publish them. The inputs say which of them
--- its form asks for. If none does, it's a button.
+-- | Something that people can do with rows, such as publishing them. Which inputs are in the form
+-- of an action is declared with the inputs. If there are none, the action is a button.
 data Action actor r = {
-  -- | In addresses, such as `edit`.
+  -- | The name in addresses, such as `edit`.
   name: String,
-  -- | On buttons, such as `Edit`.
+  -- | The label of buttons, such as `Edit`.
   label: String,
   does: Does,
-  -- | What the action sets by itself.
+  -- | The values that are set automatically.
   sets: Timestamp -> actor -> List (Given r),
-  -- | Who may do it, and with which rows. For a new row, this is about the row as it will be.
+  -- | Who can perform the action, and on which rows. For a new row, this is a condition for the row
+  -- that would be created.
   allows: actor -> Reach r,
-  -- | A question before it happens, or nothing.
+  -- | A question for confirmation, or an empty string.
   asks: String,
-  -- | What to say afterwards.
+  -- | The message after the action.
   done: String,
 }
 
 action: Does -> (name: String) -> (label: String) -> (done: String) -> (allows: actor -> Reach r) -> Action actor r
 action does name label done allows = Action { name, label, does, sets = \_ _ -> [], allows, asks = "", done }
 
--- | An action that makes a new row.
+-- | An action for creating a row.
 adding: (name: String) -> (label: String) -> (done: String) -> (allows: actor -> Reach r) -> Action actor r
 adding = action Adds
 
--- | An action that changes rows.
+-- | An action for changing rows.
 changing: (name: String) -> (label: String) -> (done: String) -> (allows: actor -> Reach r) -> Action actor r
 changing = action Changes
 
--- | An action that deletes rows.
+-- | An action for deleting rows.
 removing: (name: String) -> (label: String) -> (done: String) -> (allows: actor -> Reach r) -> Action actor r
 removing = action Removes
 
--- | The usual action for a new row, called `new`.
+-- | The default action for creating a row, with the name `new`.
 add: (allows: actor -> Reach r) -> Action actor r
 add = adding "new" "Add" "Added."
 
--- | The usual action that changes a row, called `edit`.
+-- | The default action for changing a row, with the name `edit`.
 edit: (allows: actor -> Reach r) -> Action actor r
 edit = changing "edit" "Edit" "Saved."
 
--- | The usual action that deletes a row, called `delete`. It asks first.
+-- | The default action for deleting a row, with the name `delete`. People are asked for
+-- confirmation.
 delete: (allows: actor -> Reach r) -> Action actor r
 delete allows = removing "delete" "Delete" "Deleted." allows |> asking "This can't be undone."
 
--- | The action gives a column this value by itself. For one that depends on the time or on who
--- does it, write `Action { ..add allows, sets = \time actor -> [give post.author actor.id] }`.
+-- | Set a column to this value automatically. If the value depends on the time or on the person,
+-- write `Action { ..add allows, sets = \time actor -> [give post.author actor.id] }`.
 setting: Field r a -> a -> Action actor r -> Action actor r
 setting field value one = { ..one, sets = \time actor -> append (one.sets time actor) [give field value] }
 
--- | A question that people have to answer first, on a page of its own.
+-- | Ask people for confirmation with this question, on a separate page.
 asking: (question: String) -> Action actor r -> Action actor r
 asking asks one = { ..one, asks }
 
--- | Whether there can be a row with which somebody may do this.
+-- | Whether there can be a row on which somebody can perform this action.
 may-ever: Action actor r -> actor -> Bool
 may-ever doing actor = case doing.allows actor of
   Nothing -> False
@@ -407,22 +420,22 @@ may-ever doing actor = case doing.allows actor of
 
 -- Resources
 
--- | A table as its pages show it.
+-- | How a table is displayed and changed on the generated pages.
 data Resource actor r = {
   known: Subject actor r,
-  -- | What more than one are called, as a heading.
+  -- | The plural of the name, for headings.
   many: String,
-  -- | Pages show them in this order.
+  -- | The inputs, in the order in which they're displayed.
   inputs: List (Input actor r),
   actions: List (Action actor r),
-  -- | What else has to hold after an action that adds or changes a row. Each gives what's
-  -- wrong, with the name of an input, or an empty one if it's about all of it.
+  -- | Further conditions for a row after it has been added or changed. Each function returns an
+  -- error message with the name of an input, or with an empty name if it's about the whole row.
   checks: List (Outcome r -> Option (String, String)),
-  -- | What else the page of a row has.
+  -- | Additional content for the page of a row.
   more: actor -> Seen r -> Html,
 }
 
--- | A resource whose heading is the name of the subject with a capital.
+-- | A resource with the capitalised name of the subject as the heading.
 resource: Subject actor r -> List (Input actor r) -> List (Action actor r) -> Resource actor r
 resource known inputs actions = Resource
   { known, many = scan/string-capitalize-ascii known.name, inputs, actions, checks = [], more = \_ _ -> html-frag [] }
@@ -433,39 +446,40 @@ action-called about name = find (\one -> one.name == name) about.actions
 
 -- Rows
 
--- | A row, with those of its columns that somebody asked for.
+-- | A row, with the columns that were requested.
 data Row r = { id: Id r, version: I64, cells: List (String, Cell) }
 
--- | None if the row was read without this column.
+-- | The value of a column, or `None` if the row was read without this column.
 value: Field r a -> Row r -> Option a
 value field row = case lookup field.column.name row.cells of
   Some cell -> Some (field.held.get cell)
   None -> None
 
--- | Whether a column has this value in a row that was read with it.
+-- | Whether a column has this value, if the row was read with this column.
 holds: Field r a -> a -> Row r -> Bool
 holds field wanted row = lookup field.column.name row.cells == Some (field.held.put wanted)
 
--- | A row, and what goes with it for one person.
+-- | A row, and the related data for one person.
 data Seen r = {
   row: Row r,
   title: String,
-  -- | The titles of the rows that it refers to, by column. There's none for a row that this
-  -- person may not see.
+  -- | The titles of the rows that it refers to, by column, except for rows that this person can't
+  -- see.
   names: List (String, String),
-  -- | The actions that this person may do with it.
+  -- | The actions that this person can perform on it.
   may: List String,
-  -- | The rows of each link, of those that this person may see.
+  -- | The rows of each link that this person can see.
   links: List (String, Linked),
 }
 
--- | The first rows of a link, by id and title, and how many more there are.
+-- | The first rows of a link, each with ID and title, and the number of all others.
 data Linked = { rows: List (I64, String), more: I64 }
 
--- | A row as an action would leave it, with the ids of all that it's linked with, whoever asks.
+-- | A row as it would be after an action, with the IDs of all linked rows, independently of the
+-- person.
 data Outcome r = { row: Row r, links: List (String, List I64) }
 
--- | A value as text for a form.
+-- | A value as a string for a form.
 shown-text: Cell -> String
 shown-text cell = case cell of
   Whole number -> string/from-i64 number
@@ -475,20 +489,21 @@ shown-text cell = case cell of
   Moment micros -> maybe "" iso/timestamp-to-string (timestamp/from-unix-micros micros)
   Empty _ -> ""
 
--- | The text of a link with these ids.
+-- | The value of a link with these IDs, as a string for a form.
 ids-text: List I64 -> String
 ids-text ids = string/join (map string/from-i64 ids) ","
 
--- | Why an action didn't happen. Nothing has changed then, except perhaps after
+-- | Why an action wasn't performed. Nothing has changed then, except perhaps after
 -- `Failed (Unsure …)`.
 data Problem r
-  -- | There's no such row, or none that this person may see.
+  -- | There's no such row, or this person can't see it.
   | Missing
   | Refused
-  -- | Somebody has changed it since. This is how it is now.
+  -- | Somebody has changed the row in the meantime. This is the current version.
   | Stale (Row r)
-  -- | What's wrong, by the name of the input. An empty name is for all of it.
+  -- | Error messages, each with the name of an input, or with an empty name if it's about the whole
+  -- row.
   | Invalid (List (String, String))
-  -- | Names of values that the action doesn't ask for.
+  -- | The names of values for which there is no input in the action.
   | Unaccepted (List String)
   | Failed Failure

@@ -1,6 +1,6 @@
--- A Chrome without a window, for what only a browser can do with a page, such as measuring or
--- printing it. We talk with it through a pipe, so no port is open. It can show a finished site
--- without a server: it finds the files of a folder at `site`.
+-- Headless Chrome, for things that are only possible in a browser, such as measuring or printing a
+-- page. The connection is a pipe, so no port is opened. The pages of a finished site can be
+-- displayed without a server: the files of a folder are available at the address `site`.
 --
 --     started <- start (Some "dist")
 --     … Ok chrome -> do
@@ -34,16 +34,16 @@ data Chrome = {
   child: process/Child,
   -- | The folder of a finished site.
   folder: Option String,
-  -- | The page that it has, as the protocol calls it.
+  -- | The session ID of the page in the protocol.
   session: String,
 }
 
--- | Where Chrome finds the files of the folder.
+-- | The address at which the files of the folder are available.
 site: String
 site = "http://site.localhost"
 
--- | Start one with an empty page. Some systems don't allow its sandbox, such as Ubuntu and most
--- containers. There, it runs without one.
+-- | Start Chrome with an empty page. On some systems, its sandbox isn't available, such as on
+-- Ubuntu and in most containers. In this case, it's started without a sandbox.
 start: (folder: Option String) -> [IO] Result String Chrome
 start folder = do
   first <- begun folder []
@@ -56,15 +56,15 @@ start folder = do
         Ok chrome -> Ok chrome
         Err status -> Err ("Chrome doesn't start" <> maybe "" (\code -> ", and ends with " <> string/from-u64 code) status)
 
--- | Or the status that it ended with.
+-- | The error contains the exit status, if Chrome has already ended.
 begun: (folder: Option String) -> (options: List String) -> [IO] Result (Option U64) Chrome
 begun folder options = do
   spawned <- process/spawn None (process/command (path/from-string "/bin/sh") (append ["-c", chrome-sh, "chrome.sh"] options))
   case spawned of
     Err _ -> Err None
     Ok child -> do
-      -- Chrome can end while we tell it something. That's a mistake to report, so SIGPIPE, which
-      -- would end us too, is ignored.
+      -- If Chrome ends while a message is sent to it, SIGPIPE would also end this program. It's
+      -- therefore ignored, so that an error message can be printed.
       on-signal 13 1
       let empty = Chrome { child, folder, session = "" }
       made <- ask empty "Target.createTarget" [("url", JStr "about:blank")]
@@ -86,7 +86,7 @@ begun folder options = do
                 Ok _ -> Ok chrome
                 Err _ -> Err None
 
--- | End it, and wait until it's gone.
+-- | Stop Chrome, and wait until the process has ended.
 end: Chrome -> [IO] Unit
 end chrome = do
   closed <- process/child-close-stdin chrome.child
@@ -97,7 +97,7 @@ end chrome = do
   ignore gone
   ()
 
--- | Go to an address, or say why that didn't work.
+-- | Navigate to an address, or return an error message.
 open: Chrome -> (address: String) -> [IO] Result String Unit
 open chrome address = do
   shown <- ask chrome "Page.navigate" [("url", JStr address)]
@@ -107,8 +107,8 @@ open chrome address = do
       "" -> Ok ()
       what -> Err what
 
--- | Run a function of JavaScript in the page with these values, wait for it, and give what it
--- returns.
+-- | Call a JavaScript function in the page with these arguments, wait until it's finished, and
+-- return the result.
 run: Chrome -> (function: String) -> List Json -> [IO] Result String Json
 run chrome function values = do
   let call = string/concat-all ["(", function, "\n)(", scan/join ", " (map json/print values), ")"]
@@ -119,7 +119,7 @@ run chrome function values = do
       Some problem -> Err (maybe (text-in "text" problem) (text-in "description") (within "exception" problem))
       None -> Ok (maybe JObjEnd identity (map (\result -> maybe JObjEnd identity (within "value" result)) (within "result" found)))
 
--- | The page as a PDF, on the paper that its styles ask for.
+-- | The page as a PDF, with the paper size from its style sheets.
 print: Chrome -> [IO] Result String Bytes
 print chrome = do
   printed <- ask chrome "Page.printToPDF"
@@ -148,14 +148,14 @@ parts-of chrome stream parts = do
 
 -- The protocol: https://chromedevtools.github.io/devtools-protocol/
 
--- | Ask Chrome to do something, and wait for its answer. Meanwhile it gets the files that it
--- asks for.
+-- | Send a command to Chrome, and wait for the response. Requests for files are handled in the
+-- meantime.
 ask: Chrome -> (method: String) -> List (String, Json) -> [IO] Result String Json
 ask chrome method given = do
   told <- tell chrome 1 method given
   if told then answer chrome else Err "Chrome has ended"
 
--- | The number comes back with the answer.
+-- | The number is also in the response.
 tell: Chrome -> (number: Int) -> (method: String) -> List (String, Json) -> [IO] Bool
 tell chrome number method given = do
   let
@@ -176,7 +176,7 @@ answer chrome = do
         Some result -> result
         None -> answer chrome
 
--- | Look through all messages for the answer, and answer those that ask for a file.
+-- | Handle all messages: find the response, and send the files that are requested.
 looked-through: Chrome -> List String -> Option (Result String Json) -> [IO] Option (Result String Json)
 looked-through chrome messages found = case messages of
   [] -> found
@@ -210,7 +210,8 @@ give-file chrome paused = do
   _ <- tell chrome 2 "Fetch.fulfillRequest" (("requestId", JStr (text-in "requestId" paused)) : given)
   ()
 
--- | All that Chrome has said, up to the end of a message, or nothing if it has ended.
+-- | Read the output of Chrome up to the end of a message. The list is empty if the process has
+-- ended.
 #[diverges]
 heard: process/Child -> List Bytes -> [IO] List String
 heard child parts = do
@@ -221,7 +222,7 @@ heard child parts = do
         else heard child (part : parts)
     _ -> []
 
--- | Each message has a NUL at its end.
+-- | Messages are separated by null characters.
 ends: Bytes -> Bool
 ends part =
   let size = bytes/len part

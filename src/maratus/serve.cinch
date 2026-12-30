@@ -1,13 +1,13 @@
--- A web server on one thread. It answers requests, and keeps the pages that `maratus/live`
--- describes up to date over a WebSocket.
+-- A single-threaded web server for HTTP requests and for live pages (`maratus/live`), which are
+-- updated over a WebSocket.
 --
--- Each event is handled completely before the next one, so no handler runs in the middle of
--- another's change. A slow handler delays everybody, so the statements of a database need a
--- time limit.
+-- Each event is handled completely before the next one, so handlers never run at the same time. A
+-- slow handler delays all connections, so set a time limit for the statements of a database.
 --
--- What comes in many at a time waits for its turn: messages from one browser, and pages that
--- have to read again because of a change. The server does some of that after each request, so
--- others don't wait for all of it. A page gets the news that came in the meantime in one go.
+-- Work that can arrive in large amounts is queued: messages from browsers, and updates of pages
+-- after a change. After each request, only a part of it is done, so that other requests aren't
+-- delayed by all of it. If several messages for a page have arrived in the meantime, they're
+-- handled together.
 import data/bytes as bytes
 import data/bytes/build as build
 import data/hash-map as table
@@ -57,72 +57,73 @@ export App (..), Answer (..), Limits (..), usual-limits, app, app-with, run
 export Around, html-response, failure-response, redirect
 export answered, posted, texts-in
 
--- | A program that serves, with the state that it keeps between requests.
+-- | An application, with a state that is kept between requests.
 data App s = {
-  -- | Zero takes any free port.
+  -- | The port, or 0 for any free port.
   port: I64,
-  -- | Whether other computers can connect.
+  -- | Whether connections from other computers are accepted.
   everywhere: Bool,
-  -- | The cookie that says who somebody is, which can also have `__Host-` before this name. If it
-  -- changes, a live page reloads as soon as it connects again.
+  -- | The name of the session cookie, which can also be prefixed with `__Host-`. When the cookie
+  -- has changed, a live page is reloaded as soon as it reconnects.
   cookie: String,
-  -- | Addresses such as `https://example.org` whose pages may connect and send forms, besides
-  -- the server's own.
+  -- | Origins such as `https://example.org` from which connections of live pages and forms are
+  -- accepted, in addition to the origin of the server.
   origins: List String,
   limits: Limits,
   state: s,
-  -- | What to do with a request. A live page connects to its own address, so the server asks
-  -- this again then.
+  -- | The handler for requests. It's also called when a live page connects, because the address of
+  -- the WebSocket is that of the page.
   answer: s -> WireRequest -> [IO, STM] Answer,
-  -- | How often to call `every`, in milliseconds.
+  -- | The interval between two calls of `every`, in milliseconds.
   pace: I64,
-  -- | What to do from time to time, whether or not there are requests: the state from then on,
-  -- and news for open pages.
+  -- | A function that is called at this interval, whether or not there are requests. It returns the
+  -- new state, and messages for open pages.
   every: s -> [IO, STM] (s, List Message),
 }
 
--- | What the server does with a request.
+-- | The answer to a request.
 data Answer
   | Reply WireResponse
-  -- | A reply to a request that has changed something, and the news of it for open pages.
+  -- | A response to a request that has changed something, and the messages about it for open pages.
   | Telling (List Message) WireResponse
-  -- | A reply that has this file as its body. The server reads it as fast as the browser takes
-  -- it, so it can be big.
+  -- | A response with this file as the body. The file can be large, because it's only read as fast
+  -- as it's received by the browser.
   | FromFile String WireResponse
-  -- | A live page, and what to put around it.
+  -- | A live page, and the layout around it.
   | Live Page Around
-  -- | The news on these topics, for an `EventSource` in the browser. The name of an event is
-  -- the topic.
+  -- | The messages on these topics, as a stream for an `EventSource` in the browser. The name of an
+  -- event is the topic.
   | News (List String)
 
--- | What goes around a page: it takes the title and the page.
+-- | A layout: a function from the title and the content of a page to the complete HTML.
 type Around = (title: String) -> Html -> Html
 
--- | How much browsers may send, and how much waits for them.
+-- | Limits for the data that browsers can send, and for the data that is waiting to be sent to
+-- them.
 data Limits = {
-  -- | Bytes in the headers of a request.
+  -- | The size of the headers of a request, in bytes.
   headers: Nat,
-  -- | Bytes in the body of a request.
+  -- | The size of the body of a request, in bytes.
   body: Nat,
-  -- | Bytes in a message from a live page, and in a posted form that has no files. Both bring
-  -- the same fields.
+  -- | The size of a message from a live page, and of a posted form without files, in bytes. There
+  -- is one limit because both contain the same fields.
   message: Nat,
-  -- | Bytes that wait for a browser that's slow to read, before the server drops it. A single
-  -- reply may be bigger.
+  -- | The size of the data that is waiting to be sent to a slow browser, in bytes. If there is
+  -- more, the connection is closed. A single response can be larger.
   waiting: I64,
-  -- | Bytes that wait for all browsers, and as many again that have arrived of requests and
-  -- messages which aren't whole yet. The server turns away whoever needs more, but always takes
-  -- requests of up to 16 kB.
+  -- | The size of the data that is waiting to be sent to all browsers, in bytes, and also the size
+  -- of all incomplete requests and messages that have been received. A connection that would exceed
+  -- it is closed, but requests of up to 16 kB are always accepted.
   waiting-for-all: I64,
-  -- | Messages from one page in ten seconds.
+  -- | The number of messages from one page in ten seconds.
   events: Nat,
-  -- | Messages with news that wait for one page. If there are more, the page has to connect
-  -- again, and reads everything afresh.
+  -- | The number of messages that are waiting for one page. If there are more, the page has to
+  -- reconnect, and all data is read again.
   news: Nat,
-  -- | Fields in an event or in a posted form, with each entry of a list.
+  -- | The number of fields in an event or in a posted form, including each item of a list.
   fields: Nat,
-  -- | Seconds without a request, or in which the browser takes nothing of an answer, before the
-  -- server hangs up.
+  -- | The time without a request, or in which the browser reads nothing of a response, before the
+  -- connection is closed, in seconds.
   idle: U64,
 }
 
@@ -141,11 +142,11 @@ usual-limits = Limits
   , idle = 60
   }
 
--- | A program for this computer only, on any free port, that keeps no state.
+-- | An application without state, for this computer only and on any free port.
 app: (answer: WireRequest -> [IO, STM] Answer) -> App Unit
 app answer = app-with () (\_ request -> answer request)
 
--- | The same with something that it keeps between requests, and that `every` can change.
+-- | The same with a state, which is kept between requests and can be changed by `every`.
 app-with: s -> (answer: s -> WireRequest -> [IO, STM] Answer) -> App s
 app-with state answer = App
   { port = 0
@@ -159,47 +160,46 @@ app-with state answer = App
   , every = \state -> (state, [])
   }
 
--- | Who is connected, by the number of the connection, and which of them have to wait for
--- their turn.
+-- | All connections by number, and the queues of those with work to do.
 data Room = {
   peers: table/HashMap Nat Peer,
-  -- | Those whose browser has sent messages.
+  -- | Connections with messages from the browser.
   asking: Queue Nat,
-  -- | Those with news for their page.
+  -- | Connections with messages for the page.
   behind: Queue Nat,
 }
 
 data Peer
-  -- | What has arrived of a request, the second since which the server has waited for it, and
-  -- the one in which something last arrived.
+  -- | The part of a request that has been received, the second in which the server started to wait
+  -- for it, and the second in which something was last received.
   | Asking Connection Arriving U64 U64
   | Following Follower
-  -- | Topics that a browser listens to, and the second in which the server last wrote.
+  -- | The topics of an event stream, and the second in which something was last sent.
   | Listening Connection (List String) U64
 
 data Follower = {
   connection: Connection,
   reader: web-socket/Reader,
   page: live/Session,
-  -- | Messages from the browser that wait.
+  -- | Messages from the browser that haven't been handled yet.
   asked: Queue String,
-  -- | News that waits, with the newest first, and how many there are.
+  -- | Messages for the page that haven't been handled yet, newest first, and the number of them.
   news: List Message,
   news-count: Nat,
-  -- | The connection ends with this code once nothing is left in `asked`. Somebody who saves
-  -- and closes the page at once still wants it saved.
+  -- | The code with which the connection is closed once `asked` is empty. Until then, messages are
+  -- still handled, because somebody may close a page immediately after saving something.
   ends: Option U16,
-  -- | The second in which something last arrived, and the one in which the message began that
-  -- isn't whole yet, if there's one.
+  -- | The second in which something was last received, and the second in which the first part of an
+  -- incomplete message was received, if there is one.
   heard: U64,
   begun: U64,
-  -- | Messages since the second `counted-from`.
+  -- | The number of messages since the second `counted-from`.
   events: Nat,
   counted-from: U64,
 }
 
--- | Answer requests until the system stops the program. `ready` gets the port. It's False if
--- the server can't listen.
+-- | Answer requests until the process is stopped. `ready` is called with the port. The result is
+-- `False` if the server can't listen on this port.
 run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, STM] Bool
 run app ready = do
   started <- loop/start app.port app.everywhere (loop/Bounds
@@ -284,14 +284,14 @@ receive app now connection input room = case peer-at connection room of
   Some (Following follower) -> take-in app now follower input room
   _ -> room
 
--- What waits
+-- Queues
 
--- | How long the server does what waits before it looks for requests again, in nanoseconds.
+-- | The maximum time for queued work before new requests are accepted again, in nanoseconds.
 slice: U64
 slice = 1000000
 
--- | Do what waits until this time, but at least one thing: messages from browsers first, and
--- then news.
+-- | Do queued work until this time, but at least one part of it: first messages from browsers, and
+-- then messages for pages.
 #[diverges]
 work: App s -> (now: U64) -> (until: U64) -> Room -> [IO, STM] Room
 work app now until room = case next-of room.asking of
@@ -310,7 +310,7 @@ work-on app now until room = do
   time <- clock/monotonic-ns
   if ge-u64 time until then room else work app now until room
 
--- | Do what the oldest message from this browser asks.
+-- | Handle the oldest message from this browser.
 next-message: App s -> U64 -> (key: Nat) -> Room -> [IO, STM] Room
 next-message app now key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> case next-of follower.asked of
@@ -329,7 +329,7 @@ next-message app now key room = case table/lookup-nat key room.peers of
           spread app now (Some key) news rest
   _ -> room
 
--- | Tell a page all the news that waits for it, and the browser what that changes.
+-- | Pass all waiting messages to a page, and send the changes to the browser.
 next-news: (key: Nat) -> Room -> [IO, STM] Room
 next-news key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> do
@@ -348,12 +348,13 @@ without-news follower = Follower { ..follower, news = [], news-count = 0 }
 
 -- Requests
 
--- | Answer a request, unless it's one that starts something longer. None means that the
--- connection ends. The news that the answer leads to comes with it. `more` says that something
--- has come after the request.
+-- | Answer a request, or start a connection that stays open. The result is `None` if the connection
+-- is closed, and also contains the messages for open pages that follow from the answer. `more` is
+-- whether more data was received after the request.
 on-request: App s -> U64 -> Connection -> WireRequest -> (more: Bool) -> [IO, STM] (Option Peer, List Message)
 on-request app now connection request more = case web-socket/accept request of
-  -- No file or address has the character U+0000, and PostgreSQL can't take it in a text.
+  -- U+0000 can't occur in the name of a file or in an address, and isn't allowed in a string in
+  -- PostgreSQL.
   _ | not (all-bytes (_ > 0) (http/req-path request)) -> refuse connection 400
   Some greeting -> do
     peer <- connected app now connection request greeting
@@ -380,14 +381,15 @@ on-request app now connection request more = case web-socket/accept request of
           (peer, news)
         Live _ _ -> refuse connection 500
 
--- | Where the body of an answer is.
+-- | Where the body of a response is read from.
 data Body
   | Inside
-  -- | These bytes of an open file, from one up to another.
+  -- | The bytes of an open file from the first offset up to the second, which is excluded.
   | Within File I64 I64
 
--- | Browsers wait for an answer before they send another request. If one has come already, the
--- connection ends after this answer, and whoever sent it has to ask again.
+-- | Browsers wait for a response before the next request is sent. If more data was received
+-- nevertheless, the connection is closed after this response, and the next request has to be sent
+-- again.
 send-answer: U64 -> Connection -> WireRequest -> WireResponse -> Body -> (more: Bool) -> [IO, STM] Option Peer
 send-answer now connection request given body more = do
   let
@@ -410,7 +412,7 @@ send-answer now connection request given body more = do
     loop/close connection
     None
 
--- | Answer with a file, or with the part of it that the browser asks for.
+-- | Send a file, or the part of it that was requested.
 send-file: U64 -> Connection -> WireRequest -> (name: String) -> WireResponse -> (more: Bool) -> [IO, STM] Option Peer
 send-file now connection request name response more = do
   about <- files/about name
@@ -434,8 +436,9 @@ size-of opened = case opened of
 as-i64: Nat -> I64
 as-i64 count = maybe 0 identity (nat/checked-to-i64 count)
 
--- | The headers that wouldn't stay on their own line. Somebody could add headers and a body of
--- their own with a line break in a text that ends up here, such as an address to go back to.
+-- | The names of headers with a line break in the value. If a value contains a string from outside,
+-- such as an address for a redirect, somebody could otherwise add headers and a body to the
+-- response.
 broken-headers: WireResponse -> List String
 broken-headers response = filter-map (\(name, values) -> if any breaks (name : values) then Some name else None)
   (("the status", [http/resp-reason response]) : http/header-entries (http/resp-headers response))
@@ -455,21 +458,22 @@ turned-away connection status = do
   loop/close connection
   None
 
--- | What starts a stream of events. It ends when either side hangs up.
+-- | The start of an event stream, which ends when the connection is closed by either side.
 listening-head: String
 listening-head = string/concat-all
   ["HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
   , "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n:\n\n"
   ]
 
--- | The program answers `HEAD` as `GET`, and the server leaves the body out.
+-- | A `HEAD` request is passed to the application as `GET`, and only the headers of the response
+-- are sent.
 as-get: WireRequest -> WireRequest
 as-get request = case request of
   http/WireRequest "HEAD" target host path raw-path query major minor headers body trailers values address size closes ->
     http/WireRequest "GET" target host path raw-path query major minor headers body trailers values address size closes
   _ -> request
 
--- | The program's answer, with a live page made into a reply.
+-- | The answer of the application, with a live page converted to a response.
 respond: App s -> WireRequest -> [IO, STM] Answer
 respond app request = case own-file (http/req-path request) of
   Some (text, kind) -> Reply (file-response text kind request)
@@ -483,7 +487,7 @@ respond app request = case own-file (http/req-path request) of
           Ok session -> Reply (html-response 200 (around (live/title session) (container (note app request) session)))
       _ -> answer
 
--- | What a browser gets if a page can't be shown, with this around it.
+-- | The response for a page that can't be displayed because of this failure, in this layout.
 failure-response: Around -> Failure -> WireResponse
 failure-response around why = case why of
   Elsewhere address -> redirect address
@@ -498,15 +502,15 @@ failed-page: (status: Nat) -> Around -> (title: String) -> (words: String) -> Wi
 failed-page status around title words =
   html-response status (around title (html-frag [html-el "h1" [] [html-text title], html-el "p" [] [html-text words]]))
 
--- | The answer of something that can fail. If it has, the browser gets a page with the reason,
--- and this around it.
+-- | The answer from a function that can fail. In case of a failure, it's a page with the reason, in
+-- this layout.
 answered: Around -> Result Failure Answer -> Answer
 answered around outcome = either (\why -> Live (refused why) around) identity outcome
 
--- | Answer a posted form as the open page does when it gets the form as an event with this name.
--- So a form with a `method`, an `action` and a `phx-submit` also works without scripts. The
--- answer is the page as it is after the event, with the status 422 if that has failed, or a
--- redirect if the event leads to another address.
+-- | Handle a posted form in the same way as an event with this name on the open page. A form with a
+-- `method`, an `action` and a `phx-submit` therefore also works without scripts. The answer is the
+-- page after the event, with the status 422 if the event has failed, or a redirect if the event
+-- leads to another address.
 posted: Page -> (event: String) -> Around -> WireRequest -> [IO, STM] Answer
 posted page event around request = do
   opened <- live/begin page
@@ -519,9 +523,9 @@ posted page event around request = do
         Go address -> redirect address
         Reload -> redirect (http/req-request-uri request))
 
--- | The names and texts of a posted form (`http/req-post-form request`), or of what follows the
--- `?` of an address (`http/req-query request`). Texts that aren't UTF-8 are left out. If the
--- whole can't be decoded there are none.
+-- | The names and values in a posted form (`http/req-post-form request`) or in the query of an
+-- address (`http/req-query request`). Values that aren't UTF-8 are left out. If the form or the
+-- query can't be decoded, the list is empty.
 texts-in: Result e query/Values -> List (String, String)
 texts-in decoded = case decoded of
   Err _ -> []
@@ -529,13 +533,14 @@ texts-in decoded = case decoded of
     Some known -> filter-map (\text -> map (\read -> (known, read)) (string/from-bytes text)) texts
     None -> [])) (query/values-pairs values)
 
--- | Send the reader on to another address, also after a form. Whatever can't be in an address
--- is escaped. If the address comes from outside, such as from `?to=` on a page for signing in,
--- look first whether it `is-local`, which is in `maratus/addresses`.
+-- | A redirect to another address, which can also be used after a form. Characters that aren't
+-- allowed in an address are escaped. If the address comes from outside, such as from `?to=` on a
+-- sign-in page, check it first with `is-local` from `maratus/addresses`.
 redirect: (address: String) -> WireResponse
 redirect address = http/resp-with-header (http/response-text 303 (http/status-text 303)) "Location" (encoded address)
 
--- | A page of HTML that depends on who asks. Other sites can't show it in a frame.
+-- | An HTML page that depends on the current user. It can't be displayed in a frame on another
+-- site.
 html-response: (status: Nat) -> Html -> WireResponse
 html-response status content = foldl (\response header -> case header of
   (name, words) -> http/resp-with-header response name words)
@@ -545,13 +550,13 @@ html-response status content = foldl (\response header -> case header of
   , ("Content-Security-Policy", "frame-ancestors 'self'")
   ]
 
--- | What live.js keeps up to date. It has the title of the page, so that the script can find
--- out what the layout adds to that.
+-- | The element that is updated by live.js. It has the title of the page as an attribute, from
+-- which the script can determine the text that was added to the title in the layout.
 container: (note: String) -> live/Session -> Html
 container note session =
   html-el "div" [html-attr "id" "live", html-attr "data-title" (live/title session), html-attr "data-note" note] [live/html session]
 
--- | The files for browsers that every program has, and their types.
+-- | The files for browsers that are part of every application, and their types.
 own-file: (path: String) -> Option (String, String)
 own-file path = case path of
   "/_maratus/live.js" -> Some (made/live-js, "text/javascript; charset=utf-8")
@@ -561,7 +566,8 @@ own-file path = case path of
   "/_maratus/theme.css" -> Some (made/theme-css, "text/css; charset=utf-8")
   _ -> None
 
--- | Browsers send the ETag back each time, and get a 304 if the file hasn't changed.
+-- | The ETag of the file is sent back in later requests. If the file hasn't changed, the response
+-- is a 304.
 file-response: (text: String) -> (kind: String) -> WireRequest -> WireResponse
 file-response text kind request =
   let
@@ -570,12 +576,12 @@ file-response text kind request =
   in if http/req-header request "If-None-Match" == Some tag then marked (http/response-bytes 304 kind (bytes/new 0))
     else marked (http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "X-Content-Type-Options" "nosniff")
 
--- Other sites
+-- Requests from other sites
 
--- | Whether another site's page may have sent a request that changes something. The browser
--- would add the reader's cookie to it. Browsers say where a request comes from in
--- `Sec-Fetch-Site`, and older ones in `Origin`. Other programs
--- send neither, and don't have a reader's cookie.
+-- | Whether a request that changes something may have been sent from a page of another site,
+-- together with the user's cookie. The source of a request is in `Sec-Fetch-Site`, or in `Origin`
+-- in older browsers. If there is neither, the request wasn't sent by a browser, and there is no
+-- user's cookie to protect.
 is-forged: App s -> WireRequest -> Bool
 is-forged app request =
   let
@@ -590,7 +596,7 @@ is-forged app request =
     (Some _, None) -> True
     (None, Some _) -> not may
 
--- | Whether a request brings a form without files.
+-- | Whether the body of a request is a form without files.
 is-form: WireRequest -> Bool
 is-form request =
   let kind = scan/string-downcase-ascii (maybe "" identity (http/req-header request "Content-Type"))
@@ -599,8 +605,8 @@ is-form request =
 is-too-big: Limits -> (form: Bytes) -> Bool
 is-too-big limits form = bytes/len form > limits.message || has-more limits.fields form
 
--- | Whether a form or an event has more fields than this. That's one more than there are `&`
--- between them, which are quicker to count than to read it.
+-- | Whether there are more than this number of fields in a form or an event. The number is one more
+-- than that of the `&` characters, which is faster to count than decoding the fields.
 has-more: (limit: Nat) -> Bytes -> Bool
 has-more limit form = more-from form 0 limit
 
@@ -609,11 +615,13 @@ more-from form at left = left == 0 || (
   let found = bytes/find-byte-from form at (bytes/len-i64 form) 38
   in found >= 0 && more-from form (wrapping-add-i64 found 1) (nat/saturating-sub left 1))
 
--- | Whether a page of ours sent this, going by `Origin`, which scripts can't change. It's also
--- the only thing that keeps other sites from opening a WebSocket with the reader's cookie.
+-- | Whether a request was sent from a page of this site, according to `Origin`, which can't be
+-- changed by scripts. This is also the only protection against WebSocket connections from other
+-- sites with the user's cookie.
 --
--- Somebody on the way can put any page at `http://` and our name, and Firefox sends our cookie from
--- there. So a site with HTTPS has no pages at `http://`.
+-- An attacker on the network can serve any page at `http://` and the name of this site, and Firefox
+-- also sends the cookie from there. If the site is served over HTTPS, requests from pages at
+-- `http://` are therefore rejected.
 from-our-site: App s -> WireRequest -> Bool
 from-our-site app request = case http/req-header request "Origin" of
   None -> False
@@ -624,9 +632,9 @@ from-our-site app request = case http/req-header request "Origin" of
       _ | origin == string/concat "http://" host -> is-near host || not (has-https app request)
       _ -> False
 
--- | Whether a request from a page at `http://` and our name came to us over HTTPS. A proxy can say
--- so. The browser shows it with a cookie that it only sends over HTTPS, or by calling the page
--- another site.
+-- | Whether a request from a page at `http://` and the name of this site was sent over HTTPS. This
+-- can be stated in a header by a proxy. It also follows from a cookie that is only sent over HTTPS,
+-- and from `Sec-Fetch-Site`, where the page is then classified as another site.
 has-https: App s -> WireRequest -> Bool
 has-https app request =
   let header = \name -> scan/string-downcase-ascii (maybe "" identity (http/req-header request name))
@@ -636,8 +644,8 @@ has-https app request =
 
 -- Live connections
 
--- | Connect a page. The program answers its request as it did the first one, so that the page
--- gets what its reader may see now.
+-- | Connect a live page. The application is called with the request again, in the same way as for
+-- the first response, so that the page only contains what the user can see now.
 connected: App s -> U64 -> Connection -> WireRequest -> (greeting: Bytes) -> [IO, STM] Option Peer
 connected app now connection request greeting =
   if not (from-our-site app request) then turned-away connection 403
@@ -668,24 +676,25 @@ connected app now connection request greeting =
           , counted-from = now
           }))
 
--- | The page can't be shown at the moment. The browser tries again after a few seconds.
+-- | The close code for a page that can't be displayed at the moment. The browser reconnects after a
+-- few seconds.
 close-later: U16
 close-later = 1013
 
--- | There's no live page at this address any more. The browser reloads, and gets what there is
--- instead.
+-- | The close code for an address where there is no live page any more. The page is then reloaded.
 close-reload: U16
 close-reload = 4000
 
--- | This changes if somebody else has signed in, or if the scripts have changed. A page has the
--- note from when it was loaded, and reloads if it gets another one when it connects. Scripts
--- can read it, so the cookie is in it as a digest.
+-- | A string that changes if somebody else has signed in, or if the scripts have changed. It's part
+-- of each page, and also sent when the page connects. If the two are different, the page is
+-- reloaded. It contains a digest of the cookie, because it can be read by scripts.
 note: App s -> WireRequest -> String
 note app request =
   let who = filter-map (\name -> map cookie/value (http/req-cookie request name)) [app.cookie, string/concat "__Host-" app.cookie]
   in hex/encode (sha256/sum (string/to-bytes (string/join (made/stamp : who) " ")))
 
--- | Take in what a live connection has sent. Its messages wait for their turn.
+-- | Process the data that was received on a live connection. The messages in it are added to the
+-- queue.
 take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, STM] Room
 take-in app now follower input room = do
   let (reader, inputs) = web-socket/read follower.reader input
@@ -709,7 +718,7 @@ is-message input = case input of
   web-socket/Text _ -> True
   _ -> False
 
--- | Answer pings, and keep messages up to the end of the connection, if that has come.
+-- | Answer pings, and collect the messages up to the end of the connection, if it was closed.
 sorted-in: Follower -> List web-socket/Input -> [IO, STM] Follower
 sorted-in follower inputs = case inputs of
   [] -> follower
@@ -732,8 +741,9 @@ say connection words = do
   _ <- loop/send connection (web-socket/text words)
   ()
 
--- | Do what one message asks, and give the news that it leads to. An empty message asks whether
--- the server is still there. If one makes no sense, the connection ends.
+-- | Handle one message, and return the messages for other pages that follow from it. An empty
+-- message is only sent to check whether the server is still running. If a message is invalid, the
+-- connection is closed.
 obey: Follower -> String -> [IO, STM] (Follower, List Message)
 obey follower asks =
   if asks == "" then do
@@ -753,7 +763,7 @@ obey follower asks =
               , if is-some reaction.failed then [("failed", JBool True)] else []]))
             (Follower { ..follower, page = reaction.session }, reaction.messages)
 
--- | An event as the browser sends it. It looks like the end of an address, as in
+-- | Decode an event from the browser. The format is the same as at the end of an address, as in
 -- `vote?name=Soup`: the name, and after `?` the fields as in a form.
 event-in: String -> Option Event
 event-in words = do
@@ -777,12 +787,12 @@ unescaped text = do
   plain <-? to-option (query-unescape (string/to-bytes text))
   string/from-bytes plain
 
--- | The whole page, for a browser that has just connected.
+-- | The complete page, for a browser that has just connected.
 page-message: (note: String) -> live/Session -> Bytes
 page-message note page = message-with
   [("page", JStr (html-string (live/html page))), ("title", JStr (live/title page)), ("note", JStr note)]
 
--- | What changes on a page after an event (`answer`) or because of others (`news`).
+-- | The changes to a page after an event (`answer`) or after messages from other pages (`news`).
 update-message: (kind: String) -> live/Update -> (more: List (String, Json)) -> Bytes
 update-message kind update more = message-with (concat-map identity
   [[(kind, listed (map as-json update.changes))], maybe [] (\title -> [("title", JStr title)]) update.title, more])
@@ -793,21 +803,22 @@ as-json change = listed [JNum (nat/to-int change.at), JNum (nat/to-int change.go
 message-with: List (String, Json) -> Bytes
 message-with parts = json/ordered-bytes (object parts)
 
--- News
+-- Messages
 
--- | Put news where the pages that follow it get it when it's their turn, and send it to those
--- who listen to it. The page that it comes from has it already.
+-- | Add messages to the queues of the pages that are subscribed to the topics, and send them to the
+-- event streams. The page from which they were sent is left out, because it has already been
+-- updated.
 spread: App s -> U64 -> (from: Option Nat) -> List Message -> Room -> [IO, STM] Room
 spread app now from news room = fold-each (\there one ->
   fold-each (passed-on app now one (topics-of one)) there (filter (\(key, _) -> Some key /= from) (table/to-list there.peers))) room news
 
--- | The topics of a message. There can be thousands, one for each row.
+-- | The topics of a message. There can be thousands, such as one for each row.
 type Topics = table/HashMap String Unit
 
 topics-of: Message -> Topics
 topics-of news = foldl (\known topic -> table/insert-str topic () known) table/empty news.topics
 
--- | The first topic that a page or a stream has in common with a message.
+-- | The first topic of a page or an event stream that is also a topic of the message.
 shared: Topics -> List String -> Option String
 shared named topics = find (\topic -> is-some (table/lookup-str topic named)) topics
 
@@ -832,7 +843,7 @@ post key follower news room =
     , behind = if follower.news-count == 0 then and-last room.behind key else room.behind
     }
 
--- | JSON has no line breaks, which would end the event.
+-- | There are no line breaks in JSON, which would end the event.
 sent-event: (topic: String) -> Message -> Bytes
 sent-event topic news = build/concat
   [string/to-bytes (string/concat-all ["event: ", one-line topic, "\ndata: "])
@@ -843,33 +854,34 @@ sent-event topic news = build/concat
 one-line: String -> String
 one-line words = replace "\r" " " (replace "\n" " " words)
 
--- Time
+-- Time limits
 
--- | How long the rest of a request may take to begin, in seconds.
+-- | The maximum time between two parts of a request, in seconds.
 pause: U64
 pause = 15
 
--- | How long a request or a message may take to arrive as a whole, in seconds, if this many
--- bytes have come. A big file can come over a slow connection, with 10,000 bytes a second.
+-- | The maximum time for receiving a complete request or message, in seconds, when this number of
+-- bytes has been received. A large file can be sent over a slow connection, at 10,000 bytes a
+-- second.
 patience-with: Nat -> U64
 patience-with size = wrapping-add-u64 pause (maybe 0 wrapping-i64-to-u64 (nat/checked-to-i64 (nat/div size 10000)))
 
--- | With more connections than this, one without a request only stays for a few seconds, so that
--- there's room for others.
+-- | If there are more connections than this, those without a request are closed after a few
+-- seconds, to make room for others.
 many: Nat
 many = 3000
 
--- | How long a live connection may be silent, in seconds. The browser sends an empty message
--- every thirty, or every sixty from a page that's in the background.
+-- | The maximum time without data on a live connection, in seconds. The browser sends an empty
+-- message every 30 seconds, or every 60 for a page in the background.
 live-patience: U64
 live-patience = 75
 
--- | Seconds between writes to a stream of events that has no news. A write shows whether the
--- browser is still connected.
+-- | The interval between two writes to an event stream without messages, in seconds. Only a write
+-- shows whether the browser is still connected.
 quiet: U64
 quiet = 20
 
--- | How long the events of a page are counted together, in seconds.
+-- | The period in which the events of a page are counted, in seconds.
 counting: U64
 counting = 10
 
@@ -878,7 +890,7 @@ each-second app now room = do
   tidy <- sweep app now room
   if rem-u64 now 3 == 0 then spread app now None [message [soon]] tidy else tidy
 
--- | Hang up on those who have been silent for too long, and count events afresh.
+-- | Close connections without data for too long, and reset the event counters.
 sweep: App s -> U64 -> Room -> [IO, STM] Room
 sweep app now room =
   let idle = if table/size room.peers > many then 5 else app.limits.idle
@@ -906,13 +918,14 @@ swept idle now peer room = case peer of
       with-peer follower.connection (Some (Following (Follower { ..follower, events = 0, counted-from = now }))) room
     else room
 
--- | Whether a message takes too long to arrive as a whole.
+-- | Whether the time limit for receiving a complete message has been exceeded.
 is-unfinished: U64 -> Follower -> Bool
 is-unfinished now follower =
   let size = web-socket/waiting follower.reader
   in size > 0 && gt-u64 (saturating-sub-u64 now follower.begun) (patience-with size)
 
--- | Tell a live page that the server is going away, so that it connects to the next one.
+-- | Close a live connection because the server is being stopped. The page then connects to the next
+-- server.
 say-goodbye: (Nat, Peer) -> [IO, STM] Unit
 say-goodbye (_, peer) = case peer of
   Following follower -> do

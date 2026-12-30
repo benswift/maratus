@@ -1,5 +1,5 @@
--- Folders of Markdown files as typed values. The first lines of a file say things about it in
--- YAML, between two lines of `---`, and a decoder from `maratus/decode` gives them a type.
+-- Folders of Markdown files as typed values. A file can start with frontmatter in YAML, between two
+-- lines of `---`, which is converted to a value with a decoder from `maratus/decode`.
 import algebra/semigroup
 import data/nat as nat
 import data/string as string
@@ -21,46 +21,46 @@ import maratus/yaml as yaml
 export Entry (..), Source (..), folder, is-page, is-deck, is-part, is-markdown, entries, entry,
   source, address-of
 
--- | A Markdown file. `front` is what a decoder made of the lines at its top.
+-- | A Markdown file. `front` is the decoded frontmatter.
 data Entry a = {
   file: String,
-  -- | The path below its folder, without the end: `2024/hello` for `posts/2024/hello.md`.
+  -- | The path in the folder without the extension: `2024/hello` for `posts/2024/hello.md`.
   name: String,
   front: a,
-  -- | The text without its first lines.
+  -- | The text without the frontmatter.
   text: String,
   body: Document,
 }
 
--- | Every page in a folder and below it, sorted by name. `is-page` says which files are one.
--- Those that end in `.mdx` can have components.
+-- | All pages in a folder and its subfolders, sorted by name. The files for which `is-page` is true
+-- are pages. Files that end in `.mdx` can contain components.
 folder: Decoder a -> (folder: String) -> [IO] Checked (List (Entry a))
 folder decoder place = do
   found <- files/below place
   entries decoder place (filter-map (\file -> if is-page file.name then Some file.name else None) found)
 
--- | Whether a file below a folder is Markdown, and neither slides nor a part of others.
+-- | Whether a file is a page: a Markdown file that isn't a slide deck or a partial.
 is-page: (file: String) -> Bool
 is-page file = is-markdown file && not (is-deck file) && not (is-part file)
 
--- | Whether it's a deck of slides, which `maratus/decks` reads. Its name ends in `.deck.mdx`.
+-- | Whether a file is a slide deck, for `maratus/decks`. The name of a deck ends in `.deck.mdx`.
 is-deck: (file: String) -> Bool
 is-deck file = is-some (without-end ".deck.mdx" file)
 
--- | Whether its name, or that of a folder on the way, starts with `_`. Such a file is there for
--- others that include it.
+-- | Whether a file is a partial, which is only included in other files. Its name, or the name of a
+-- folder in its path, starts with `_`.
 is-part: (file: String) -> Bool
 is-part file = any (\name -> scan/string-starts-with "_" name) (split "/" file)
 
--- | Whether a file is Markdown, by its name.
+-- | Whether a file is Markdown, by its extension.
 is-markdown: (file: String) -> Bool
 is-markdown file = is-some (without-end ".md" file) || is-some (without-end ".mdx" file)
 
--- | These files of a folder.
+-- | Read these files of a folder.
 entries: Decoder a -> (folder: String) -> (names: List String) -> [IO] Checked (List (Entry a))
 entries decoder place names = all-of (each (entry decoder place) names)
 
--- | Read one file, by its name below a folder.
+-- | Read a single file, by its path in a folder.
 entry: Decoder a -> (folder: String) -> (file: String) -> [IO] Checked (Entry a)
 entry decoder place name = do
   let file = under place name
@@ -79,15 +79,15 @@ without-kind name = case scan/string-split-on "." name of
     Some kind -> maybe name identity (without-end ("." <> kind) name)
     None -> name
 
--- | A file in two parts.
+-- | The frontmatter and the text of a file.
 data Source = {
   front: Value,
   text: String,
-  -- | The number of the line on which the text starts.
+  -- | The number of the first line of the text.
   line: Nat,
 }
 
--- | Read a file. One that doesn't start with `---` is all text.
+-- | Read a file. If it doesn't start with `---`, there is no frontmatter.
 source: (file: String) -> [IO] Checked Source
 source file = do
   given <- files/read-text file
@@ -111,7 +111,8 @@ source file = do
                 Nothing -> Ok (Source { front = Value { line = 1, content = Nothing }, text = string/slice-bytes whole to size, line = line + 1 })
                 _ -> Err [problem file 2 "these lines should have names and values, such as title: Hello"]
 
--- | Whether there's space before a first `---` that a line such as `title: Hello` follows.
+-- | Whether there is white space before the first `---`, and a line such as `title: Hello` after
+-- it.
 is-late: String -> Bool
 is-late whole = elem (string/slice-bytes whole 0 1) [" ", "\t", "\n", "\r"]
   && (case filter (_ /= "") (map scan/string-strip (scan/string-lines whole)) of
@@ -121,7 +122,7 @@ is-late whole = elem (string/slice-bytes whole 0 1) [" ", "\t", "\n", "\r"]
 trimmed: String -> String
 trimmed line = scan/string-rstrip line
 
--- | Where a line ends.
+-- | The position of the end of a line.
 line-end: String -> Nat -> Nat
 line-end whole from =
   let size = string/byte-length whole
@@ -129,7 +130,7 @@ line-end whole from =
     (Some start, Some end) -> maybe size identity (nat/checked-from-i64 (string/find-byte-from whole start end 10))
     _ -> size
 
--- | The next line of `---`: where it starts, where the one after it does, and its number.
+-- | The next line of `---`: its position, the position of the line after it, and its number.
 #[diverges]
 closing: String -> Nat -> Nat -> Option (Nat, Nat, Nat)
 closing whole from line =
@@ -139,7 +140,7 @@ closing whole from line =
       in if trimmed (string/slice-bytes whole from end) == "---" then Some (from, end + 1, line)
         else closing whole (end + 1) (line + 1)
 
--- | The usual address of a file: `/posts/hello/` for `posts/hello`, and that of its folder for
+-- | The default address of a file: `/posts/hello/` for `posts/hello`, and `/posts/` for
 -- `posts/index`.
 address-of: (name: String) -> String
 address-of name = if name == "index" then "/" else "/" <> link-to (maybe name identity (without-end "/index" name)) <> "/"

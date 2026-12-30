@@ -1,8 +1,8 @@
--- Accounts: people sign in with a passkey, a password, or a link that works once.
+-- User accounts. People sign in with a passkey, a password, or a link that works once.
 --
--- An application has these tables in its own database, and a statement that says who somebody is.
--- The framework has the pages at `/sign-in` and `/account`. Everything in `signed-in` is only for
--- those who have signed in:
+-- The tables for accounts are part of the application's own database, and there is a statement in
+-- the application for looking up a person. The pages at `/sign-in` and `/account` are provided by
+-- the framework. Everything inside `signed-in` is only for people who are signed in:
 --
 --     members: Accounts MemberRow
 --     members = Accounts { ..accounts member, may-invite = \me -> me.role == account-role.admin }
@@ -11,7 +11,7 @@
 --       "/" -> Live (visited visit (poll db)) (layout (Some me))
 --       _ -> Live (refused NotFound) (layout (Some me)))
 --
--- `guides/accounts.md` has the tables, and says what else there is to know.
+-- The tables and everything else that you have to know are in `guides/accounts.md`.
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM)
@@ -41,28 +41,29 @@ export begin, Link (..), link, link-button
 export start
 export Visit (..), visited
 
--- | How an application looks somebody up, and what goes for its accounts. `person` is what it
--- knows about them, such as their name and their role.
+-- | How to look up a person, and the settings for accounts. `person` is the type of the row that
+-- the application reads for them, such as with their name and role.
 data Accounts person = {
-  -- | Who somebody is, by the number of their account. It finds nobody once the account isn't
+  -- | Look up a person by the ID of their account. There has to be no row if the account isn't
   -- active any more.
   find: I64 -> Lookup person,
-  -- | How long somebody stays signed in.
+  -- | The number of days for which people stay signed in.
   days: I64,
-  -- | Who can make links for others. Whoever has a link can sign in with it, so these people can
-  -- sign in as anybody.
+  -- | Who can create links for other people. Anybody with a link can sign in with it, so these
+  -- people can sign in to any account.
   may-invite: person -> Bool,
 }
 
--- | With this statement of the application, two weeks for a session, and nobody who can make links
--- on a page. `link` as the first word after the program's name makes them as well.
+-- | Accounts with this statement for looking up a person. Sessions last for two weeks, and nobody
+-- can create links on a page. Links can still be created with the command `link` of the program.
 accounts: (find: Id a -> Lookup person) -> Accounts person
 accounts find = Accounts { find = \number -> find (Id number), days = 14, may-invite = \_ -> False }
 
--- | Answer for whoever is signed in, and send everybody else to sign in first. The function gets
--- the visit for live pages, and the person as they are now. `/sign-in`, `/sign-out` and all that
--- starts with `/account/` never get there, because the framework answers them. The layout goes
--- around those pages, with nobody if they aren't signed in.
+-- | The answer for somebody who is signed in. Everybody else is redirected to the page for signing
+-- in. The arguments of the function are the visit for live pages, and the current row of the
+-- person. It isn't called for `/sign-in`, `/sign-out` and addresses that start with `/account/`,
+-- which are handled by the framework. These pages are displayed in the layout as well, with `None`
+-- if the person isn't signed in.
 signed-in: Accounts person -> Db r -> (layout: Option person -> Around) -> WireRequest -> (Visit person -> person -> [IO, STM] Answer) -> [IO, STM] Answer
 signed-in known db layout request use = do
   let
@@ -87,15 +88,15 @@ signed-in known db layout request use = do
           , uploads = "build/uploads"
           }) me
 
--- | Who has sent a request, if they're signed in, such as for the menu of a page that's open to
--- everybody.
+-- | Who has sent a request, or `None` if they aren't signed in. You can use this for the menu of a
+-- page that's open to everybody, for example.
 who: Accounts person -> Db r -> WireRequest -> [IO, STM] Result Failure (Option person)
 who known db request = do
   let tokens = tokens-in request
   found <-? held known db tokens.session
   Ok (map (\(_, person) -> person) found)
 
--- | Whose session it is, and who that is to the application.
+-- | The account to which a session belongs, and the row of the person.
 held: Accounts person -> Db r -> (session: String) -> [IO, STM] Result Failure (Option (Id Account, person))
 held known db session = do
   found <-? holder-of db account-token-kind.session session
@@ -106,9 +107,10 @@ held known db session = do
       people <-? query db (known.find number)
       Ok (map (\person -> (account, person)) (head people))
 
--- | Sign somebody in who has shown in some other way who they are, and lead them on. `to` can come
--- from a form, because an address of another site only leads to `/`. It's `NotFound` if the
--- account isn't active. A page on which people make their own account ends with this.
+-- | Sign in somebody who has proved their identity in another way, and redirect them to `to`. This
+-- address can come from a form, because an address on another site is replaced by `/`. The result
+-- is `NotFound` if the account isn't active. You can use this at the end of a page on which people
+-- create their own account.
 begin: Accounts person -> Db r -> WireRequest -> Id a -> (to: String) -> [IO, STM] Result Failure Answer
 begin known db request account to = case origin-of request of
   None -> Err (Rejected pages/needs-https)
@@ -119,12 +121,12 @@ begin known db request account to = case origin-of request of
     tokens <-? store/begin db known.days (tokens-in request) person.id
     Ok (signed-in-as known.days origin tokens (wanted-in to))
 
--- | The path of a link for signing in, and the address of the account that it's for.
+-- | The path of a link for signing in, and the email address of the account.
 data Link = { path: String, email: String }
 
--- | Make a link with which somebody can sign in once, for an application that can send it to them.
--- None if there's no active account with this address. Send it to the address that comes with it,
--- not to the one that somebody has typed.
+-- | Create a link for signing in once, so that the application can send it to somebody. The result
+-- is `None` if there is no active account with this email address. Send the link to the address in
+-- the result, and not to the one that somebody has entered.
 link: Db r -> (email: String) -> [IO, STM] Result Failure (Option Link)
 link db email = do
   found <-? account-called db email
@@ -134,17 +136,18 @@ link db email = do
       token <-? store/link db person.id
       Ok (Some (Link { path = "/sign-in/" <> token, email = person.email }))
 
--- | For the page of a row in the resource that has the accounts: a button that leads to a page for
--- making a link. It's only there for those who can do that. Use it as `more = link-button members`.
+-- | A button that leads to the page for creating a link, for the page of a row in the resource for
+-- accounts. It's only displayed to people who can create links. Use it as
+-- `more = link-button members`.
 link-button: Accounts person -> person -> Seen r -> Html
 link-button known me seen = html!{
   @if {known.may-invite me} {<p><a class="button" href={"/account/links/" <> id-text seen.row.id}>Make a link for signing in</a></p>}
 }
 
--- | `start` of `maratus/program`, for a program that can also make links. `lunch link
--- ada@example.org https://lunch.example.org` prints one for that account and this site, or for
--- `http://localhost:4000`. `maratus dev` prints one for the first account as long as nobody has
--- another way to sign in.
+-- | The same as `start` in `maratus/program`, with an additional command for creating links.
+-- `lunch link ada@example.org https://lunch.example.org` prints a link for this account and this
+-- site. Without an address, it's for `http://localhost:4000`. As long as there is no other way to
+-- sign in, `maratus dev` prints a link for the first account.
 start: Words -> Db r -> App s -> [IO, STM] Int
 start words db app = case words.plain of
   "link" : email : site -> do
@@ -172,7 +175,7 @@ gives-up why = do
   complain why
   1
 
--- | How to sign in for the first time, or nothing if somebody can already.
+-- | How to sign in for the first time, or an empty string if this has already been done.
 first-link: Words -> Db r -> [IO, STM] Result Failure String
 first-link words db = do
   unused <-? is-unused db

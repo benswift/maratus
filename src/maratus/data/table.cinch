@@ -1,18 +1,20 @@
--- Columns with types, conditions on them, and changes to a row that need no SQL.
+-- Typed columns, conditions on them, and changes to rows without writing SQL.
 --
--- `maratus schema` writes a module `schema` from a project's migrations. For a table `person`
--- it has
+-- `maratus schema` generates a module `schema` from the migrations of a project. For a table
+-- `person`, it contains
 --
--- - the type `Person`, which only tells tables apart, as in `Id Person` and `Table Person`. One
---   that Cinch has already gets another name: that of a table `option` is `OptionTable`
--- - `person`, whose fields are the columns, as in `person.joined-on: Field Person (Option Date)`
+-- - the type `Person`, which is only used for distinguishing tables, as in `Id Person` and
+--   `Table Person`. If a type with this name exists in Cinch, another name is used: that of a table
+--   `option` is `OptionTable`
+-- - the record `person`, with a field for each column, as in
+--   `person.joined-on: Field Person (Option Date)`
 -- - `person-table`
--- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type
---   `PersonState` and the record `person-state`, as in `person-state.draft: Choice PersonState`
+-- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type `PersonState` and
+--   the record `person-state`, as in `person-state.draft: Choice PersonState`
 --
--- So a column that the databases don't have doesn't compile, nor does one that's compared with
--- a value of another type, or an id that belongs to another table. A condition is SQL, and only
--- the database evaluates it. Lists, counts and changes use the same one.
+-- It's therefore a compile error to use a column that isn't in the databases, to compare it with a
+-- value of another type, or with the ID of a row in another table. A condition is SQL, and only
+-- evaluated by the database. The same condition can be used for lists, counts and changes.
 import data/string as string
 import data/time/date (Date)
 import data/time/date as date
@@ -37,7 +39,7 @@ export Given (..), give, add-row, change-rows, remove-rows, count-rows, put, cel
 
 -- Values
 
--- | One of the texts that a column can hold. The module of the columns has them all, as in
+-- | One of the possible strings in a column. All of them are in the module `schema`, as in
 -- `person-state.draft`.
 data Choice c
   | Choice String
@@ -46,11 +48,11 @@ instance Eq_Choice: Eq (Choice c)
   (==) (Choice one) (Choice other) = one == other
   (/=) (Choice one) (Choice other) = one /= other
 
--- | How a type is kept in a column. `rows` has compared the cells with `kind` before `get`
--- sees one, so what `get` makes of any other cell doesn't matter.
+-- | How values of a type are stored in a column. In `rows`, the cells are compared with `kind`
+-- before `get` is called, so the result of `get` for any other cell doesn't matter.
 data Held a = { kind: Kind, is-optional: Bool, put: a -> Cell, get: Cell -> a }
 
--- | For a column with whole numbers.
+-- | For a column with integers.
 whole: Held I64
 whole = Held
   { kind = Wholes, is-optional = False
@@ -60,7 +62,7 @@ whole = Held
       _ -> 0)
   }
 
--- | For a column with text.
+-- | For a column with strings.
 text: Held String
 text = Held
   { kind = Texts, is-optional = False
@@ -70,7 +72,7 @@ text = Held
       _ -> "")
   }
 
--- | For a column with true or false.
+-- | For a column with booleans.
 flag: Held Bool
 flag = Held
   { kind = Flags, is-optional = False
@@ -80,7 +82,7 @@ flag = Held
       _ -> False)
   }
 
--- | For a column with a day.
+-- | For a column with dates.
 day: Held Date
 day = Held
   { kind = Days, is-optional = False
@@ -90,7 +92,7 @@ day = Held
       _ -> date/min)
   }
 
--- | For a column with a day and a time, to the microsecond.
+-- | For a column with timestamps, in microseconds.
 moment: Held Timestamp
 moment = Held
   { kind = Moments, is-optional = False
@@ -100,7 +102,7 @@ moment = Held
       _ -> timestamp/epoch)
   }
 
--- | For a column with the number of a row, of its own table or of the one that it refers to.
+-- | For a column with the ID of a row, in the same table or in the one that the column refers to.
 id: Held (Id r)
 id = Held
   { kind = Wholes, is-optional = False
@@ -111,7 +113,7 @@ id = Held
       _ -> Id 0)
   }
 
--- | For a column that can only hold a few texts.
+-- | For a column that can only contain certain strings.
 choice: Held (Choice c)
 choice = Held
   { kind = Texts, is-optional = False
@@ -134,65 +136,66 @@ optional held = Held
 
 -- Tables
 
--- | What the migrations make. `rules` has the names of the constraints, each with the column
--- that it's about.
+-- | A table from the migrations. `rules` contains the names of the constraints, each with the
+-- column that it's about.
 data Table r = { name: String, columns: List (Column r), rules: List (String, String) }
 
--- | A column as the migrations made it.
+-- | A column from the migrations.
 data Column r = {
   table: String,
   name: String,
   kind: Kind,
   is-optional: Bool,
-  -- | Whether a new row can leave it out.
+  -- | Whether the column can be left out in a new row.
   has-default: Bool,
-  -- | The texts that it can hold, if the table says so.
+  -- | The possible strings, if they're restricted in the table.
   options: List String,
 }
 
--- | A column together with the type of its values.
+-- | A column with the type of its values.
 data Field r a = { column: Column r, held: Held a }
 
--- | A column that a new row can't leave out, and that can have any value of its type.
+-- | A column that can't be left out in a new row, and that can contain any value of its type.
 field: (table: String) -> (name: String) -> Held a -> Field r a
 field table name held = Field
   { column = Column { table, name, kind = held.kind, is-optional = held.is-optional, has-default = False, options = [] }
   , held
   }
 
--- | The same for a column that a new row can leave out.
+-- | The same for a column that can be left out in a new row.
 with-default: Field r a -> Field r a
 with-default field = Field { ..field, column = Column { ..field.column, has-default = True } }
 
--- | The same for a column that can only hold these texts.
+-- | The same for a column that can only contain these strings.
 one-of: List String -> Field r a -> Field r a
 one-of options field = Field { ..field, column = Column { ..field.column, options } }
 
--- | A reference that can be NULL as one that can't, for conditions and links that only look at
--- the rows where there is one, such as `its event-table (not-null talk.event-id) …`.
+-- | Convert a reference that can be NULL to one that can't, for conditions and links that are only
+-- about the rows with a reference, such as `its event-table (not-null talk.event-id) …`.
 not-null: Field r (Option (Id t)) -> Field r (Id t)
 not-null field = Field { column = field.column, held = id }
 
--- | A column in SQL, where the statement calls the table `row`.
+-- | A column in SQL, where `row` is the name of the table in the statement.
 place: (row: String) -> Column r -> String
 place row column = string/concat-all ["\"", row, "\".\"", column.name, "\""]
 
 -- Conditions
 
--- | Something that's true or false of a row, and never NULL. Then `not-so` is always the
--- opposite. The function gets the name that the statement has for the table.
+-- | A condition that is true or false for a row, and never NULL, so that `not-so` is always the
+-- opposite. The argument of the function is the name of the table in the statement.
 data Condition r
   | Condition (String -> Sql)
 
--- | The condition as SQL, in brackets, for a statement that calls the table `row`.
+-- | The condition as SQL, in brackets, for a statement in which `row` is the name of the table.
 written: Condition r -> (row: String) -> Sql
 written (Condition sql) row = sql row
 
--- | With `None`, it's for the rows where the column is NULL.
+-- | Whether a column has this value. With `None`, it's whether the column is NULL.
 is: Field r a -> a -> Condition r
 is field value = compared " = " field.column (field.held.put value)
 
--- | For a column of which only the kind is known, as on a page that's made from a declaration.
+-- | The same for a column of which only the kind is known, such as on a page that is generated from
+-- a declaration.
 equals: Column r -> Cell -> Condition r
 equals = compared " = "
 
@@ -219,23 +222,23 @@ compared sign column cell = Condition (\row -> case cell of
     if column.is-optional then [Say (string/concat-all ["(", place row column, " IS NOT NULL AND ", place row column, sign]), Put cell, Say ")"]
       else [Say (string/concat-all ["(", place row column, sign]), Put cell, Say ")"])
 
--- | Whether a column has one of these. For an empty list, it doesn't.
+-- | Whether the value of a column is in the list. For an empty list, this is always false.
 among: Field r a -> List a -> Condition r
 among field values = any-of (map (\value -> is field value) values)
 
--- | The rows that meet both conditions.
+-- | The rows for which both conditions are true.
 both: Condition r -> Condition r -> Condition r
 both one other = all-of [one, other]
 
--- | The rows that meet at least one of two conditions.
+-- | The rows for which at least one of two conditions is true.
 either-of: Condition r -> Condition r -> Condition r
 either-of one other = any-of [one, other]
 
--- | Every row meets an empty list of conditions.
+-- | An empty list of conditions is true for every row.
 all-of: List (Condition r) -> Condition r
 all-of conditions = Condition (\row -> together " AND " "(1 = 1)" (map (\one -> written one row) conditions))
 
--- | No row meets an empty list of conditions.
+-- | An empty list of conditions is false for every row.
 any-of: List (Condition r) -> Condition r
 any-of conditions = Condition (\row -> together " OR " "(1 = 0)" (map (\one -> written one row) conditions))
 
@@ -245,26 +248,26 @@ together between none all = case all of
   [one] -> one
   one : rest -> Say "(" : then-say (append one (concat-map (\other -> Say between : other) rest)) ")"
 
--- | The rows that don't meet a condition.
+-- | The rows for which a condition is false.
 not-so: Condition r -> Condition r
 not-so condition = Condition (\row -> Say "(NOT " : then-say (written condition row) ")")
 
 then-say: Sql -> String -> Sql
 then-say sql words = append sql [Say words]
 
--- | Whether the row that this one refers to meets a condition, such as
+-- | Whether a condition is true for the row that this one refers to, such as
 -- `its account-table person.owner-id (is account.active True)`.
 its: Table t -> Field r (Id t) -> Condition t -> Condition r
 its table field condition = Condition (\row ->
   exists table.name (nested row table.name) (string/concat-all ["\"", nested row table.name, "\".\"id\" = ", place row field.column]) condition)
 
--- | Whether there's a row that refers to this one and meets a condition, such as
+-- | Whether there is a row that refers to this one, and for which a condition is true, such as
 -- `has authorship-table authorship.publication-id (is authorship.person-id somebody)`.
 has: Table t -> Field t (Id r) -> Condition t -> Condition r
 has table field condition = Condition (\row ->
   exists table.name (nested row table.name) (string/concat-all [place (nested row table.name) field.column, " = \"", row, "\".\"id\""]) condition)
 
--- | A name for the row of a subquery. It's longer than the one outside, so it's another one.
+-- | A name for the row of a subquery. It's longer than the one outside, so the two are different.
 nested: String -> String -> String
 nested row table = string/concat-all [row, "_", table]
 
@@ -274,7 +277,7 @@ exists table row link condition =
 
 -- Policies
 
--- | Which rows somebody may see, or do something with.
+-- | The rows that somebody can see, or on which they can perform an action.
 data Reach r
   | Nothing
   | Everything
@@ -305,7 +308,7 @@ data Given r = { column: Column r, cell: Cell }
 give: Field r a -> a -> Given r
 give field value = Given { column = field.column, cell = field.held.put value }
 
--- | Add a row, and get its id. Outside a transaction, each of these is one by itself.
+-- | Add a row, and return its ID. Outside a transaction, each call is a transaction by itself.
 add-row: Db r -> Table t -> List (Given t) -> [IO, STM] Result Failure (Id t)
 add-row db table values = do
   let
@@ -322,7 +325,7 @@ add-row db table values = do
     [[Whole number]] -> Ok (Id number)
     _ -> Err (Fault "an INSERT gave no id")
 
--- | Change the rows that meet a condition, and count them.
+-- | Change the rows for which a condition is true, and return the number of them.
 change-rows: Db r -> Table t -> List (Given t) -> Condition t -> [IO, STM] Result Failure I64
 change-rows db table values condition = change db (joined
   [[Say (string/concat-all ["UPDATE \"", table.name, "\" SET "])]
@@ -331,12 +334,12 @@ change-rows db table values condition = change db (joined
   , written condition table.name
   ])
 
--- | Delete the rows that meet a condition, and count them.
+-- | Delete the rows for which a condition is true, and return the number of them.
 remove-rows: Db r -> Table t -> Condition t -> [IO, STM] Result Failure I64
 remove-rows db table condition =
   change db (Say (string/concat-all ["DELETE FROM \"", table.name, "\" WHERE "]) : written condition table.name)
 
--- | How many rows of a table meet a condition.
+-- | The number of rows in a table for which a condition is true.
 count-rows: Db r -> Table t -> Condition t -> [IO, STM] Result Failure I64
 count-rows db table condition = do
   found <-? rows db [Wholes] (Say (string/concat-all ["SELECT count(*) FROM \"", table.name, "\" WHERE "]) : written condition table.name)
@@ -350,7 +353,7 @@ count-rows db table condition = do
 put: Held a -> a -> Sql
 put held value = [Put (held.put value)]
 
--- | A value in a row that a statement gives. `rows` has checked that there are as many cells as
--- kinds.
+-- | A value in a row that was returned by a statement. In `rows`, it has already been checked that
+-- there are as many cells as kinds.
 cell-at: Held a -> (at: Nat) -> List Cell -> a
 cell-at held at cells = held.get (maybe (Empty held.kind) identity (nth at cells))

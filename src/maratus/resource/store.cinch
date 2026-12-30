@@ -1,9 +1,10 @@
--- Reading the rows of a resource and doing its actions, on both databases.
+-- Reading the rows of a resource and performing its actions, on both databases.
 --
--- Whoever asks is always a parameter. What they may see goes into the SQL of each list, count,
--- choice and single read, before anything is cut into pages. An action checks it again in its
--- transaction, together with its own policy and the version of the row. So a direct call, a
--- form and an event of an open page all pass the same checks.
+-- The person is always an argument. The condition for the rows that they can see is part of the SQL
+-- for each list, each count, each choice and each single row, before the result is divided into
+-- pages. In the transaction of an action, it's checked again, together with the policy of the
+-- action and the version of the row. The same checks therefore apply to a direct call, a form and
+-- an event of an open page.
 import algebra/semigroup
 import data/hash-map as table
 import data/json
@@ -47,23 +48,23 @@ export topic-of, news-ids, changed-rows
 
 -- Rows
 
--- | How many rows of a link each row of a list has.
+-- | The number of rows of a link that are read for each row of a list.
 few-links: I64
 few-links = 5
 
--- | How many a single row has. An action can't replace the rows of a link that has more than
--- that, because its form doesn't show them all.
+-- | The number of rows of a link that are read for a single row. If there are more, they can't be
+-- replaced by an action, because not all of them are in the form.
 most-links: I64
 most-links = 200
 
--- | A piece of a SELECT.
+-- | A part of a SELECT.
 data Part = { kind: Kind, sql: Sql }
 
 quoted: String -> String
 quoted name = string/concat-all ["\"", name, "\""]
 
--- | What to read of a row: its id, version and title, then some columns, the titles of the
--- rows that these refer to, and whether each action is allowed.
+-- | The parts of a row to select: the ID, the version and the title, then some columns, the titles
+-- of the rows that these refer to, and whether each action is allowed.
 parts: Resource actor r -> actor -> List (Column r) -> List (Action actor r) -> List Part
 parts about actor columns acts =
   let
@@ -76,14 +77,14 @@ parts about actor columns acts =
     , map (\act -> Part { kind = Flags, sql = written (scoped (act.allows actor)) table }) acts
     ]
 
--- In a statement, `other row` is a row that another one refers to or is linked with, and
--- `link row` is one of the table between them. With the space, no table has the same name.
+-- In a statement, `other row` is a row that another one refers to or is linked with, and `link row`
+-- is a row of the table between them. No table has the same name, because of the space.
 
--- | Those of some columns that refer to other rows.
+-- | The columns in this list that refer to other rows.
 referring: Resource actor r -> List (Column r) -> List (Column r, Target actor)
 referring about columns = filter (\(column, _) -> any (\one -> one.name == column.name) columns) (references about.inputs)
 
--- | The title of the row with this id, or NULL if somebody may not see it.
+-- | The title of the row with this ID, or NULL if this person can't see it.
 title-of: actor -> Target actor -> (id: String) -> Sql
 title-of actor to id = joined
   [[Say (string/concat-all ["(SELECT \"other row\".", quoted to.title, " FROM ", quoted to.table, " AS \"other row\" WHERE \"other row\".\"id\" = ", id, " AND "])]
@@ -94,7 +95,7 @@ title-of actor to id = joined
 select: List Part -> (from: String) -> Sql
 select wanted from = joined [[Say "SELECT "], listed (map (\part -> part.sql) wanted), [Say (string/concat-all [" FROM ", quoted from, " WHERE "])]]
 
--- | The row from the cells that `parts` has selected.
+-- | Convert the cells that were selected with `parts` to a row.
 read-seen: Resource actor r -> List (Column r) -> List (Action actor r) -> List Cell -> Option (Seen r)
 read-seen about columns acts cells = case cells of
   Whole id : Whole version : title : rest ->
@@ -115,29 +116,30 @@ read-seen about columns acts cells = case cells of
 count-of: List a -> Nat
 count-of list = foldl (\count _ -> count + 1) 0 list
 
--- | The actions that need a row.
+-- | The actions for existing rows.
 on-rows: Resource actor r -> List (Action actor r)
 on-rows about = filter (\act -> act.does /= Adds) about.actions
 
--- | The row with this id, if this person may see it.
+-- | The condition for the row with this ID, if this person can see it.
 visible: Resource actor r -> actor -> Id r -> Condition r
 visible about actor id = both (is (row-id about.known.table) id) (scoped (about.known.seen actor))
 
--- | One row with all its columns, and up to 200 rows of each link, or `NotFound` if this person
--- can't see it.
+-- | One row with all columns and up to 200 rows of each link, or `NotFound` if this person can't
+-- see it.
 one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Seen t)
 one db about actor id = do
   found <-? meeting db about actor about.known.table.columns (on-rows about) (visible about actor id) []
   whole <-? with-links db (links-in about.inputs) actor most-links found
   maybe (Err NotFound) (\seen -> Ok seen) (head whole)
 
--- | What one row has in a column, if this person may see it.
+-- | The value of a column in one row, if this person can see the row.
 cell-of: Db r -> Resource actor t -> actor -> Id t -> Column t -> [IO, STM] Result Failure (Option Cell)
 cell-of db about actor id column = do
   found <-? meeting db about actor [column] [] (visible about actor id) []
   Ok (maybe None (\seen -> lookup column.name seen.row.cells) (head found))
 
--- | The rows that meet a condition. The last part of the statement can sort and cut them.
+-- | The rows for which a condition is true. The last argument is the end of the statement, where
+-- they can be sorted and limited.
 meeting: Db r -> Resource actor t -> actor -> List (Column t) -> List (Action actor t) -> Condition t -> Sql -> [IO, STM] Result Failure (List (Seen t))
 meeting db about actor columns acts condition ending = do
   let
@@ -148,7 +150,7 @@ meeting db about actor columns acts condition ending = do
 
 -- Links
 
--- | Give rows the other rows that belong to them, up to this many of each link.
+-- | Add the linked rows to these rows, up to this number for each link.
 with-links: Db r -> List (String, Link actor) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
 with-links db links actor limit seen = case (links, seen) of
   ([], _) -> Ok seen
@@ -165,10 +167,11 @@ with-links db links actor limit seen = case (links, seen) of
 number-of: Id r -> I64
 number-of (Id number) = number
 
--- | A row that belongs to another, and how many of them that one has.
+-- | A linked row, the ID of the row that it belongs to, and the number of all rows that belong to
+-- that one.
 data Belonging = { owner: I64, id: I64, title: String, total: I64 }
 
--- | For each of these rows, the first of those that belong to it and that somebody may see.
+-- | For each of these rows, the first linked rows that this person can see.
 link-rows: Db r -> Link actor -> actor -> (limit: I64) -> List I64 -> [IO, STM] Result Failure (List Belonging)
 link-rows db link actor limit owners = do
   let
@@ -194,39 +197,38 @@ link-rows db link actor limit owners = do
 
 -- Lists
 
--- | What somebody looks for in a list, and which page of it they want.
+-- | What somebody searches for in a list, and the page of the result.
 data Search = {
   words: String,
-  -- | Values for some of the inputs that the list can be narrowed by, or ids for a link.
+  -- | Values of the inputs for filtering the list, or IDs for a link.
   only: List (String, String),
-  -- | The column to sort by, and whether the last comes first. With an empty name, or one that
-  -- isn't for sorting, the list has its usual order.
+  -- | The column for sorting, and whether the order is descending. If the name is empty, or isn't
+  -- that of a column for sorting, the list is in the default order.
   by: String,
   falling: Bool,
-  -- | From 1.
+  -- | The number of the page, starting with 1.
   page: I64,
 }
 
--- | The first page of all rows, in the usual order.
+-- | The first page of all rows, in the default order.
 everything: Search
 everything = Search { words = "", only = [], by = "", falling = False, page = 1 }
 
--- | One page of what a search finds.
+-- | One page of the result of a search.
 data Found r = {
   rows: List (Seen r),
-  -- | How many there are on all pages.
+  -- | The number of rows on all pages.
   total: I64,
-  -- | How many there are for each option of the column that the resource counts by, whatever
-  -- the search says about that column.
+  -- | The number of rows for each option of the tallied column, without the filter for that column.
   tally: List (String, I64),
 }
 
--- | How many rows are on a page of a list.
+-- | The number of rows on a page of a list.
 page-size: I64
 page-size = 25
 
--- | The rows that somebody may see and that a search finds: one page of them, and how many
--- there are.
+-- | One page of the rows that match a search and that this person can see, and the total number of
+-- them.
 find-rows: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (Found t)
 find-rows db about actor search = do
   let
@@ -238,7 +240,7 @@ find-rows db about actor search = do
   whole <-? with-links db (links-in shown) actor few-links found
   Ok (Found { rows = whole, total, tally })
 
--- | How many rows a search finds, and how many there are for each option.
+-- | The number of rows that match a search, and the number for each option.
 numbers: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
 numbers db about actor search = do
   total <-? count-rows db about.known.table (searched about actor search)
@@ -247,7 +249,7 @@ numbers db about actor search = do
     column : _ -> counted db about column (searched about actor ({ ..search, only = filter (\(name, _) -> name /= column.name) search.only })))
   Ok (total, tally)
 
--- | The rows that this person may see and that meet a search.
+-- | The condition for the rows that match a search and that this person can see.
 searched: Resource actor r -> actor -> Search -> Condition r
 searched about actor search = all-of
   [scoped (about.known.seen actor)
@@ -255,9 +257,9 @@ searched about actor search = all-of
   , all-of (map (\(name, text) -> with-value about actor name text) search.only)
   ]
 
--- | The rows where a column has this value, or that are linked with the row that has this id. A
--- name that the list can't be narrowed by is ignored. A value that the column can't have finds
--- nothing, and neither does the id of a row that this person can't see.
+-- | The condition for the rows with this value in a column, or for those that are linked with the
+-- row with this ID. A name for which there is no filter is ignored. If the value can't be in the
+-- column, or if it's the ID of a row that this person can't see, no row is found.
 with-value: Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
 with-value about actor name text = case input-called about name of
   Some input | text /= "" && can-narrow input -> case (input.source, parsed input text) of
@@ -283,11 +285,11 @@ refers-to-seen: actor -> Target actor -> Column r -> Condition r
 refers-to-seen actor to column = Condition (\row -> joined
   [[Say "("], title-of actor to (place row column), [Say " IS NOT NULL)"]])
 
--- | The column that a search sorts by, and whether the last comes first.
+-- | The column by which the result of a search is sorted, and whether the order is descending.
 order-of: Resource actor r -> Search -> (String, Bool)
 order-of about search = if can-sort about search.by then (search.by, search.falling) else usual-order about
 
--- | The id makes the order the same each time.
+-- | The rows are also sorted by ID, so that the order is always the same.
 sorting: Resource actor r -> actor -> Search -> Sql
 sorting about actor search =
   let
@@ -316,7 +318,7 @@ counted db about column condition = do
     [Words option, Whole count] -> Some (option, count)
     _ -> None)) found)
 
--- | Some rows of a list as they are now, without those that this person can't see any more.
+-- | The current version of some rows in a list, without those that this person can't see any more.
 again: Db r -> Resource actor t -> actor -> List (Id t) -> [IO, STM] Result Failure (List (Seen t))
 again db about actor ids = case ids of
   [] -> Ok []
@@ -327,8 +329,8 @@ again db about actor ids = case ids of
     found <-? meeting db about actor (columns-in shown) (on-rows about) (both any-one (scoped (about.known.seen actor))) []
     with-links db (links-in shown) actor few-links found
 
--- | The rows that somebody can choose from for a column or a link, by title. A search
--- narrows them down.
+-- | The rows that somebody can choose for a column or a link, sorted by title. They can be filtered
+-- with a search.
 choices: Db r -> Target actor -> actor -> (search: String) -> (limit: I64) -> [IO, STM] Result Failure (List (I64, String))
 choices db to actor search limit = titled db to
   (joined [to.seen actor "other row", [Say " AND "], to.matching search "other row"])
@@ -355,14 +357,14 @@ titled db to condition ending = do
 
 -- Actions
 
--- | A row to do something with, and the version that somebody saw of it.
+-- | A row for an action, and the version of it that somebody has seen.
 data Chosen r = { id: Id r, version: I64 }
 
--- | The same for a field of a form, such as `12:3`.
+-- | The same as a string for a form field, such as `12:3`.
 chosen-text: Chosen r -> String
 chosen-text one = string/concat-all [string/from-i64 (number-of one.id), ":", string/from-i64 one.version]
 
--- | The rows that the fields with this name have.
+-- | The rows in the form fields with this name.
 chosen-in: (name: String) -> List (String, String) -> List (Chosen r)
 chosen-in name given = filter-map (\(field, text) -> if field /= name then None
   else case split ":" text of
@@ -371,30 +373,31 @@ chosen-in name given = filter-map (\(field, text) -> if field /= name then None
       _ -> None)
     _ -> None) given
 
--- | Values for an action from a program, which have types.
+-- | Convert typed values to strings, for an action that is performed by a program.
 asked: List (Given r) -> List (String, String)
 asked given = map (\one -> (one.column.name, shown-text one.cell)) given
 
--- | Why it didn't happen, and with which row if there was one.
+-- | Why an action wasn't performed, and the row that caused it, if there is one.
 data Trouble r = { with-row: Option (Id r, String), why: Problem r }
 
--- | What an action has added, changed or deleted.
+-- | The rows that were added, changed or deleted by an action.
 data Done r = {
   ids: List (Id r),
-  -- | For open pages, after the transaction: one message, or none if there were no rows. It
-  -- says which rows changed, and not how, because not everybody may see the same.
+  -- | Messages for open pages, to be sent after the transaction: one message, or none if there were
+  -- no rows. It's only about which rows have changed, and not about how, because not everybody may
+  -- be allowed to see the same.
   news: List Message,
 }
 
--- | Do the action with this name with these rows, all or none. One that adds a row takes no
--- others. `given` has the values for what the action asks for, by the names of the inputs, as
--- texts. Those for a link are ids in their order, such as `12,5`.
+-- | Perform the action with this name on all of these rows, or on none. For an action that adds a
+-- row, the list of rows has to be empty. `given` contains the values for the inputs of the action
+-- by name, as strings. The value for a link is a list of IDs in their order, such as `12,5`.
 act: Db r -> Resource actor t -> (name: String) -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
 act db about name actor chosen given = case action-called about name of
   Some doing -> perform db about doing actor chosen given
   None -> Err (general (Failed (Fault (string/concat-all ["the resource ", about.known.name, " has no action called ", name]))))
 
--- | The same with an action that the resource needn't have.
+-- | The same with an action that doesn't have to be part of the resource.
 perform: Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
 perform db about doing actor chosen given = case (doing.allows actor, prepared about doing given) of
   (Nothing, _) -> Err (general Refused)
@@ -423,26 +426,27 @@ perform db about doing actor chosen given = case (doing.allows actor, prepared a
 general: Problem r -> Trouble r
 general why = Trouble { with-row = None, why }
 
--- | A failure of the database that has nothing to do with what somebody asked for.
+-- | Convert a database failure that is independent of the values of the action.
 lifted: Result Failure a -> Result (Trouble r) a
 lifted outcome = map-err (\why -> general (Failed why)) outcome
 
--- | One that may have to do with it, such as a text that another row has already.
+-- | Convert a database failure that may be caused by these values, such as a string that already
+-- exists in another row.
 kept: Job actor r -> Result Failure a -> Result (Trouble r) a
 kept job outcome = map-err (\why -> general (from-failure job.about job.doing why)) outcome
 
--- | All that a transaction needs to know.
+-- | The data for the transaction of an action.
 data Job actor r = {
   about: Resource actor r,
   doing: Action actor r,
   actor: actor,
-  -- | What somebody gives it, and what it sets by itself.
+  -- | The values that were passed to the action, and those that are set automatically.
   given: List (Given r),
   links: List (String, Link actor, List I64),
   sets: List (Given r),
 }
 
--- In what follows, a transaction is under way.
+-- The functions below are called within a transaction.
 
 add: Db r -> Job actor t -> [IO, STM] Result (Trouble t) (Done t)
 add db job = do
@@ -455,14 +459,15 @@ add db job = do
     others <-? check-outcome db job.about id
     Ok (Done { ids = [id], news = news-of job [id] (append touched others) })
 
--- | The news is about all of them at once.
+-- | There is one message for all of the rows.
 with-each: Db r -> Job actor t -> List (Chosen t) -> [IO, STM] Result (Trouble t) (Done t)
 with-each db job chosen = do
   touched <-? each-ok (with-one db job) chosen
   let ids = map (\one -> one.id) chosen
   Ok (Done { ids, news = news-of job ids (concat-map identity touched) })
 
--- | It gives the other rows that this one refers to or is linked with, before and after.
+-- | The result contains the other rows that this one refers to or is linked with, before and after
+-- the action.
 with-one: Db r -> Job actor t -> Chosen t -> [IO, STM] Result (Trouble t) (List (String, I64))
 with-one db job chosen = do
   let about = job.about
@@ -479,7 +484,8 @@ with-one db job chosen = do
           Ok (append touched (referred about before.row))
     _ -> Err (general Missing)
 
--- | The row that a statement may touch: this version of it, if the policies still allow it.
+-- | The condition for the row in a statement: this version of it, if the action is still allowed by
+-- the policies.
 target-row: Job actor t -> Row t -> Condition t
 target-row job before = all-of
   [is (row-id job.about.known.table) before.id
@@ -500,12 +506,12 @@ alter db job before = do
   others <-? check-outcome db about before.id
   Ok (append touched others)
 
--- | Another program can have changed the row since this one looked.
+-- | The row may have been changed by another program after it was read.
 was-there: (count: I64) -> Result (Trouble r) Unit
 was-there count = if count == 1 then Ok () else Err (general (Failed (Busy "the row changed meanwhile")))
 
--- | What happens to the rows that refer to this one is up to the migrations: they go too, or
--- the database keeps this one.
+-- | What happens to the rows that refer to this one is defined in the migrations: they're deleted
+-- as well, or this row can't be deleted.
 remove: Db r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (String, I64))
 remove db job before = do
   let about = job.about
@@ -514,7 +520,7 @@ remove db job before = do
   _ <-? was-there removed
   Ok (linked-with about links)
 
--- | The row as it is, whoever asks.
+-- | The current version of a row, independently of the person.
 plain-row: Db r -> Resource actor t -> Id t -> [IO, STM] Result Failure (Option (Row t))
 plain-row db about id = do
   let columns = about.known.table.columns
@@ -532,9 +538,8 @@ plain-row db about id = do
         _ -> 0
     in Row { id, version, cells = named }) (head found))
 
--- | Check the row as the action has left it, and give the rows that it refers to or is linked
--- with. Pages that show those can be about to show this one for the first time, such as after
--- it's published.
+-- | Check the row after the action, and return the rows that it refers to or is linked with. It may
+-- have to be displayed on their pages for the first time, such as after it's published.
 check-outcome: Db r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
 check-outcome db about id = do
   after <-? plain-row db about id |> lifted
@@ -545,16 +550,16 @@ check-outcome db about id = do
       [] -> Ok (append (referred about row) (linked-with about links))
       wrong -> Err (general (Invalid wrong))
 
--- | The ids of the rows of each link, whoever asks.
+-- | The IDs of the rows of each link, independently of the person.
 all-links: Db r -> List (String, Link actor) -> Id t -> [IO, STM] Result Failure (List (String, List I64))
 all-links db links id = each-ok (\(name, link) -> map (\ids -> (name, ids)) (linked-ids db link id)) links
 
--- | The rows of these links, each with the name of its resource.
+-- | The rows of these links, each with the name of the resource.
 linked-with: Resource actor r -> List (String, List I64) -> List (String, I64)
 linked-with about links = concat-map (\(name, link) -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup name links))) (links-in about.inputs)
 
--- | Whoever changes a column to refer to another row has to see that one. It can keep what it
--- had.
+-- | To set a column to another row, the person has to be able to see that row. This isn't checked
+-- if the value hasn't changed.
 only-seen: Db r -> Job actor t -> (before: Option (Row t)) -> [IO, STM] Result (Trouble t) Unit
 only-seen db job before = do
   let
@@ -580,9 +585,9 @@ referred about row = filter-map (\(column, to) -> (case lookup column.name row.c
   Some (Whole id) -> Some (to.name, id)
   _ -> None)) (references about.inputs)
 
--- | Give a row these links in place of those that it has. Links to rows that this person can't
--- see stay, and keep their place in the list. To name such a row is an error, whether it's
--- linked or not, so that nobody finds out by trying. It gives the rows whose links changed.
+-- | Replace the links of a row. Links to rows that this person can't see are kept, at the same
+-- position in the list. The ID of such a row is an error, whether it's linked or not, so that
+-- nobody can find out by trying. The result contains the rows whose links have changed.
 link-all: Db r -> Job actor t -> Id t -> List (String, Link actor, List I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
 link-all db job id wanted = do
   touched <-? each-ok (\(name, link, chosen) -> map (map (\one -> (link.to.name, one))) (relink db job name link id (nub chosen))) wanted
@@ -606,7 +611,7 @@ relink db job name link id chosen = do
       _ <-? (if is-empty after then Ok 0 else change db (link-insert link id after)) |> lifted
       Ok (nub (append (filter (\one -> not (elem one after)) old) after))
 
--- | Put the ids that weren't shown back where they were.
+-- | Insert the IDs that weren't displayed at the positions where they were before.
 with-hidden: (at: Nat) -> (old: List I64) -> (shown: I64 -> Bool) -> List I64 -> List I64
 with-hidden at old shown list = case old of
   [] -> list
@@ -638,7 +643,7 @@ numbered-from at make all = case all of
   [] -> []
   first : rest -> make at first : numbered-from (wrapping-add-i64 at 1) make rest
 
--- | A failure of the database in terms of the resource.
+-- | Convert a database failure to a message for people, if it's caused by a constraint.
 from-failure: Resource actor r -> Action actor r -> Failure -> Problem r
 from-failure about doing failure = case failure of
   Taken rule -> Invalid [blamed about rule "Another one has this already."]
@@ -646,9 +651,9 @@ from-failure about doing failure = case failure of
   Dangling _ -> Invalid [("", if doing.does == Removes then "Other entries still refer to this, so it can't be deleted." else "It refers to something that isn't there any more.")]
   _ -> Failed failure
 
--- | The input that a constraint is about, and what to say: what one explains, or the usual words
--- for the column that the table names. For a column that can't be empty, the databases name the
--- column itself.
+-- | The input for a constraint, and the message: the one that was set with `explained`, or
+-- otherwise the default message for the column in the constraint. If the column can't be NULL, the
+-- name in the failure is that of the column itself.
 blamed: Resource actor r -> (rule: String) -> (usual: String) -> (String, String)
 blamed about rule usual =
   let
@@ -656,14 +661,14 @@ blamed about rule usual =
     explaining = \input -> map (\words -> (input.name, words)) (lookup rule input.explains)
   in maybe (column, usual) identity (find-map explaining about.inputs)
 
--- News
+-- Messages
 
 -- | The topic of a single row, such as `people:12`.
 topic-of: (name: String) -> (id: I64) -> String
 topic-of name id = string/concat-all [name, ":", string/from-i64 id]
 
--- | A message for lists, by the name of the resource, and for the pages of these rows and of
--- the others that they touch. Its body says which rows it's about, without the others.
+-- | A message for the lists of the resource, for the pages of these rows, and for the pages of the
+-- other rows in `touched`. The body contains the IDs of these rows, but not of the others.
 news-of: Job actor r -> List (Id r) -> (touched: List (String, I64)) -> List Message
 news-of job ids touched =
   let
@@ -674,18 +679,19 @@ news-of job ids touched =
     topics = map (\(resource-name, id) -> topic-of resource-name id) rows
   in if is-empty ids then [] else [Message { topics = name : without-repeats topics, body }]
 
--- | `nub` compares each with all others, and a tag can have thousands of rows.
+-- | Remove duplicates. In `nub`, each string would be compared with all others, and there can be
+-- thousands of rows with the same tag.
 without-repeats: List String -> List String
 without-repeats all = table/keys (foldl (\known one -> table/insert-str one () known) table/empty all)
 
--- | The rows of a resource that an action has changed, if the message is about that.
+-- | The rows of a resource that were changed by an action, if the message is about that.
 news-ids: (name: String) -> Message -> List I64
 news-ids name news = case news.body of
   JObj "of" (JStr other) (JObj "ids" ids _) | other == name -> numbers-in ids
   _ -> []
 
--- | The topics of the rows that an action has changed. For any other message, it's all of its
--- topics.
+-- | The topics of the rows that were changed by an action. For any other message, these are all of
+-- its topics.
 changed-rows: Message -> List String
 changed-rows news = case news.body of
   JObj "of" (JStr name) (JObj "ids" ids _) -> map (\id -> topic-of name id) (numbers-in ids)

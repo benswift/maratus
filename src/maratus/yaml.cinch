@@ -1,6 +1,6 @@
--- YAML, with the line of each value, so that a mistake in a file can be pointed at. libyaml
--- parses it, and the numbers here are places in its records, such as 56 for the line where a
--- node starts. They're the same on every system with 64 bits.
+-- A YAML parser that returns the line of each value, so that error messages can refer to it. It's
+-- based on libyaml. The numbers in this module are offsets in its structs, such as 56 for the line
+-- on which a node starts. They're the same on all 64-bit systems.
 import data/bytes as bytes
 import data/char (is-ascii-digit)
 import data/hash-map as table
@@ -15,11 +15,11 @@ import maratus/words (replace, split, whole-number)
 
 export Value (..), Content (..), Field (..), Mistake (..), read
 
--- | A value, and the line that it starts on.
+-- | A value, and the line on which it starts.
 data Value = { line: Nat, content: Content }
 
--- | A plain `no`, a date and a version such as `1.2.3` are all `Words`, and so is a number
--- that doesn't fit.
+-- | A plain `no`, a date, and a version such as `1.2.3` are all `Words`, and so is a number that is
+-- too large.
 data Content
   | Nothing
   | Flag Bool
@@ -32,7 +32,7 @@ data Content
 -- | A name and its value in a mapping.
 data Field = { name: String, value: Value }
 
--- | What's wrong with the YAML, and in which line.
+-- | An error in the YAML, with its line.
 data Mistake = { at: Nat, what: String }
 
 foreign import ccall "yaml_parser_initialize" start-parser: I64 -> [IO] I32
@@ -44,7 +44,7 @@ foreign import ccall "yaml_document_get_root_node" root-of: I64 -> [IO] I64
 foreign import ccall "yaml_document_get_node" node-of: (document: I64) -> (number: I32) -> [IO] I64
 foreign import ccall "yaml_document_delete" end-document: I64 -> [IO] Unit
 
--- | Read one document. Its first line has this number.
+-- | Parse a single document. `first-line` is the number of its first line.
 #[inline(never)]
 read: (first-line: Nat) -> String -> [IO] Result Mistake Value
 read first-line source = do
@@ -69,7 +69,7 @@ only-document first-line parser = do
     if root == 0 then Ok () else wrong first-line root "there's a second document here")
   Ok found
 
--- | Do something with the next document and its first node, which is 0 at the end of the text.
+-- | Call a function with the next document and its root node, which is 0 at the end of the text.
 next-document: Nat -> (parser: I64) -> ((document: I64) -> (root: I64) -> [IO] Result Mistake a) -> [IO] Result Mistake a
 next-document first-line parser use = do
   document <- zeroed 104
@@ -82,8 +82,8 @@ next-document first-line parser use = do
   free document
   found
 
--- | What the parser says is wrong. If it couldn't even read the characters, it only says where
--- it is.
+-- | The error message of the parser. If the characters can't be decoded, only the position is
+-- known.
 broken: Nat -> (parser: I64) -> [IO] Result Mistake a
 broken first-line parser = do
   error <- int-at parser 0
@@ -94,8 +94,8 @@ broken first-line parser = do
   let (is-from-start, words) = maybe (False, if what == "" then "this isn't YAML" else what) identity (lookup what usual-mistakes)
   Err (Mistake { at = first-line + count (if is-from-start then start else here), what = words })
 
--- | What the parser says of the usual mistakes, whether that's about the line where something
--- starts that has no end, and the same for people who don't know the words of YAML.
+-- | The parser's messages for common errors, whether the error is reported for the line on which
+-- the unfinished element starts, and an explanation without the terminology of YAML.
 usual-mistakes: List (String, (Bool, String))
 usual-mistakes =
   [("mapping values are not allowed in this context", (False, "this : is out of place. A name starts at the left and has a space after its colon, and a text with a colon in it needs quotes"))
@@ -125,11 +125,11 @@ wrong first-line node what = do
 count: I64 -> Nat
 count number = maybe 0 identity (nat/checked-from-i64 number)
 
--- | Where this is: how many values deep in which document.
+-- | The current document, and the nesting depth in it.
 data Walk = { first-line: Nat, document: I64, depth: Nat }
 
--- | The value of a node, and how many there are with it. An alias counts as all that it
--- stands for, because a short text can have a lot of them.
+-- | The value of a node, and the total number of values so far. For an alias, all values that it
+-- refers to are counted, because a short text can represent a huge number of them.
 #[diverges]
 value: Walk -> (node: I64) -> (seen: Nat) -> [IO] Result Mistake (Value, Nat)
 value walk node seen =
@@ -152,7 +152,7 @@ value walk node seen =
         fields inside start end seen table/empty [])
     Ok (Value { line = walk.first-line + count line, content }, after)
 
--- | A sequence has the numbers of its nodes, with four bytes for each.
+-- | A sequence contains the numbers of its nodes, with four bytes for each.
 #[diverges]
 items: Walk -> (at: I64) -> (end: I64) -> (seen: Nat) -> List Value -> [IO] Result Mistake (Content, Nat)
 items walk at end seen found =
@@ -161,7 +161,7 @@ items walk at end seen found =
     (one, after) <-? value walk node (seen + 1)
     items walk (wrapping-add-i64 at 4) end after (one : found)
 
--- | A mapping has a pair of numbers for each field.
+-- | A mapping contains a pair of numbers for each field.
 #[diverges]
 fields: Walk -> (at: I64) -> (end: I64) -> (seen: Nat) -> table/HashMap String Unit -> List Field -> [IO] Result Mistake (Content, Nat)
 fields walk at end seen names found =
@@ -188,7 +188,7 @@ text-of node start = do
   raw <- bytes-at start size
   maybe "" identity (string/from-bytes raw)
 
--- | Only a plain scalar without a tag can be something other than words.
+-- | Only a plain scalar without a tag can be something other than a string.
 scalar: (node: I64) -> (start: I64) -> [IO] Content
 scalar node start = do
   words <- text-of node start
@@ -198,8 +198,8 @@ scalar node start = do
     name <- text-at tag
     if name == "tag:yaml.org,2002:str" then plain words else Words words
 
--- | The type of a plain scalar in the core schema of YAML 1.2, so `no` and `2026-12-28` are
--- words. So are `.inf` and `.nan`, which JSON doesn't have either.
+-- | The type of a plain scalar in the core schema of YAML 1.2, in which `no` and `2026-12-28` are
+-- strings. `.inf` and `.nan` are also returned as strings, because they don't exist in JSON either.
 plain: String -> Content
 plain words =
   if elem words ["", "~", "null", "Null", "NULL"] then Nothing
@@ -212,8 +212,8 @@ plain words =
       _ -> Words words
     _ -> Words words
 
--- | Whether it's a number with a point or an exponent, such as `2.5`, `.5` or `1e6`. The runtime
--- ends the program if it's to read anything else as one.
+-- | Whether this is a number with a decimal point or an exponent, such as `2.5`, `.5` or `1e6`. The
+-- program would crash if any other string was parsed as one.
 is-fraction: String -> Bool
 is-fraction words = case split "e" (replace "E" "e" words) of
   [number] -> scan/string-contains "." number && is-decimal number

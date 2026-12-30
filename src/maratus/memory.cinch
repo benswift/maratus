@@ -1,5 +1,6 @@
--- Memory that C owns, or that it changes. Nothing here is safe: a wrong address ends the
--- program. An offset counts bytes from an address, as for a field in a record.
+-- Functions for memory that is used by C code. None of them are safe: the program crashes if an
+-- address is wrong. An offset is a number of bytes from an address, such as for a field in a
+-- struct.
 import data/bytes as bytes
 import data/bytes/build as build
 import data/nat as nat
@@ -14,28 +15,28 @@ foreign import ccall "memmove" move: (to: I64) -> (from: I64) -> (size: I64) -> 
 foreign import ccall "strlen" length-at: I64 -> [IO] I64
 foreign import ccall "calloc" allocate: (count: I64) -> (size: I64) -> [IO] I64
 
--- | Where C keeps the number of its last error.
+-- | The address of `errno`.
 #[when(target/os == Linux)]
 foreign import ccall "__errno_location" error-place: Unit -> [IO] I64
 #[when(target/os == Darwin)]
 foreign import ccall "__error" error-place: Unit -> [IO] I64
 
--- | The number of the last error, right after a function of C has failed.
+-- | The value of `errno`, directly after an error in a C function.
 last-error: Unit -> [IO] I64
 last-error _ = do
   place <- error-place ()
   int-at place 0
 
--- | Give memory from `zeroed` back.
+-- | Free memory from `zeroed`.
 foreign import ccall "free" free: (address: I64) -> [IO] Unit
 
--- | As much memory as this, with zeros in it. It's there until somebody frees it.
+-- | Allocate this many bytes of memory filled with zeros. It has to be freed with `free`.
 zeroed: (size: I64) -> [IO] I64
 zeroed size = allocate 1 size
 
--- | The address of a word that's 0 when the program starts, and that all of it shares. A function
--- that C calls for a signal can't find anything else. The one at offset 0 is for
--- `maratus/process`, 8 is for `maratus/terminal`, and 16 for `maratus/serve/sockets`.
+-- | The address of a global word that is 0 at the start of the program. Global memory is the only
+-- kind that can be used in signal handlers. Offset 0 is used by `maratus/process`, 8 by
+-- `maratus/terminal`, and 16 by `maratus/serve/sockets`.
 prim shared: (offset: I64) -> [IO] I64
   unsafe llvm {
     %a = call i64 asm ".pushsection .bss.maratus_shared,\22aw\22,\40nobits\0A.balign 8\0A.ifndef maratus_shared\0Amaratus_shared: .zero 64\0A.endif\0A.popsection\0Aleaq maratus_shared(%rip), $0", "=r"()
@@ -53,8 +54,8 @@ prim shared: (offset: I64) -> [IO] I64
     ret i64 %b
   } when os darwin when arch aarch64
 
--- | Memory that stays, for what one word can't hold. It has zeros in it the first time, and
--- then what was left there. The word at this offset has its address.
+-- | Permanent memory for more than a single word, which is allocated and filled with zeros in the
+-- first call. Its address is stored in the global word at this offset.
 kept: (offset: I64) -> (size: I64) -> [IO] I64
 kept offset size = do
   place <- shared offset
@@ -73,7 +74,7 @@ prim byte-at: (address: I64) -> (offset: I64) -> [IO] I64
     ret i64 %v
   }
 
--- | An `int` of C.
+-- | An `int` in C.
 prim int-at: (address: I64) -> (offset: I64) -> [IO] I64
   unsafe llvm {
     %a = add i64 %0, %1
@@ -83,7 +84,7 @@ prim int-at: (address: I64) -> (offset: I64) -> [IO] I64
     ret i64 %v
   }
 
--- | A `long` or a `size_t` of C, or an address.
+-- | A `long` or `size_t` in C, or an address.
 prim word-at: (address: I64) -> (offset: I64) -> [IO] I64
   unsafe llvm {
     %a = add i64 %0, %1
@@ -92,7 +93,7 @@ prim word-at: (address: I64) -> (offset: I64) -> [IO] I64
     ret i64 %v
   }
 
--- | Write an `int` of C.
+-- | Write an `int` in C.
 prim set-int: (address: I64) -> (offset: I64) -> I64 -> [IO] I64
   unsafe llvm {
     %a = add i64 %0, %1
@@ -102,7 +103,7 @@ prim set-int: (address: I64) -> (offset: I64) -> I64 -> [IO] I64
     ret i64 %2
   }
 
--- | Write a `long` or a `size_t` of C, or an address.
+-- | Write a `long` or `size_t` in C, or an address.
 prim set-word: (address: I64) -> (offset: I64) -> I64 -> [IO] I64
   unsafe llvm {
     %a = add i64 %0, %1
@@ -111,15 +112,15 @@ prim set-word: (address: I64) -> (offset: I64) -> I64 -> [IO] I64
     ret i64 %2
   }
 
--- | The text at an address, up to its final zero. It's empty if the address is 0, or if it
--- isn't UTF-8.
+-- | The null-terminated string at an address, or an empty string if the address is 0 or the string
+-- isn't valid UTF-8.
 text-at: I64 -> [IO] String
 text-at address = if address == 0 then "" else do
   size <- length-at address
   found <- bytes-at address size
   maybe "" identity (string/from-bytes found)
 
--- | A copy of what's there.
+-- | A copy of the bytes at an address.
 #[inline(never)]
 bytes-at: (address: I64) -> (size: I64) -> [IO] Bytes
 bytes-at address size = do
@@ -127,7 +128,7 @@ bytes-at address size = do
   _ <- with-alive copy (move (bytes-data copy) address (bytes/len-i64 copy))
   copy
 
--- | Call C with the address of a text that ends with a zero.
+-- | Call a C function with the address of a null-terminated string.
 #[inline(never)]
 with-text: String -> ((address: I64) -> [IO] a) -> [IO] a
 with-text words call = do

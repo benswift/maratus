@@ -1,8 +1,8 @@
--- Builds a program out of the packages that it needs.
+-- Building a program from its packages.
 --
--- The compiler looks for modules, templates and snapshots beside the program. So each program
--- gets a folder of its own, with links to all the files of its packages and a manifest that
--- has what theirs say about plugins and libraries.
+-- The compiler looks for modules, templates and snapshots in the folder of the program. A separate
+-- folder is therefore created for each program, with links to all files of the packages, and with a
+-- manifest that contains the plugins and libraries from their manifests.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (concat, nub, zip)
@@ -26,54 +26,54 @@ export Order (..), Built (..), Meanwhile (..), build, build-unless, check, prepa
 
 -- | What to compile, and how.
 data Order = {
-  -- | The folder of the project, with its manifest.
+  -- | The folder of the project, which contains the manifest.
   project: String,
   -- | The file with `main`.
   program: String,
-  -- | Where the finished program goes.
+  -- | The path of the compiled program.
   output: String,
-  -- | A folder that only builds of this program use.
+  -- | A folder that is only used for building this program.
   work: String,
-  -- | Whether to take longer for a faster program.
+  -- | Whether to compile an optimised program, which takes longer.
   release: Bool,
-  -- | Whether to link a framework that's compiled already, if there's one. The compiler then
-  -- says nothing about its modules.
+  -- | Whether to link the compiled framework, if there is one. The compiler then reports nothing
+  -- about its modules.
   linked: Bool,
-  -- | Whether to bring the packages that only some modules of the project need.
+  -- | Whether to include the packages that are only required for some modules of the project.
   optional: Bool,
 }
 
--- | What came of it.
+-- | The result of a build.
 data Built = {
-  -- | Whether there was anything to do.
+  -- | Whether anything was compiled.
   fresh: Bool,
   packages: List Package,
 }
 
--- | Build a program, unless nothing that it's made of has changed.
+-- | Build a program, unless none of its files has changed.
 build: Order -> [IO] Checked Built
 build order = to-its-end "build" order
 
--- | What to do while the compiler works on a program.
+-- | Functions that are called during a build.
 data Meanwhile = {
-  -- | When another build of the program has to end first.
+  -- | Called if another build of the program has to end first.
   wait: Unit -> [IO] Unit,
-  -- | When it starts. If there's nothing to compile, it doesn't.
+  -- | Called at the start of the compilation. It isn't called if there is nothing to compile.
   begin: Unit -> [IO] Unit,
-  -- | Every 50 ms. The compiler stops if this says yes.
+  -- | Called every 50 ms. If the result is `True`, the compiler is stopped.
   give-up: Unit -> [IO] Bool,
 }
 
--- | The same, but None if it gave up.
+-- | The same, with the result `None` if it was stopped.
 build-unless: Meanwhile -> Order -> [IO] Option (Checked Built)
 build-unless meanwhile order = make "build" meanwhile order
 
--- | Only look for mistakes. This doesn't run the scripts that compile C parts.
+-- | Only check for errors. The scripts for compiling C code aren't run.
 check: Order -> [IO] Checked Built
 check order = to-its-end "check" order
 
--- | Only put together what a check compiles, as `check` does before it runs the compiler. If
--- this fails, no module is to blame for it.
+-- | Only prepare the folder for a check, as in `check` before the compiler is run. If this fails,
+-- the error isn't in a module.
 prepared: Order -> [IO] Checked Unit
 prepared order = do
   plan <- planned "check" order
@@ -86,15 +86,15 @@ to-its-end verb order = do
   made <- make verb (Meanwhile { wait = \_ -> (), begin = \_ -> (), give-up = \_ -> False }) order
   maybe (Err []) identity made
 
--- | Where a check leaves the types of all modules that the program uses, for `cinch-bootstrap
--- inspect-package`.
+-- | The path of the file with the types of all modules in the program after a check, for
+-- `cinch-bootstrap inspect-package`.
 checked-types: Order -> String
 checked-types order = under order.work "root/build/main.cpk"
 
--- | Look for mistakes in modules after a `check`, whether that found some or not: in each one
--- by itself, `most` of them at a time. Nothing imports a module then, so its rules about
--- modules that do stay quiet. The result says where the types of each are if you `keep` them,
--- which takes about 15 MB for each.
+-- | Check each of these modules separately after a `check`, whether or not it was successful, and
+-- `most` of them at the same time. Because the module isn't imported by another one, there are no
+-- messages from its rules for modules that import it. If `keep` is true, the result contains the
+-- path of the file with the types of each module, which takes up about 15 MB.
 check-each: (most: Nat) -> (keep: Bool) -> Order -> (names: List String) -> [IO] List (String, Checked String)
 check-each most keep order names = do
   home <- compiler
@@ -110,7 +110,7 @@ check-each most keep order names = do
         problems <- explained (under order.work "root") known [] said
         (name, Err problems)) (zip names (zip programs outputs))
 
--- | What checks a module, and the file that it leaves.
+-- | The command for checking a module, and the path of the file that is created.
 what-checks: (checkout: String) -> Order -> (name: String) -> [IO] (List String, String)
 what-checks checkout order name = do
   let
@@ -119,14 +119,15 @@ what-checks checkout order name = do
     alone = under order.work ("alone/" <> name)
   there <- files/exists file
   if there then (cinch-in (under order.work "root") checkout [] ["check", name <> ".cinch"], types) else do
-    -- The compiler's own library isn't among the links. A program can import its modules.
+    -- There are no links for the compiler's own library, but its modules can be imported by a
+    -- program.
     written <- files/write (under alone "main.cinch") (string/to-bytes ("import " <> name <> " as it\n\nmain: Int\nmain = 0\n"))
     ignore written
     (cinch-in alone checkout [] ["check", "main.cinch"], under alone "build/main.cpk")
 
--- | How to run the compiler in a folder. Some code makes it take all the memory that it can
--- get, and then the whole computer stands still, so it gets 16 GB. An ordinary program needs
--- one or two. macOS doesn't know this limit.
+-- | The command for running the compiler in a folder. For some code, it would use all available
+-- memory, until nothing else on the computer responds, so there is a limit of 16 GB. One or two are
+-- enough for an ordinary program. This limit isn't available on macOS.
 cinch-in: (folder: String) -> (checkout: String) -> (settings: List String) -> List String -> List String
 cinch-in folder checkout settings words = concat
   [["sh", "-c", "cd \"$0\" || exit; ulimit -v 16777216 2>/dev/null; exec env \"$@\"", folder], settings
@@ -138,13 +139,13 @@ last-part name = maybe name identity (last (split "/" name))
 link-in: String -> Option (String, String)
 link-in line = map (\real -> (before " " line, real)) (after " " line)
 
--- | What a build has to know before it runs the compiler.
+-- | The data that has to be collected before the compiler is run.
 data Plan = {
   checkout: String,
   needed: List Package,
   made: Native,
   links: Links,
-  -- | It's another one after a change to anything that counts.
+  -- | A string that changes whenever a relevant file or setting changes.
   stamp: String,
 }
 
@@ -156,7 +157,7 @@ planned verb order = do
     (Err problems, _) -> Err problems
     (_, Err problems) -> Err problems
     (Ok checkout, Ok all-needed) -> do
-      -- The compiler brings its own library, so that's not a package to link here.
+      -- The library of the compiler doesn't have to be linked here as a package.
       own-library <- absolute (checkout <> "/packages/stdlib")
       let needed = filter (\one -> one.folder /= own-library) all-needed
       native <- (if verb == "check" then Ok (Native { archives = [], libraries = [], stamps = [] })
@@ -169,7 +170,8 @@ planned verb order = do
         { checkout, needed, made, links
         , stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links }) native
 
--- | Two builds of a program would write to the same files, so the second waits for the first.
+-- | Two builds of the same program would write to the same files, so the second one waits for the
+-- first.
 make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
 make verb meanwhile order = do
   held <- alone meanwhile (under order.work "lock") False
@@ -215,9 +217,9 @@ make-alone verb meanwhile order = do
                   ignore kept
                   Some (Ok (Built { fresh = True, packages = one.needed }))
 
--- What a program is made of
+-- The files of a program
 
--- | The files of a build: the name in its folder, and where it really is.
+-- | The files of a build: the name in its folder, and the original path.
 type Links = List (String, String)
 
 sources-of: (program: String) -> List (String, File) -> Links
@@ -226,8 +228,8 @@ sources-of program sources =
     if file.name == "main.cinch" || is-native folder file then None
       else Some (file.name, under folder file.name)) sources
 
--- | The folder with the framework as a library, from `tools/library.sh`. A module that's in it
--- comes from there, so it has to be newer than all of the framework's sources.
+-- | The folder with the compiled framework, from `tools/library.sh`. Its modules are used in place
+-- of the sources, so it has to be newer than all sources of the framework.
 finished: (checkout: String) -> [IO] Option String
 finished checkout = do
   home <- framework
@@ -241,7 +243,8 @@ finished checkout = do
         Some start | all (\file -> file.changed < start.changed) (concat sources) -> Some library
         _ -> None
 
--- C files are only inputs. The root of a module has Cinch files, or data for them.
+-- C files are only used as inputs. The root of a module only contains Cinch files, and data for
+-- them.
 is-native: String -> File -> Bool
 is-native folder file = any (\end -> scan/string-ends-with end file.name) [".c", ".h", ".sh", ".o", ".a"]
 
@@ -252,7 +255,7 @@ stamped verb order made sources links = scan/join "\n" (concat
   , map (\(name, real) -> name <> " " <> real) links
   ])
 
--- | Link everything into the folder, and write its manifest.
+-- | Create the links in the folder, and write the manifest.
 prepare: (root: String) -> List Package -> Native -> Links -> [IO] Checked Unit
 prepare root needed made links = case twice links table/empty of
   Some found -> Err [found]
@@ -312,17 +315,18 @@ plugin-rows plugins seen = case plugins of
 strings: List String -> String
 strings words = "[" <> scan/join ", " (map (\one -> "\"" <> one <> "\"") words) <> "]"
 
--- C
+-- C code
 
 data Native = {
   archives: List String,
-  -- | Libraries that the packages bring, as in `libsqlite3.a`, so that the system's isn't used.
+  -- | Libraries from the packages, such as `libsqlite3.a`, which are used in place of those of the
+  -- system.
   libraries: List String,
   stamps: List String,
 }
 
--- | The C parts of all packages, and the libraries that one of them can make. The others are
--- the system's.
+-- | The compiled C code of all packages, and the libraries that can be built by one of them. All
+-- other libraries are those of the system.
 compiled-parts: (checkout: String) -> (work: String) -> List Package -> [IO] Checked Native
 compiled-parts checkout work needed = do
   let pinned = checkout <> "/../llvm/bin/clang"
@@ -341,7 +345,7 @@ compiled-parts checkout work needed = do
     , libraries = concat-map (\one -> one.libraries) all
     , stamps = concat-map (\one -> one.stamps) all })
 
--- | A folder for libraries that all projects can use.
+-- | A folder for libraries that is shared by all projects.
 shared: [IO] String
 shared = do
   given <- env/lookup "MARATUS_CACHE"
@@ -361,7 +365,8 @@ made-library clang cache (name, script) = do
   if status == 0 then Ok (Native { archives = [file], libraries = [name], stamps = [stamp] })
     else Err [problem script 0 ("this failed\n" <> said)]
 
--- | Compile the C parts of a package. Its script knows what's already done.
+-- | Compile the C code of a package. Files that are up to date are skipped by the script of the
+-- package.
 archives: (clang: String) -> (work: String) -> Package -> [IO] Checked Native
 archives clang work one = case one.native of
   None -> Ok (Native { archives = [], libraries = [], stamps = [] })
@@ -378,7 +383,7 @@ archives clang work one = case one.native of
           brought = filter (\file -> scan/string-starts-with "lib" file.name && scan/string-ends-with ".a" file.name) found
           names = map (\file -> before ".a" (string/slice-bytes file.name 3 (string/byte-length file.name))) brought
         stamp <- stamp-of archive
-        -- A script that only brings libraries makes no archive.
+        -- There is no archive if the script is only for a library.
         is-made <- files/exists archive
         Ok (Native
           { archives = append (if is-made then [archive] else []) (map (\file -> under folder file.name) brought)
@@ -396,15 +401,15 @@ stamp-of file = do
 compile: String -> (give-up: Unit -> [IO] Bool) -> (root: String) -> Plan -> Order -> [IO] Option (Checked Unit)
 compile verb give-up root plan order = do
   let
-    -- The library that's compiled already would stay as it is, so a release leaves it out. The
-    -- compiler would also write many functions twice, the second time for newer processors. That
-    -- takes longer, and a server isn't any faster with it.
+    -- The compiled standard library can't be optimised together with the program, so it isn't used
+    -- for a release. Many functions would also be compiled twice, the second time for newer
+    -- processors. This takes longer, and doesn't make a server any faster.
     (settings, options) = if order.release then (["CINCH_BASE_ARTIFACT=0"], ["--opt-level", "3", "--no-runtime-dispatch"]) else ([], [])
     part = under order.work "program"
     objects = concat-map (\archive -> ["--native-object", archive]) plan.made.archives
     link-options = if verb == "build" then append objects ["-o", part] else []
     unfinished = under order.work "unfinished"
-  -- What a compiler that was stopped has written may be half of a file.
+  -- If the compiler was stopped, its files may be incomplete.
   cut-short <- files/exists unfinished
   each files/remove (if cut-short then map (\end -> part <> ".ll" <> end) ["", ".query-cache.json", ".query-cache.json.instantiations"] else [])
   noted <- files/write unfinished (string/to-bytes "")

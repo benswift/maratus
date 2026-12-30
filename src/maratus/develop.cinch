@@ -1,5 +1,5 @@
--- Adds to a program what helps somebody who's working on it: its pages load again when they
--- have changed, and show what's wrong when they can't be made.
+-- Support for `maratus dev` in an application: pages are reloaded when they have changed, and
+-- errors are displayed on them.
 import algebra/semigroup
 import data/json (JStr)
 import data/string as string
@@ -24,27 +24,28 @@ export Working, develop, changed, problems
 
 data Working s = {
   state: s,
-  -- | What's wrong with the program, as `maratus dev` last wrote it to a file.
+  -- | The error messages for the program, from a file that is written by `maratus dev`.
   program: String,
-  -- | What's wrong with the pages.
+  -- | The error messages for the pages.
   pages: String,
-  -- | The files that the program gives to browsers as they are.
+  -- | The static files of the application.
   public: Watch,
-  -- | The number of changes since the program started. Each page contains it, so that its script
-  -- notices a change from before it was listening.
+  -- | The number of changes since the start of the program. It's included in each page, so that the
+  -- script can detect a change that happened before the page was connected.
   changes: Nat,
 }
 
--- | News for the browser: these addresses have changed.
+-- | A message for the browser that the content at these addresses has changed.
 changed: List String -> Message
 changed addresses = Message { topics = ["changed"], body = listed (map JStr addresses) }
 
--- | News for the browser: this is wrong, or nothing is, if it's empty.
+-- | A message for the browser with the current errors, or with an empty string if there are none.
 problems: String -> Message
 problems text = Message { topics = ["problems"], body = JStr text }
 
--- | The same program with these helpers. The file has what's wrong with the program itself.
--- Pages also hear of changes in the folders, whose files are at addresses such as `/app.css`.
+-- | The same application with support for `maratus dev`. The file contains the error messages for
+-- the program. Pages are also updated after a change in these folders. The files in them have
+-- addresses such as `/app.css`.
 develop: (file: String) -> (public: List String) -> App s -> App (Working s)
 develop file public app = App
   { port = app.port
@@ -84,11 +85,12 @@ page-with-helper changes response = case string/from-bytes (http/resp-body respo
   Some page -> http/resp-with-header (http/resp-with-body response (string/to-bytes (with-helper changes page))) "Cache-Control" "no-store"
   None -> response
 
--- | Browsers put what follows the end of a page into its body.
+-- | Browsers add everything after the end of a page to its body.
 with-helper: (changes: Nat) -> String -> String
 with-helper changes page = string/concat-all [with-policy page, "<script src=\"/_maratus/dev.js\" data-changes=\"", nat-to-string changes, "\"></script>\n"]
 
--- | A page that says which addresses it uses has to let the helper use this server.
+-- | If there is a Content-Security-Policy on a page, connections to this server have to be allowed
+-- in it.
 with-policy: String -> String
 with-policy page =
   let mark = "http-equiv=\"Content-Security-Policy\" content=\""
@@ -101,7 +103,7 @@ with-policy page =
         given = filter (_ /= "") (map scan/string-strip (split ";" (replace "&#39;" "'" policy)))
       in before mark page <> mark <> scan/join "; " (with-self "connect-src" (with-self "script-src" given)) <> others
 
--- | What a policy doesn't name follows its `default-src`, if it has that.
+-- | For a directive that isn't in the policy, `default-src` applies if there is one.
 with-self: (name: String) -> List String -> List String
 with-self name given =
   let sources = \kind -> map (\one -> maybe "" identity (after " " one)) (find (\one -> before " " one == kind) given)

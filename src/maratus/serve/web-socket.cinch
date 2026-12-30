@@ -1,5 +1,5 @@
--- The messages of a WebSocket (RFC 6455), from the server's side. A message can come in several
--- frames, and a browser masks the bytes of each.
+-- WebSocket messages (RFC 6455) on the server. A message can consist of several frames, and the
+-- payload of each frame from a browser is masked.
 import algebra/semigroup ((<>))
 import data/bytes as bytes
 import data/bytes/build as build
@@ -16,39 +16,40 @@ import maratus/serve/parts as parts
 export Reader, reader, waiting, Input (..), read, text, pong, ping, close, accept
 export normal, going-away, wrong-frame, not-an-event, not-text, too-many, too-long
 
--- | What has arrived on one connection, and how much may.
+-- | The incomplete input of a connection, and the limit for the size of messages.
 data Reader = {
-  -- | What has arrived of the next frame, and how many bytes that needs before it's worth
-  -- looking at again.
+  -- | The bytes of the next frame that have arrived, and the minimum number of bytes for the next
+  -- attempt to parse it.
   frame: Parts,
   needed: Nat,
-  -- | The frames that have arrived of a message that isn't whole yet.
+  -- | The complete frames of an incomplete message.
   message: Parts,
   most: Nat,
 }
 
--- | A reader that takes messages of at most this many bytes.
+-- | A reader for messages with at most this many bytes.
 reader: (most: Nat) -> Reader
 reader most = Reader { frame = no-parts, needed = 0, message = no-parts, most }
 
--- | How many bytes it keeps, because a message isn't whole yet.
+-- | The number of bytes that are stored for incomplete messages.
 waiting: Reader -> Nat
 waiting now = parts/size now.frame + parts/size now.message
 
--- | In how many frames a message can come. Browsers cut long ones into parts of 64 kB or more.
+-- | The maximum number of frames in a message. In browsers, the parts of long messages are 64 kB or
+-- more.
 most-frames: Nat
 most-frames = 1000
 
--- | What a browser has sent.
+-- | Input from a browser.
 data Input
   | Text String
   | Ping Bytes
   | Pong
   | Leave
-  -- | The peer broke the protocol or a limit. Send this code and hang up.
+  -- | There was a violation of the protocol or a limit. Send this code and close the connection.
   | Broken U16
 
--- Why a connection ends (section 7.4)
+-- Status codes for closing a connection (section 7.4)
 
 normal: U16
 normal = 1000
@@ -59,7 +60,7 @@ going-away = 1001
 wrong-frame: U16
 wrong-frame = 1002
 
--- | Bytes that aren't a text, or a text that isn't an event.
+-- | A binary message, or a text message that isn't an event.
 not-an-event: U16
 not-an-event = 1003
 
@@ -72,8 +73,8 @@ too-many = 1008
 too-long: U16
 too-long = 1009
 
--- | Add what has arrived, and give the messages that are whole now, oldest first. Nothing
--- comes after `Leave` or `Broken`.
+-- | Add new input, and return the messages that are complete now, starting with the oldest. `Leave`
+-- or `Broken` is always the last one.
 read: Reader -> Bytes -> (Reader, List Input)
 read before arrived =
   let now = and-part before.frame arrived
@@ -100,23 +101,23 @@ frames now input at found = case frame-at now input at of
         Some whole -> frames { ..now, message = no-parts } input frame.end (Text whole : found)
 
 data Frame = {
-  -- | 0 goes on with a message, 1 is a text, 2 is bytes, 8 the end, 9 a ping and 10 a pong.
+  -- | 0 is a continuation frame, 1 a text, 2 binary data, 8 a close frame, 9 a ping and 10 a pong.
   kind: Nat,
   is-last: Bool,
-  -- | Where its payload is. The mask is in the four bytes before.
+  -- | The index of the payload. The mask is in the four bytes before it.
   start: Nat,
   end: Nat,
 }
 
 data Next
   | Whole Frame
-  -- | The rest of it hasn't arrived. It has at least this many bytes.
+  -- | A part of the frame hasn't arrived yet. It has at least this many bytes.
   | Unfinished Nat
   | Wrong U16
 
--- | The frame that begins at a place (section 5.2). The first byte has its kind, and whether
--- it's the last of its message. The second has a bit for the mask, and the length or in how
--- many bytes the length follows.
+-- | Parse the frame at this index (section 5.2). The first byte contains the type, and whether it's
+-- the last frame of the message. The second one contains a bit for the mask, and either the length
+-- or the number of bytes in which the length follows.
 frame-at: Reader -> Bytes -> (at: Nat) -> Next
 frame-at now input at = case (number-at input at 1, number-at input (at + 1) 1) of
   (Some first, Some second) ->
@@ -145,7 +146,7 @@ frame-at now input at = case (number-at input at 1, number-at input (at + 1) 1) 
           else Unfinished (head + count)
   _ -> Unfinished 2
 
--- | The number in some bytes with the highest first, if they're all there.
+-- | A big-endian number, if all of its bytes are available.
 number-at: Bytes -> (at: Nat) -> (count: Nat) -> Option Nat
 number-at input at count = digits-from input at count 0
 
@@ -155,13 +156,13 @@ digits-from input at left so-far =
   else if at < bytes/len input then digits-from input (at + 1) (left - 1) (so-far * 256 + bytes/get input at)
   else None
 
--- | The payload from one place to another, without the mask before it.
+-- | A range of the payload without the mask, which is directly before it.
 unmasked: Bytes -> (from: Nat) -> (to: Nat) -> Bytes
 unmasked input from to =
   let mask = between input (nat/saturating-sub from 4) from
   in eights (build/concat [mask, mask]) (between input from to) 0
 
--- | Take the mask off eight bytes at a time, in place.
+-- | Remove the mask in place, for eight bytes at a time.
 eights: (mask: Bytes) -> Bytes -> (at: Nat) -> Bytes
 eights mask payload at =
   if at + 8 <= bytes/len payload && 8 <= bytes/len mask then
@@ -176,24 +177,24 @@ singles mask payload at place =
     in singles mask payload (at + 1) (place + 1)
   else payload
 
--- What the server sends
+-- Output
 
--- | A message with a text in UTF-8.
+-- | A text message in UTF-8.
 text: Bytes -> Bytes
 text payload = whole 1 payload
 
 ping: Bytes
 ping = whole 9 (bytes/new 0)
 
--- | The answer to a ping, with the bytes that came with it.
+-- | The response to a ping, with the same payload.
 pong: Bytes -> Bytes
 pong payload = whole 10 payload
 
--- | The last frame, with the reason.
+-- | A close frame with a status code.
 close: U16 -> Bytes
 close code = whole 8 (big-endian 2 (u16-to-u64 code))
 
--- | One whole frame. A server doesn't mask its frames.
+-- | A complete frame. Frames from a server aren't masked.
 whole: (kind: U8) -> Bytes -> Bytes
 whole kind payload =
   let
@@ -214,7 +215,7 @@ digits count number found =
 
 -- The handshake
 
--- | The response that turns an HTTP connection into a WebSocket, if the request asks for one.
+-- | The response for switching from HTTP to a WebSocket, if the request is a valid handshake.
 accept: WireRequest -> Option Bytes
 accept request = do
   upgrade <-? req-header request "Upgrade"

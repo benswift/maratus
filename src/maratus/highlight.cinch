@@ -1,9 +1,9 @@
--- Syntax highlighting for code in posts and API documentation. One scanner over the bytes,
--- driven by a record for each language, and small scanners for markup, diffs, Markdown,
--- YAML, INI and shell sessions. What the scanners aren't sure of stays plain.
+-- Syntax highlighting for code in posts and API documentation. There is one scanner for bytes,
+-- which is configured by a record for each language, and small scanners for markup, diffs,
+-- Markdown, YAML, INI and shell sessions. Code that can't be classified isn't highlighted.
 --
--- A scanner only says where the spans are. `marked` cuts the source at them, so taking the
--- tags away always gives the source back.
+-- The result of a scanner is a list of spans. They're converted to HTML in `marked`, without
+-- changing the code itself: if all tags are removed, the result is the original source.
 import data/bytes as bytes
 import data/set as set
 import data/string as string
@@ -21,7 +21,8 @@ data Span = { start: Nat, stop: Nat, kind: String }
 
 data Block = { start: Bytes, finish: Bytes, nests: Bool }
 
--- A kind of `""` is skipped without a colour, so that nothing inside it is read.
+-- A string without a `kind` is skipped without highlighting it, so that nothing inside it is
+-- parsed.
 data Quote = { start: Bytes, finish: Bytes, escapes: Bool, lines: Bool, kind: String }
 
 data Language =
@@ -42,7 +43,7 @@ data Language =
   , traits: set/Set String
   }
 
--- | The part of the source that a scanner reads ends at `limit`.
+-- | The source for a scanner, which ends at `limit`.
 data Src = { raw: Bytes, limit: Nat }
 
 data State =
@@ -57,7 +58,7 @@ data State =
   , heredoc: String
   }
 
--- | The known names, without their aliases.
+-- | The names of the supported languages, without their aliases.
 languages: List String
 languages =
   ["cinch", "c", "cpp", "rust", "go", "java", "javascript", "typescript", "json", "python", "ruby", "elixir"
@@ -84,7 +85,8 @@ canonical name = case name of
   "tex" -> "latex"
   _ -> name
 
--- | The code as HTML, or `None` if the language isn't known. Case doesn't matter in a name.
+-- | The code as HTML, or `None` if the language isn't supported. Upper and lower case are the same
+-- in a name.
 highlight: (language: String) -> (code: String) -> Option Html
 highlight language code = case definition (canonical (scan/string-downcase-ascii language)) of
   None -> None
@@ -92,8 +94,8 @@ highlight language code = case definition (canonical (scan/string-downcase-ascii
     let raw = string/to-bytes code
     in Some (marked code (spans lang (Src { raw, limit = bytes/len raw })))
 
--- | The code as HTML with these parts marked, of which the last comes first. This is for a
--- program that has a parser of its own for some language.
+-- | The code as HTML with these spans, in reverse order. Use this in a program with a separate
+-- parser for a language.
 marked: (code: String) -> (parts: List Span) -> Html
 marked code parts =
   let raw = string/to-bytes code
@@ -113,7 +115,7 @@ spans lang src = case lang.family of
 
 -- Output
 
--- The spans come last first, so the pieces are built from the end of the code.
+-- The spans are in reverse order, so the output is generated from the end of the code.
 render: Src -> String -> List Span -> (end: Nat) -> List String -> List String
 render src code found end pieces = case found of
   [] -> html/escape (string/slice-bytes code 0 end) : pieces
@@ -127,7 +129,7 @@ render src code found end pieces = case found of
             : html/escape (string/slice-bytes code stop end) : pieces)
       else render src code rest end pieces
 
--- Forward to the start of a character, so that no span cuts one in two.
+-- The next start of a character, so that there is no span with an incomplete character.
 whole: Nat -> Bytes -> Nat -> Nat
 whole limit raw i =
   if i < limit then
@@ -188,12 +190,12 @@ starts-from src i mark j =
 has: Src -> Nat -> String -> Bool
 has src i mark = starts src i (string/to-bytes mark)
 
--- ASCII case doesn't matter. The mark is in lower case.
+-- Compare ASCII letters without case. `mark` is in lower case.
 has-caseless: Src -> Nat -> Bytes -> Nat -> Bool
 has-caseless src i mark j =
   if j < bytes/len mark then lower (look src (i + j)) == bytes/get mark j && has-caseless src i mark (j + 1) else True
 
--- The first place from `i` where `found` holds, or the limit
+-- The first index from `i` on for which `found` is true, or the limit
 skip-until: Src -> (found: Nat -> Bool) -> Nat -> Nat
 skip-until src found i = until-limit found src.limit i
 
@@ -226,11 +228,11 @@ skip-alnum src i = skip-until src (\j -> not (is-alnum (look src j))) i
 skip-over: Src -> (chars: String) -> Nat -> Nat
 skip-over src chars i = skip-until src (\j -> not (is-alnum (look src j) || one-of chars (look src j))) i
 
--- Where the mark next starts, or the limit.
+-- The index of the next occurrence of the mark, or the limit.
 seek: Src -> Bytes -> Nat -> Nat
 seek src mark i = skip-until src (starts src _ mark) i
 
--- Just after the next mark, or the limit.
+-- The index after the next occurrence of the mark, or the limit.
 past: Src -> String -> Nat -> Nat
 past src mark i =
   let
@@ -252,7 +254,7 @@ add start stop kind found =
 
 -- Quoted text and comments
 
--- `stop` is after the closing mark, or where the search gave up.
+-- `stop` is the index after the closing mark, or the one at which the search ended.
 data Closing = { stop: Nat, closed: Bool }
 
 close: Src -> (limit: Nat) -> Quote -> Nat -> Closing
@@ -264,7 +266,7 @@ close src limit quote i =
       else close src limit quote (i + 1)
     else Closing { stop = limit, closed = False }
 
--- Every mark of a block comment has two bytes or more.
+-- All marks of block comments have at least two bytes.
 close-block: Src -> (limit: Nat) -> Block -> Nat -> Nat -> Nat
 close-block src limit block depth i =
   if i < limit then
@@ -290,7 +292,8 @@ mark-at src i marks = case marks of
   [] -> None
   mark : rest -> if starts src i mark then Some (bytes/len mark) else mark-at src i rest
 
--- The end of `'x'` or `'\n'`, if that's what starts here. A lone `'` is a lifetime or a prime.
+-- The end of a character literal such as `'x'` or `'\n'`, if there is one here. A single `'` is a
+-- lifetime or a prime.
 char-literal: Src -> Nat -> Option Nat
 char-literal src i =
   if look src (i + 1) == 92 then char-close src (i + 3) 10
@@ -308,7 +311,7 @@ char-close src i fuel =
     else char-close src (i + 1) (fuel - 1)
   else None
 
--- The scanner for code
+-- The scanner for most languages
 
 has-trait: Language -> String -> Bool
 has-trait lang name = set/member name lang.traits
@@ -351,7 +354,7 @@ primitive-type name =
   any (\known -> name == known || name == string/concat known "*")
     ["i1", "i8", "i32", "i64", "float", "double", "void"]
 
--- Up to a space or a bracket that was never opened.
+-- The end of a sequence without a space or an unmatched closing bracket.
 bracketed: Src -> (limit: Nat) -> Nat -> Nat -> Nat
 bracketed src limit i depth =
   if i < limit then
@@ -373,7 +376,8 @@ code-spans lang src start found =
   let done = code-loop src.limit lang src (initial start found)
   in done.found
 
--- Each step takes at least one byte, so as many steps as there are bytes is enough.
+-- Each step consumes at least one byte, so the number of bytes is a sufficient limit for the number
+-- of steps.
 code-loop: (fuel: Nat) -> Language -> Src -> State -> State
 code-loop fuel lang src state =
   let
@@ -383,7 +387,8 @@ code-loop fuel lang src state =
       if at < limit then code-loop (fuel - 1) lang src (step lang src state) else state
     else state
 
--- A span from where we are, after which a word or a value can't be told from what was there.
+-- Add a span at the current position. Words and values after it are classified independently of the
+-- previous ones.
 token: State -> Nat -> String -> State
 token state stop kind =
   { ..state, at = stop, found = add state.at stop kind state.found, last = 97, word = "", first = False }
@@ -441,7 +446,8 @@ literal lang src state =
         None -> None
         Some quote -> Some (quoted lang src state quote at)
 
--- An unclosed string that can't span lines stays plain, and the search isn't repeated.
+-- An unclosed string isn't highlighted if it can't contain line breaks, and the search isn't
+-- repeated.
 quoted: Language -> Src -> State -> Quote -> Nat -> State
 quoted lang src state quote body =
   let
@@ -475,7 +481,7 @@ opens-block src limit i =
 directive-end: Src -> Nat -> Nat
 directive-end src i = skip-until src (directive-stops src _) i
 
--- A comment, or the end of a line that no `\` continues
+-- A comment, or the end of a line without a `\` for continuing it
 directive-stops: Src -> Nat -> Bool
 directive-stops src i =
   has src i "//" || has src i "/*"
@@ -522,8 +528,8 @@ punctuation lang state byte before =
       in if depth > 0 then { ..next, depth = depth - 1 } else next
     else next
 
--- In a Lisp, the word after `(` is usually a call. It isn't in a quoted list, in the
--- arguments of `lambda` or in the bindings of `let`.
+-- In a Lisp, the word after `(` is usually the name of a function, except in a quoted list, in the
+-- parameters of `lambda` and in the bindings of `let`.
 open-paren: State -> Nat -> State
 open-paren state before =
   let
@@ -645,7 +651,7 @@ heredoc-body src state =
     stop = heredoc-end src.limit src (string/to-bytes state.heredoc) start
   in { ..state, at = stop, found = add start stop "string" state.found, heredoc = "", first = True }
 
--- The start of the line that has only the name.
+-- The start of the line that contains only the name.
 heredoc-end: (fuel: Nat) -> Src -> Bytes -> Nat -> Nat
 heredoc-end fuel src name line =
   let
@@ -717,7 +723,7 @@ keyword-here lang src state key =
   else if has-trait lang "hashed" then behind src state.at 1 == 35
   else True
 
--- `String` and `T`, but not `MAX`.
+-- A capitalised name such as `String` or `T`, but not `MAX`.
 capitalised: Src -> Nat -> Nat -> Bool
 capitalised src start stop =
   (stop == start + 1 || any-lower src (start + 1) stop) && not (look src stop == 39 && is-letter (look src (stop + 1)))
@@ -726,7 +732,7 @@ any-lower: Src -> Nat -> Nat -> Bool
 any-lower src i stop =
   if i < stop then is-lower (look src i) || any-lower src (i + 1) stop else False
 
--- `name:` in the first column
+-- Whether there is `name:` in the first column.
 is-signature: Language -> Src -> Nat -> Nat -> Bool
 is-signature lang src start stop =
   lang.signature /= "" && (start == 0 || behind src start 1 == 10)
@@ -734,7 +740,7 @@ is-signature lang src start stop =
 
 -- Markup
 
--- `inside` is the name of the tag whose attributes we're reading, or "".
+-- `inside` is the name of the current tag while its attributes are parsed, or an empty string.
 data Markup = { at: Nat, found: List Span, inside: String }
 
 markup: Language -> Src -> List Span
@@ -746,7 +752,7 @@ markup lang src =
     done = markup-loop src.limit lang src start
   in done.found
 
--- The TypeScript at the top of an Astro file
+-- The TypeScript at the start of an Astro file
 frontmatter: Src -> Markup
 frontmatter src =
   let
@@ -840,7 +846,7 @@ braces src limit i depth =
         else braces src limit (i + 1) depth
     else i
 
--- After the `>` of a tag, which for `script` and `style` starts another language
+-- The content after a tag, which is in another language for `script` and `style`
 content: Src -> Markup -> Markup
 content src state =
   let
@@ -890,7 +896,7 @@ markdown src =
       else inner
   else markdown-lines src.limit src 0 "" []
 
--- `fence` is what closes the code block that we're in.
+-- `fence` is the closing fence of the current code block.
 markdown-lines: (fuel: Nat) -> Src -> Nat -> (fence: String) -> List Span -> List Span
 markdown-lines fuel src at fence found =
   let
@@ -924,7 +930,7 @@ skip-over-byte src byte i = skip-until src (\j -> look src j /= byte) i
 
 data Inline = { at: Nat, found: List Span }
 
--- Code, comments and the addresses of links in one line
+-- Code, comments and the addresses of links on a single line
 inline-spans: (fuel: Nat) -> Src -> Nat -> List Span -> Inline
 inline-spans fuel src at found =
   let
@@ -963,7 +969,7 @@ address-end src limit i depth =
         else address-end src limit (i + 1) depth
     else i
 
--- YAML and INI, a line at a time. Their plain values have quotes and `#` that mean nothing.
+-- YAML and INI, line by line. In their plain values, quotes and `#` have no special meaning.
 
 data-lines: (fuel: Nat) -> Src -> (yaml: Bool) -> Nat -> List Span -> List Span
 data-lines fuel src yaml at found =
@@ -997,7 +1003,7 @@ skip-dashes fuel src yaml at =
       else start
     else start
 
--- Where the `:` or `=` after a key is, or the end of the line.
+-- The index of the `:` or `=` after a key, or the end of the line.
 separator: Src -> Bool -> Nat -> Nat
 separator src yaml start =
   let
@@ -1029,7 +1035,7 @@ trim-back src start stop =
     if is-space (behind src stop 1) && stop > 0 then trim-back src start (stop - 1) else stop
   else stop
 
--- Anchors, aliases and tags come before a value in YAML.
+-- In YAML, there can be anchors, aliases and tags before a value.
 data-value: Src -> Bool -> (indent: Nat) -> Nat -> List Span -> Inline
 data-value src yaml indent start found =
   if yaml then
@@ -1048,7 +1054,7 @@ anchors fuel src end start found =
       else Inline { at = start, found }
     else Inline { at = start, found }
 
--- A value. `at` of the result is on the last line that it takes.
+-- A value. `at` in the result is on the last line of the value.
 plain-value: Src -> Bool -> (indent: Nat) -> Nat -> List Span -> Inline
 plain-value src yaml indent start found =
   let
@@ -1101,7 +1107,7 @@ numeric src start stop =
     hex = look src signed == 48 && lower (look src (signed + 1)) == 120
   in stop > signed && is-digit (look src signed) && number-end (Src { raw = src.raw, limit = stop }) hex signed == stop
 
--- The lines that are indented further than the key belong to the value.
+-- The lines with a larger indentation than the key are part of the value.
 block-scalar: Src -> Nat -> Nat -> List Span -> Inline
 block-scalar src indent header found =
   let
@@ -1123,7 +1129,7 @@ block-end fuel src indent line last =
       else last
     else last
 
--- `[a, "b"]` and `{a: 1}`: only the strings and comments
+-- `[a, "b"]` and `{a: 1}`: only the strings and comments are highlighted
 flow: (fuel: Nat) -> Src -> (stop: Nat) -> Nat -> List Span -> Inline
 flow fuel src stop at found =
   let
@@ -1140,7 +1146,7 @@ flow fuel src stop at found =
       else flow (fuel - 1) src stop (at + 1) found
     else Inline { at, found }
 
--- Shell sessions: commands follow `$ `, and the rest is output.
+-- Shell sessions: commands are on lines that start with `$ `, and all other lines are output.
 
 has-prompt: (fuel: Nat) -> Src -> Nat -> Bool
 has-prompt fuel src at =
@@ -1165,7 +1171,7 @@ session fuel lang src at found =
       else session (fuel - 1) lang src next found
     else found
 
--- A `\` at the end of a line continues the command.
+-- If there is a `\` at the end of a line, the command continues on the next one.
 command-end: (fuel: Nat) -> Src -> Nat -> Nat
 command-end fuel src at =
   let stop = line-end src at
@@ -1185,15 +1191,15 @@ quoting: (start: String) -> (finish: String) -> (escapes: Bool) -> (lines: Bool)
 quoting start finish escapes lines =
   Quote { start = string/to-bytes start, finish = string/to-bytes finish, escapes, lines, kind = "string" }
 
--- One line, with escapes
+-- A string on a single line, with escape sequences
 plain: String -> Quote
 plain mark = quoting mark mark True False
 
--- Any number of lines, with escapes
+-- A string on any number of lines, with escape sequences
 long: String -> Quote
 long mark = quoting mark mark True True
 
--- Any number of lines, without escapes
+-- A string on any number of lines, without escape sequences
 raw-quote: (start: String) -> (finish: String) -> Quote
 raw-quote start finish = quoting start finish False True
 

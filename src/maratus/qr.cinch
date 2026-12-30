@@ -1,5 +1,5 @@
--- QR codes. Each holds its text as bytes, at the strongest of the four levels of error
--- correction, so a camera can read it even if something hides or moves some of its squares.
+-- QR codes. The text is encoded as bytes, with the highest of the four levels of error correction,
+-- so that a code can still be read if some of its modules are hidden or displaced.
 import data/bytes as bytes
 import data/hash-map as table
 import data/list (indexed, iterate, transpose, zip3)
@@ -9,18 +9,18 @@ import prim/machine (bit-xor-i64)
 
 export Grid (..), grid, dark-ones
 
--- | The squares of a code, row by row from the top left. A dark one is 1.
+-- | The modules of a code, row by row from the top left. A dark one is 1.
 data Grid = { size: Nat, dark: Bytes }
 
--- | The smallest code that has room for the text, if there is one. The largest holds 1273
--- bytes.
+-- | The smallest code with enough space for the text, or `None` if it's too long. The maximum is
+-- 1273 bytes.
 grid: String -> Option Grid
 grid text =
   let given = bytes-of (string/to-bytes text) 0
   in map (\version -> best version (squares version (words version given)))
     (find (\version -> length-nat given + header version <= room version) (from-to 1 40))
 
--- | The rows and columns of the dark squares, counted from 0.
+-- | The rows and columns of the dark modules, starting with 0.
 dark-ones: Grid -> List (Nat, Nat)
 dark-ones grid = filter-map (\at ->
   if square-at grid.dark at == 1 && grid.size > 0 then Some (row-of at grid.size, column-of at grid.size) else None)
@@ -32,17 +32,17 @@ row-of at size = if size == 0 then 0 else nat/div at size
 bytes-of: Bytes -> (at: Nat) -> List Nat
 bytes-of raw at = if at < bytes/len raw then bytes/get raw at : bytes-of raw (at + 1) else []
 
--- | All numbers from the first to the last.
+-- | All numbers from the first to the last one.
 from-to: (first: Nat) -> (last: Nat) -> List Nat
 from-to first last = if first <= last then iterate (last - first + 1) (_ + 1) first else []
 
--- Sizes. A version adds four squares to each side.
+-- Sizes. With each version, there are four more modules on each side.
 
 size-of: (version: Nat) -> Nat
 size-of version = 17 + 4 * version
 
--- | What a version holds: all its bytes, how many blocks they're in, and the bytes of error
--- correction in each block.
+-- | The capacity of a version: the total number of bytes, the number of blocks, and the number of
+-- bytes for error correction in each block.
 capacity: (version: Nat) -> (Nat, Nat, Nat)
 capacity version = maybe (0, 1, 0) identity (nth (nat/saturating-sub version 1) (zip3
   [26, 44, 70, 100, 134, 172, 196, 242, 292, 346, 404, 466, 532, 581, 655, 733, 815, 901, 991, 1085
@@ -52,18 +52,18 @@ capacity version = maybe (0, 1, 0) identity (nth (nat/saturating-sub version 1) 
   , 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81]
   (append [17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24] (replicate 18 30))))
 
--- | The bytes that are left for the text and its header.
+-- | The number of bytes for the text and its header.
 room: (version: Nat) -> Nat
 room version = let (all, many, each) = capacity version in nat/saturating-sub all (many * each)
 
--- | The bytes that say what follows and how long it is.
+-- | The number of bytes for the mode and the length of the text.
 header: (version: Nat) -> Nat
 header version = if version <= 9 then 2 else 3
 
--- What the code says
+-- Encoding the text
 
--- | The bytes in the order in which the squares show them, which takes one from each block in
--- turn: first those of the text, and then the error correction.
+-- | The bytes in the order in which they're placed in the code, with one from each block in turn:
+-- first those of the text, followed by those for error correction.
 words: (version: Nat) -> List Nat -> List Nat
 words version given =
   let
@@ -73,8 +73,8 @@ words version given =
     in-turn = \rows -> concat-map identity (transpose rows)
   in append (in-turn parts) (in-turn (map (correction divisor) parts))
 
--- | The text with its header, and padding up to the size of the code. The header starts with
--- half a byte, so everything goes in halves.
+-- | The text with its header, and padding up to the capacity of the code. The header starts with
+-- half a byte, so the text is split into halves of bytes.
 filled: (version: Nat) -> List Nat -> List Nat
 filled version given =
   let
@@ -91,28 +91,28 @@ in-pairs all = case all of
   high : low : rest -> (high * 16 + low) : in-pairs rest
   _ -> []
 
--- | Blocks of the same size. If that doesn't work out, the last ones have one more.
+-- | Split a list into blocks of the same size. If this isn't possible, there is one more item in
+-- each of the last ones.
 in-blocks: (many: Nat) -> List a -> List (List a)
 in-blocks many all = if many == 0 then [] else
   let (one, rest) = split-at (nat/div (length-nat all) many) all
   in one : in-blocks (many - 1) rest
 
--- Error correction. The bytes of a block are the coefficients of a polynomial, and the rest
--- of its division by another one goes with it.
+-- Error correction. The bytes of a block are the coefficients of a polynomial, and the remainder of
+-- its division by another polynomial is added to the block.
 
 correction: (divisor: List Nat) -> List Nat -> List Nat
 correction divisor block = foldl (\left byte -> case left of
   first : rest -> zip-with (\one by -> xor one (multiply by (xor first byte))) (append rest [0]) divisor
   [] -> []) (map (\_ -> 0) divisor) block
 
--- | The product of `x - 1`, `x - 2`, `x - 4` and so on, without its first coefficient, which
--- is 1.
+-- | The product of `x - 1`, `x - 2`, `x - 4` and so on, without the first coefficient, which is 1.
 generator: (size: Nat) -> List Nat
 generator size = foldl (\found root -> zip-with xor (map (multiply root _) found) (append (drop 1 found) [0]))
   (append (replicate (nat/saturating-sub size 1) 0) [1])
   (iterate size (multiply 2 _) 1)
 
--- | Bytes are polynomials too, whose coefficients are bits, modulo x^8 + x^4 + x^3 + x^2 + 1.
+-- | Bytes are polynomials as well, with bits as coefficients, modulo x^8 + x^4 + x^3 + x^2 + 1.
 multiply: Nat -> Nat -> Nat
 multiply one other = foldl (\found bit ->
   let
@@ -126,7 +126,7 @@ xor one other = maybe 0 identity (nat/checked-from-i64 (bit-xor-i64 (word one) (
 word: Nat -> I64
 word number = maybe 0 identity (nat/checked-to-i64 number)
 
--- | So many bits of a number, the highest first.
+-- | The lowest bits of a number, starting with the highest of them.
 bits: (many: Nat) -> Nat -> List Bool
 bits many number = bits-before many number []
 
@@ -134,8 +134,8 @@ bits-before: Nat -> Nat -> List Bool -> List Bool
 bits-before many number found =
   if many == 0 then found else bits-before (many - 1) (nat/div number 2) ((nat/rem number 2 == 1) : found)
 
--- | A number followed by a check of it, which is the rest of another division: ten bits for
--- the format and twelve for the version.
+-- | A number, followed by the remainder of another polynomial division for error detection: ten
+-- bits for the format and twelve for the version.
 with-check: (size: Nat) -> (divisor: Nat) -> Nat -> List Bool
 with-check size divisor number =
   let
@@ -143,18 +143,18 @@ with-check size divisor number =
     rest = foldl (\left _ -> if 2 * left < limit then 2 * left else xor (2 * left) divisor) number (from-to 1 size)
   in bits (size + 6) (number * limit + rest)
 
--- The squares
+-- Placing the modules
 
 data Square
-  -- | Part of a pattern that every code of this size has
+  -- | Part of a pattern that is the same in every code of this size
   | Fixed Bool
-  -- | A bit of the format, counted from the lowest
+  -- | A bit of the format, with the lowest as 0
   | Format Nat
   | Data Bool
 
 data Placed = { row: Nat, column: Nat, square: Square }
 
--- | The whole code, row by row, before a mask changes its data.
+-- | The complete code, row by row, before a mask is applied to the data.
 squares: (version: Nat) -> (words: List Nat) -> List Placed
 squares version words =
   let
@@ -170,24 +170,26 @@ squares version words =
     lines = from-to 0 (size - 1)
   in concat-map (\row -> map (placed row _) lines) lines
 
--- | The order of the data: up and down through columns of two squares, from the right.
+-- | The order of the data: up and down through columns with a width of two modules, from right to
+-- left.
 in-order: (version: Nat) -> List (Nat, Nat)
 in-order version =
   let
     down = from-to 0 (16 + 4 * version)
     up = reverse down
-    -- The one at 6 is a dotted line.
+    -- Column 6 is a timing pattern.
     left-columns = append (reverse (map (7 + 2 * _) (from-to 0 (4 + 2 * version)))) [4, 2, 0]
   in concat-map (\(at, left) -> concat-map (\row -> [(row, left + 1), (row, left)]) (if nat/rem at 2 == 0 then up else down))
     (indexed left-columns)
 
--- | What stands at a place whatever the code says.
+-- | The module at a position that doesn't depend on the text.
 pattern: (version: Nat) -> (marks: List (Nat, Nat)) -> (version-bits: List Bool) -> (row: Nat) -> (column: Nat) -> Option Square
 pattern version marks version-bits row column =
   let
     far = 13 + 4 * version
     away = \(across, down) -> larger (apart row across) (apart column down)
-    -- Three rings in the corners, with a light one around them, and small ones elsewhere
+    -- The finder patterns in three corners, each with a light border, and the small alignment
+    -- patterns
     corner = find (_ <= 4) (map away [(3, 3), (3, far), (far, 3)])
     mark = find (_ <= 2) (map away marks)
     version-from = 6 + 4 * version
@@ -204,7 +206,7 @@ pattern version marks version-bits row column =
     _ | row == 9 + 4 * version && column == 8 -> Some (Fixed True)
     _ -> map Format (format-at version row column)
 
--- | The place among the bits of the format, which is there twice.
+-- | The index of a bit in the format, which is included twice.
 format-at: (version: Nat) -> (row: Nat) -> (column: Nat) -> Option Nat
 format-at version row column = case () of
   _ | column == 8 && row < 6 -> Some row
@@ -221,7 +223,7 @@ apart one other = if one <= other then other - one else one - other
 larger: Nat -> Nat -> Nat
 larger one other = if one <= other then other else one
 
--- | The middles of the small marks, which aren't where the corners are.
+-- | The centres of the alignment patterns, except for the corners with finder patterns.
 centres: (version: Nat) -> List (Nat, Nat)
 centres version = if version < 2 then [] else
   let
@@ -235,10 +237,10 @@ centres version = if version < 2 then [] else
 rounded-up: Nat -> Nat -> Nat
 rounded-up whole parts = if parts == 0 then 0 else nat/div (whole + parts - 1) parts
 
--- Masks. One of eight patterns turns some of the data around, so that a reader finds no large
--- areas and nothing that looks like a corner.
+-- Masks. One of eight patterns is applied to the data by inverting some of the modules, so that
+-- there are no large areas of one colour and nothing that looks like a finder pattern.
 
--- | The code with the mask that costs the least.
+-- | The code with the mask that has the lowest penalty.
 best: (version: Nat) -> List Placed -> Grid
 best version placed =
   let masked = \mask -> with-mask version mask placed
@@ -256,7 +258,7 @@ split-first all = case all of
 with-mask: (version: Nat) -> (mask: Nat) -> List Placed -> Grid
 with-mask version mask placed =
   let
-    -- The level of error correction is the 2 in front.
+    -- The 2 at the start is the level of error correction.
     format = reverse (zip-with (/=) (with-check 10 0x537 (16 + mask)) (bits 16 0x5412))
     dark = \one -> case one.square of
       Fixed is -> is
@@ -286,15 +288,15 @@ penalty code =
     (dark, in-squares) = over code.dark size 0 0 0
   in in-lines + in-squares + unbalanced dark (size * size)
 
--- | What a row or a column costs: 3 for five squares of the same kind, 1 for each more of
--- them, and 40 for what looks like the middle of a corner.
+-- | The penalty of a row or a column: 3 for five consecutive modules of the same colour, 1 for each
+-- additional one, and 40 for a sequence that looks like the middle of a finder pattern.
 along: Bytes -> (start: Nat) -> (step: Nat) -> (size: Nat) -> (at: Nat) -> (same: Nat) -> (seen: Nat) -> (cost: Nat) -> Nat
 along dark start step size at same seen cost =
   if at < size then
     let
       square = square-at dark (start + at * step)
       now = if 0 < at && nat/rem seen 2 == square then same + 1 else 1
-      -- The last eleven squares as a number
+      -- The last eleven modules as a number
       last-ones = nat/rem (2 * seen + square) 2048
       for-run = if now == 5 then 3 else if 5 < now then 1 else 0
       for-corner = if 10 <= at && (last-ones == 0b10111010000 || last-ones == 0b00001011101) then 40 else 0
@@ -304,7 +306,8 @@ along dark start step size at same seen cost =
 square-at: Bytes -> Nat -> Nat
 square-at dark at = if at < bytes/len dark then bytes/get dark at else 0
 
--- | How many squares are dark, and 3 for each four of the same kind that make a larger one.
+-- | The number of dark modules, and a penalty of 3 for each square of four modules with the same
+-- colour.
 over: Bytes -> (size: Nat) -> (at: Nat) -> (dark-ones: Nat) -> (cost: Nat) -> (Nat, Nat)
 over dark size at dark-ones cost =
   if at < bytes/len dark then
@@ -318,7 +321,7 @@ over dark size at dark-ones cost =
 column-of: Nat -> Nat -> Nat
 column-of at size = if size == 0 then 0 else nat/rem at size
 
--- | 10 for each 5% that the dark squares are away from half of them.
+-- | A penalty of 10 for each 5% by which the proportion of dark modules differs from 50%.
 unbalanced: (dark: Nat) -> (all: Nat) -> Nat
 unbalanced dark all = if all == 0 then 0 else
   let

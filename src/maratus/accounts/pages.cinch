@@ -1,5 +1,5 @@
--- The framework's own pages for accounts: for signing in, for what somebody can sign in with, and
--- for making links. They're plain HTML, and work without scripts, apart from passkeys, which need
+-- The pages for accounts: for signing in, for changing how somebody signs in, and for creating
+-- links. They're plain HTML, and work without scripts, except for passkeys, which require
 -- `client/accounts.js`.
 import algebra/semigroup
 import data/bytes as bytes
@@ -36,23 +36,23 @@ import maratus/words (all-bytes, before)
 
 export Asked (..), is-own, answer, sign-in-first, wanted-in, tokens-in, origin-of, needs-https, signed-in-as
 
--- | A request, and what the pages need to know to answer it.
+-- | A request, with the data for answering it.
 data Asked (r: Region) = {
   db: Db r,
   request: WireRequest,
-  -- | What goes around a page for whoever has asked.
+  -- | The layout around a page for the person who sent the request.
   around: Around,
-  -- | How long people stay signed in.
+  -- | The number of days for which people stay signed in.
   days: I64,
-  -- | What the browser has from an earlier request.
+  -- | The tokens in the cookies of the request.
   tokens: Tokens,
-  -- | Whose session it is.
+  -- | The account to which the session belongs.
   holder: Option (Id Account),
-  -- | Whether they can make links for others.
+  -- | Whether this person can create links for others.
   may-invite: Bool,
 }
 
--- | Whether these pages answer this address.
+-- | Whether this is the address of one of these pages.
 is-own: (path: List String) -> Bool
 is-own path = case path of
   "sign-in" : _ -> True
@@ -63,8 +63,8 @@ is-own path = case path of
 
 answer: Asked r -> (path: List String) -> [IO, STM] Answer
 answer asked path =
-  -- An authenticator's answer has a few kB. The library's reader for JSON is slow with much more,
-  -- and then runs out of stack.
+  -- The response of an authenticator is a few kB long. The library's JSON parser is slow for much
+  -- longer input, and can then run out of stack.
   if bytes/len (http/req-body asked.request) > 16384 then Reply (http/response-text 413 (http/status-text 413)) else do
     if http/req-method asked.request == "POST" then tidy asked.db else ()
     outcome <- answer-to asked path
@@ -100,21 +100,23 @@ answer-to asked path = case (http/req-method asked.request, path) of
 
 -- Requests
 
--- | A field of a posted form, or nothing.
+-- | A field of a posted form, or an empty string.
 given: Asked r -> (name: String) -> String
 given asked name = usable (lookup name (texts-in (http/req-post-form asked.request)))
 
--- | What the address says after its question mark, or nothing.
+-- | A parameter in the query of the address, or an empty string.
 asked-for: Asked r -> (name: String) -> String
 asked-for asked name = usable (http/req-query-param asked.request name)
 
--- | A text that every database can take. PostgreSQL has none with the character U+0000.
+-- | A string that can be used in every database, or an empty one. The character U+0000 can't be
+-- stored in PostgreSQL.
 usable: Option String -> String
 usable text = maybe "" (\one -> if all-bytes (_ > 0) one then one else "") text
 
--- | The origin of the page that has sent a request, such as `https://example.org`. The browser
--- says it in posted forms, and it's the one to go by if a proxy asks for us by another name. None
--- if others could read on the way what somebody sends.
+-- | The origin of the page from which a request was sent, such as `https://example.org`. For posted
+-- forms, it's in a header from the browser, which is also right if there is a proxy that uses
+-- another host name for this server. The result is `None` if the connection isn't encrypted,
+-- because others could then read what is sent.
 origin-of: WireRequest -> Option String
 origin-of request =
   let
@@ -134,7 +136,8 @@ with-origin asked use = case origin-of asked.request of
 needs-https: String
 needs-https = "Signing in needs an address with https://, so that nobody can read on the way what you send. Without that, it only works on localhost."
 
--- | Whoever has signed in a short while ago. Everybody else has to do that again first.
+-- | The person, if they have signed in within the last twenty minutes. Otherwise, they're
+-- redirected to the page for signing in.
 recent: Asked r -> [IO, STM] Result Failure PersonRow
 recent asked = do
   lately <-? holder-of asked.db account-token-kind.recent asked.tokens.recent
@@ -142,36 +145,38 @@ recent asked = do
     Some account | lately == Some account -> about asked.db account
     _ -> Err (Elsewhere (sign-in-first asked.request))
 
--- | Whether an address is one of those for which somebody has to sign in again.
+-- | Whether this is an address for which somebody has to sign in again.
 is-guarded: (address: String) -> Bool
 is-guarded address =
   let path = before "?" address
   in path == "/account" || scan/string-starts-with "/account/" path
 
--- | The address for signing in, that then leads back to where somebody wanted to go.
+-- | The address of the page for signing in, with the original address as a parameter, to which the
+-- person is redirected afterwards.
 sign-in-first: WireRequest -> String
 sign-in-first request =
   let
     path = http/req-path request
     wanted = case http/req-method request of
-      -- The path as it's meant, because a browser can write it in other ways, such as `/%61ccount`
+      -- The decoded path, because there are other ways to write it, such as `/%61ccount`
       "GET" -> if is-guarded path then path else http/req-request-uri request
       _ -> if is-guarded path then "/account" else "/"
   in if wanted == "/" then "/sign-in" else "/sign-in?to=" <> encode wanted
 
--- | Where to go after signing in. Only an address of this site counts.
+-- | The address to which somebody is redirected after signing in. Addresses on other sites are
+-- replaced by `/`.
 wanted-in: (to: String) -> String
 wanted-in to = if is-local to then to else "/"
 
--- | An answer for a script.
+-- | A response for a script.
 options: Result Failure Json -> Result Failure Answer
 options found = map (\one -> Reply (http/resp-with-header (http/response-bytes 200 "application/json" (json/ordered-bytes one)) "Cache-Control" "no-store")) found
 
 -- The tokens in the browser
 
--- | The tokens in the cookies of a request. Browsers only take a cookie whose name starts with
--- `__Host-` over HTTPS and from this very host, so no other site can set it. They don't take it
--- from `http://localhost`.
+-- | The tokens in the cookies of a request. A cookie with a name that starts with `__Host-` is only
+-- accepted by browsers over HTTPS and from this exact host, so it can't be set by another site. It
+-- isn't accepted from `http://localhost`.
 tokens-in: WireRequest -> Tokens
 tokens-in request =
   let
@@ -181,7 +186,7 @@ tokens-in request =
       found -> found
   in Tokens { session = token "session", recent = token "session-recent" }
 
--- | Give a browser these tokens. Nothing in place of one takes its cookie away.
+-- | Set the cookies with these tokens. For an empty string, the cookie is deleted.
 with-tokens: (days: I64) -> (origin: String) -> Tokens -> WireResponse -> WireResponse
 with-tokens days origin tokens response =
   let
@@ -193,11 +198,12 @@ with-tokens days origin tokens response =
     session = http/resp-with-header response "Set-Cookie" (line "session" tokens.session (wrapping-mul-i64 days 86400))
   in http/resp-add-header session "Set-Cookie" (line "session-recent" tokens.recent 1200)
 
--- | Lead somebody on who has just signed in.
+-- | Redirect somebody who has just signed in.
 signed-in-as: (days: I64) -> (origin: String) -> Tokens -> (to: String) -> Answer
 signed-in-as days origin tokens to = Reply (with-tokens days origin tokens (redirect to))
 
--- | News for the open pages of an account, which then look whether its sessions are still there.
+-- | A message for the open pages of an account, on which it's then checked whether the session
+-- still exists.
 news-for: Id a -> Message
 news-for account = message ["accounts:" <> id-text account]
 
@@ -214,7 +220,7 @@ signing-in asked = with-origin asked (\origin -> do
     Err NotFound -> Ok (sign-in-page asked 404 (Bad "This passkey isn't in your account any more. Use another one, or a password.") (id-in answer))
     Err why -> Err why)
 
--- | `unknown` is a passkey that the browser can forget.
+-- | `unknown` is the ID of a passkey that can be removed from the browser.
 sign-in-page: Asked r -> (status: Nat) -> Notice -> (unknown: String) -> Answer
 sign-in-page asked status notice unknown =
   let to = wanted-in (case given asked "to" of
@@ -256,8 +262,8 @@ signing-out asked = do
 
 -- Links
 
--- | The page that a link leads to. It only signs in with its button, because programs also open
--- the links in an email, to look for harmful ones.
+-- | The page at the address of a link. The person is only signed in after pressing the button,
+-- because links in emails are also opened by programs that check for malicious ones.
 link-page: Asked r -> (token: String) -> [IO, STM] Result Failure Answer
 link-page asked token = do
   held <-? holder-of asked.db account-token-kind.link token
@@ -284,7 +290,7 @@ dead-link asked = with-page asked 404 "This link doesn't work any more" Quiet ht
   <p>A link works once, and for three days. Ask for another one, or <a href="/sign-in">sign in</a> with a passkey or a password.</p>
 }
 
--- | The page on which somebody makes a link for another person.
+-- | The page for creating a link for another person.
 invitation: Asked r -> (id: String) -> [IO, STM] Result Failure Answer
 invitation asked id = do
   person <-? invited asked id
@@ -309,7 +315,7 @@ inviting asked id = with-origin asked (\origin -> do
     </p>
   }))
 
--- | The account that a link is for, if whoever asks can make one.
+-- | The account for which a link is created, if the person who sent the request can create one.
 invited: Asked r -> (id: String) -> [IO, STM] Result Failure PersonRow
 invited asked id = do
   _ <-? recent asked
@@ -319,15 +325,15 @@ invited asked id = do
 
 -- The page of somebody's own account
 
--- | Do something with the account that leaves the browser with these tokens, and show its page
--- again. `doing` is what the page then says.
+-- | Change something in the account, set the cookies with the new tokens, and redirect to the page
+-- of the account. `doing` identifies the message that is displayed there.
 changed: Asked r -> (doing: String) -> (PersonRow -> (origin: String) -> [IO, STM] Result Failure Tokens) -> [IO, STM] Result Failure Answer
 changed asked doing change = with-origin asked (\origin -> do
   person <-? recent asked
   outcome <- change person origin
   case outcome of
     Ok tokens -> Ok (Telling [news-for person.id] (with-tokens asked.days origin tokens (redirect ("/account?did=" <> doing))))
-    -- The browser has a passkey by now even if it isn't in the account.
+    -- The passkey has already been created in the browser, although it isn't in the account.
     Err (Rejected why) -> account-page asked person 422 (Bad why) (id-in (given asked "answer"))
     Err why -> Err why)
 
@@ -341,7 +347,8 @@ done-text did = case did of
   "others" -> Good "You're signed out everywhere else."
   _ -> Quiet
 
--- | `gone` is a passkey that the browser can forget, unless it's in somebody's account.
+-- | `gone` is the ID of a passkey that can be removed from the browser, unless it belongs to an
+-- account.
 account-page: Asked r -> PersonRow -> (status: Nat) -> Notice -> (gone: String) -> [IO, STM] Result Failure Answer
 account-page asked person status notice gone = do
   has <-? ways asked.db person.id
@@ -389,12 +396,12 @@ passkey-item one = html!{
   </li>
 }
 
--- | The browser shows it in its own time zone if it can.
+-- | If possible, it's displayed in the time zone of the browser.
 shown-day: Timestamp -> Html
 shown-day moment = html!{<time datetime={iso/timestamp-to-string moment}>{maybe "" identity (to-option (strftime "%-d %B %Y" (broken-down-from-timestamp-utc moment)))}</time>}
 
--- | What we know about an account and its passkeys, for the program that keeps them. It then
--- offers no others, and shows them with the name and address of now.
+-- | The current name, email address and passkeys of an account, for the password manager. It can
+-- then hide passkeys that aren't in the account any more, and display the current name.
 known-to-us: PersonRow -> List PasskeysRow -> String
 known-to-us person known = case known of
   one : _ -> json/print (object
@@ -416,7 +423,7 @@ with-page asked status title notice content = Reply (html-response status (asked
   </div>
 }))
 
--- | Who keeps a passkey, by its AAGUID. From the list of the community:
+-- | The name of the password manager for a passkey, by its AAGUID. From the community's list:
 -- https://github.com/passkeydeveloper/passkey-authenticator-aaguids
 provider-name: (aaguid: String) -> String
 provider-name aaguid = maybe "A device or security key" identity (lookup aaguid

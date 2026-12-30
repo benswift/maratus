@@ -1,4 +1,4 @@
--- The packages that a program is made of, from their manifests.
+-- The packages of a program, from their manifests.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (concat, nub)
@@ -16,48 +16,52 @@ import maratus/words (before, split, without-end, without-start)
 export Package (..), Plugin (..), Listed (..), packages, packages-with, framework, compiler, inputs,
   watched, manifest-name
 
--- | What the manifest of a package says, as far as a build needs it.
+-- | The part of a package's manifest that is required for building.
 data Package = {
   name: String,
   version: String,
   folder: String,
-  -- | The modules that its manifest lists.
+  -- | The modules in the manifest.
   modules: List Listed,
-  -- | The folders that the names of its modules start from.
+  -- | The folders to which the names of the modules are relative.
   roots: List String,
-  -- | Libraries to link with, as after `-l`.
+  -- | Libraries to link, as with `-l`.
   libraries: List String,
   plugins: List Plugin,
-  -- | A script that compiles its C parts: `sh SCRIPT CLANG FOLDER ARCHIVE`, called in the
-  -- package's folder.
+  -- | A script for compiling the C code of the package. It's called in the folder of the package,
+  -- as `sh SCRIPT CLANG FOLDER ARCHIVE`.
   native: Option String,
-  -- | Scripts that make a library which this package or another one links with, by its name:
-  -- `sh SCRIPT CLANG FOLDER` leaves `libNAME.a` in the folder.
+  -- | Scripts for building libraries that are linked by this package or another one, by the name of
+  -- the library. They're called as `sh SCRIPT CLANG FOLDER`, and have to create `libNAME.a` in the
+  -- folder.
   makes: List (String, String),
-  -- | The program, if it's one that runs.
+  -- | The path of the program, if it's an application.
   main: Option String,
-  -- | The program, if it's one that makes a static site.
+  -- | The path of the program, if it's for generating a static site.
   site: Option String,
-  -- | Files and folders that the site is made from, beside the usual ones.
+  -- | Files and folders of the site, in addition to the default ones.
   watches: List String,
 }
 
--- | A module, its file below the folder of the package, and whether others may use it.
+-- | A module, the path of its file in the folder of the package, and whether it can be imported by
+-- other packages.
 data Listed = { name: String, file: String, exposed: Bool }
 
--- | A module that may make declarations while the compiler runs.
+-- | A module that is allowed to generate declarations during compilation.
 data Plugin = { name: String, allow: List String }
 
--- | The name that every manifest has.
+-- | The file name of every manifest.
 manifest-name: String
 manifest-name = "package.toml"
 
--- | The package in a folder, and then all that it needs, each once.
+-- | The package in a folder, followed by all of its direct and indirect dependencies, without
+-- duplicates.
 packages: (folder: String) -> [IO] Checked (List Package)
 packages folder = packages-with False folder
 
--- | The same, if wanted with the `[optional-dependencies]` of the package. Some of its modules
--- need those, and a project that uses these modules names them itself.
+-- | The same, with the `[optional-dependencies]` of the package if `optional` is true. These are
+-- only required for some modules, and have to be listed in the manifest of a project that uses
+-- these modules.
 packages-with: (optional: Bool) -> (folder: String) -> [IO] Checked (List Package)
 packages-with optional folder = do
   found <- absolute folder
@@ -74,8 +78,8 @@ gathered optional waiting seen found = case waiting of
       Err problems -> Err problems
       Ok (one, needs) -> gathered optional (append rest needs) (table/insert-str folder () seen) (one : found)
 
--- | The folder of Maratus and its version: the one that MARATUS_HOME names, or that the
--- running command belongs to.
+-- | The folder and the version of Maratus: the folder in MARATUS_HOME, or the one of the running
+-- command.
 framework: [IO] Option (String, String)
 framework = do
   given <- env/lookup "MARATUS_HOME"
@@ -89,14 +93,15 @@ framework = do
 our-name: String
 our-name = "benswift/maratus"
 
--- | Whether one version can stand in for another. Before 1.0 the second number counts too.
+-- | Whether a version satisfies a dependency on another one. Before 1.0, the second number also has
+-- to be the same.
 fits: (wanted: String) -> (there: String) -> Bool
 fits wanted there = case (split "." wanted, split "." there) of
   ("0" : minor : _, "0" : other : _) -> minor == other
   (major : _, other : _) -> major == other
   _ -> False
 
--- | A package, and the folders of those that it needs.
+-- | A package, and the folders of its dependencies.
 package: (optional: Bool) -> String -> [IO] Checked (Package, List String)
 package optional folder = do
   let file = under folder manifest-name
@@ -136,7 +141,8 @@ described folder manifest =
     , watches = map (under folder) (maybe [] all-words (and-in "watches" ours))
     }
 
--- | A module without a name of its own has that of its file, without the folder `src`.
+-- | If a module has no name in the manifest, the name is that of the file, without the folder
+-- `src`.
 listed: toml/Value -> Option Listed
 listed row = map (\file -> Listed
   { name = maybe (let path = maybe file identity (without-end ".cinch" file) in maybe path identity (without-start "src/" path)) identity (words-in "name" row)
@@ -146,7 +152,8 @@ listed row = map (\file -> Listed
       _ -> True)
   }) (words-in "path" row)
 
--- | `src/shapes/circle.cinch` is the module `shapes/circle` below the root `src`.
+-- | For example, the module `shapes/circle` in `src/shapes/circle.cinch` is relative to the root
+-- `src`.
 roots: String -> List Listed -> List String
 roots folder modules = case modules of
   [] -> [under folder "src"]
@@ -160,15 +167,16 @@ plugin row = case words-in "module" row of
   None -> None
   Some name -> Some (Plugin { name, allow = concat-map all-words (option-list (field "allow" row)) })
 
--- | What a package needs, by name. Either `[dependencies]` has a line for each, or each is a
--- `[[dependencies]]` with its name in it.
+-- | The dependencies of a package, by name. They're either lines in `[dependencies]`, or tables
+-- called `[[dependencies]]` that contain the name.
 needs-in: Option toml/Value -> List (String, toml/Value)
 needs-in value = filter (\(name, _) -> not (elem name ["cinch/stdlib", "stdlib", "cinch/base", "cinch-base"])) (case value of
   Some (toml/TArray found) -> filter-map (\one -> map (\name -> (name, one)) (words-in "name" one)) found
   _ -> rows value)
 
--- | Only folders count, as nothing is fetched. Packages named by version are Maratus itself,
--- those that it brings along, such as `cinch/postgres`, and the others that the compiler has.
+-- | Only dependencies with a path are read, because nothing is downloaded. A dependency with a
+-- version is Maratus itself, a package that is part of Maratus, such as `cinch/postgres`, or a
+-- package of the compiler.
 dependencies: String -> String -> List (String, toml/Value) -> [IO] Checked (List String)
 dependencies folder file needs = each-ok (\(name, about) -> do
   one <- dependency folder name about
@@ -195,7 +203,7 @@ dependency folder name about = case (words-in "path" about, version-in about) of
       (_, _, Err _, "cinch" : _) -> Err no-compiler
       _ -> Err ("\"" <> name <> "\" needs a path, as in { path = \"../" <> name <> "\" }")
 
--- | The checkout of Cinch, from CINCH_HOME or the program `cinch` on the path.
+-- | The checkout of Cinch, from CINCH_HOME or from the program `cinch` in `PATH`.
 compiler: [IO] Checked String
 compiler = do
   home <- env/lookup "CINCH_HOME"
@@ -209,14 +217,14 @@ compiler = do
 no-compiler: String
 no-compiler = "there's no Cinch compiler. Set CINCH_HOME to the folder of its checkout"
 
--- | The version stands alone, or among other things.
+-- | The version is either a string, or a field in a table.
 version-in: toml/Value -> Option String
 version-in about = case about of
   toml/TString words -> Some words
   _ -> words-in "version" about
 
--- | The folder and the version of a package that Maratus's own manifest names. A project that
--- names it too has to get the same one.
+-- | The folder and the version of a package in the manifest of Maratus itself. If it's also a
+-- dependency of a project, it has to be the same one.
 brought-along: (name: String) -> [IO] Option (String, String)
 brought-along name = do
   home <- framework
@@ -230,7 +238,7 @@ brought-along name = do
           Some (under folder path, maybe "" identity (words-in "version" there))
         _ -> None
 
--- | An empty table if there's none, or if it can't be read.
+-- | An empty table if there is no manifest, or if it can't be read.
 manifest-in: (folder: String) -> [IO] toml/Value
 manifest-in folder = do
   source <- files/read-text (under folder manifest-name)
@@ -238,15 +246,16 @@ manifest-in folder = do
     Ok manifest -> manifest
     Err _ -> toml/TTable []
 
--- | Where the modules of a package are. It can have them right in its folder, beside its
--- manifest and its tests, and then these are the folders and files there that have some.
+-- | The files and folders that contain the modules of a package. If they're directly in the folder
+-- of the package, next to the manifest and the tests, these are the files and folders there that
+-- contain modules.
 places: Package -> List String
 places one = concat-map (\root -> if root == one.folder then map (under root) (tops one) else [root]) one.roots
 
 tops: Package -> List String
 tops one = "snapshots" : nub (map (\entry -> before "/" entry.file) one.modules)
 
--- | Every file that a build of these packages reads, so that a change can start another one.
+-- | All files that are read in a build of these packages, for detecting changes.
 inputs: List Package -> [IO] List (String, files/File)
 inputs found = concat (each inputs-of found)
 
@@ -270,7 +279,7 @@ watched found = concat-map (\one -> concat
   , maybe [] (\script -> nub [files/folder-of script, under one.folder "native"]) one.native
   ]) found
 
--- | A rule reads a snapshot by the name that it has in its package.
+-- | In a compile-time rule, a snapshot is read by its path in the package.
 in-package: String -> (String, files/File) -> (String, files/File)
 in-package folder (_, file) = (folder, files/File { ..file, name = "snapshots/" <> file.name })
 
@@ -279,7 +288,7 @@ below-each folders = concat (each (\folder -> do
   found <- files/below folder
   filter-map (\file -> if is-made file.name then None else Some (folder, file)) found) folders)
 
--- | The compiler leaves a folder `build` beside what it checks.
+-- | After a check, there is a folder `build` next to the file that was checked.
 is-made: String -> Bool
 is-made name = not (scan/string-ends-with ".cinch" name)
   && (scan/string-starts-with "build/" name || scan/string-contains "/build/" name)

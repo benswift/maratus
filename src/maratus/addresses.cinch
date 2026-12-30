@@ -1,4 +1,4 @@
--- Addresses, and those in HTML: which there are, and what they should be instead.
+-- Parsing and changing addresses, and finding them in HTML.
 import algebra/semigroup
 import data/bytes as bytes
 import data/list (length-nat)
@@ -14,22 +14,22 @@ export is-relative, is-local, is-near, parts, linked-file, absolute, relative, d
   link-to
 export Attribute (..), attributes, in-html, shown-in, with-lines, ids, change
 
--- | Whether an address from somebody else stays on this site, as `/people?page=2` does.
--- Browsers read `/\example.org` as `//example.org`, which is another site, and leave out tabs
--- and line breaks before they look, so those don't count.
+-- | Whether an address from user input is on this site, such as `/people?page=2`. In browsers,
+-- `/\example.org` is the same as `//example.org`, which is another site, and tabs and line breaks
+-- are removed first, so addresses with these characters aren't accepted.
 is-local: String -> Bool
 is-local address =
   let begins = \start -> scan/string-starts-with start address
   in begins "/" && not (begins "//") && not (begins "/\\") && all-bytes (_ >= 32) address
 
--- | Whether a host is this computer, by a name that nobody else can have. The name of another
--- site can lead here too, and then its pages could read what's here.
+-- | Whether a host name can only refer to this computer. The domain of another site can also
+-- resolve to this computer, and its pages could then read responses from here.
 is-near: (host: String) -> Bool
 is-near host =
   let name = before ":" host
   in elem name ["localhost", "127.0.0.1"] || scan/string-ends-with ".localhost" name || host == "[::1]" || scan/string-starts-with "[::1]:" host
 
--- | Whether an address starts from the file that it's in: not `https://…`, `/…`, `#…` or
+-- | Whether an address is relative to the file that contains it: not `https://…`, `/…`, `#…` or
 -- `mailto:…`.
 is-relative: String -> Bool
 is-relative address = address /= "" && not (scan/string-starts-with "/" address) && not (scan/string-starts-with "#" address)
@@ -40,7 +40,7 @@ has-scheme address =
   let start = before "/" (before "?" (before "#" address))
   in scan/string-contains ":" start
 
--- | An address without its `?…#…`, and that end.
+-- | An address without `?…#…`, and this part.
 parts: String -> (String, String)
 parts address =
   let
@@ -48,11 +48,12 @@ parts address =
     size = string/byte-length plain
   in (plain, string/slice-bytes address size (string/byte-length address))
 
--- | The file that a relative address in another file stands for.
+-- | The path of the file to which a relative address in another file refers.
 linked-file: (file: String) -> (address: String) -> String
 linked-file file address = joined file (decoded address)
 
--- | A relative address together with the file or the page that it's in, without `.` and `..`.
+-- | A relative address, resolved relative to the file or page that contains it, without `.` and
+-- `..`.
 joined: (from: String) -> (address: String) -> String
 joined from address =
   let
@@ -61,7 +62,7 @@ joined from address =
     there = scan/join "/" (reverse (foldl (step is-whole) [] (append folder (split "/" address))))
   in if is-whole then "/" <> there else if there == "" then "." else there
 
--- The parts so far have the last one first.
+-- The parts of the path so far, in reverse order.
 step: (is-whole: Bool) -> List String -> String -> List String
 step is-whole known part = case (part, known) of
   ("", _) -> known
@@ -71,8 +72,7 @@ step is-whole known part = case (part, known) of
   ("..", _ : above) -> above
   _ -> part : known
 
--- | An address with everything in it: `../b/` on the page `/a/` of `https://x.org` is
--- `https://x.org/b/`.
+-- | A complete address: `../b/` on the page `/a/` of `https://x.org` is `https://x.org/b/`.
 absolute: (site: String) -> (page: String) -> (address: String) -> String
 absolute site page address = encoded (case () of
   _ | scan/string-starts-with "//" address -> address
@@ -89,9 +89,9 @@ from-page page address =
     slash = if scan/string-ends-with "/" plain && not (scan/string-ends-with "/" whole) then "/" else ""
   in whole <> slash <> end
 
--- | The way from a page to an address on the same site: `../c.html#d` from `/a/b.html` to
--- `/c.html#d`. A site with only such links works in any folder. Other addresses stay as they
--- are.
+-- | The relative address from a page to an address on the same site: `../c.html#d` from `/a/b.html`
+-- to `/c.html#d`. A site with only relative links can be published in any folder. Addresses on
+-- other sites aren't changed.
 relative: (page: String) -> (address: String) -> String
 relative page address =
   let
@@ -104,35 +104,36 @@ relative page address =
     _ | way == "" || scan/string-contains ":" start -> "./" <> way <> end
     _ -> way <> end
 
--- The last part of each is a file, or nothing for a folder.
+-- The last part of each path is a file, or empty for a folder.
 from-common: List String -> List String -> String
 from-common page address = case (page, address) of
   (here : inner, there : rest) | here == there && not (is-empty inner) && not (is-empty rest) -> from-common inner rest
   _ -> string/concat-all (append (map (\_ -> "../") (drop 1 page)) [scan/join "/" address])
 
--- | The names of folders and files as an address has them: `/f%C3%BCr%20dich/` for `/für dich/`.
+-- | The names of folders and files, encoded for an address: `/f%C3%BCr%20dich/` for `/für dich/`.
 link-to: (names: String) -> String
 link-to names =
   if all-bytes is-plain names then names else scan/join "/" (map uri/encode (split "/" names))
 
--- What stays as it is in the name of a file or a folder, and the slash between them
+-- The characters that don't have to be escaped in the name of a file or a folder, and the slash
+-- between them
 is-plain: Nat -> Bool
 is-plain byte = byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 45 && byte <= 57 || byte == 95 || byte == 126
 
--- | An address as people read it, `/für/` for `/f%C3%BCr/`. It stays as it is if a `%` in it
--- escapes nothing.
+-- | A decoded address, such as `/für/` for `/f%C3%BCr/`. It isn't changed if there is a `%` that
+-- isn't part of a valid escape sequence.
 decoded: String -> String
 decoded address =
   if is-none (next-byte address 0 37) then address else maybe address identity (to-option (uri/decode address))
 
--- | An address in which whatever can't be there is escaped. What's escaped already stays as
--- it is.
+-- | An address in which all invalid characters are escaped. Existing escape sequences aren't
+-- changed.
 encoded: String -> String
 encoded address =
   let raw = string/to-bytes address
   in if all-bytes is-safe address then address else string/concat-all (escaped-from address raw 0 0)
 
--- The runs of safe bytes, and what stands for the others
+-- The sequences of valid bytes, and the escape sequences for the others
 escaped-from: String -> Bytes -> (start: Nat) -> (at: Nat) -> List String
 escaped-from text raw start at =
   if at < bytes/len raw then
@@ -153,11 +154,11 @@ is-safe byte =
 
 -- In HTML
 
--- | The value of an attribute, from one byte of the HTML to another.
+-- | The value of an attribute, from one byte offset in the HTML up to another.
 data Attribute = { tag: String, name: String, from: Nat, to: Nat }
 
--- | The attributes that have an address or an id, in order. Comments, scripts and styles have
--- none.
+-- | The attributes that contain an address or an ID, in order. Comments, scripts and styles are
+-- skipped.
 attributes: String -> List Attribute
 attributes source = in-text source (string/to-bytes source) 0 []
 
@@ -174,7 +175,7 @@ in-text source raw at found = case next-byte source at 60 of
         in in-tag source raw (open + 1, end) end found
       _ -> in-text source raw (open + 1) found
 
--- | A tag from the end of its name on, which is between two bytes.
+-- | The attributes in a tag, starting after its name, which is between these two offsets.
 #[diverges]
 in-tag: String -> Bytes -> (Nat, Nat) -> Nat -> List Attribute -> List Attribute
 in-tag source raw tag at found =
@@ -198,8 +199,9 @@ in-tag source raw tag at found =
               let close = bare-end raw open
               in in-tag source raw tag (if close == open then open + 1 else close) (with-value source tag (start, end) open close found)
 
--- | A page has thousands of attributes, such as the classes of coloured code, and few with an
--- address or an id. The length of the name tells most of them apart.
+-- | Add an attribute if it contains an address or an ID. There are thousands of attributes on a
+-- page, such as the classes of highlighted code, and only a few of these. Most of the others can be
+-- excluded by the length of their names.
 with-value: String -> (Nat, Nat) -> (Nat, Nat) -> (from: Nat) -> (to: Nat) -> List Attribute -> List Attribute
 with-value source tag (start, end) from to found =
   let size = nat/saturating-sub end start
@@ -222,7 +224,8 @@ is-wanted name = case name of
 word-between: String -> (Nat, Nat) -> String
 word-between source (start, end) = scan/string-downcase-ascii (string/slice-bytes source start end)
 
--- | Where the text goes on after a tag. What's in a script or a style isn't HTML.
+-- | The offset at which text or tags continue after a tag. The content of a script or a style isn't
+-- HTML.
 after-content: String -> (tag: (Nat, Nat)) -> Nat -> Nat
 after-content source (start, end) at =
   let size = nat/saturating-sub end start
@@ -286,11 +289,11 @@ skip-between raw at = if at < bytes/len raw then
 is-address: Attribute -> Bool
 is-address one = elem one.name ["href", "src", "poster", "srcset", "imagesrcset"]
 
--- | Every address that the HTML links to or shows, as the browser sees it.
+-- | All addresses of links and embedded resources in some HTML, with character references decoded.
 in-html: String -> List String
 in-html source = shown-in source (attributes source)
 
--- | The same for attributes that are known already.
+-- | The same for attributes that have already been found.
 shown-in: String -> List Attribute -> List String
 shown-in source found = concat-map (\one -> if is-address one then addresses-of source one else []) found
 
@@ -299,7 +302,7 @@ addresses-of source one =
   let value = html/unescape (string/slice-bytes source one.from one.to)
   in if is-set one then map (\(address, _) -> address) (candidates value) else [scan/string-strip value]
 
--- | The same with the line of each, if the first line of the HTML has this number.
+-- | The same with the line of each address. `first` is the number of the first line.
 with-lines: (first: Nat) -> String -> List (String, Nat)
 with-lines first source = numbered source 0 first (filter is-address (attributes source))
 
@@ -313,13 +316,13 @@ numbered source from line found = case found of
 is-set: Attribute -> Bool
 is-set one = one.name == "srcset" || one.name == "imagesrcset"
 
--- | The addresses in a `srcset`, and what's said about the size of each.
+-- | The addresses in a `srcset`, and the size descriptor of each.
 candidates: String -> List (String, String)
 candidates value = filter-map (\one -> case scan/string-words one of
   address : rest -> Some (address, scan/join " " rest)
   [] -> None) (split ", " (scan/join " " (scan/string-words value)))
 
--- | The ids that a link can lead to.
+-- | The IDs that can be the target of a link.
 ids: String -> List Attribute -> List String
 ids source found = filter-map (\one -> if one.name == "id" || one.name == "name" && one.tag == "a"
   then Some (html/unescape (string/slice-bytes source one.from one.to)) else None) found

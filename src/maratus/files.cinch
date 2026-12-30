@@ -1,4 +1,4 @@
--- Files and folders, as far as a build needs them.
+-- Functions for files and folders that are used in builds.
 import algebra/semigroup
 import data/bytes as bytes
 import data/list (sort)
@@ -25,11 +25,11 @@ export File (..), below, marks, about, exists, read, read-text, write, write-ope
 export Held, hold, let-go
 export folder-of, under, absolute
 
--- | A file, by its name below the folder that was asked for.
+-- | A file, with its path in the folder that was read.
 data File = {
   name: String,
   size: Nat,
-  -- | When it last changed, in nanoseconds.
+  -- | The time of the last change, in nanoseconds.
   changed: Nat,
 }
 
@@ -37,14 +37,15 @@ foreign import ccall "opendir" open-folder: (name: I64) -> [IO] I64
 foreign import ccall "readdir" next-entry: (folder: I64) -> [IO] I64
 foreign import ccall "closedir" close-folder: (folder: I64) -> [IO] I32
 
--- | Every file below a folder, however deep, sorted by name. Hidden files are left out, apart
--- from `.well-known`. A folder that isn't there has none.
+-- | All files in a folder and its subfolders, sorted by name. Hidden files are left out, except for
+-- `.well-known`. If the folder doesn't exist, the list is empty.
 below: (folder: String) -> [IO] List File
 below folder = do
   found <- inside sort folder "" most-folders []
   reverse found
 
--- | How deep `below` looks. A link can lead to a folder that it's in.
+-- | The maximum depth of subfolders in `below`, because a symbolic link can refer to a folder that
+-- contains it.
 most-folders: Nat
 most-folders = 64
 
@@ -76,8 +77,9 @@ file name stat = File
   , changed = option/from 0 (nat/checked-from-i64 (stat-mtime-ns stat))
   }
 
--- | The names in a folder, in no order, without the hidden ones and those that aren't UTF-8. The
--- library's `list` gives up at one of those, and takes long to sort thousands of names.
+-- | The names in a folder in no particular order, without hidden files and names that aren't UTF-8.
+-- The library's `list` fails if there is such a name, and takes a long time to sort thousands of
+-- names.
 names-in: (folder: String) -> [IO] List String
 names-in folder = do
   opened <- with-text folder (\name -> open-folder name)
@@ -97,7 +99,7 @@ names-from folder found = do
 is-hidden: String -> Bool
 is-hidden name = name == "" || string-starts-with "." name && name /= ".well-known" && name /= ".nojekyll"
 
--- | Where the name is in what `readdir` gives, which is a `struct dirent`.
+-- | The offset of the name in the `struct dirent` from `readdir`.
 #[when(target/os == Linux)]
 before-name: I64
 #[when(target/os == Linux)]
@@ -108,7 +110,7 @@ before-name: I64
 #[when(target/os == Darwin)]
 before-name = 21
 
--- | A number for each of these files and folders, which is another one after a change.
+-- | A number for each of these files and folders, which changes when the file or folder changes.
 marks: List String -> [IO] List I64
 marks names = each mark names
 
@@ -126,7 +128,7 @@ file-mark one =
   let seed = wrapping-add-i64 (wrapping-mul-i64 (word one.size) 1000003) (word one.changed)
   in wrapping-u64-to-i64 (fnv64a-update (wrapping-i64-to-u64 seed) (string/to-bytes one.name))
 
--- | One file, or None if there's no file of this name.
+-- | A single file, or `None` if it doesn't exist.
 about: String -> [IO] Option File
 about name = do
   found <- fs-stat (path/from-string name)
@@ -136,13 +138,13 @@ about name = do
       StatFile -> Some (file name stat)
       _ -> None
 
--- | Whether there's a file or a folder with this name.
+-- | Whether there is a file or folder with this name.
 exists: String -> [IO] Bool
 exists name = do
   found <- fs/metadata (path/from-string name)
   is-ok found
 
--- | None if there's no such file, or if it can't be read.
+-- | The content of a file, or `None` if it doesn't exist or can't be read.
 read: String -> [IO] Option Bytes
 read name = do
   about <- fs/metadata (path/from-string name)
@@ -154,7 +156,7 @@ read name = do
       _ -> None
     Err _ -> None
 
--- | A file as UTF-8, without the mark that some editors put at the start.
+-- | The content of a file as UTF-8, without the byte order mark that is added by some editors.
 read-text: String -> [IO] Option String
 read-text name = do
   content <- read name
@@ -168,7 +170,8 @@ without-mark raw =
     then string/to-bytes (string/slice-bytes (maybe "" identity (string/from-bytes raw)) 3 (bytes/len raw))
     else raw
 
--- | Write a file, and the folders above it. It appears complete or not at all.
+-- | Write a file, and create the folders in its path. The file is never incomplete, even if the
+-- program is ended while writing.
 write: String -> Bytes -> [IO] Result String Unit
 write name content = do
   made <- make-folder (folder-of name)
@@ -183,7 +186,8 @@ write name content = do
       remove part
       Err ("can't write " <> name)
 
--- | Copy a file with the time of its last change. It appears complete or not at all.
+-- | Copy a file, including the time of its last change. The copy is never incomplete, even if the
+-- program is ended while writing.
 copy: (from: String) -> (to: String) -> [IO] Result String Unit
 copy from to = do
   make-folder (folder-of to)
@@ -210,7 +214,8 @@ copy-part from part = do
           timed <- set-time output known.changed
           copied && timed))
 
--- | Use an open file and close it. Says whether all of that worked.
+-- | Call a function with an open file, and close the file. The result is whether all of this
+-- succeeded.
 with-open: Result sys/Error I64 -> ((file: I64) -> [IO] Bool) -> [IO] Bool
 with-open opened use = case opened of
   Err _ -> False
@@ -230,7 +235,8 @@ copy-rest from to room = do
       if written then copy-rest from to room else False
     Err _ -> False
 
--- | Write as many bytes from the start of these to an open file, and say whether that worked.
+-- | Write this many bytes from the start of `content` to an open file, and return whether this
+-- succeeded.
 write-open: (file: I64) -> Bytes -> (size: I64) -> [IO] Bool
 write-open file content size = write-from file content 0 size
 
@@ -244,13 +250,13 @@ write-from file content at end = if at >= end then True else do
 
 foreign import ccall "futimens" set-times: (file: I32) -> (times: I64) -> [IO] I32
 
--- | Say when an open file was last used and changed, in nanoseconds since 1970.
+-- | Set the time of the last access and the last change of an open file, in nanoseconds since 1970.
 set-time: (file: I64) -> (at: Nat) -> [IO] Bool
 set-time file at = do
   let
     seconds = word (nat/div at 1000000000)
     rest = word (nat/rem at 1000000000)
-  -- It takes two of C's `struct timespec`.
+  -- The argument consists of two `struct timespec`.
   times <- zeroed 32
   _ <- set-word times 0 seconds
   _ <- set-word times 8 rest
@@ -260,7 +266,7 @@ set-time file at = do
   free times
   status == 0
 
--- | Remove a file, or a folder with all that's in it.
+-- | Remove a file, or a folder with all of its content.
 remove: String -> [IO] Unit
 remove name = do
   gone <- file-utils/rm-r (path/from-string name)
@@ -269,14 +275,14 @@ remove name = do
 
 foreign import ccall "rmdir" remove-folder: (name: I64) -> [IO] I32
 
--- | Remove a folder if nothing is in it, and say whether it was.
+-- | Remove a folder if it's empty, and return whether it was removed.
 remove-empty: String -> [IO] Bool
 remove-empty name = do
   status <- with-text name (\place -> remove-folder place)
   status == 0
 
--- | Make a folder and those above it, unless they're there. It doesn't say so if that fails,
--- but writing a file there does.
+-- | Create a folder and those in its path, unless they exist. There is no error message if this
+-- fails, but there is one when a file is written there.
 make-folder: String -> [IO] Unit
 make-folder name = do
   made <- file-utils/mkdir-p (path/from-string name)
@@ -285,24 +291,24 @@ make-folder name = do
 
 foreign import ccall "flock" lock: (file: I32) -> (how: I32) -> [IO] I32
 
--- | A file that this program holds.
+-- | A file with a lock that is held by this program.
 data Held
   | Held I64
 
--- | Hold a file that's there for nothing else, unless somebody holds it already. The system lets
--- go of it when the program ends, however that happens.
+-- | Lock a file that is only used for this, or return `None` if it's already locked. The lock is
+-- always released when the program ends, even if it's killed.
 hold: String -> [IO] Option Held
 hold name = do
   make-folder (folder-of name)
   opened <- sys/create name
   case opened of
-    -- What comes next will say why nothing can be written here.
+    -- The reason will be reported when another file is written here.
     Err _ -> Some (Held (-1))
     Ok file -> do
       status <- lock (wrapping-i64-to-i32 file) 6
       error <- (if status == 0 then 0 else last-error ())
-      -- The number for "it would have to wait" on Linux and on macOS. After any other, such as on a
-      -- disk without locks, it goes on.
+      -- The error codes on Linux and macOS for a file that is already locked. Any other error is
+      -- ignored, such as on a file system without locks.
       if error /= 11 && error /= 35 then Some (Held file) else do
         let-go (Held file)
         None
@@ -313,7 +319,7 @@ let-go (Held file) = do
   ignore closed
   ()
 
--- | Make a symbolic link, in place of whatever has that name.
+-- | Create a symbolic link. An existing file or folder with this name is replaced.
 link: (target: String) -> (name: String) -> [IO] Result String Unit
 link target name = do
   remove name
@@ -323,7 +329,7 @@ link target name = do
     Ok _ -> Ok ()
     Err _ -> Err ("can't make the link " <> name)
 
--- | Where a link leads, or the name itself if it isn't one.
+-- | The target of a symbolic link, or the name itself if it isn't one.
 link-target: String -> [IO] String
 link-target name = do
   found <- fs-readlink (path/from-string name)
@@ -331,19 +337,20 @@ link-target name = do
     Ok real -> path/to-string real
     Err _ -> name
 
--- | The folder that a file is in, as `a/b` for `a/b/c.md`.
+-- | The folder that contains a file, such as `a/b` for `a/b/c.md`.
 folder-of: String -> String
 folder-of name = path/dirname (path/from-string name)
 
--- | A name that starts at a folder. One like `/etc` does too.
+-- | Join a path to a folder, even if it's an absolute one such as `/etc`.
 under: (folder: String) -> (name: String) -> String
 under folder name = path/to-string (path/join (path/from-string folder) (path/from-string name))
 
--- | The whole path of a file or folder, without links. It doesn't have to be there yet.
+-- | The absolute path of a file or folder, with symbolic links resolved. The file doesn't have to
+-- exist.
 absolute: String -> [IO] String
 absolute name = from-the-top (reverse (split "/" name)) name ""
 
--- | `after` is what comes after `name`, whose own parts are in `parts` from its end.
+-- | `parts` contains the parts of `name` in reverse order, and `after` is the rest of the path.
 from-the-top: (parts: List String) -> (name: String) -> (after: String) -> [IO] String
 from-the-top parts name after = do
   found <- fs-canonicalize (path/from-string (if name == "" then "." else name))

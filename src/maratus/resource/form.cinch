@@ -1,13 +1,13 @@
--- A form as one person sees it: what they have typed, and what others have saved meanwhile.
+-- The state of a form for one person: what they have entered, and what has been saved by others in
+-- the meantime.
 --
--- Everything in it is text, as in a browser, and these functions are pure. The same ones run
--- for a page that's connected, for one that has connected again, and for a browser without
--- scripts.
+-- All values are strings, as in a browser, and all functions are pure. The same functions are used
+-- for a connected page, for one that has been reconnected, and for a browser without scripts.
 --
--- Each text has a checksum of the one that was saved when this person started from it. The
--- page has it in a hidden field beside the text and sends both. So the server can tell what
--- somebody has changed, even if it doesn't know the page any more, and whether others have
--- saved the same field since.
+-- For each field, there is a checksum of the saved value on which this person's input is based.
+-- It's in a hidden field next to the visible one, and is sent together with it. The server can
+-- therefore detect which fields this person has changed, even if it has no state for the page any
+-- more, and whether the same field has been saved by somebody else since then.
 import algebra/semigroup
 import data/machine (u32-to-i64)
 import data/string as string
@@ -24,38 +24,38 @@ export Sent (..), sent, other, typed-into, left, checked, blamed
 export Press (..), press-of, press-text, pressed
 export merged, same-row
 
--- | One field of a form.
+-- | A field in a form.
 data Entry = {
-  -- | The name of a column or a link. The text of a link has its ids, with commas between
-  -- them.
+  -- | The name of a column or a link. The value of a link consists of its IDs, separated by commas.
   name: String,
-  -- | What was in the database when it was last read.
+  -- | The value in the database when it was last read.
   now: String,
   typed: String,
-  -- | The checksum of the saved text that this person started from.
+  -- | The checksum of the saved value on which the input is based.
   base: String,
-  -- | Whether only buttons change it, as in a link.
+  -- | Whether the value can only be changed with buttons, as for a link.
   is-picked: Bool,
-  -- | Whether to show what's wrong. It starts when somebody leaves the field or tries to save.
+  -- | Whether an error is displayed. This starts when the person leaves the field or tries to save
+  -- the form.
   is-checked: Bool,
   problem: String,
 }
 
--- | A form as the server keeps it, without anything about how it looks.
+-- | The state of a form on the server, without anything that concerns its appearance.
 data Form = {
-  -- | The version of the row that the form is about. For a new row it's 0, and one less for each
-  -- that the page has added before.
+  -- | The version of the row in the form. For a new row, it's 0, minus the number of rows that were
+  -- added on this page before.
   version: I64,
-  -- | Whether the page has sent the form since it connected. The first time, the server doesn't
-  -- know yet what this person has changed before.
+  -- | Whether the form has been sent since the page was connected. Before that, it isn't known on
+  -- the server which fields this person has already changed.
   is-heard: Bool,
   entries: List Entry,
 }
 
--- | What's wrong with the text of the field with this name, or an empty text.
+-- | The error message for a value in the field with this name, or an empty string.
 type Check = String -> String -> String
 
--- | A form with these texts, which nobody has changed yet.
+-- | A form with these values, before anything is changed.
 opened: (version: I64) -> List (String, String) -> Form
 opened version texts = Form
   { version
@@ -65,16 +65,16 @@ opened version texts = Form
       in Entry { name, now, typed = now, base = checksum now, is-picked = False, is-checked = False, problem = "" }) texts
   }
 
--- | 32 bits of FNV-1a.
+-- | The 32-bit FNV-1a hash.
 checksum: String -> String
 checksum text = string/from-i64 (u32-to-i64 (fnv32a (string/to-bytes text)))
 
--- | Say which entries only buttons change.
+-- | Mark the fields that can only be changed with buttons.
 as-picked: List String -> Form -> Form
 as-picked names form = each-entry (\one -> Entry { ..one, is-picked = elem one.name names }) form
 
--- | The form for another new row, after this one is saved. If its button was pressed twice, the
--- second press still comes with the version of this one.
+-- | The form for another new row, after this one was saved. If the button was pressed twice, the
+-- second event still contains the version of this one.
 another: (before: Form) -> Form -> Form
 another before next = { ..next, version = wrapping-sub-i64 before.version 1, is-heard = True }
 
@@ -84,7 +84,7 @@ each-entry change form = { ..form, entries = map change form.entries }
 one-entry: String -> (Entry -> Entry) -> Form -> Form
 one-entry name change form = each-entry (\one -> if one.name == name then change one else one) form
 
--- Reading a form
+-- Queries
 
 entry-called: String -> Form -> Option Entry
 entry-called name form = find (\one -> one.name == name) form.entries
@@ -98,32 +98,33 @@ is-changed one = one.typed /= one.now
 changed: Form -> List Entry
 changed form = filter is-changed form.entries
 
--- | What somebody else has saved in a field that this person has changed too.
+-- | The value that somebody else has saved, for a field that this person has changed as well.
 theirs-in: Entry -> Option String
 theirs-in one = if is-changed one && one.base /= checksum one.now then Some one.now else None
 
--- | Where this person has to choose before the form can be saved.
+-- | The fields for which this person has to choose a value before the form can be saved.
 conflicts: Form -> List Entry
 conflicts form = filter (\one -> is-some (theirs-in one)) form.entries
 
--- | The fields that have something wrong.
+-- | The fields with an error.
 mistakes: Form -> List Entry
 mistakes form = filter (\one -> one.problem /= "") form.entries
 
 -- Input from the browser
 
--- | What a browser sends of a form.
+-- | The values of a form that were sent by a browser.
 data Sent = {
   version: I64,
   texts: List (String, String),
-  -- | The fields with a change that the server hasn't answered yet, if the page is connected.
+  -- | The fields with a change to which the server hasn't responded yet, if the page is connected.
   targets: List String,
-  -- | What isn't an entry, such as `find.authors` for the words to look for authors with.
+  -- | Values that don't belong to a field, such as `find.authors` with the search words for
+  -- choosing authors.
   others: List (String, String),
 }
 
--- | The names and texts of a form, from a request or an event. Columns have no dots in their
--- names, so all else starts with `form.`.
+-- | Convert the names and values of a form, from a request or an event. There are no dots in the
+-- names of columns, so all other names start with `form.`.
 sent: List (String, String) -> Sent
 sent pairs =
   let
@@ -136,13 +137,13 @@ sent pairs =
     , others
     }
 
--- | One of the `others`, or an empty text.
+-- | The value with this name in `others`, or an empty string.
 other: String -> Sent -> String
 other name given = maybe "" identity (lookup name given.others)
 
--- | A name that ends in `[]` can come many times, and its texts are the ids of one entry. A
--- form sends an empty one as well, so that the entry is there if nothing is chosen. Of any
--- other name, the last one counts.
+-- | A name that ends in `[]` can occur several times, and the values are the IDs for one field.
+-- There is always an empty one as well, so that the field is included if nothing is selected. For
+-- any other name, only the last value is used.
 grouped: List (String, String) -> (String, String) -> List (String, String)
 grouped found pair =
   let (name, text) = pair
@@ -156,9 +157,10 @@ with-text name change found =
     then map (\(one, text) -> if one == name then (one, change text) else (one, text)) found
     else append found [(name, change "")]
 
--- | Take the texts from the browser that this person has changed. The page sends the others
--- too, and these can be older than what the server has. If the page has already added rows, and
--- the server doesn't know that any more, the version says so.
+-- | Update the fields that this person has changed with the values from the browser. The values of
+-- the other fields are also sent, and can be older than those on the server. The version is
+-- negative if rows were already added on the page, even if there is no state for this on the server
+-- any more.
 typed-into: Check -> Sent -> Form -> Form
 typed-into check given form =
   { ..each-entry (\one ->
@@ -167,37 +169,38 @@ typed-into check given form =
         Some text | elem one.name given.targets || (not form.is-heard && checksum text /= was) -> rechecked check one (with-sent text was one)
         _ -> one) form, is-heard = True, version = if form.version < 1 && given.version < form.version then given.version else form.version }
 
--- | A field with the text from the browser, and the checksum of the one that it started from. If
--- somebody types that one again, while others have saved another, no checksum fits any more.
+-- | A field with the value from the browser, and the checksum on which it's based. If this value is
+-- the same as the original one, but another one has been saved by somebody else, none of the
+-- checksums applies any more.
 with-sent: (text: String) -> (was: String) -> Entry -> Entry
 with-sent text was one =
   let base = if is-changed one then one.base else was
   in settled ({ ..one, typed = text, base = if checksum text == base then "" else base })
 
--- | A field with the text that's saved isn't changed, whoever has typed that.
+-- | A field that contains the saved value isn't changed, no matter who has entered it.
 settled: Entry -> Entry
 settled one = if is-changed one then one else as-saved one
 
--- | What's in the database counts, and not what this person has typed.
+-- | Use the value in the database in place of the input.
 as-saved: Entry -> Entry
 as-saved one = { ..one, typed = one.now, base = checksum one.now }
 
--- | Check a new text if it's time for that. A problem that an action has found stays until the
--- text changes.
+-- | Check a new value, if errors are displayed for this field. An error from an action is displayed
+-- until the value changes.
 rechecked: Check -> (before: Entry) -> Entry -> Entry
 rechecked check before one =
   if one.typed == before.typed then one
     else { ..one, problem = if one.is-checked then check one.name one.typed else "" }
 
--- | Somebody has left a field, so it's time to say what's wrong with it.
+-- | The person has left a field, so an error can be displayed for it.
 left: Check -> (name: String) -> Form -> Form
 left check name form = one-entry name (\one -> Entry { ..one, is-checked = True, problem = if one.problem == "" then check name one.typed else one.problem }) form
 
--- | Somebody tries to save.
+-- | The person tries to save the form.
 checked: Check -> Form -> Form
 checked check form = each-entry (\one -> Entry { ..one, is-checked = True, problem = check one.name one.typed }) form
 
--- | Put what an action found wrong where it belongs, and give what belongs nowhere.
+-- | Add the errors from an action to their fields, and return those that don't belong to a field.
 blamed: List (String, String) -> Form -> (Form, List String)
 blamed wrong form =
   let
@@ -207,27 +210,27 @@ blamed wrong form =
 
 -- Buttons
 
--- | What the button does that sent the form.
+-- | The function of the button with which the form was sent.
 data Press
-  -- | The one that Enter presses.
+  -- | The default button, which is also used for Enter.
   | Save
-  -- | Save, and then start another new row.
+  -- | Save, and continue with another new row.
   | Another
-  -- | Only show the form again, such as with other choices, or with a preview of a field.
+  -- | Only display the form again, such as with other choices, or with the preview of a field.
   | Show String
-  -- | Use what others have saved in a field.
+  -- | Use the value of a field that was saved by somebody else.
   | Take String
-  -- | Keep what this person has typed in a field, instead of the saved text with this checksum.
+  -- | Keep this person's input in a field, in place of the saved value with this checksum.
   | Keep String String
-  -- | Change the rows of a link: add the one that's chosen beside the button, remove one, or
-  -- move it by a place.
+  -- | Change the rows of a link: add the one that is selected next to the button, remove one, or
+  -- move it by one position.
   | Add String
   | Drop String I64
   | Raise String I64
   | Lower String I64
   deriving (Eq)
 
--- | What a button called `form.do` says.
+-- | Parse the value of a button with the name `form.do`.
 press-of: String -> Press
 press-of text = case split ":" text of
   ["take", name] -> Take name
@@ -240,7 +243,7 @@ press-of text = case split ":" text of
   ["another"] -> Another
   _ -> Save
 
--- | The value of the button that does this. `press-of` reads it back.
+-- | The value of a button for this function, for `press-of`.
 press-text: Press -> String
 press-text press = case press of
   Save -> "save"
@@ -253,7 +256,7 @@ press-text press = case press of
   Raise name id -> string/concat-all ["raise:", name, ":", string/from-i64 id]
   Lower name id -> string/concat-all ["lower:", name, ":", string/from-i64 id]
 
--- | What a button does to the form itself.
+-- | Apply the function of a button to the form.
 pressed: Check -> Press -> Sent -> Form -> Form
 pressed check press given form = case press of
   Take name -> one-entry name (\one -> rechecked check one (as-saved one)) form
@@ -269,17 +272,18 @@ pressed check press given form = case press of
 with-ids: String -> (List I64 -> List I64) -> Form -> Form
 with-ids name change form = one-entry name (\one -> Entry { ..one, typed = ids-text (change (ids-in one.typed)), problem = "" } |> settled) form
 
--- | Change places with the one before.
+-- | Swap an ID with the previous one.
 raised: I64 -> List I64 -> List I64
 raised id ids = case ids of
   first : second : rest -> if second == id then second : first : rest else first : raised id (second : rest)
   _ -> ids
 
--- Changes by others
+-- Changes by other people
 
--- | Take in the texts that the row has now. If its version is the same, only links can be
--- different, because a linked row was deleted, or this person can't see it any more or again.
--- Their order doesn't count then: it changes with a title if the link has no order of its own.
+-- | Update the form with the current values of the row. If the version is the same, only links can
+-- be different, because a linked row was deleted, or because it became visible or invisible for
+-- this person. In this case, the order is ignored, because without an order of its own, it depends
+-- on the titles.
 merged: Check -> (version: I64) -> List (String, String) -> Form -> Form
 merged check version texts form =
   let is-new = version /= form.version
@@ -287,11 +291,11 @@ merged check version texts form =
     Some text | is-new || (one.is-picked && not (same-ids one.now text)) -> rechecked check one (with-theirs (scan/string-normalize-newlines text) one)
     _ -> one)) form, version }
 
--- | Whether two forms have the same version of a row, and the same texts from it.
+-- | Whether two forms contain the same version of a row with the same values.
 same-row: Form -> Form -> Bool
 same-row one another = one.version == another.version && map (\entry -> entry.now) one.entries == map (\entry -> entry.now) another.entries
 
--- | Whether two texts of a link have the same ids, in any order.
+-- | Whether two values of a link contain the same IDs, in any order.
 same-ids: String -> String -> Bool
 same-ids one another =
   let
@@ -305,8 +309,8 @@ with-theirs now one = case () of
   _ | one.is-picked -> settled ({ ..without-gone (ids-in now) one, now })
   _ -> settled ({ ..one, now })
 
--- | A link without the rows that it had and that aren't among these any more. Those that this
--- person has added stay.
+-- | A link without the previous rows that aren't in this list any more. Rows that this person has
+-- added are kept.
 without-gone: (there: List I64) -> Entry -> Entry
 without-gone there one =
   let

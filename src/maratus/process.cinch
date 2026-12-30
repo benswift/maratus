@@ -1,7 +1,7 @@
--- Other programs, as far as a build needs them: starting and ending them, and what they say.
+-- Child processes for builds: starting and stopping programs, and reading their output.
 --
--- They end when this program does. A signal that ends it goes to them too, and on Linux they get
--- one if it's gone in another way, such as SIGKILL.
+-- They end when this program ends. A signal that ends this program is passed on to them, and on
+-- Linux they also receive one if it has ended in another way, such as by SIGKILL.
 import algebra/semigroup
 import data/list (length-nat, sort-by)
 import data/nat as nat
@@ -23,7 +23,7 @@ export Child, start, stop, ended, pause, itself, leave, output-of, output-unless
 -- | A program that was started.
 data Child = {
   number: I32,
-  -- | Whether all that it starts belongs to it, as a process group.
+  -- | Whether it has a process group of its own, which also contains all processes that it starts.
   group: Bool,
 }
 
@@ -36,11 +36,11 @@ foreign import ccall "kill" send: (child: I32) -> (signal: I32) -> [IO] I32
 foreign import ccall "waitpid" wait-for: (child: I32) -> (status: I64) -> (options: I32) -> [IO] I32
 foreign import ccall "poll" poll: (files: I64) -> (count: I64) -> (millis: I32) -> [IO] I32
 
--- | Start a program that shares our input and output, in a folder.
+-- | Start a program in a folder, with the same standard input and output as this one.
 start: (folder: String) -> List String -> [IO] Option Child
 start folder words = started folder words False
 
--- | With a group, `stop` also ends all that the program has started.
+-- | If `group` is true, all processes that were started by the program are also stopped by `stop`.
 started: (folder: String) -> List String -> (group: Bool) -> [IO] Option Child
 started folder words group = if is-empty words then None else do
   children <- kept 0 (wrapping-mul-i64 8 most-children)
@@ -53,7 +53,7 @@ started folder words group = if is-empty words then None else do
       replace-child children most-children 0 (whom child)
       Some child
 
--- | Call C with the addresses of these words. There's a 0 after the last one.
+-- | Call a C function with the addresses of these strings, followed by a 0.
 with-words: List String -> (I64 -> [IO] I32) -> [IO] I32
 with-words words call = do
   list <- zeroed (maybe 0 identity (nat/checked-to-i64 (8 * (length-nat words + 1))))
@@ -68,7 +68,7 @@ with-rest list place words call = case words of
     _ <- set-word place 0 address
     with-rest list (wrapping-add-i64 place 8) rest call)
 
--- | Gives the number of the child, or a negative one if the system can't have more of them.
+-- | Returns the process ID of the child, or a negative number if no more processes can be created.
 forked: (folder: I64) -> (words: I64) -> (group: Bool) -> [IO] I32
 forked folder words group = do
   number <- fork
@@ -77,8 +77,9 @@ forked folder words group = do
       number
     else number
 
--- | What a child does until it's the other program. It only has the thread that called `fork`, and
--- another one may have held the lock for Cinch's memory. So this only calls C, with plain words.
+-- | The code that runs in the child before the other program is loaded. After `fork`, there is only
+-- one thread, and the lock for Cinch's memory may have been held by another. Only C functions can
+-- therefore be called here, with plain machine words.
 in-child: (folder: I64) -> (words: I64) -> (group: Bool) -> [IO] Unit
 in-child folder words group = do
   on-ending 0
@@ -92,8 +93,8 @@ in-child folder words group = do
       say-why program
   leave 127
 
--- | Get this signal once the parent has ended. Only Linux can do that. C declares `prctl` with
--- `...`, which makes no difference to a call there.
+-- | Send this signal to the process when the parent has ended. This is only possible on Linux.
+-- `prctl` is declared with `...` in C, which makes no difference for a call on this platform.
 #[when(target/os == Linux)]
 once-parent-ends: (signal: I64) -> [IO] Unit
 #[when(target/os == Linux)]
@@ -109,18 +110,19 @@ once-parent-ends: (signal: I64) -> [IO] Unit
 #[when(target/os == Darwin)]
 once-parent-ends _ = ()
 
--- The children that run are in shared memory, because that's all that `pass-on` can find. Each
--- has a word there, as `whom` gives it, and a word is 0 while it's free.
+-- The running children are stored in shared memory, because nothing else can be accessed in
+-- `pass-on`. There is a word for each, with the value from `whom`, or 0 if it's free.
 
--- | If there are more, the rest doesn't hear of a signal, except on Linux.
+-- | If there are more children than this, signals aren't passed on to the others, except on Linux.
 most-children: I64
 most-children = 256
 
--- | Whom to send a signal: a child, or with a negative number its whole group.
+-- | The target of a signal: the process ID of a child, or its negative value for the whole process
+-- group.
 whom: Child -> I64
 whom child = let number = wrapping-i32-to-i64 child.number in if child.group then wrapping-neg-i64 number else number
 
--- | Put a word in place of one that's like this, if there is one among the first of them.
+-- | Replace the first word with this value by another one, starting at this position.
 replace-child: (children: I64) -> (first: I64) -> (old: I64) -> (new: I64) -> [IO] Unit
 replace-child children first old new = if first > 0 then do
     let at = wrapping-sub-i64 first 1
@@ -135,8 +137,8 @@ remove-child child = do
   children <- kept 0 (wrapping-mul-i64 8 most-children)
   replace-child children most-children (whom child) 0
 
--- | Send a signal that ends us to all children, and end. The system calls this at any time, so it
--- can't take memory either.
+-- | Pass a signal on to all children, and end this program. This function can be called by the
+-- system at any time, so it can't allocate memory either.
 pass-on: (number: I32) -> [IO] Unit
 pass-on number = do
   place <- shared 0
@@ -160,8 +162,8 @@ prim pass-on-address: I64 -> [IO] I64
     ret i64 %address
   } uses (maratus_process_pass_on: I32 -> Unit)
 
--- | Ask a program that was started to end, and wait until it has. After three seconds it's
--- made to.
+-- | Send a signal to a program to end it, and wait until it has ended. After three seconds, it's
+-- killed.
 stop: Child -> [IO] Unit
 stop child = do
   _ <- send (wrapping-i64-to-i32 (whom child)) 15
@@ -171,7 +173,7 @@ stop child = do
 #[diverges]
 gone-after: Child -> (gone: Bool) -> (tries: Nat) -> [IO] Unit
 gone-after child gone tries = do
-  -- Signal 0 only asks whether anybody is there.
+  -- Signal 0 is only a check of whether the process exists.
   others <- (if child.group then send (wrapping-i64-to-i32 (whom child)) 0 else -1)
   if gone && others /= 0 then () else do
       _ <- (if tries == 300 then send (wrapping-i64-to-i32 (whom child)) 9 else 0)
@@ -183,8 +185,8 @@ gone-after child gone tries = do
 without-waiting: I32
 without-waiting = 1
 
--- | The exit status of a program that was started, or None while it runs. If a signal has ended
--- it, that's 128 and the number of the signal.
+-- | The exit status of a program, or `None` while it's running. If it was ended by a signal, the
+-- status is 128 plus the number of the signal.
 ended: Child -> [IO] Option Nat
 ended child = do
   place <- zeroed 8
@@ -196,16 +198,16 @@ ended child = do
       let signal = status & 127
       Some (maybe 1 identity (nat/checked-from-i64 (if signal == 0 then (status >> 8) & 255 else wrapping-add-i64 128 signal)))
 
--- | Wait. Everything else in this program waits too.
+-- | Wait. Everything else in this program is also blocked.
 pause: (millis: I32) -> [IO] Unit
 pause millis = do
   _ <- poll 0 0 millis
   ()
 
--- | End this program at once.
+-- | End this program immediately.
 foreign import ccall "_exit" leave: (status: I32) -> [IO] Unit
 
--- | Where the program that's running is, with its links followed.
+-- | The path of the running program, with symbolic links resolved.
 #[when(target/os == Linux)]
 itself: [IO] Option String
 #[when(target/os == Linux)]
@@ -216,7 +218,8 @@ itself = do
     Ok place -> do
       let name = path/to-string place
       there <- exists name
-      -- If another file has taken its name since, as after a build, Linux adds this to it.
+      -- If the file was replaced after the start of the program, such as by a build, Linux adds
+      -- this to the path.
       Some (if there then name else maybe name identity (without-end " (deleted)" name))
 
 #[when(target/os == Darwin)]
@@ -234,7 +237,7 @@ itself = do
 #[when(target/os == Darwin)]
 foreign import ccall "_NSGetExecutablePath" own-path: (to: I64) -> (size: I64) -> [IO] I32
 
--- | Run a program to its end, and give its status and all that it said.
+-- | Run a program until it ends, and return the exit status and the output.
 output-of: List String -> [IO] (Nat, String)
 output-of words = do
   ran <- process/run (process/command (path/from-string "sh") ("-c" : "exec \"$@\" 2>&1" : "sh" : words)) ""
@@ -242,8 +245,9 @@ output-of words = do
     Ok (status, said) -> (maybe 1 identity (nat/checked-from-i64 (wrapping-u64-to-i64 status)), maybe "" identity (string/from-bytes said))
     Err _ -> (127, "can't start " <> maybe "" identity (head words))
 
--- | The same, but ask every 50 ms whether to give up. If so, the program ends, with all that it
--- has started, and there's no output. `log` is a file that this needs meanwhile.
+-- | The same, but `give-up` is called every 50 ms. If the result is `True`, the program is stopped
+-- together with all processes that it has started, and there is no output. `log` is the path of a
+-- temporary file.
 output-unless: (give-up: Unit -> [IO] Bool) -> (log: String) -> List String -> [IO] Option (Nat, String)
 output-unless give-up log words = do
   make-folder (folder-of log)
@@ -270,11 +274,11 @@ ended-unless give-up child = do
           pause 50
           ended-unless give-up child
 
--- | A program that runs: its place in a list, and the file with what it says.
+-- | A running program: its position in a list, and the file with the output.
 data Running = { place: Nat, child: Child, log: String }
 
--- | Run programs to their end, at most `most` of them at a time, and give the status of each
--- and all that it said, in the same order. `logs` is a folder that they need meanwhile.
+-- | Run programs until they end, at most `most` of them at the same time, and return the exit
+-- status and the output of each, in the same order. `logs` is a folder for temporary files.
 outputs-of: (most: Nat) -> (logs: String) -> List (List String) -> [IO] List (Nat, String)
 outputs-of most logs programs = do
   make-folder logs

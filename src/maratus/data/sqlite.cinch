@@ -1,16 +1,17 @@
--- SQLite behind `maratus/data`, through cinch-sqlite.
+-- The adapter for SQLite, based on cinch-sqlite.
 --
--- A flag is 0 or 1, a day a text such as 2026-03-01, and a moment a count of microseconds
--- since 1970.
+-- A boolean is stored as 0 or 1, a date as a string such as 2026-03-01, and a timestamp as the
+-- number of microseconds since 1970.
 --
--- Outside a transaction the connection can only read. A transaction takes the lock for
--- writing when it begins, so it can't fail later because another program has the lock.
+-- Outside a transaction, the connection is read-only. The lock for writing is acquired at the
+-- beginning of a transaction, so it can't fail later because of a lock in another program.
 import algebra/semigroup ((<>))
 import data/machine
 import data/string as string
 import effect/clock (monotonic-ns)
 import effect/stm (STM)
--- Only the parts that are used here, because `sqlite` itself brings all of them.
+-- Only the modules that are used here, because all of them would be compiled if `sqlite` itself was
+-- imported.
 import sqlite/conn (Conn, ReadWrite)
 import sqlite/conn as sqlite
 import sqlite/error (Error, Failed, Incompatible, Mismatch, Mismatched, Replaced)
@@ -36,18 +37,19 @@ import maratus/words (before, replace, split)
 
 export with-database, with-file, migrate
 
--- | How long to wait for another program's lock, in milliseconds.
+-- | The maximum time to wait for the lock of another program, in milliseconds.
 lock-limit: I32
 lock-limit = 1000
 
--- | Lend the database in a file to a function, once it has all the migrations. The file is made
--- if it isn't there. Several programs can use one at the same time.
+-- | Open the database in a file, run all new migrations, and call a function with it. The file is
+-- created if it doesn't exist. Several programs can use the same database at the same time.
 with-database: (file: String) -> Migrations -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
 with-database file migrations use = if is-empty migrations.sqlite then Err (Fault "this program has no migrations for SQLite. They go into migrations/sqlite, and then `maratus schema` puts them into its module")
   else with-file file (\conn -> migrate migrations conn) (\db -> use db)
 
--- | Open a database file, and make it if it isn't there. The first function gets it ready,
--- which is where migrations run. The second uses it. Then it's closed.
+-- | Open a database file, or create it if it doesn't exist. The first function is for preparing the
+-- database, such as with migrations, and the second one for using it. Afterwards, the file is
+-- closed.
 with-file: String -> (forall (s: Region). Ref s (Conn ReadWrite) -> [IO] Result Error Unit) -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
 with-file path prepare use = do
   opened <- sqlite/open path
@@ -66,8 +68,9 @@ with-file path prepare use = do
       free deadline
       outcome
 
--- | Run the migrations that a database lacks, all or none, and check that it then has the
--- tables that the program was built with. It's what `with-file` can take to get ready.
+-- | Run all migrations that haven't been run in a database yet, or none if one of them fails, and
+-- check that the tables are the same as those for which the program was compiled. It can be used as
+-- the first function for `with-file`.
 migrate: Migrations -> Ref s (Conn ReadWrite) -> [IO] Result Error Unit
 migrate wanted conn = do
   let steps = map (\step -> migration/Migration { name = step.name, checksum = step.checksum, fingerprint = step.fingerprint, sql = step.sql }) wanted.sqlite
@@ -76,7 +79,7 @@ migrate wanted conn = do
 
 make-ready: Ref (Conn ReadWrite) -> (deadline: I64) -> (forall (s: Region). Ref s (Conn ReadWrite) -> [IO] Result Error Unit) -> [IO] Result Error Unit
 make-ready conn deadline prepare = do
-  -- Others can read while this program writes, such as a backup.
+  -- Other programs can read while this one is writing, such as for a backup.
   _ <-? sqlite/pragma conn "journal_mode = WAL"
   _ <-? prepare conn
   sqlite/busy-timeout conn lock-limit
@@ -130,14 +133,14 @@ commit conn deadline = do
         Away why | not (is-incomplete problem) -> Unsure why
         other -> other)
 
--- | Whether something couldn't be written, so that the transaction can't be whole. After
--- another error of the disk, such as from `fsync`, it isn't known whether it was committed.
+-- | Whether something couldn't be written, so that the transaction can't be complete. After another
+-- disk error, such as in `fsync`, it isn't known whether it was committed.
 is-incomplete: Error -> Bool
 is-incomplete problem = case problem of
   Failed known -> known.code == 13 || known.extended == 778
   _ -> False
 
--- | SQLite has ended the transaction by itself after some errors, such as a full disk.
+-- | After some errors, such as a full disk, SQLite has already ended the transaction.
 rollback: Ref (Conn ReadWrite) -> (deadline: I64) -> [IO] Unit
 rollback conn deadline = do
   _ <- set-word deadline 0 0
@@ -153,21 +156,23 @@ only-read conn = do
   done <- sqlite/pragma conn "query_only = ON"
   ignore done
 
--- The time for a statement
+-- The time limit for a statement
 
--- SQLite has no limit itself. It calls `late` after every so many steps of a statement, with
--- the address of the deadline: a time on the clock of `monotonic-ns`, or 0 if there's none.
+-- There is no time limit in SQLite itself. `late` is called at regular intervals during a
+-- statement, with the address of the deadline: a time on the clock of `monotonic-ns`, or 0 if there
+-- is none.
 
 foreign import ccall "sqlite3_progress_handler" while-running: (connection: I64) -> (steps: I32) -> (function: I64) -> (argument: I64) -> [IO] Unit
 
--- | A statement may take two seconds. The server has one thread, so everyone waits for it.
+-- | The limit is two seconds, because all requests have to wait for a statement in a server with a
+-- single thread.
 limit: (deadline: I64) -> [IO] Unit
 limit deadline = do
   now <- monotonic-ns
   _ <- set-word deadline 0 (wrapping-u64-to-i64 (wrapping-add-u64 now 2000000000))
   ()
 
--- | With 1, SQLite stops the statement.
+-- | With the result 1, the statement is interrupted.
 late: (deadline: I64) -> [IO] I32
 late deadline = do
   until <- word-at deadline 0
@@ -184,7 +189,8 @@ prim late-address: I64 -> [IO] I64
 
 -- Values
 
--- | With a name for each column, even an empty one, cinch-sqlite checks how many there are.
+-- | If there is a name for each column, even an empty one, the number of columns is checked by
+-- cinch-sqlite.
 statement: List Kind -> String -> Statement ReadWrite ManyRows (List Cell) (List Cell)
 statement kinds sql = Statement
   { sql
@@ -275,14 +281,15 @@ failure problem = case problem of
   Incompatible (Replaced known now) | known == now -> changed-migration known
   _ -> Fault (sqlite/explain problem)
 
--- | What a message such as `UNIQUE constraint failed: person.email` is about.
+-- | The part after the colon in a message such as `UNIQUE constraint failed: person.email`.
 after-colon: String -> String
 after-colon message = case split ": " message of
   [_, about] -> about
   _ -> message
 
--- | The name that PostgreSQL gives a unique constraint, from its columns. SQLite only names
--- the index itself if it's one on an expression, as in `index 'person_email_key'`.
+-- | The name that PostgreSQL would generate for a unique constraint from its columns. In SQLite, a
+-- message only contains the name of an index if it's an index on an expression, as in
+-- `index 'person_email_key'`.
 unique-name: String -> String
 unique-name about = case split "'" about of
   [_, name, _] -> name
@@ -292,6 +299,6 @@ unique-name about = case split "'" about of
       [table, column] : others -> scan/join "_" (table : column : concat-map (\place -> drop 1 place) others <> ["key"])
       _ -> about
 
--- | The same for a primary key, which has the name of its table only.
+-- | The same for a primary key, for which the name only depends on the table.
 primary-name: String -> String
 primary-name about = before "." about <> "_pkey"

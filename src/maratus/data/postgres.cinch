@@ -1,11 +1,12 @@
--- PostgreSQL behind `maratus/data`, through the `postgres` package of Cinch.
+-- The adapter for PostgreSQL, based on the `postgres` package of Cinch.
 --
--- There's one connection, because the server has one thread and waits for every statement. So
--- PostgreSQL ends a statement that takes too long, and if no answer arrives at all, this
--- closes the connection. The next statement connects again, unless it's in a transaction,
--- which is lost then.
+-- There is a single connection, because the server has a single thread and waits for every
+-- statement. A statement that takes too long is therefore cancelled by PostgreSQL, and if there is
+-- no response at all, the connection is closed here. For the next statement, a new connection is
+-- opened, unless it's in a transaction, which is then lost.
 --
--- The package has no TLS, so this only talks to a server on the same computer.
+-- The package doesn't support TLS, so only connections to a server on the same computer are
+-- possible.
 import algebra/semigroup ((<>))
 import category/applicative ((<*>))
 import category/functor ((<$>))
@@ -44,9 +45,9 @@ import maratus/words (before, split, without-start)
 
 export with-database, Server (..), with-server, migrate
 
--- | Where a PostgreSQL server is, and who asks.
+-- | The address of a PostgreSQL server, and the user and database.
 data Server = {
-  -- | The file of its socket, such as `/run/postgresql/.s.PGSQL.5432`.
+  -- | The path of the socket, such as `/run/postgresql/.s.PGSQL.5432`.
   socket: String,
   user: String,
   password: String,
@@ -56,16 +57,16 @@ data Server = {
 -- | The connection to a server.
 data Link (r: Region) = {
   server: Server,
-  -- | None before the first statement, and after the connection has broken.
+  -- | `None` before the first statement, and after the connection was lost.
   held: TVar (Option (Conn r v17 ReadWrite)),
-  -- | Whether a transaction is under way.
+  -- | Whether there is an open transaction.
   inside: TVar Bool,
-  -- | When to try to connect again after that has failed, on the monotonic clock, and why it
-  -- has failed.
+  -- | After a failed attempt to connect: the time for the next one, on the monotonic clock, and the
+  -- reason for the failure.
   again: TVar (U64, Failure),
 }
 
--- | What each connection starts with. A statement outside a transaction can only read.
+-- | The first statements on each connection. Outside a transaction, statements can only read.
 session: String
 session = string/concat-all
   ["SET client_min_messages = warning; SET timezone = 'UTC'; "
@@ -74,8 +75,8 @@ session = string/concat-all
   , "SET default_transaction_read_only = on"
   ]
 
--- | How long PostgreSQL may take to answer, in milliseconds. It's more than the limit for a
--- statement, so it only counts if the server hangs.
+-- | The maximum time for a response from PostgreSQL, in milliseconds. It's longer than the limit
+-- for a statement, so it's only relevant if the server hangs.
 answer-limit: U64
 answer-limit = 3000
 
@@ -83,22 +84,24 @@ answer-limit = 3000
 connect-limit: U64
 connect-limit = 1000
 
--- | The same while the database gets ready. A migration can take long.
+-- | The same while the database is being prepared, because a migration can take a long time.
 ready-limit: U64
 ready-limit = 600000
 
--- | How long to wait after a failed try to connect, as a multiple of the time that it took.
--- Everyone waits during a try, so with a server that hangs it's at most a tenth of the time.
+-- | The time between a failed attempt to connect and the next one, as a multiple of the duration of
+-- the attempt. All requests have to wait during an attempt, so if the server hangs, this is at most
+-- a tenth of the time.
 rest: U64
 rest = 10
 
--- | Lend a database to a function, once it has all the migrations. Several programs can use one
--- at the same time. The setting is the server's socket, and can say more after it:
+-- | Connect to a database, run all new migrations, and call a function with it. Several programs
+-- can use the same database at the same time. The setting is the path of the server's socket, with
+-- optional parameters:
 --
 --     /run/postgresql/.s.PGSQL.5432?user=NAME&database=NAME&password=WORDS
 --
--- Other users of a computer can read the arguments of a program. So a password belongs in a
--- variable or a file, and the program puts the setting together.
+-- The arguments of a program can be read by other users of the computer. Store a password in an
+-- environment variable or a file instead, and create the setting in the program.
 with-database: (setting: String) -> Migrations -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
 with-database setting migrations use = if is-empty migrations.postgres then Err (Fault "this program has no migrations for PostgreSQL. They go into migrations/postgres, and then `maratus schema` puts them into its module")
   else with-server (server-in setting) (\conn -> migrate migrations conn) (\db -> use db)
@@ -112,11 +115,12 @@ server-in setting =
     option-called = \name other -> maybe other identity (head (filter-map (without-start (name <> "=")) options))
   in Server { socket, user = option-called "user" "admin", password = option-called "password" "", database = option-called "database" "postgres" }
 
--- | Use a server. The first function gets the database ready on a connection of its own, which
--- is where migrations run.
+-- | Connect to a server. The first function is for preparing the database, such as with migrations,
+-- and is called with a separate connection.
 with-server: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
 with-server server prepare use = do
-  -- Without this, SIGPIPE ends the program when it writes to a server that has hung up.
+  -- Without this, the program would be ended by SIGPIPE when writing to a connection that was
+  -- closed by the server.
   on-signal 13 1
   ready <- get-ready server prepare
   case ready of
@@ -131,9 +135,10 @@ with-server server prepare use = do
       hang-up link
       Ok outcome
 
--- | Run the migrations that a database lacks, each in a transaction. A lock keeps two programs
--- from doing it at the same time. It fails if a migration has changed since the database ran
--- it, or if the database has some that this program doesn't know.
+-- | Run the migrations that haven't been run in a database yet, each in a transaction. There is a
+-- lock, so that this can't be done by two programs at the same time. It fails if a migration was
+-- changed after it was run, or if there are migrations in the database that aren't part of this
+-- program.
 migrate: Migrations -> Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit
 migrate wanted conn = do
   let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
@@ -193,7 +198,7 @@ commit link = do
   outcome <- once link (\conn -> simple-exec conn "COMMIT")
   _ <- atomically (tvar-write link.inside False)
   case outcome of
-    -- After an error, COMMIT succeeds too, and then its answer is ROLLBACK.
+    -- COMMIT also succeeds after an error, but the response is then ROLLBACK.
     Done summary -> if summary.command-tag == "COMMIT" then Ok ()
       else Err (Fault "PostgreSQL has undone the transaction, because a statement in it failed")
     Lost why _ -> Err (Unsure why)
@@ -208,7 +213,7 @@ rollback link = do
       outcome <- once link (\conn -> simple-exec conn "ROLLBACK")
       case outcome of
         Done _ -> ()
-        -- The server undoes the transaction of a connection that ends.
+        -- The server rolls back a transaction when the connection is closed.
         _ -> hang-up link)
   _ <- atomically (tvar-write link.inside False)
   ()
@@ -217,7 +222,8 @@ rollback link = do
 
 data Outcome a
   | Done a
-  -- | The connection has broken, and whether that took no time, so that it's worth another try.
+  -- | The connection was lost. The boolean is whether this happened immediately, so that another
+  -- attempt is worthwhile.
   | Lost String Bool
   | Failing Failure
 
@@ -231,8 +237,8 @@ ask link act = do
       Lost why _ -> Err (Away why)
       Failing why -> Err why
 
--- | Do something that can be done twice, such as a read. If the server has restarted since
--- the last statement, that only turns out now, and a new connection helps.
+-- | Do something that can be repeated, such as reading. If the server was restarted after the last
+-- statement, this only becomes apparent now, and a new connection is opened.
 twice: Link r -> (Conn r v17 ReadWrite -> [IO, STM] Result (Error PgError) a) -> [IO, STM] Result Failure a
 twice link act = do
   first <- once link act
@@ -331,9 +337,9 @@ hang-up link = do
       closed <- close-pg conn
       ignore closed
 
--- | A socket for the package, with a time limit for each answer. All of an answer has to
--- arrive within that time after the last request. The system's own limits are for a single
--- read, and a server could send a byte in each.
+-- | A socket for the package, with a time limit for each response. The complete response has to
+-- arrive within this time after the last request. The limits of the operating system only apply to
+-- a single read, so there would be no limit if the server sent a few bytes at a time.
 timed: net/Socket -> (ends: TVar U64) -> (limit: TVar U64) -> ByteStream r
 timed socket ends limit = ByteStream
   { read-chunk = \_ -> read-in-time socket ends
@@ -350,7 +356,7 @@ read-in-time: net/Socket -> TVar U64 -> [IO, STM] Result (Error PgError) Bytes
 read-in-time socket ends = do
   end <- tvar-read-io ends
   left <- milliseconds-until end
-  -- For the system, zero is no limit at all.
+  -- For the operating system, zero means that there is no limit.
   if left == 0 then Err Cancelled else do
     set <- net/set-read-timeout socket left
     got <- net/read socket 16384
@@ -397,14 +403,14 @@ missing kind = case kind of
   Days -> null-param empty-oid-registry (types/Date { days-since-pg-epoch = 0 })
   Moments -> null-param empty-oid-registry (timestamptz-from-unix-micros 0)
 
--- | The days from 1970-01-01 to 2000-01-01, where PostgreSQL starts to count.
+-- | The number of days from 1970-01-01 to 2000-01-01, which is day 0 in PostgreSQL.
 start-of-count: I64
 start-of-count = 10957
 
 to-date: date/Date -> types/Date
 to-date day = types/Date { days-since-pg-epoch = wrapping-i64-to-i32 (wrapping-sub-i64 (date/to-epoch-days day) start-of-count) }
 
--- | A cell for each kind. It's an error if the statement has fewer columns, or more.
+-- | A cell for each kind. It's an error if there are fewer columns in the statement, or more.
 row-of: List Kind -> RowDecoder Postgres (List Cell)
 row-of kinds = RowDecoder { decode = \dialect row ->
   let wanted = foldl (\count _ -> wrapping-add-u64 count 1) 0 kinds
@@ -465,7 +471,7 @@ show-problem problem = case problem of
   BadConn why -> why
   _ -> "an unexpected error of the postgres package"
 
--- | PostgreSQL's codes are in appendix A of its manual.
+-- | The error codes are listed in appendix A of the PostgreSQL manual.
 from-server: PgError -> Failure
 from-server said = case said.sqlstate of
   "23505" -> Taken (named said.constraint-name)

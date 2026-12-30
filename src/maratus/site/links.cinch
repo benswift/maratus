@@ -1,4 +1,4 @@
--- Finds links that lead nowhere in a finished site.
+-- Finding broken links in a finished site.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat, nub)
@@ -15,11 +15,12 @@ import maratus/words (without-start)
 
 export Broken (..), broken, check-links
 
--- | An address on a page that leads nowhere, and what's wrong with it.
+-- | A broken link on a page, and the reason.
 data Broken = { page: String, address: String, what: String }
 
--- | The files of the site, or a problem for each link and picture that leads nowhere in it. Every
--- `From` helps to say where that is, and isn't needed afterwards.
+-- | Check all links and pictures that refer to addresses in the site. The result is the files of
+-- the site, or a list of the broken links. `From` is only used for finding the source of a link,
+-- and is removed.
 check-links: List Output -> Checked (List Output)
 check-links outputs =
   let made = filter-map (\one -> case one of
@@ -36,15 +37,15 @@ check-links outputs =
         around = filter (\one -> is-none (in-its-file sources one)) found
       in Err (append written (map (on-pages around) (nub (map (\one -> (one.address, one.what)) around))))
 
--- | A link that's in the text of a page.
+-- | The problem for a link in the text of a page, with the file and the line.
 in-its-file: table/HashMap String (String, List (String, Nat)) -> Broken -> Option Problem
 in-its-file sources one = do
   (file, links) <-? table/lookup-str one.page sources
   line <-? lookup one.address links
   Some (problem file line (one.what <> ": " <> one.address))
 
--- | A link in what's around the text, such as a menu, is often on every page. This is for an
--- address and what's wrong with it.
+-- | The problem for a link in the layout, such as in a menu, which is often on every page. There is
+-- one problem for each address and reason.
 on-pages: List Broken -> (String, String) -> Problem
 on-pages found (address, what) =
   let
@@ -56,7 +57,7 @@ on-pages found (address, what) =
       count -> string/concat-all [", and on ", nat-to-string (nat/saturating-sub count 1), " other pages"]
   in problem (maybe "" decoded (head pages)) 0 (string/concat-all [what, ": ", address, others])
 
--- | The links and pictures on these pages that lead nowhere in the site.
+-- | The links and pictures on these pages that refer to addresses that aren't in the site.
 broken: List Output -> List Broken
 broken outputs =
   let
@@ -69,7 +70,8 @@ broken outputs =
       _ -> None) outputs
     files = table/from-pairs (map (\one -> (file-of one, ())) outputs)
     marks = table/from-pairs (map (\(address, _, ids) -> (file-name (decoded address), table/from-pairs (map (\id -> (id, ())) ids))) pages)
-    -- What starts with `/` means the same on every page, and most pages have the same ones.
+    -- An address that starts with `/` is the same on every page, and most pages contain the same
+    -- ones, so these are only checked once.
     shared = table/from-pairs (concat-map (\(_, shown, _) -> map (\address -> (address, ())) (filter is-whole shown)) pages)
     known = table/from-pairs (map (\(address, _) -> (address, wrong-with files marks "/" address)) (table/to-list shared))
     wrong = \page address -> if is-whole address then maybe None identity (table/lookup-str address known) else wrong-with files marks page address
@@ -78,7 +80,7 @@ broken outputs =
 is-whole: String -> Bool
 is-whole address = scan/string-starts-with "/" address
 
--- | What's wrong with an address on a page.
+-- | Why an address on a page is broken, if it is.
 wrong-with: table/HashMap String Unit -> table/HashMap String (table/HashMap String Unit) -> (page: String) -> (address: String) -> Option String
 wrong-with files marks page address =
   let whole = absolute "" page address
@@ -92,7 +94,7 @@ wrong-with files marks page address =
           Some "a link leads to a part that its page doesn't have"
         _ -> None
 
--- | Whether what follows the `#` is an id. `:~:` starts some words to look for, and a script
--- reads what starts with `/`, such as the number of a slide.
+-- | Whether the part after the `#` is an ID. A text fragment starts with `:~:`, and an address that
+-- starts with `/`, such as the number of a slide, is handled by a script.
 names-a-part: String -> Bool
 names-a-part mark = mark /= "" && mark /= "top" && not (scan/string-starts-with ":~:" mark) && not (scan/string-starts-with "/" mark)

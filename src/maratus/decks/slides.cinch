@@ -1,5 +1,5 @@
--- The slides in the text of a deck. A rule ends one and starts the next, and comments that stand
--- alone say what's special about a slide:
+-- Splitting a deck into slides. They're separated by thematic breaks, and comments that stand alone
+-- contain settings for a slide:
 --
 --     {/* _class: hero */}
 --     {/* _id: start */}
@@ -8,9 +8,9 @@
 --
 --     # Hello
 --
--- With `_animate`, what's on the slide moves to where it is on the next one, and with
--- `_if: long`, only an address that ends in `?long` has the slide. `![qr](https://…)` is a
--- QR code.
+-- With `_animate`, the elements on a slide are moved to their positions on the next one, and with
+-- `_if: long`, a slide is only included if the address ends in `?long`. `![qr](https://…)` is a QR
+-- code.
 import algebra/semigroup
 import data/nat as nat
 import data/string as string
@@ -29,37 +29,37 @@ import maratus/yaml (Field, Fields, Value, Words)
 
 export Slide (..), Background (..), Side (..), slides, in-sections
 
--- | What's between two rules of a deck.
+-- | A slide, the part of a deck between two thematic breaks.
 data Slide = {
-  -- | The first line of its text, in the file.
+  -- | The number of the first line of its text in the file.
   line: Nat,
-  -- | Those of its element, as in `("class", "hero")`.
+  -- | The attributes of the element, as in `("class", "hero")`.
   attributes: List (String, String),
   background: Option Background,
-  -- | What's on it, with the speaker's notes at the end.
+  -- | The blocks on the slide, with the speaker notes at the end.
   content: List Node,
 }
 
--- | A picture that fills the slide or one side of it.
+-- | A background picture for the whole slide, or for one side of it.
 data Background = {
-  -- | Its address.
+  -- | The address of the picture.
   picture: String,
   side: Side,
-  -- | Whether all of it has to be seen, even if that leaves some of the slide empty.
+  -- | Whether the complete picture is displayed, even if a part of the slide stays empty.
   contain: Bool,
-  -- | Such as `blur(2px) brightness(0.4)`.
+  -- | CSS filters, such as `blur(2px) brightness(0.4)`.
   filters: String,
   attributes: List (String, String),
 }
 
--- | Where a picture is on a slide.
+-- | The position of a picture on a slide.
 data Side
   | Everywhere
-  -- | So many percent of the slide.
+  -- | The width in per cent of the slide.
   | OnLeft Nat
   | OnRight Nat
 
--- | The slides of a deck, or what's wrong with them.
+-- | The slides of a deck, or the errors in them.
 slides: Entry a -> Checked (List Slide)
 slides deck = in-file deck.file (do
   found <-? all-of (map slide (filter (\nodes -> not (is-empty nodes)) (between-rules deck.body.content)))
@@ -71,7 +71,7 @@ between-rules nodes = foldr (\node parts -> case (node.block, parts) of
   (_, first : rest) -> (node : first) : rest
   _ -> [[node]]) [[]] nodes
 
--- | A link to `#/start` can only go to one slide.
+-- | IDs have to be unique, so that a link to `#/start` refers to a single slide.
 with-own-ids: List Slide -> Checked (List Slide)
 with-own-ids found =
   let (_, wrong) = foldl (\(ids, wrong) one -> case lookup "id" one.attributes of
@@ -80,12 +80,12 @@ with-own-ids found =
         None -> (ids, wrong)) ([], []) found
   in if is-empty wrong then Ok found else Err (reverse wrong)
 
--- | What a line of the source has for its slide.
+-- | A part of a slide in the source.
 data Part
   | Attribute String String
   | Behind Background
   | Shown Node
-  -- | What the speaker sees
+  -- | Speaker notes
   | Said Node
 
 slide: List Node -> Checked Slide
@@ -96,7 +96,7 @@ slide nodes = do
     attributes = filter-map (\part -> case part of
       Attribute name value -> Some (name, value)
       _ -> None) found
-    -- In this order, and the last of each kind
+    -- In this order, and with the last value of each
     kept = filter-map (\name -> map (\value -> (name, value)) (lookup name (reverse attributes))) ["class", "data-deck-if", "id", "data-auto-animate", "data-auto-animate-id"]
     backgrounds = filter-map (\part -> case part of
       Behind background -> Some background
@@ -117,7 +117,8 @@ first-line nodes = case nodes of
   first : _ -> first.line
   [] -> 0
 
--- | Notes that are still code are in something else, such as a component. Everybody would see them.
+-- | Speaker notes that are still code blocks are inside another element, such as a component. They
+-- would be displayed on the slide.
 exposed: List Node -> List (Checked (List a))
 exposed nodes =
   let (found, _) = carry-blocks (\found node -> case node.block of
@@ -125,7 +126,7 @@ exposed nodes =
         _ -> (found, [node])) [] nodes
   in reverse found
 
--- | A fence that says `comment` is for whoever edits the deck.
+-- | A code block with the language `comment` is only for people who edit the deck.
 without-remarks: List Node -> List Node
 without-remarks nodes = each-block (\node -> case node.block of
   Component use | use.name == "comment" -> []
@@ -145,13 +146,14 @@ parts node =
     Component use | use.name == "notes" -> Ok [Said node]
     _ -> Ok [Shown node]
 
--- | `maratus/decks` shows this one, unless a site does that in its own way.
+-- | A QR code is displayed by `maratus/decks`, unless there is a component of the site for it.
 code: (line: Nat) -> (address: String) -> Use
 code line address = Use
   { name = "qr", label = [], closed = True, content = []
   , given = Value { line, content = Fields [Field { name = "address", value = Value { line, content = Words address } }] } }
 
--- | What a comment says about its slide. Others are only for the reader.
+-- | Parse a comment with a setting for the slide. Other comments are only for people who read the
+-- source.
 direction: String -> Option (Result String (List Part))
 direction comment = if not (scan/string-starts-with "_" comment) then None else
   let
@@ -161,7 +163,7 @@ direction comment = if not (scan/string-starts-with "_" comment) then None else
   in Some (case name of
     "_class" -> given "class"
     "_if" -> given "data-deck-if"
-    -- An address can't have a space.
+    -- An ID can't contain a space.
     "_id" -> if length (pieces value) > 1 then Err "an _id is one word" else given "id"
     "_animate" -> Ok (Attribute "data-auto-animate" "" : (if value == "" then [] else [Attribute "data-auto-animate-id" value]))
     _ -> Err ("there's no " <> name <> " for a slide. There are _animate, _class, _id and _if"))
@@ -171,7 +173,7 @@ is-direction inline = case inline of
   CommentText said -> is-some (direction said)
   _ -> False
 
--- | A background from the words after `bg`.
+-- | Parse the words after `bg` as the settings of a background.
 background: (picture: String) -> List String -> Result String Background
 background picture words = foldl (\so-far word -> case so-far of
   Err what -> Err what
@@ -191,7 +193,7 @@ background picture words = foldl (\so-far word -> case so-far of
       _ -> Err ("a background can't have \"" <> word <> "\". It can have left:40%, right:40%, contain, cover, blur:2px, brightness:0.4 and saturate:0.5"))
   (Ok (Background { picture, side = Everywhere, contain = False, filters = "", attributes = [] })) words
 
--- | `40%`, or half if there's nothing.
+-- | Parse a value such as `40%`. The default is half of the slide.
 percent: Option String -> Option Nat
 percent value = case value of
   None -> Some 50
@@ -200,10 +202,10 @@ percent value = case value of
     share <-? natural-number number
     if share <= 100 then Some share else None
 
--- Showing them
+-- Converting them to a document
 
--- | One document with a `<section>` around each slide, so that no two headings of a deck get
--- the same id.
+-- | A single document with a `<section>` around each slide, so that there are no duplicate IDs for
+-- headings in a deck.
 in-sections: List Slide -> List Node
 in-sections all = concat-map section all
 
@@ -216,7 +218,7 @@ section slide =
       Some image -> map-text made (behind image slide.content)
   in concat-map identity [[made (tag "section" slide.attributes)], inside, [made "</section>\n"]]
 
--- | HTML before and after what's on the slide.
+-- | HTML before and after the content of the slide.
 data Around
   | Tags String
   | Content (List Node)
@@ -248,7 +250,7 @@ tag name attributes = string/concat-all (concat-map identity
 source: Background -> String
 source image = string/concat-all ["background-image: url('", in-quotes image.picture, "')"]
 
--- | An apostrophe in an address would end the text in the style, and a backslash change it.
+-- | Escape quotes and backslashes, because the address is part of a string in CSS.
 in-quotes: (address: String) -> String
 in-quotes address = replace "'" "%27" (replace "\\" "%5C" address)
 

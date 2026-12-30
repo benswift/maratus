@@ -1,7 +1,7 @@
--- Live pages for somebody who is signed in. Who that is gets looked up again at each event and
--- each message, because a session can end and a role can change while a page is open.
+-- Live pages for people who are signed in. The person is looked up again for each event and each
+-- message, because a session can end or a role can change while a page is open.
 --
--- `maratus/resource/pages` exports some of this for an application's own pages.
+-- Some of these functions are exported again by `maratus/resource/pages`, for custom pages.
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM)
@@ -15,21 +15,22 @@ import maratus/serve (Answer, Around, answered, html-response)
 
 export Visit (..), anybody, visited, with-actor, drawn, trouble-text
 
--- | How the pages find out who opens them, and where pictures are kept.
+-- | How to look up the person who opens a page, and where to store pictures.
 data Visit actor = {
-  -- | Who it is now. None for somebody who isn't signed in, or not any more.
+  -- | Look up the current person. The result is `None` if they aren't signed in, or not any more.
   who: Unit -> [IO, STM] Result Failure (Option actor),
-  -- | The address for signing in, for somebody who isn't. Accounts lead everybody else straight
-  -- back from there, so what somebody may not see is `Forbidden`.
+  -- | The address for signing in, for somebody who isn't signed in. Everybody else is redirected
+  -- back from there by `maratus/accounts`, so use `Forbidden` for something that a person can't
+  -- see.
   sign-in: String,
-  -- | Topics with news about this person, such as `accounts:2` for a new role or the end of a
+  -- | Topics for messages about this person, such as `accounts:2` for a new role or the end of a
   -- session.
   follows: actor -> List String,
   -- | The folder for uploaded pictures.
   uploads: String,
 }
 
--- | For a site where nobody signs in. Pictures go to `build/uploads`.
+-- | For a site without accounts. Pictures are stored in `build/uploads`.
 anybody: Visit Unit
 anybody = Visit { who = \_ -> Ok (Some ()), sign-in = "/", follows = \_ -> [], uploads = "build/uploads" }
 
@@ -40,9 +41,9 @@ signed-in visit = do
 
 data Inside actor s = { actor: actor, inside: s }
 
--- | A page for whoever is signed in. The function makes the view for this person, as they are at
--- the moment. If something about them changes, such as their role, the view gets `news` without a
--- message, because they may see and do other things then.
+-- | A page for the person who is signed in. The view is created by this function for the current
+-- state of the person. If that has changed, such as their role, `news` is called without a message,
+-- because they may then be able to see and do other things.
 visited: Visit actor -> (actor -> View s) -> Page
 visited visit view-for = page (View
   { start = \_ -> do
@@ -69,18 +70,17 @@ visited visit view-for = page (View
   , show = \now -> let view = view-for now.actor in view.show now.inside
   })
 
--- | Answer for whoever is signed in. After a failure, the page says so.
+-- | The answer for the person who is signed in. After a failure, it's a page with the reason.
 with-actor: Visit actor -> Around -> (actor -> [IO, STM] Result Failure Answer) -> [IO, STM] Answer
 with-actor visit around use = answered around (do
   actor <-? signed-in visit
   use actor)
 
--- | A page as plain HTML, in answer to a posted form. It isn't connected, so it doesn't change by
--- itself.
+-- | A page as HTML in the response to a posted form. It isn't connected, so it isn't updated.
 drawn: (status: Nat) -> Around -> View s -> s -> WireResponse
 drawn status around view state = html-response status (around (view.title state) (view.show state))
 
--- | Why an action didn't happen, in a sentence or two.
+-- | Why an action wasn't performed, in a sentence or two.
 trouble-text: Resource actor r -> Trouble r -> String
 trouble-text about trouble =
   let row = maybe "This" (\(_, title) -> "“" <> title <> "”") trouble.with-row

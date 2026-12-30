@@ -1,4 +1,4 @@
--- What has arrived of a request, until it's whole.
+-- Parsing requests from input that arrives in parts.
 import data/bytes as bytes
 import data/list as list
 import data/nat as nat
@@ -14,29 +14,30 @@ import maratus/words (natural-number, split)
 
 export Arriving, nothing-yet, size, Found (..), with-part
 
--- | The parts of a request so far.
+-- | The parts of an incomplete request.
 data Arriving = {
   parts: Parts,
-  -- | The bytes of the whole request, once its headers say so.
+  -- | The size of the complete request in bytes, if the headers have arrived.
   whole: Option Nat,
 }
 
 nothing-yet: Arriving
 nothing-yet = Arriving { parts = no-parts, whole = None }
 
--- | How many bytes have arrived.
+-- | The number of bytes that have arrived.
 size: Arriving -> Nat
 size so-far = parts/size so-far.parts
 
--- | What there is after another part.
+-- | The result after adding a part.
 data Found
   | Partly Arriving
-  -- | A request, and whether something came after it.
+  -- | A complete request, and whether there is more input after it.
   | Whole WireRequest Bool
-  -- | It isn't a request, or not one that the server takes. This is the status for the answer.
+  -- | It isn't a valid request, or it isn't accepted by the server. This is the status code for the
+  -- response.
   | Wrong Nat
 
--- | Add what has just arrived. The limits are bytes in the headers and in the body.
+-- | Add new input. The limits are the maximum numbers of bytes in the headers and in the body.
 with-part: (headers: Nat) -> (body: Nat) -> Arriving -> Bytes -> Found
 with-part headers body before part =
   let now = and-part before.parts part
@@ -53,18 +54,19 @@ with-part headers body before part =
           None -> Partly (Arriving { parts = and-part no-parts input, whole = None })
         Err _ -> Wrong 400
 
--- | The headers if they're all there, and where the body starts.
+-- | The headers and the index of the body, if all headers have arrived.
 head-of: Bytes -> Option (MimeHeader, Nat)
 head-of input = case read-line input 0 of
   Ok (_, next) -> to-option (read-mime-header input next)
   Err _ -> None
 
--- | Browsers always say how long a body is. Reading one in chunks takes time for each chunk,
--- however small, so the server asks for the length.
+-- | Browsers always send the length of a body. Decoding a chunked body takes time for each chunk,
+-- however small it is, so the response is a request for the length.
 is-chunked: MimeHeader -> Bool
 is-chunked header = not (is-empty (header-values header (string/to-bytes "Transfer-Encoding")))
 
--- | The library has checked that this is a number, and that several of them are the same.
+-- | The library has already checked that this is a number, and that there are no contradictory
+-- values.
 length-in: MimeHeader -> Option Nat
 length-in header = do
   first <-? list/head (header-values header (string/to-bytes "Content-Length"))
