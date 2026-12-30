@@ -15,9 +15,8 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
 
 Maratus is experimental and has no release yet. Cinch changes daily, so each
 version is pinned to a single compiler revision, and API names will still
-change. After editing a program, rebuilding and reloading the page takes 6 to 7
-seconds, or 17 with PostgreSQL. Nobody has run Maratus in production yet;
-[planned work is in the roadmap](ROADMAP.md).
+change. Rebuilding a site's or an application's program after a change takes
+several seconds. The [roadmap](ROADMAP.md) has the planned work.
 
 ## Setup
 
@@ -38,11 +37,11 @@ mise run setup
 . ./env.sh
 ```
 
-On the first run, `mise run setup` builds the Cinch compiler in
-`~/.cache/cinch-toolchains` (three minutes with 12 cores), compiles Maratus as a
-library so your programs compile faster (two minutes), and builds `maratus` and
-its companion commands. Sourcing `env.sh` adds the compiler and commands to
-`PATH` for the current shell, so run it in each new terminal.
+The first `mise run setup` takes several minutes. It builds the Cinch compiler
+in `~/.cache/cinch-toolchains`, compiles Maratus as a library so your programs
+compile faster, and builds `maratus` and its companion commands. Sourcing
+`env.sh` adds the compiler and commands to `PATH` for the current shell, so run
+it in each new terminal.
 
 ## A first site
 
@@ -92,8 +91,8 @@ PostgreSQL.
 ## Development
 
 `mise run test` runs the framework test suite and `mise run lint` checks
-formatting, shell scripts and Cinch modules; see the [other test suites, timings
-and repository layout](docs/development.md).
+formatting, shell scripts and Cinch modules; see the
+[other test suites, timings and repository layout](docs/development.md).
 
 ## Licence
 
