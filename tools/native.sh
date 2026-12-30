@@ -1,8 +1,8 @@
 #!/bin/sh
 # Compile the C libraries in `vendor` into one archive:
 # native.sh CLANG FOLDER ARCHIVE
-# The linker only takes what a program uses. It also makes the modules of made.sh, because every
-# build starts here.
+# Only the functions that are used in a program are linked. The modules of made.sh are also generated
+# here, because this is part of every build.
 set -eu
 clang=$1 folder=$2 archive=$3
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,7 +30,7 @@ for file in "$yaml"/src/*.c; do
     compile "$file" -w -DYAML_DECLARE_STATIC -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 \
         -DYAML_VERSION_STRING='"0.2.5"' -I"$yaml/include" -I"$yaml/src"
 done
-# `opt` is the same as `ref`, written for processors with SSE2.
+# `opt` is the version of `ref` for processors with SSE2.
 case $(uname -m) in x86_64) fill=opt ;; *) fill=ref ;; esac
 for file in argon2 core encoding blake2/blake2b $fill; do
     compile "$argon2/src/$file.c" -w -DARGON2_NO_THREADS -I"$argon2/include" -I"$argon2/src"

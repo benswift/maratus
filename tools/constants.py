@@ -2,14 +2,14 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Looks through optimised programs for a write to a constant, which ends the program.
+"""Find writes to constants in optimised programs, because such a write ends the program.
 
     tools/constants.py PROGRAM.ll...
 
-In a release, the seed puts a record made of constants alone into memory that can't be written
-to. A function that is its only owner still changes such a record in place (upstream issue 426),
-and other tests only see that if they get there. This follows each constant through the program's
-LLVM IR, up to a write without a test whether anybody else has the value."""
+In a release from the seed, a record that only consists of constants is in read-only memory. It can
+still be changed in place by a function that is its only owner (upstream issue 426), which other
+tests only detect if they run that code. Here, each constant is followed through the LLVM IR of
+the program, up to a write without a test for other owners."""
 
 from __future__ import annotations
 
@@ -35,11 +35,11 @@ POINTER = re.compile(r"(%t\d+) = inttoptr i64 (\S+) to ptr")
 FIELD = re.compile(r"(%t\d+) = getelementptr inbounds i8, ptr (%t\d+), i64 \d+$")
 RETURN = re.compile(r"ret i64 (\S+)")
 
-# The library's code for ARM. A program for x86-64 has it too, and doesn't use it.
+# Code of the standard library for ARM. It's also in programs for x86-64, where it isn't used.
 ELSEWHERE = ("text/sha512.one-shot",)
 
 type Source = int | str
-"""Where a value is from: a parameter, by its place, or the function that has the constant."""
+"""The origin of a value: the index of a parameter, or the function with the constant."""
 
 
 class Program:
@@ -49,13 +49,13 @@ class Program:
             name, parameters, body = found[1].strip('"'), PARAMETER.findall(found[2]), found[3]
             self.functions[name] = parameters, [line.strip() for line in body.split("\n")]
         self.changes: dict[str, set[int]] = defaultdict(set)
-        """The parameters that a function changes in place."""
+        """The parameters that are changed in place, for each function."""
         self.returns: dict[str, set[Source]] = defaultdict(set)
-        """What a function's result can be."""
+        """The possible origins of the result, for each function."""
         self.found: set[str] = set()
 
     def sources(self, name: str) -> dict[str, set[Source]]:
-        """Where each value of a function can be from. One that was tested can be changed."""
+        """The possible origins of each value in a function, unless it's tested for other owners."""
         parameters, lines = self.functions[name]
         tested = {found[1] for line in lines if (found := ALONE.search(line))}
         slots = {found[1] for line in lines if (found := SLOT.match(line))}
@@ -94,7 +94,7 @@ class Program:
         return known
 
     def look(self, name: str) -> bool:
-        """Go through one function, and tell whether something new was found."""
+        """Analyse one function, and return whether there are new results."""
         known = self.sources(name)
         fields: dict[str, str] = {}
         changes: set[Source] = set()
@@ -119,7 +119,7 @@ class Program:
 
 
 def look_through(path: str) -> tuple[int, list[str]]:
-    """How many constants a program has, and the functions with one that something changes."""
+    """The number of constants in a program, and the functions with a constant that is changed."""
     text = Path(path).read_text()
     program = Program(text)
     while any([program.look(name) for name in program.functions]):
@@ -133,6 +133,6 @@ if __name__ == "__main__":
     with ProcessPoolExecutor(8) as several:
         results = list(several.map(look_through, paths))
     for path, (constants, names) in zip(paths, results):
-        good, bad = f"nothing writes to its {constants} constants", f"a write to a constant from {', '.join(names)}"
+        good, bad = f"no write to any of the {constants} constants", f"a write to a constant from {', '.join(names)}"
         print(f"FAIL {Path(path).stem}: {bad}" if names else f"ok   {Path(path).stem}: {good}")
     sys.exit(any(names for _, names in results))

@@ -1,17 +1,17 @@
 #!/bin/sh
-# Get the compiler that Maratus uses, unless it's here already: in the folder CINCH_TOOLCHAINS,
-# ~/.cache/cinch-toolchains by default. The first time takes some minutes.
-# Rust and Clang come from mise. JOBS is the number of jobs, one for each processor but 12 at
-# most unless it's set.
+# Install the compiler for Maratus in the folder CINCH_TOOLCHAINS, by default
+# ~/.cache/cinch-toolchains, if it isn't there yet. The first time, this takes a few minutes.
+# Rust and Clang are installed with mise. JOBS is the number of parallel jobs, by default one for
+# each processor, up to 12.
 #
-# Two folders for each revision:
+# There are two folders for each revision:
 #
-#     548a73bd0269              the compiler's checkout, which other projects can use as well
-#     548a73bd0269-1234567890   CINCH_HOME: links to all of it, but the compiler `seed` is ours
+#     548a73bd0269              the checkout of the compiler, which can also be used in other projects
+#     548a73bd0269-1234567890   CINCH_HOME: links to the checkout, and the patched compiler in `seed`
 #
-# With the patches in `patches/seed`, a program can link a framework that's compiled already
-# (tools/library.sh). If one of them doesn't fit a newer compiler, that's a link as well, and
-# every build compiles the framework too.
+# With the patches in `patches/seed`, programs can be linked with a compiled library of the framework
+# (tools/library.sh). If a patch can't be applied to a newer revision, `seed` is also a link, and the
+# framework is compiled in every build.
 set -eu
 cd "$(dirname "$0")/.."
 root=${CINCH_TOOLCHAINS:?source env.sh first}
@@ -22,10 +22,10 @@ patches=$PWD/upstream/patches/seed
 processors=$(getconf _NPROCESSORS_ONLN)
 jobs=${JOBS:-$((processors < 12 ? processors : 12))}
 
-# The package has no plain `clang`. macOS has one of its own.
+# There's no command `clang` in this package. On macOS, the Clang of the system is used.
 if [ "$(uname -s)" = Linux ]; then
     clang=$(mise where conda:clang-21)/bin/clang-21
-    # Other builds may be using the link, so leave it alone if it's right.
+    # The link could be in use in other builds, so it's only replaced if it's wrong.
     if [ "$(readlink "$root/llvm/bin/clang" || true)" != "$clang" ]; then
         mkdir -p "$root/llvm/bin"
         ln -sfn "$clang" "$root/llvm/bin/clang"
@@ -39,11 +39,11 @@ if [ ! -f "$home/seed/Cargo.toml" ]; then
     git -C "$home" checkout -q --detach FETCH_HEAD
 fi
 
-# build FOLDER PROGRAM: compile a program, and keep nothing else of it
+# build FOLDER PROGRAM: compile a program, and delete all other output
 build() {
     [ ! -x "$1/target/release/$2" ] || return 0
     echo "Building $2, with details in $1/build.log"
-    # The compiler's own Cargo configuration allows one job.
+    # Only one job is allowed in the Cargo configuration of the compiler.
     cargo build --release --locked -j "$jobs" --manifest-path "$1/Cargo.toml" --target-dir "$1/making" --bin "$2" \
         >"$1/build.log" 2>&1 || { tail -40 "$1/build.log" >&2 && return 1; }
     mkdir -p "$1/target/release"
@@ -51,7 +51,7 @@ build() {
     rm -r "$1/making"
 }
 
-# patched FOLDER: the compiler's source with our patches
+# patched FOLDER: extract the source of the compiler, and apply our patches
 patched() {
     git -C "$home" archive HEAD seed | tar -xf - -C "$1"
     for patch in "$patches"/*.patch; do
@@ -67,22 +67,22 @@ if [ ! -f "$ours/seed/Cargo.toml" ]; then
     new=$(mktemp -d "$ours/new.XXXXXX")
     trap 'rm -rf "$new"' EXIT
     if patched "$new"; then
-        # The program and what it links can be there already, from a cache.
+        # The compiler and the runtime can already exist, from a cache.
         for made in target runtime/target; do
             [ ! -d "$ours/seed/$made" ] || mv "$ours/seed/$made" "$new/seed/$made"
         done
     else
-        echo "Our patches don't fit this revision of Cinch, so each build compiles the framework too. $ours/patches.log says where"
+        echo "Our patches can't be applied to this revision of Cinch, so the framework is compiled in each build. The details are in $ours/patches.log"
         rm -rf "$new/seed"
         ln -s "$home/seed" "$new/seed"
     fi
     rm -rf "$ours/seed"
     mv "$new/seed" "$ours/seed"
 fi
-# The compiler takes a few minutes.
+# Building the compiler takes a few minutes.
 build "$ours/seed" cinch
-# This one reads the types out of what the compiler has checked, for manuals.
+# This program is for manuals. It reads the types from the interface files of the compiler.
 build "$home/tools/cinch-bootstrap" cinch-bootstrap
 
-# Each change to the revision or a patch makes a new folder of ours, with 200 MB.
+# There's a new folder of 200 MB after each change to the revision or a patch.
 find "$root" -mindepth 1 -maxdepth 1 -type d -name '????????????-*' ! -path "$ours" -mtime +14 -exec rm -rf {} +

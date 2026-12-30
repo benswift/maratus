@@ -1,19 +1,20 @@
 #!/bin/sh
-# Compile the framework, and what it imports, into one library. Builds for development link it
-# until a source of the framework changes, so they only compile the project itself. A release
-# compiles everything as one program.
+# Compile the framework and its imports into a library. Development builds are linked with it as long
+# as the sources of the framework are unchanged, so that only the project itself is compiled. In a
+# release, everything is compiled as one program.
 #
-#     tools/library.sh             make it, which takes about two minutes, unless it's new enough
-#     tools/library.sh --folder    only say where it is, or nothing if it isn't new enough
+#     tools/library.sh             compile it if it isn't up to date, which takes about two minutes
+#     tools/library.sh --folder    only print the path, or nothing if it isn't up to date
 #
-# Without our patches to the compiler (upstream/toolchain.sh) there's none.
+# There's no library without our patches to the compiler (upstream/toolchain.sh).
 # shellcheck disable=SC2046,SC2086 # lists of modules, with one word for each
 set -eu
 cd "$(dirname "$0")/.."
 [ ! -L "$CINCH_HOME/seed" ] || exit 0
 [ "${1:-}" = --folder ] || sh tools/made.sh
-# src/maratus/build.cinch looks for it here, and only goes by the times of the files. This also
-# finds that they're the same as before, as after a visit to another branch.
+# This path is also used in src/maratus/build.cinch, where only the modification times of the files
+# are compared. Here, the library also remains valid if only the times have changed, such as after a
+# switch to another branch and back.
 library=$PWD/.local/library/$(basename "$CINCH_HOME")
 sources() { find -L src upstream/cinch-sqlite/src tools/library.sh -type f | LC_ALL=C sort; }
 if [ -f "$library/library.o" ]; then
@@ -29,8 +30,8 @@ if [ -f "$library/library.o" ]; then
 fi
 [ "${1:-}" != --folder ] || exit 0
 
-# A package can't have a module with rules for the compiler, nor a function that takes one for
-# any region. A program compiles these itself, if it uses them.
+# Modules with compile-time rules aren't supported in a package, nor are functions with a parameter
+# that is a function for any region. These modules are compiled with each program that uses them.
 apart=' maratus/data/open maratus/data/postgres maratus/data/sqlite maratus/testing/postgres maratus/testing/sqlite '
 apart="$apart meta/ast meta/compiler meta/derive meta/derive/eq "
 
@@ -46,13 +47,13 @@ for entry in src/* upstream/cinch-sqlite/src/*; do
 done
 printf 'schema = 2\nname = "maratus/build"\nversion = "0.0.0"\nmodules = [{ path = "main.cinch" }]\n' >"$root/package.toml"
 
-# program MODULE...: one that imports these
+# program MODULE...: a program that imports these modules
 program() {
     for module in "$@"; do echo "import $module as $(echo "$module" | tr / -)"; done
     printf '\nmain: Int\nmain = 0\n'
 }
-# wanted MODULE...: those that belong into the library. The compiler also lists some that have no
-# source.
+# wanted MODULE...: the ones for the library. The list from the compiler also contains modules without
+# a source file, which are left out.
 wanted() {
     for module in "$@"; do
         case "$apart" in *" $module "*) continue ;; esac
@@ -68,7 +69,7 @@ ours=$(cd src && find . -name '*.cinch' | sed 's|^\./||; s|\.cinch$||' | sort)
 sqlite=$(sed -n 's|^import \(sqlite/[a-z]*\) .*|\1|p' src/maratus/data/sqlite.cinch | sort -u)
 program $(wanted $ours) $sqlite >"$root/main.cinch"
 compiler check main.cinch
-# The compiler has written down what those import. Some of its own library is compiled already.
+# The imported modules are listed in the manifest. Some of the standard library is already compiled.
 sed -n 's/^module //p' "$("$cinch" base-artifact)/published" >"$work/there"
 all=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).modules.map((one) => one.module).join("\n")' \
     "$root/build/main.manifest.json")
@@ -82,11 +83,11 @@ rm -f "$new/library.ll"
     for module in $modules; do printf '\n[[modules]]\nname = "%s"\npath = "%s.cinch"\n' "$module" "$module"; done
 } >"$new/package.toml"
 
-# If a program can't use it, builds go on without one.
+# If the library can't be used in a program, everything is compiled from the sources in each build.
 mkdir -p "$root/vendor/maratus/library"
 ln -s "$new" "$root/vendor/maratus/library/0.1.0"
-compiler check main.cinch || { echo "Builds go on without a library" && exit 0; }
+compiler check main.cinch || { echo "The library can't be used, so the framework is compiled in each build" && exit 0; }
 rm -rf "$library"
 mv "$new" "$library"
-# There's one for each version of the compiler, with 170 MB.
+# There's a library of 170 MB for each version of the compiler. Old ones are deleted after 14 days.
 find "$(dirname "$library")" -mindepth 1 -maxdepth 1 -type d ! -path "$library" -mtime +14 -exec rm -rf {} +

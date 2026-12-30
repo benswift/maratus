@@ -1,13 +1,13 @@
 #!/bin/sh
 # maratus postgres run COMMAND...
-#   starts a new and empty PostgreSQL server for this command, which is gone when it ends
+#   run a command with a new and empty PostgreSQL server, which is deleted afterwards
 # maratus postgres start FOLDER
-#   starts one that keeps its data in this folder, and prints its socket
+#   start a server with the data in this folder, and print the path of the socket
 # maratus postgres stop FOLDER
 #
-# The server only listens on a Unix socket, which the command finds in $POSTGRES_SOCKET. Its
-# data is in $POSTGRES_DATA. The user is admin, without a password. $POSTGRES_INITDB_ARGS can
-# have more options for initdb.
+# The server is only available on a Unix socket. The command is run with the path of the socket in
+# $POSTGRES_SOCKET, and that of the data in $POSTGRES_DATA. The user is admin, without a password.
+# Additional options for initdb can be set in $POSTGRES_INITDB_ARGS.
 set -eu
 
 local=$(cd "$(dirname "$0")/.." && pwd)/.local
@@ -21,7 +21,7 @@ create() {
     }
 }
 
-# A socket's path can only have about 100 characters, so it's in the outer folder.
+# The path of a socket is limited to about 100 characters, so it's in the outer folder.
 start() {
     "$bin/pg_ctl" -D "$1/data" -l "$1/server.log" -o "-k $1 -c listen_addresses= $2" -w start >/dev/null || {
         tail -20 "$1/server.log" >&2

@@ -1,9 +1,10 @@
 #!/bin/sh
-# Write a Cinch module with the tables and statements of a project: schema.sh [--check|--if-changed]
+# Generate a Cinch module with the tables and statements of a project:
+# schema.sh [--check|--if-changed]
 #
-# In the project's folder it reads the migrations of its databases and statements.sql, and writes
-# src/schema.cinch. packages/schema does that, and ends with 75 if it needs a PostgreSQL server.
-# That's always a new one, because the migrations run there. `maratus schema` runs this.
+# This is the command `maratus schema`, for a project in the current folder. The module is generated
+# in packages/schema from the migrations and statements.sql. If a PostgreSQL server is required, the
+# exit status of that program is 75, and it's run again with a new server for the migrations.
 set -eu
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 tool=$here/../packages/schema/build/dev/maratus-schema

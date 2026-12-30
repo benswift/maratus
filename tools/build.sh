@@ -1,13 +1,13 @@
 #!/bin/sh
-# Build one of the framework's own programs: its command line, which can't build itself, and
-# its tests. Projects use `maratus build`.
+# Build a program of this repository: the command line itself, or a test. Projects are built with
+# `maratus build` instead.
 #
 #     tools/build.sh PROGRAM.cinch OUTPUT [OPTION]...
 #
-# If the program is called main.cinch, the modules beside it belong to it. Options go to the
-# compiler. CINCH_HOME is the compiler's checkout. With RELEASE=1, it's built
-# like `maratus build --release`, and else it links the library of tools/library.sh, if there's
-# one. If nothing that the program is made of has changed, there's nothing to do.
+# If the name of the file is main.cinch, the other modules in the folder are part of the program.
+# The options are passed to the compiler, and CINCH_HOME is its checkout. With RELEASE=1, the program
+# is built as with `maratus build --release`. Otherwise, it's linked with the library of
+# tools/library.sh, if there is one. The program is only built if one of its files has changed.
 set -eu
 main=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 case $2 in /*) output=$2 ;; *) output=$PWD/$2 ;; esac
@@ -28,7 +28,7 @@ if [ -x "$output" ] && [ "$(cat "$work/made" 2>/dev/null)" = "$made" ] &&
     exit 0
 fi
 
-# The compiler finds modules beside the program, so they're all linked there.
+# Imported modules have to be in the folder of the program, so there are links to all of them.
 rm -rf "$root"
 mkdir -p "$root" "$work/native"
 for entry in src/*; do

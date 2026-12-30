@@ -1,9 +1,9 @@
 #!/bin/sh
-# Check modules of the framework for mistakes, all of them if none is named:
+# Check modules of the framework for errors. Without arguments, all of them are checked:
 #
 #     tools/check.sh [maratus/theme]...
 #
-# `cinch check` alone doesn't find the syntax of html! for a module in a folder.
+# With `cinch check` alone, the syntax of html! isn't found for a module in a folder.
 set -eu
 cd "$(dirname "$0")/.."
 sh tools/made.sh
