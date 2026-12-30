@@ -239,7 +239,7 @@ const parts = {
       }),
     );
     check(
-      `${name}: ${asked} requests for rows and actions have the results from the rules`,
+      `${name}: ${asked} requests for rows and actions have the status that results from the rules`,
       wrong.length === 0,
       wrong.slice(0, 20).join("\n"),
     );
@@ -275,7 +275,7 @@ const parts = {
         for (const row of all.filter((row) => !sees(who, row))) {
           const searched = await get(`/${resource}?q=${encodeURIComponent(row.title)}`);
           if (idsIn(searched).includes(row.id))
-            wrong.push(`${person} /${resource}: a search with the result ${row.title}`);
+            wrong.push(`${person} /${resource}: a search finds the hidden row ${row.title}`);
         }
       }
       // The links by which a list can be filtered: the link table, its columns, and the resource of
@@ -453,21 +453,21 @@ const parts = {
       );
     };
     await unsaved(
-      "a talk at an event that isn't visible to the owner",
+      "a talk can't be at an event that isn't visible to the owner",
       "Eno",
       "/talks/new",
       { "form.do": "save", title: "At a hidden event", event_id: 5 },
       "Choose one from the list.",
     );
     await unsaved(
-      "a talk with a speaker who isn't visible to the owner",
+      "a talk can't have a speaker who isn't visible to the owner",
       "Eno",
       "/talks/new",
       { "form.do": "save", title: "With a hidden speaker", "speakers[]": 1 },
       "Choose from the list.",
     );
     await unsaved(
-      "a talk with a speaker who doesn't exist",
+      "a talk can't have a speaker who doesn't exist",
       "Eno",
       "/talks/new",
       { "form.do": "save", title: "With nobody", "speakers[]": 9999 },
@@ -497,7 +497,7 @@ const parts = {
       answers.map((one) => one.slice(Math.max(at - 60, 0), at + 60)).join("\n"),
     );
     await unsaved(
-      "a form without the version of the row",
+      "a form without the version of the row isn't saved",
       "Edda",
       "/people/11/edit",
       { "form.do": "save", name: "Without a version" },
@@ -619,7 +619,7 @@ const parts = {
       ["all", { "rows[]": second }],
       ["act", { "form.do": "unpublish" }],
     ]);
-    await unchanged("other fields in a form have no effect", "Ada", "/people/2/edit", [
+    await unchanged("events with other names and other fields have no effect on a form", "Ada", "/people/2/edit", [
       ["typed", {}],
       [
         "typed",
@@ -640,7 +640,7 @@ const parts = {
       ["save", { "form.do": "drop:speakers:1" }],
       ["other", { name: "x" }],
     ]);
-    // Vera's page remains open after she has lost the right to see the row.
+    // Vera's page is open when she loses the right to see the row.
     const page = await people.Vera.open("/people/10"),
       form = { "form.version": version(10), "form.do": "save" };
     const taken = await people.Edda.request("POST", "/people/10/unpublish", { form });
@@ -793,7 +793,8 @@ const parts = {
       `${first.status} ${second.status}`,
     );
 
-    // Six people save the same version at the same time. Only one of these changes succeeds.
+    // The same version is saved in six requests at the same time. Only one of these changes
+    // succeeds.
     const now = version(),
       all = await Promise.all(
         Array.from({ length: 6 }, (_, at) =>
@@ -830,8 +831,8 @@ const parts = {
     );
     form.close();
 
-    // After "Add and start another", the version shows for which new row a form is. It's also sent
-    // after a new connection, for which counting on the server has started again at 0.
+    // After "Add and start another", the version shows for which new row a form is. After a new
+    // connection, it's sent with the form, because counting on the server has started again at 0.
     const found = [];
     for (const version of ["0", "-1"]) {
       const next = await people.Ada.open("/tags/new"),
@@ -841,7 +842,7 @@ const parts = {
       next.close();
     }
     check(
-      `${name}: the same applies to a row and another one after it, also after a new connection`,
+      `${name}: the same applies to "Add and start another", also after a new connection`,
       found.join(" ") === '2,true,[{"answer":[]},{"answer":[]}] 3,true,[{"answer":[]},{"answer":[]}]',
       found.join(" "),
     );
@@ -988,7 +989,7 @@ const parts = {
       sent.status,
     );
     check(
-      `${name}: as a picture, without any other permissions`,
+      `${name}: as a picture, with restrictive headers`,
       sent.headers.get("content-type") === "image/png" &&
         sent.headers.get("x-content-type-options") === "nosniff" &&
         sent.headers.get("content-security-policy") === "default-src 'none'; sandbox" &&
@@ -1246,7 +1247,7 @@ const parts = {
         )[0][0],
       );
     check(
-      `${name}: on the page of a tag, there are 200, and a link to a list of all`,
+      `${name}: on the page of a tag, there are 200 publications, and a link to the list of all of them`,
       address === "/publications?tags=7" &&
         Number(more) === wanted - 200 &&
         pages === Math.ceil(wanted / 25),

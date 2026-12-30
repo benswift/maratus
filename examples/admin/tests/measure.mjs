@@ -84,7 +84,7 @@ async function many(server, vera, ada) {
     say(`until all of them have ${name}`, performance.now() - from, "ms");
     on = false;
     await others;
-    say("the longest time of other requests in the meantime", Math.max(...waits), "ms", 250);
+    say("the longest response time of other requests in the meantime", Math.max(...waits), "ms", 250);
   }
   for (const page of open) page.close();
   await Promise.all(open.map((page) => page.gone));
@@ -107,7 +107,7 @@ async function leaving(server, vera) {
     setTimeout(() => stop.abort(), Math.random() * 10);
     await asked;
   });
-  say("after 2,000 incomplete requests", server.memory(), "MB", rounds[0] + 5);
+  say("after 2,000 cancelled requests", server.memory(), "MB", rounds[0] + 5);
 }
 
 mkdirSync("build", { recursive: true });

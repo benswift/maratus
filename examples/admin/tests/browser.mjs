@@ -35,8 +35,8 @@ async function person(browser, server, account, options) {
 /** Add the functions for these tests to a page. */
 const handy = (browser, server, page, close = page.close) => Object.assign(page, {
   /**
-   * Fail if the page is different from the response of the server. This is called in the other
-   * functions here before a page is left or a button is pressed.
+   * Fail if the page is different from the last content that was sent by the server. This is called
+   * in the other functions here before a page is left or a button is pressed.
    */
   async agrees() {
     const wrong = await page.differences();
@@ -114,7 +114,7 @@ const parts = {
     await edda.click("button.main", { hold: 300 });
     await edda.until(() => document.activeElement.id === "f-name");
     check(`${name}: after an error, the first field with an error has the focus`, await edda.run(() => document.querySelectorAll("[aria-invalid=true]").length === 2 && document.querySelectorAll(".problems li").length === 2));
-    check(`${name}: after an error, the input is still there`, await edda.run(value, "#f-email") === "not an address");
+    check(`${name}: after an error, the text that was entered is preserved`, await edda.run(value, "#f-email") === "not an address");
     await edda.fill("#f-name", "Greta Lind");
     await edda.fill("#f-email", "greta@example.org");
     await edda.until(() => !document.querySelector("[aria-invalid=true]"));
@@ -515,7 +515,7 @@ const parts = {
     await eno.says("main", "You can't do this any more");
     check(`${name}: when the role changes, Save is removed from an open form, and the text is preserved`, await eno.run(value, "#f-job") === "Typed before");
     await draft.says("h1", "This doesn't exist any more");
-    check(`${name}: a draft is removed, and the text that was typed can still be copied`, await draft.run(() => document.querySelectorAll("main form").length === 0 && document.querySelector("#f-job").value === "In a draft"));
+    check(`${name}: the form of a draft is removed, and the text that was typed can still be copied`, await draft.run(() => document.querySelectorAll("main form").length === 0 && document.querySelector("#f-job").value === "In a draft"));
     // The buttons of the form are removed, but the event can still be sent by a script.
     const saved = await eno.run(async () => {
       document.querySelector("#edit").requestSubmit();

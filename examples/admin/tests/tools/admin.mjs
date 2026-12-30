@@ -46,7 +46,7 @@ export async function admin(database, folder, { seeded = true, uploads = `${fold
   return {
     get address() { return address; },
     get pid() { return child.pid; },
-    /** The size of the memory in megabytes. */
+    /** The resident memory of the server in megabytes. */
     memory: () => Number(execFileSync("ps", ["-o", "rss=", "-p", child.pid])) / 1024,
     said: () => said,
     start,

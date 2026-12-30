@@ -45,7 +45,7 @@ const lock = {
 
 /** Limit the size of the files that the server can write, as if the disk was full after that. */
 const limit = (server, size) => execFileSync("prlimit", ["--pid", String(server.pid), `--fsize=${size}:unlimited`]);
-/** This is only possible for a running program on Linux. */
+/** For a program that is already running, this is only possible on Linux. */
 const cannotLimit = (name, part) => process.platform !== "linux" && (console.log(`skip ${name}: ${part}: this is only possible on Linux`), true);
 
 /**
@@ -87,9 +87,9 @@ const parts = {
     const [list, waited] = await timed(vera.request("GET", "/people"));
     const [late, took] = await saving;
     check(`${name}: saving fails if another program has the lock`, says(late, "so nothing has changed. Try again") && person(server, 2) === before, `${took} ms ${JSON.stringify(late).slice(0, 300)}`);
-    check(`${name}: other requests don't take longer than that`, list.status === 200 && waited < took + 500, waited);
+    check(`${name}: other requests don't take longer than this attempt`, list.status === 200 && waited < took + 500, waited);
     const posted = await edda.request("POST", "/people/2/edit", { form: { "form.version": versionIn(form), "form.do": "save", name: "From a browser without scripts" } });
-    check(`${name}: a form without scripts is displayed again with the input`, posted.status === 422 && says(posted.text, "so nothing has changed. Try again") && says(posted.text, "From a browser without scripts"), `${posted.status} ${posted.text.slice(0, 200)}`);
+    check(`${name}: a form without scripts is displayed again with the text that was entered`, posted.status === 422 && says(posted.text, "so nothing has changed. Try again") && says(posted.text, "From a browser without scripts"), `${posted.status} ${posted.text.slice(0, 200)}`);
     await release();
     const second = await save(form, { name: "After the lock" });
     check(`${name}: the same form can be saved once the lock is released`, person(server, 2).startsWith("After the lock"), JSON.stringify(second).slice(0, 300));
@@ -110,7 +110,7 @@ const parts = {
       vera.request("POST", "/sign-in", { form: { account: "3" } }),
     ]);
     check(`${name}: pages ${canRead ? "are still available" : "have the status 503, with the time for another attempt"}`, canRead ? page.status === 200 : page.status === 503 && page.headers.get("retry-after") === "5" && says(page.text, "<h1>Not available at the moment</h1>") && says(page.text, "/admin.css"), `${page.status} ${page.text.slice(0, 300)}`);
-    check(`${name}: the same applies to submitted forms and signing in`, posted.status === (canRead ? 422 : 503) && signed.status === 503, `${posted.status} ${signed.status}`);
+    check(`${name}: forms can't be saved, and nobody can sign in`, posted.status === (canRead ? 422 : 503) && signed.status === 503, `${posted.status} ${signed.status}`);
     const opened = canRead ? null : await vera.open("/people/3").catch((error) => error.message);
     if (!canRead) check(`${name}: no live page can be opened in the meantime`, says(opened, "503"), JSON.stringify(opened));
     await repair();
@@ -195,7 +195,7 @@ const parts = {
       await pause(50);
     }
     const waited = Math.round(waits.reduce((sum, one) => sum + one, 0));
-    check(`${name}: most of the next requests fail immediately`, waited < 2500 && Math.max(...waits) < 1500, `${waited} ms of 6000, at most ${Math.max(...waits)}`);
+    check(`${name}: most responses to the next requests arrive immediately`, waited < 2500 && Math.max(...waits) < 1500, `${waited} ms of 6000, at most ${Math.max(...waits)}`);
     postgres.signal("SIGCONT");
     const [back, took] = await timed(until(async () => (await vera.request("GET", "/people")).status === 200, 15_000));
     check(`${name}: requests succeed again soon after the database is available`, back, took);
@@ -203,7 +203,8 @@ const parts = {
 
   async "a killed program"(server, name) {
     const ada = await visitor(server, 4);
-    // Each person is renamed repeatedly. The names are recorded with the resulting versions.
+    // Each person is renamed repeatedly. The new name contains the version of the row after the
+    // change.
     const last = new Map(server.sql("SELECT id, version FROM person"));
     let answered = 0;
     const saving = [...last.keys()].map(async (id) => {
