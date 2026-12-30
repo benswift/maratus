@@ -127,7 +127,7 @@ async function living(browser) {
   await Promise.all([ada, ben].map((page) => page.until(() => document.documentElement.dataset.live === "disconnected")));
   const notice = () => document.querySelector("body > [role=alert]")?.textContent ?? "";
   const said = await ada.until(() => document.querySelector("body > [role=alert]"));
-  check("live: after two seconds without a connection, a page says so", said > 1500 && said < 3500 && (await ada.run(notice)).startsWith("The connection is gone."), `after ${said} ms`);
+  check("live: after two seconds without a connection, a page says so", said > 1500 && said < 3500 && (await ada.run(notice)).startsWith("The connection was lost."), `after ${said} ms`);
   const second = await start(counter, [port]);
   const back = await Promise.all([ada, ben].map((page) => page.until(connected, { limit: 20_000 })));
   await pause(300);

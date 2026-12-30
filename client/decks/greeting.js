@@ -1,17 +1,18 @@
 // @ts-check
-// A note for whoever opens a deck for the first time in a tab. It says what this page is, and
-// which keys go through it. Any key sends it away, and still does what it does in the deck.
+// A note for people who open a deck for the first time in a tab. It explains what this page is, and
+// which keys can be used for navigation. It's closed with any key, which also has the usual effect
+// in the deck.
 
 const stays = 12_000;
 
 export function greet() {
-  // A program that drives a browser knows its way.
+  // The note isn't displayed in automated browsers.
   if (navigator.webdriver || isKnown(`maratus:greeted:${location.pathname}`)) return;
   const note = document.createElement("div");
   note.className = "deck-greeting";
   note.role = "status";
   document.body.append(note);
-  // A screen reader says what changes in a status, so it has to be there first.
+  // Screen readers only announce changes in an existing status, so the element is added first.
   requestAnimationFrame(() => {
     note.innerHTML = `<div>
       <p>This is a <strong>reveal.js</strong> slide deck.</p>
@@ -21,7 +22,7 @@ export function greet() {
     how();
   });
 
-  // After somebody types an address, keys go to the address bar until they click on the page.
+  // After entering an address, the focus is in the address bar until somebody clicks on the page.
   const how = () => {
     const last = note.querySelector("p:last-child");
     if (last)
@@ -45,8 +46,11 @@ export function greet() {
   signal.addEventListener("abort", () => clearTimeout(late));
 }
 
-/** Whether this was asked before in this tab. Without a place to remember it, it always was.
- * @param {string} name */
+/**
+ * Whether this function was already called with this name in this tab. If nothing can be stored,
+ * the result is always `true`.
+ * @param {string} name
+ */
 function isKnown(name) {
   try {
     const known = sessionStorage.getItem(name) !== null;

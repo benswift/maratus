@@ -1,11 +1,12 @@
 // @ts-check
-// The whiteboard. W opens a board for a drawing from nothing, and Shift W a clear layer over the
-// slide that's there. `ink.js` knows what each key does and what's drawn, and this shows it.
+// The whiteboard. W opens a board for drawing, and Shift W a transparent layer over the current
+// slide. The state of the drawing and the functions of the keys are defined in `ink.js`, and the
+// drawing is displayed here.
 //
-// A style can set `--deck-board` to the colour of the board, `--deck-board-image` to a picture on
-// it, and `--deck-inks` to a list of up to six colours. An ink `light-dark(A, B)` is A on a light
-// board and on slides with dark text, and B on the others. The board is light or dark by the
-// `color-scheme` of `.deck-board`.
+// In CSS, the colour of the board can be set with `--deck-board`, a picture on the board with
+// `--deck-board-image`, and a list of up to six colours for the pens with `--deck-inks`. With a
+// colour such as `light-dark(A, B)`, A is used on a light board and on slides with dark text, and B
+// on all others. Whether the board is light or dark depends on the `color-scheme` of `.deck-board`.
 
 import { getStroke } from "./freehand/freehand.js";
 import * as ink from "./ink.js";
@@ -18,10 +19,10 @@ import * as ink from "./ink.js";
  *   isOverview(): boolean, toggleOverview(on: boolean): void,
  *   registerKeyboardShortcut(key: string, what: string): void,
  *   on(event: string, act: () => void): void,
- * }} Deck What this needs of Reveal
+ * }} Deck The part of Reveal's API that is used here
  */
 
-/** @param {Deck} deck Reveal, once it's ready */
+/** @param {Deck} deck The instance of Reveal, after initialisation */
 export function board(deck) {
   const layer = document.createElement("div");
   layer.className = "deck-board";
@@ -54,7 +55,7 @@ export function board(deck) {
   const inks = inList(look.getPropertyValue("--inks"))
     .slice(0, ink.mostInks)
     .map((colour, i) => button(`Colour ${i + 1}`, ["background-color", colour], { ink: i }));
-  /** What the browser makes of them on the present surface. @type {string[]} */
+  /** The computed colours of the pens on the current surface. @type {string[]} */
   let colours = [];
   const brushes = ink.brushes.map(({ name, width, fades }, i) => {
     const one = button(name, ["--width", `${width}px`], { brush: i });
@@ -64,7 +65,7 @@ export function board(deck) {
   const keys = document.createElement("p");
   pens.append(keys);
 
-  // Showing them
+  // Display
 
   /** @param {(drawing: Drawing) => Drawing} by */
   function change(by) {
@@ -74,7 +75,8 @@ export function board(deck) {
     layer.hidden = !drawing.open;
     layer.dataset.surface = drawing.surface;
     layer.ariaLabel = onSlide ? "Drawing on the slide" : "Whiteboard";
-    // Somebody can read the text of a slide, so the inks go with that.
+    // The text on a slide is readable on the background, so the colours of the pens depend on its
+    // colour.
     const scheme = !onSlide
       ? ""
       : isLight(getComputedStyle(deck.getCurrentSlide()).color)
@@ -117,7 +119,7 @@ export function board(deck) {
     );
     if (canvas.width === width && canvas.height === height) context.reset();
     else Object.assign(canvas, { width, height });
-    // Points are in the units of the slide, so they stay in their places when its size changes.
+    // The coordinates of points are in units of the slide, so drawings are scaled with the slide.
     const corner = deck.getSlidesElement().getBoundingClientRect();
     const scale = deck.getScale();
     context.scale(devicePixelRatio, devicePixelRatio);
@@ -142,10 +144,12 @@ export function board(deck) {
 
   /** @type {Promise<HTMLVideoElement | undefined> | undefined} */
   let film;
-  /** No script can draw a slide exactly as it is, but a browser can film its own tab. It asks
-   * once, and the film goes on until the layer closes. */
+  /**
+   * A slide can't be rendered exactly by a script, but the current tab can be recorded in a
+   * browser. Permission is required once, and the recording ends when the layer is closed.
+   */
   const filmed = async () => {
-    /** @type {any} Chrome offers this tab first. */
+    /** @type {any} In Chrome, the current tab is then offered first. */
     const wanted = { video: true, preferCurrentTab: true };
     const stream = await navigator.mediaDevices?.getDisplayMedia?.(wanted).catch(() => undefined);
     if (!stream) return undefined;
@@ -163,13 +167,14 @@ export function board(deck) {
     film = undefined;
   }
 
-  /** The slide with the drawing on it, or only the drawing if the browser may not film. */
+  /** The slide with the drawing, or only the drawing if the tab can't be recorded */
   const slidePicture = async () => {
     pens.hidden = true;
     try {
       const video = await (film ??= filmed());
       if (!video) return copy(canvas.width, canvas.height, (on) => on.drawImage(canvas, 0, 0));
-      // The first picture may still have the pens in it. If nothing moves, there won't be others.
+      // The pens may still be visible in the first frame. If nothing moves, there are no further
+      // frames.
       await Promise.race([
         new Promise((done) =>
           video.requestVideoFrameCallback(() => video.requestVideoFrameCallback(done)),
@@ -190,7 +195,7 @@ export function board(deck) {
       on.fillStyle = look.backgroundColor;
       on.fillRect(0, 0, width, height);
       if (picture) {
-        // As `background-size: cover` does it
+        // The same as `background-size: cover`
         const scale = Math.max(width / picture.naturalWidth, height / picture.naturalHeight);
         const [w, h] = [picture.naturalWidth * scale, picture.naturalHeight * scale];
         on.drawImage(picture, (width - w) / 2, (height - h) / 2, w, h);
@@ -207,7 +212,8 @@ export function board(deck) {
     later();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(picture);
-    // Swedes write a time as 2026-07-03 15:24:10, and a file is better off without the signs.
+    // In Swedish, a time is written as 2026-07-03 15:24:10. The punctuation is removed for the name
+    // of the file.
     link.download = `${name}-${new Date().toLocaleString("sv").replaceAll(/[-:]/g, "").replace(" ", "-")}.png`;
     link.click();
     URL.revokeObjectURL(link.href);
@@ -229,8 +235,8 @@ export function board(deck) {
   });
   canvas.addEventListener("pointermove", (event) => {
     if (event.pointerId !== drawing.stroke?.pointer) return;
-    // All the places since the last frame, which makes a fast line smooth. Browsers only have them
-    // on a secure connection, and a tablet in the same room may not have one.
+    // All positions since the last frame, so that fast lines are smooth. They're only available in
+    // a secure context, and a tablet in the same room may be connected without encryption.
     const all = event.getCoalescedEvents?.() ?? [];
     drawing = ink.extend((all.length > 0 ? all : [event]).map(at))(drawing);
     later();
@@ -243,7 +249,8 @@ export function board(deck) {
     });
   }
 
-  // Keys. This hears them before Reveal does, which never passes on one with Shift.
+  // Keys. The events are handled here before they're handled in Reveal, where keys with Shift are
+  // ignored.
 
   document.addEventListener(
     "keydown",
@@ -255,7 +262,7 @@ export function board(deck) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (does === "save") return void save();
-      // The overview shows all slides, and a drawing belongs to one.
+      // All slides are displayed in the overview, but a drawing belongs to a single slide.
       if (!drawing.open && deck.isOverview()) deck.toggleOverview(false);
       change(does);
     },
@@ -274,7 +281,9 @@ export function board(deck) {
   window.addEventListener("resize", later);
 }
 
-/** @type {WeakMap<Stroke, Path2D>} A finished stroke never changes, so its shape is kept. */
+/**
+ * @type {WeakMap<Stroke, Path2D>} The outlines are stored, because a finished stroke never changes.
+ */
 const outlines = new WeakMap();
 
 /** @param {Stroke} stroke */
@@ -299,7 +308,7 @@ function outline(stroke) {
   return path;
 }
 
-/** Whether a colour is nearer to white than to black. @param {string} colour As CSS writes it */
+/** Whether a colour is closer to white than to black. @param {string} colour A colour in CSS */
 function isLight(colour) {
   const dot = /** @type {OffscreenCanvasRenderingContext2D} */ (
     new OffscreenCanvas(1, 1).getContext("2d")
@@ -310,8 +319,10 @@ function isLight(colour) {
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 127;
 }
 
-/** The parts of a list in CSS. A colour can have commas of its own, inside brackets.
- * @param {string} list */
+/**
+ * The items of a list in CSS. There can also be commas inside a colour, between brackets.
+ * @param {string} list
+ */
 function inList(list) {
   let depth = 0;
   const parts = [""];
@@ -326,7 +337,7 @@ function inList(list) {
 /** @param {string} address @returns {Promise<HTMLImageElement | undefined>} */
 async function load(address) {
   const picture = new Image();
-  // One from another site may only be saved if that site allows it.
+  // A picture from another site can only be saved with the permission of that site.
   picture.crossOrigin = "anonymous";
   picture.src = address;
   return picture.decode().then(

@@ -1,13 +1,13 @@
-// `maratus slides check` runs this in a deck that's open in Chrome, in a window of the size of a
-// slide. It goes through the slides and gives what doesn't fit on them, in pixels of a slide,
-// which is 1280 wide and 720 high.
+// Run by `maratus slides check` in a deck that is open in Chrome, in a window with the size of a
+// slide. All slides are checked for content that doesn't fit. The unit in the result is the pixel
+// of a slide, which is 1280 pixels wide and 720 pixels high.
 async function fit() {
-  // Nobody sees less than this.
+  // Smaller differences aren't visible.
   const slack = 4;
   const pause = (time) => new Promise((done) => setTimeout(done, time));
   const frame = () => new Promise((done) => requestAnimationFrame(done));
   for (let i = 0; !document.querySelector(".reveal.ready"); i++) {
-    if (i === 200) return { problem: "no slides came up within ten seconds" };
+    if (i === 200) return { problem: "no slides were displayed within ten seconds" };
     await pause(50);
   }
 
@@ -26,7 +26,7 @@ async function fit() {
     (/^H\d$/.test(element.tagName) ? "a heading" : `<${element.tagName.toLowerCase()}>`);
   const isEmpty = ({ width, height }) => width <= 1 || height <= 1;
   const number = (text) => Number.parseFloat(text) || 0;
-  /** How far a box sticks out of a place, on the side where that's most. */
+  /** The largest distance by which a box extends beyond an area, and on which side */
   const beyond = (box, room) =>
     [
       { side: "bottom", by: box.bottom - room.bottom },
@@ -37,18 +37,20 @@ async function fit() {
   const outside = {
     bottom: (by) => `ends ${by} px too low`,
     top: (by) => `starts ${by} px too high`,
-    right: (by) => `goes ${by} px too far to the right`,
-    left: (by) => `goes ${by} px too far to the left`,
+    right: (by) => `extends ${by} px too far to the right`,
+    left: (by) => `extends ${by} px too far to the left`,
   };
   const cutOff = {
-    bottom: (by) => `hides the last ${by} px of what's in it`,
-    top: (by) => `hides the first ${by} px of what's in it`,
-    right: (by) => `hides ${by} px on its right side`,
-    left: (by) => `hides ${by} px on its left side`,
+    bottom: (by) => `is cut off by ${by} px at the bottom`,
+    top: (by) => `is cut off by ${by} px at the top`,
+    right: (by) => `is cut off by ${by} px on the right`,
+    left: (by) => `is cut off by ${by} px on the left`,
   };
 
-  /** What's inside of the padding: where text can be on a slide, or in the half of one that has a
-   * picture on its other side. */
+  /**
+   * The area inside the padding: the area for text on a slide, or on one half of a slide with a
+   * picture on the other half
+   */
   const roomOf = (element) => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -59,7 +61,10 @@ async function fit() {
       bottom: bottom - number(style.paddingBottom),
     };
   };
-  /** Something with a place of its own may be in the margin, but not outside of the slide. */
+  /**
+   * Elements with an absolute or fixed position can be in the padding of a slide, but not outside
+   * of the slide.
+   */
   const isPlaced = (element, slide) => {
     for (let one = element; one !== slide; one = one.parentElement) {
       if (one.matches(".split-layout, .split-content")) return false;
@@ -67,14 +72,16 @@ async function fit() {
     }
     return false;
   };
-  /** The one of which most is out of place, or undefined if everything has its place. */
+  /** The largest difference, or undefined if everything fits */
   const worst = (found) =>
     found.filter(({ by }) => by > slack).sort((one, other) => other.by - one.by)[0];
 
   const texts = "h1, h2, h3, h4, h5, h6, p, ul, ol, dl, pre, table, blockquote";
-  /** The box of a text, as wide as its words, because a long line can leave the box that it's in.
-   * Their height is that of the font, which can be more than that of the line. The ground behind
-   * a text may go up to the edge of the slide. */
+  /**
+   * The box of a text. The left and right edges are those of the words, because a long line can
+   * extend beyond the element. This doesn't apply to the height, because the font can be higher
+   * than the line. The background of a text can extend to the edge of the slide.
+   */
   const boxOf = (element) => {
     const box = roomOf(element);
     const words = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -135,7 +142,7 @@ async function fit() {
         return { by, what: `${nameOf(one)} has a scrollbar` };
       }),
     );
-    // One below other things only gets the room that they leave.
+    // A picture below other elements only has the remaining space.
     const small = [...slide.querySelectorAll(".picture img")].find(
       ({ height, naturalHeight }) => height < 60 && naturalHeight > 60,
     );
@@ -143,7 +150,7 @@ async function fit() {
       tooFar?.what,
       hidden?.what ?? scrolls?.what,
       small &&
-        `a picture is only ${Math.round(small.height)} px high, because there's no more room`,
+        `a picture is only ${Math.round(small.height)} px high, because there isn't enough space`,
     ].filter(Boolean);
   };
 
@@ -158,7 +165,7 @@ async function fit() {
     await document.fonts.ready;
     await frame();
     await frame();
-    // What comes in with an animation is only in its place at the end of it.
+    // With an animation, an element is only at the final position when the animation has ended.
     for (const one of document.getAnimations())
       if (one.effect?.getComputedTiming().endTime !== Infinity) one.finish();
     const heading = slide.querySelector("h1, h2, h3")?.cloneNode(true);

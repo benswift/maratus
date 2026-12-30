@@ -1,11 +1,12 @@
 #!/bin/sh
-# Run a Chrome without a window that does what our input says, and answers in our output:
-# messages of the DevTools protocol, each with a NUL at its end. No port is open. It has a
-# profile of its own, which goes when it ends, and it ends with our input.
+# Run Chrome without a window. Messages of the DevTools protocol are passed from standard input to
+# Chrome, and from Chrome to standard output, each with a null character at the end. No port is
+# opened. The profile is temporary, and Chrome is stopped at the end of the input.
 #
 #     chrome.sh [OPTION]...
 #
-# Ends with 127 if there's no Chrome. It's part of programs that import maratus/chrome.
+# The exit status is 127 if Chrome wasn't found. This script is included in programs that import
+# maratus/chrome.
 set -eu
 export TMPDIR="${TMPDIR:-/tmp}"
 
@@ -31,14 +32,15 @@ else
 fi
 command -v "$found" >/dev/null || exit 127
 
-# Chrome also puts a socket there, and ends at once if its name has more than 107 characters.
+# Chrome also creates a socket there, and exits immediately if the path has more than 107
+# characters.
 [ ${#TMPDIR} -lt 60 ] || TMPDIR=/tmp
-# Without a name, the one of macOS doesn't look at TMPDIR.
+# Without a template, TMPDIR is ignored by the mktemp of macOS.
 profile=$(mktemp -d "${TMPDIR%/}/chrome.XXXXXX")
 trap 'rm -rf "$profile"' EXIT
-# Ctrl-C also reaches Chrome, and its profile can only go after it.
+# Ctrl-C is also sent to Chrome, and the profile can only be deleted after Chrome has ended.
 trap : INT TERM
-# On macOS, a key for this profile would otherwise go into the person's keychain.
+# On macOS, a key for this profile would otherwise be stored in the person's keychain.
 "$found" --headless=new --remote-debugging-pipe --user-data-dir="$profile" --no-first-run \
     --no-default-browser-check --disable-background-networking --disable-component-update \
     --disable-sync --mute-audio --use-mock-keychain "$@" 3<&0 4>&1 </dev/null >/dev/null 2>&1

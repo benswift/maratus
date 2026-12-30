@@ -275,7 +275,7 @@ maratus slides check
 ```
 
 ```text
-/prices/#/1 (What flour costs): a block of code goes … px too far to the right
+/prices/#/1 (What flour costs): a block of code extends … px too far to the right
 /prices/: 1 slide, and one thing doesn't fit
 ```
 

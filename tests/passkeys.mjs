@@ -147,7 +147,7 @@ async function withPasskeys(browser, address, link) {
   check("a passkey", [made.rpId, made.isResidentCredential, made.userName, made.userDisplayName], ["localhost", true, "admin@example.org", "Admin"]);
   check("the page has it", await page.count("main li button[formaction]"), 1);
   await page.click(addPasskey);
-  await page.says(".problem", "There's a passkey for your account on this device already.");
+  await page.says(".problem", "There's already a passkey for your account on this device.");
   check("a device makes only one", (await phone.all()).length, 1);
 
   // The browser offers passkeys in the field for the address, and the device agrees at once.

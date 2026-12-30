@@ -1080,12 +1080,12 @@ const parts = {
     );
     await refused(
       "a picture that's too wide",
-      "This picture has 4001 by 40 pixels.",
+      "The size of this picture is 4001 by 40 pixels",
       send("Edda", 11, png(4001)),
     );
     await refused(
       "one with too many bytes",
-      "This file has 2.1 MB. Use one with up to 2 MB.",
+      "The size of this file is 2.1 MB, and the maximum is 2 MB.",
       send("Edda", 11, named(Buffer.concat([picture(60, 40, colour), Buffer.alloc(2_000_000)]))),
     );
     await refused(

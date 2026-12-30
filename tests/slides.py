@@ -167,14 +167,14 @@ Fine: one sentence, and nothing else
 """
 # The numbers depend on the fonts of the computer.
 FOUND = """/full/#/2 (A long list): a list ends N px too low
-/full/#/3 (A wide table): a table goes N px too far to the right
+/full/#/3 (A wide table): a table extends N px too far to the right
 /full/#/4 (Code beside a picture): a block of code ends N px too low
 /full/#/5 (A title with far too much text below it): a heading starts N px too high
-/full/#/6 (Code with a long line): a block of code goes N px too far to the right
+/full/#/6 (Code with a long line): a block of code extends N px too far to the right
 /full/#/7 (A picture without room): a list ends N px too low
-/full/#/7 (A picture without room): a picture is only N px high, because there's no more room
-/full/#/9 (A credit that’s gone): a paragraph goes N px too far to the right
-/full/#/10 (A box of its own): <div> hides the last N px of what's in it
+/full/#/7 (A picture without room): a picture is only N px high, because there isn't enough space
+/full/#/9 (A credit that’s gone): a paragraph extends N px too far to the right
+/full/#/10 (A box of its own): <div> is cut off by N px at the bottom
 /full/#/11 (A box that scrolls): <div> has a scrollbar
 /full/#/12: a quote ends N px too low
 /full/: 14 slides, and 11 things don't fit
@@ -711,7 +711,7 @@ def while_developing(site: Site) -> None:
         got = site.run("slides", "check", f"{address}/")
         check(
             "check: a page without slides",
-            got == (1, f"{address}/: no slides came up within ten seconds\n"),
+            got == (1, f"{address}/: no slides were displayed within ten seconds\n"),
             got,
         )
         server.terminate()

@@ -577,7 +577,7 @@ const parts = {
     const said = await edda.run(() => document.querySelector("#f-file").validationMessage);
     await edda.push("Save");
     await pause(200);
-    check(`${name}: the browser doesn't send a file with too many bytes`, said === "This file has 2.1 MB. Use one with up to 2 MB." && server.uploads().length === 0, said);
+    check(`${name}: the browser doesn't send a file with too many bytes`, said === "The size of this file is 2.1 MB, and the maximum is 2 MB." && server.uploads().length === 0, said);
 
     await edda.attach("#f-file", small);
     await edda.run(() => { window.input = document.querySelector("#f-file"); });
@@ -612,7 +612,7 @@ const parts = {
     const back = await server.again(async () => {
       await edda.until(() => document.documentElement.dataset.live === "disconnected");
       await edda.fill("#f-name", "Typed while it was away");
-      await edda.says(".alert", "The connection is gone");
+      await edda.says(".alert", "The connection was lost");
     });
     await edda.until(connected, { limit: 20_000 });
     await pause(400);

@@ -1,12 +1,16 @@
 // @ts-check
-// The time, for a speaker without a second screen. T shows it in a corner, and hides it again.
+// The time, for speakers without a second screen. It's displayed in a corner with T, and hidden
+// again with the same key.
 
-/** @param {{ addKeyBinding(key: object, act: () => void): void }} deck Reveal, once it's ready */
+/**
+ * @param {{ addKeyBinding(key: object, act: () => void): void }} deck The instance of Reveal, after
+ *   initialisation
+ */
 export function clock(deck) {
   const time = document.createElement("div");
   time.className = "deck-clock";
   time.hidden = true;
-  // Nobody has to hear every minute.
+  // The time shouldn't be announced by screen readers every minute.
   time.ariaHidden = "true";
   document.body.append(time);
 
@@ -17,13 +21,13 @@ export function clock(deck) {
     if (time.hidden) return;
     const now = new Date();
     time.textContent = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-    // A little after the minute, because a timer can be early
+    // Slightly after the start of the next minute, because timers can be early
     next = setTimeout(show, 60_050 - (now.getSeconds() * 1000 + now.getMilliseconds()));
   };
   deck.addKeyBinding({ keyCode: 84, key: "T", description: "Clock" }, () => {
     time.hidden = !time.hidden;
     show();
   });
-  // Timers wait while the computer sleeps.
+  // Timers are suspended while the computer is asleep.
   document.addEventListener("visibilitychange", show);
 }

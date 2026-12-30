@@ -1,35 +1,39 @@
 // @ts-check
-// What's drawn over a deck, as plain values. `board.js` shows them.
+// The data for drawings on a deck, as immutable values. They're displayed by `board.js`.
 //
-// There are two surfaces. The board has one drawing, which stays until somebody clears it. A
-// drawing on a slide belongs to that slide, and goes when the pen is put away. The laser works
-// on both, and what it draws fades by itself.
+// There are two surfaces. There is one drawing on the board, which remains until somebody clears
+// it. A drawing on a slide belongs to this slide, and is deleted when the layer is closed. The
+// laser can be used on both, and the strokes disappear after a short time.
 
 /**
  * @typedef {"board" | "slide"} Surface
- * @typedef {[x: number, y: number, pressure: number]} Point In the units of a slide, from its corner
+ * @typedef {[x: number, y: number, pressure: number]} Point In units of the slide, from the top left corner
  * @typedef {{ ink: number, brush: number, pen: boolean, pointer: number, points: Point[] }} Stroke
- *   `pen` says that the pressure is real, because a mouse has none. `pointer` is the browser's
- *   number for what draws it.
+ *   `pen` is `true` if the pressure was measured, which isn't possible with a mouse. `pointer` is
+ *   the ID of the pointer in the browser.
  * @typedef {{
  *   open: boolean, surface: Surface, ink: number, brush: number,
  *   board: Stroke[], slides: Record<string, Stroke[]>, slide: string,
  *   laser: Stroke[], lifted: number, stroke: Stroke | undefined,
- * }} Drawing `slide` is the present one, `lifted` when the laser last stopped, and `stroke` the one
- *   that's being drawn.
+ * }} Drawing `slide` is the current slide, `lifted` the time at which the last stroke of the laser
+ *   ended, and `stroke` the current stroke.
  */
 
-/** Their widths are in the units of a slide, so a line is as thick on every screen. */
+/**
+ * The widths are in units of the slide, so the thickness of a line is proportional to the size of
+ * the slide.
+ */
 export const brushes = [
   { name: "Fine", width: 6, fades: false },
   { name: "Broad", width: 18, fades: false },
   { name: "Laser", width: 6, fades: true },
 ];
 
-/** Each ink and each brush has a digit. */
+/** There is a digit for each colour and each brush. */
 export const mostInks = 9 - brushes.length;
 
-// How long the laser's strokes stay after the last one, and how long they take to go, in ms
+// The time for which strokes of the laser are displayed after the last one, and the duration of the
+// fade, in ms
 const stays = 1500;
 const fades = 1000;
 
@@ -50,7 +54,7 @@ export const nothing = {
 /** @param {Stroke} stroke */
 export const isLaser = (stroke) => brushes[stroke.brush].fades;
 
-/** What's on the present surface, without the laser. @param {Drawing} drawing */
+/** The strokes on the current surface, without the laser. @param {Drawing} drawing */
 export const strokes = (drawing) =>
   drawing.surface === "board" ? drawing.board : (drawing.slides[drawing.slide] ?? []);
 
@@ -60,7 +64,7 @@ const having = (drawing, on) =>
     ? { ...drawing, board: on }
     : { ...drawing, slides: { ...drawing.slides, [drawing.slide]: on } };
 
-/** The stroke that's being drawn, put with the others. @param {Drawing} drawing @returns {Drawing} */
+/** Add the current stroke to the others. @param {Drawing} drawing @returns {Drawing} */
 function landed(drawing) {
   const { stroke } = drawing;
   if (!stroke) return drawing;
@@ -70,13 +74,16 @@ function landed(drawing) {
     : having(rest, [...strokes(drawing), stroke]);
 }
 
-// Changes. The laser points at what's on the screen, so its strokes go with it.
+// Changes. The laser points at something on the screen, so the strokes are removed when that
+// changes.
 
 /** @param {Drawing} drawing @returns {Drawing} */
 export const close = (drawing) => ({ ...landed(drawing), open: false, slides: {}, laser: [] });
 
-/** Each surface has a key, which opens it and closes it again. The other one keeps its drawing.
- * @param {Surface} surface @returns {(drawing: Drawing) => Drawing} */
+/**
+ * There is a key for opening and closing each surface. The drawing on the other one is kept.
+ * @param {Surface} surface @returns {(drawing: Drawing) => Drawing}
+ */
 export const toggle = (surface) => (drawing) => {
   if (!drawing.open) return { ...drawing, open: true, surface };
   if (drawing.surface === surface) return close(drawing);
@@ -112,20 +119,23 @@ export const extend = (points) => (drawing) =>
 export const end = (now) => (drawing) =>
   drawing.stroke && isLaser(drawing.stroke) ? { ...landed(drawing), lifted: now } : landed(drawing);
 
-/** How much is left of what the laser drew, from 1 to 0. They all go together, because a circle
- * and an arrow mostly make one point. @param {Drawing} drawing @param {number} now */
+/**
+ * The remaining opacity of the laser's strokes, from 1 to 0. They all fade together, because a
+ * circle and an arrow, for example, usually belong together. @param {Drawing} drawing @param
+ * {number} now
+ */
 export function glow(drawing, now) {
   if (drawing.stroke && isLaser(drawing.stroke)) return 1;
   return Math.min(1, Math.max(0, 1 - (now - drawing.lifted - stays) / fades));
 }
 
 /**
- * What a key does to the drawing, or the word "save". The pen only takes the keys that it
- * needs, so the deck still goes on with the others.
+ * The change to the drawing for a key, or the string "save". Only the keys for drawing are
+ * handled here, so all others still have their function in the deck.
  *
  * @param {Drawing} drawing
  * @param {{ key: string, shiftKey: boolean, ctrlKey: boolean, metaKey: boolean, altKey: boolean }} event
- * @param {number} inks How many there are
+ * @param {number} inks The number of colours
  * @returns {((drawing: Drawing) => Drawing) | "save" | undefined}
  */
 export function forKey({ open }, { key, shiftKey, ctrlKey, metaKey, altKey }, inks) {

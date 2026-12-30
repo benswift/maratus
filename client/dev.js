@@ -1,5 +1,5 @@
-// For pages that somebody is working on: load them again when they have changed, and show
-// what's wrong when they can't be made.
+// For pages during development: reload them after a change, and display the errors if they can't be
+// built.
 (() => {
   const here = (address) => {
     const path = new URL(address, location.href).pathname;
@@ -9,16 +9,16 @@
       return path;
     }
   };
-  /** The number of changes on the server when it made this page. */
+  /** The number of changes on the server when this page was created */
   const { changes } = document.currentScript.dataset;
   const source = new EventSource("/_maratus/changes");
   let lost = false, told = false;
   source.onerror = () => { lost = true; };
   source.onopen = async () => {
     if (lost) return location.reload();
-    // Something can have changed before this was listening.
+    // There may have been a change before the connection was open.
     const now = await fetch("/_maratus/now").then((answer) => answer.json()).catch(() => {});
-    // Somebody is leaving the page, or the program has just ended.
+    // The page is being closed, or the server has just ended.
     if (!now) return;
     if (now.changes !== changes) return location.reload();
     if (!told) show(now.problems);
@@ -45,7 +45,8 @@
     if (!text) return;
     const box = document.createElement("maratus-problems");
     const root = box.attachShadow({ mode: "open" });
-    // A page can forbid styles that are written in it, but not these.
+    // Inline styles can be forbidden for a page by a content security policy, but not a style sheet
+    // like this one.
     const styles = new CSSStyleSheet();
     styles.replaceSync(`
       :host { position: fixed; inset: auto 0 0 0; z-index: 2147483647; }

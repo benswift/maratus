@@ -1,25 +1,27 @@
-// `maratus slides print` runs this in the print view of a deck, which has a page for each slide.
-// It counts the pages once everything is in its place, or the slides on a handout.
+// Run by `maratus slides print` in the print view of a deck, where there is a page for each slide.
+// The result contains the number of pages after everything has been loaded, or the number of slides
+// on a handout.
 //
-// Chrome puts a JPEG into a PDF as it is, and any other picture without compressing it much, so
-// that a deck with 40 photos comes to 100 MB. So photos become JPEGs here, with two pixels for
-// each one of the slide, and the same deck has 10 MB. Drawings and pictures that one can see
-// through stay as they are.
+// In PDF files from Chrome, JPEG images are included unchanged, and all others with little
+// compression, so a deck with 40 photos would have 100 MB. Photos are therefore converted to JPEG
+// here, with two pixels for each pixel of the slide, which reduces the same deck to 10 MB. Drawings
+// and images with transparency aren't converted.
 async function paper(handout) {
   const pause = (time) => new Promise((done) => setTimeout(done, time));
   for (let i = 0; !document.querySelector(".reveal.ready .pdf-page"); i++) {
-    if (i === 200) return { problem: "no slides came up within ten seconds" };
+    if (i === 200) return { problem: "no slides were displayed within ten seconds" };
     await pause(50);
   }
   for (const one of document.images) one.loading = "eager";
-  // In a PDF, "ﬂ" is a character of its own, and not every reader finds "flour" with it.
+  // In a PDF, "ﬂ" is a separate character, and with some viewers, "flour" can't be found in this
+  // case.
   const plain = document.createElement("style");
   plain.textContent = "* { font-variant-ligatures: none !important }";
   document.head.append(plain);
   await document.fonts.ready;
 
-  // Scripts of the site can still be at work. They have half a second without a change, or five in
-  // all.
+  // Scripts of the site may still be running. Continue after half a second without a change, or
+  // after five seconds at most.
   await new Promise((done) => {
     let quiet;
     const later = () => {
@@ -38,7 +40,7 @@ async function paper(handout) {
   });
 
   const pages = [...document.querySelectorAll(".pdf-page")];
-  /** The pages of each slide: one, and another for each of its steps. */
+  /** The pages of each slide: one for the slide, and one more for each step */
   const slides = [];
   for (let i = 0; i < pages.length; i += slides.at(-1).length) {
     const steps = [...pages[i].querySelectorAll(".fragment")].map(
@@ -47,15 +49,16 @@ async function paper(handout) {
     slides.push(pages.slice(i, i + 1 + (handout ? 0 : new Set(steps).size)));
   }
 
-  // Reveal hides all slides but the first from screen readers, and Chrome leaves what they can't
-  // read out of the structure and the outline of a PDF. A slide with steps is in the outline once.
+  // In Reveal, all slides except for the first one are hidden from screen readers, and in Chrome,
+  // hidden content is missing in the structure and the outline of a PDF. In the outline, a slide
+  // with several steps is only listed once.
   for (const page of pages) page.querySelector("section").removeAttribute("aria-hidden");
   for (const page of slides.flatMap(([, ...more]) => more))
     for (const heading of page.querySelectorAll("h1, h2, h3, h4, h5, h6"))
       heading.role = "paragraph";
 
-  // In a PDF, a link to a slide leads to its page, and one to another page of the site to its
-  // address on the web. If the site has none, there's no link.
+  // In a PDF, a link to a slide refers to the page, and a link to another page of the site to the
+  // public address. If the site has no address, the link is removed.
   const home = document.querySelector("link[rel=canonical]")?.href;
   const isOnlyHere = /(^|\.)localhost$|^127\./.test(location.hostname);
   for (const link of document.querySelectorAll(".reveal a[href]")) {
@@ -72,8 +75,10 @@ async function paper(handout) {
 
   // On a handout, a slide is only 88 mm wide.
   const density = handout ? 1 : 2;
-  /** A picture as the address of a JPEG, or undefined if it shouldn't be one.
-   * @param {number} scale From its own pixels to those of the slide */
+  /**
+   * The address of an image as JPEG, or undefined if it shouldn't be converted
+   * @param {number} scale The factor from the pixels of the image to those of the slide
+   */
   const photo = async (image, scale, filter = "none") => {
     if (!image.naturalWidth || /^data:image\/svg|\.svg([?#]|$)/i.test(image.src)) return undefined;
     const size = Math.min(1, density * scale);
@@ -137,9 +142,9 @@ async function paper(handout) {
   );
   if (!handout) return { count: document.querySelectorAll(".pdf-page, .speaker-notes-pdf").length };
 
-  // Three slides on a sheet of A4 paper, with the notes beside them. A slide with more notes takes
-  // more room, so nothing is cut off.
-  /** The colour that shows through an element. */
+  // Three slides on a page in A4, with the notes next to them. A slide with more notes has more
+  // space, so that nothing is cut off.
+  /** The visible background colour of an element */
   const ground = (element) => {
     const { backgroundColor } = getComputedStyle(element);
     const isClear = /^rgba\(.*, 0\)$/.test(backgroundColor);
@@ -193,7 +198,7 @@ async function paper(handout) {
     .handout-notes > * { margin-block: 0 0.6em }
   `;
   document.head.append(style);
-  // Moved like this, a frame in a slide keeps what it shows.
+  // With `moveBefore`, the content of a frame isn't reloaded.
   const move = (element, to) => (to.moveBefore ? to.moveBefore(element, null) : to.append(element));
   for (const [i, page] of pages.entries()) {
     const row = document.createElement("div");

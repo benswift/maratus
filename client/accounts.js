@@ -1,11 +1,15 @@
-// Scripts for the pages of accounts: passkeys, a box that shows a password, and a button that
-// copies a link. Without this, people sign in with a password or a link.
+// Scripts for the pages of accounts: passkeys, a checkbox for displaying a password, and a button
+// for copying a link. Without these scripts, people can sign in with a password or a link.
 const all = (selector) => document.querySelectorAll(selector);
-/** Shows what only works with this script. It has kept its place until now, so nothing jumps. */
+/**
+ * Display an element that only works with this script. The space was already reserved for it, so
+ * the layout doesn't shift.
+ */
 const show = (element) => element.removeAttribute("data-needs-script");
 
-// The second click of a double one would send a form again, and a link works only once. The browser
-// can also bring this page back as it was.
+// The time at which each form was sent. After a double click, a form would be sent twice, and a
+// link can only be used once. The times are deleted when the page is restored from the browser's
+// cache.
 const sent = new Map();
 for (const form of all("form:not([data-passkey])")) {
   form.addEventListener("submit", (event) => {
@@ -17,16 +21,17 @@ addEventListener("pageshow", ({ persisted }) => persisted && sent.clear());
 
 // Passkeys
 
-/** What waits for a passkey at the moment. The browser takes one request at a time. */
+/** The current request for a passkey. Browsers only accept one at a time. */
 let waiting = new AbortController();
 
-/** Get options from the server and a passkey from the browser, and send that with the form. */
+/** Fetch options from the server, request a passkey from the browser, and send it with the form. */
 async function ask(form, mediation) {
   waiting.abort();
   waiting = new AbortController();
   const { signal } = waiting;
   const answer = await fetch(form.dataset.passkey, { method: "POST", signal });
-  // Whoever has to sign in again first is led to the page for that.
+  // If this person has to sign in again first, the response is a redirect. After reloading, they're
+  // on the page for signing in.
   if (answer.redirected) return location.reload();
   if (!answer.ok) throw new Error(answer.statusText);
   const options = await answer.json();
@@ -39,12 +44,14 @@ async function ask(form, mediation) {
 
 const reasons = {
   NotAllowedError: "Nothing has happened, because the window for passkeys was closed or it took too long.",
-  InvalidStateError: "There's a passkey for your account on this device already.",
-  SecurityError: "The browser doesn't allow passkeys at this address.",
+  InvalidStateError: "There's already a passkey for your account on this device.",
+  SecurityError: "Passkeys can't be used at this address.",
 };
 
-/** Offer passkeys where the browser fills in the address. The server forgets what it has asked
- * after ten minutes, so this asks again before that. */
+/**
+ * Offer passkeys in the suggestions for the email address. On the server, a challenge is only valid
+ * for ten minutes, so the request is repeated before that.
+ */
 async function suggest(form) {
   const can = await PublicKeyCredential.getClientCapabilities?.();
   if (!can?.conditionalGet) return;
@@ -63,7 +70,7 @@ for (const form of all("form[data-passkey]")) {
       try {
         await ask(form);
       } catch (error) {
-        // Another click has begun another request.
+        // This request was replaced by another one after the next click.
         if (error.name === "AbortError") return;
         problem.textContent = reasons[error.name] ?? "That didn't work. Try again.";
         if (signsIn) suggest(form);
@@ -73,8 +80,10 @@ for (const form of all("form[data-passkey]")) {
   }
 }
 
-/** Tell the program that keeps the passkeys which of them are of no use any more, and whose they
- * are. The browser takes one message at a time. */
+/**
+ * Inform the password manager about passkeys that can't be used any more, and about the current
+ * name and email address of the account. Browsers only accept one message at a time.
+ */
 async function tell({ unknown, known }) {
   const send = (kind, what) => globalThis.PublicKeyCredential?.[kind]?.({ rpId: location.hostname, ...what }).catch(() => {});
   if (unknown) await send("signalUnknownCredential", { credentialId: unknown });
@@ -92,8 +101,8 @@ for (const box of all("[data-shows]")) {
   show(box.closest("[data-needs-script]"));
   box.addEventListener("change", () => (field.type = box.checked ? "text" : "password"));
   field.form.addEventListener("submit", () => {
-    // Browsers keep what was typed into other fields. The same letters can also come as other
-    // characters from another keyboard.
+    // The content of other kinds of fields may be stored by the browser. In addition, the same
+    // letters can be encoded in different ways, depending on the keyboard.
     field.type = "password";
     field.value = field.value.normalize("NFC");
   });
@@ -113,7 +122,7 @@ for (const time of all(".page time")) {
   time.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(new Date(time.dateTime));
 }
 
-// A reload shouldn't say again what has just been done.
+// After a reload, the message for the last action shouldn't be displayed again.
 const address = new URL(location.href);
 if (address.searchParams.has("did")) {
   for (const name of ["did", "gone"]) address.searchParams.delete(name);
