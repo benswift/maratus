@@ -1,8 +1,8 @@
--- The types in checked interfaces, as people read them. An interface names everything in full,
--- as in `data/core.List a`. A page shows `List a`, and knows where `List` leads.
+-- Formatting the types in checked interfaces. All names in an interface are qualified, as in
+-- `data/core.List a`. On a page, this is displayed as `List a`, with a link from `List`.
 --
--- The parser follows `cinch-type-format.mjs`, which makes the pages of Cinch's own library, and
--- a test compares the two.
+-- The parser is based on `cinch-type-format.mjs`, with which the pages of Cinch's standard library
+-- are generated, and the results of both are compared in a test.
 import algebra/semigroup
 import data/bytes as bytes
 import data/char as char
@@ -17,23 +17,23 @@ data Piece
   | Plain String
   -- | `forall`
   | Keyword String
-  -- | That of a type.
+  -- | A type variable.
   | Variable String
   -- | The name of a value, such as `at` in `(at: Nat) -> …`.
   | Parameter String
-  -- | Something that has a whole name, such as `data/core.List`.
+  -- | A qualified name, such as `data/core.List`.
   | Name String
 
--- | A type as people write it, or its words as they are if this parser can't read it. The
--- variables of a `forall` aren't listed if they come in the order in which the type uses them,
--- because Cinch doesn't need that either.
+-- | The parts of a type in the usual notation, or the original text if it can't be parsed. The
+-- variables of a `forall` aren't listed if they're in the order of their first use in the type,
+-- because they can also be left out in Cinch then.
 pieces: (scheme: String) -> List Piece
 pieces scheme = joined (case parsed scheme of
   Some found -> with-parameters (written Top (without-needless found))
   None -> [Plain scheme])
 
--- | The same in one line if it isn't longer than `most`, or else with a line for each parameter
--- and one for the result.
+-- | The same on one line if it isn't longer than `most`, or otherwise with one line for each
+-- parameter and one for the result.
 in-lines: (most: Nat) -> (scheme: String) -> List (List Piece)
 in-lines most scheme =
   let whole-one = pieces scheme
@@ -45,7 +45,7 @@ in-lines most scheme =
       in map (\line -> joined (map (as-parameter named) line)) lines
     None -> [whole-one]
 
--- | The parts of a type that an arrow ends, and what's behind the last arrow.
+-- | The parts of a type that are followed by an arrow, and the part after the last arrow.
 steps: Tree -> List (List Piece)
 steps found = case found of
   Quantified keyword binders body -> quantifier keyword binders "." : steps body
@@ -59,7 +59,7 @@ pieces-in-full scheme = joined (case parsed scheme of
   Some found -> with-parameters (written Top found)
   None -> [Plain scheme])
 
--- | The words alone, with short names.
+-- | The text alone, with short names.
 shown: List Piece -> String
 shown found = string/concat-all (map (\one -> case one of
   Plain words -> words
@@ -75,7 +75,7 @@ variables found = filter-map (\one -> case one of
   Parameter name -> Some name
   _ -> None) found
 
--- | A refinement such as `{ end: Nat | at < end }` names values again.
+-- | In a refinement such as `{ end: Nat | at < end }`, there are also names of values.
 with-parameters: List Piece -> List Piece
 with-parameters found =
   let named = parameters found
@@ -91,13 +91,14 @@ as-parameter named one = case one of
   Variable name | elem name named -> Parameter name
   _ -> one
 
--- | The last part of a whole name: `List` for `data/core.List`.
+-- | The last part of a qualified name: `List` for `data/core.List`.
 short: String -> String
 short whole =
   let size = string/byte-length (module-of whole)
   in if size == 0 then whole else string/slice-bytes whole (size + 1) (string/byte-length whole)
 
--- | The module that a whole name starts with. What the compiler itself provides has none.
+-- | The module at the start of a qualified name, or an empty string for names that are built into
+-- the compiler.
 module-of: String -> String
 module-of whole =
   let
@@ -122,8 +123,8 @@ first-dot: Bytes -> Nat -> Nat
 first-dot content at =
   if at < bytes/len content then (if bytes/get content at == 46 then at else first-dot content (at + 1)) else 0
 
--- | What an instance is of, as whole names: a signature, and the type outside the others.
--- `Eq (List a)` gives `relation/eq.Eq` and `data/core.List`.
+-- | The qualified names of the signature and of the outermost type in the target of an instance.
+-- For `Eq (List a)`, they're `relation/eq.Eq` and `data/core.List`.
 heads: (target: String) -> (Option String, Option String)
 heads target = case parsed target of
   Some (Applied (first : second : _)) -> (head-of first, head-of second)
@@ -140,14 +141,14 @@ head-of found = case found of
 -- Reading
 
 data Token
-  -- | `->`, `=>`, a bracket and the like.
+  -- | `->`, `=>`, a bracket and similar tokens.
   | Mark String
   | Word String
   -- | `forall` or `Sigma`.
   | Quantifier String
   -- | A number or a string.
   | Literal String
-  -- | `%1` in front of an arrow.
+  -- | `%1` before an arrow.
   | Multiplicity String
   | Operator String
 
@@ -172,7 +173,8 @@ data Binder = { name: String, kind: Option Tree, hidden: Bool }
 
 type Parsed = Option (Tree, List Token)
 
--- | Nobody writes types with thousands of parts, and reading one takes a deeper stack.
+-- | The maximum number of tokens. Types in real programs are much shorter, and a longer one could
+-- cause a stack overflow in the parser.
 most-tokens: Nat
 most-tokens = 3000
 
@@ -271,7 +273,7 @@ starts-atom given = case given of
   Literal _ : _ -> True
   _ -> False
 
--- | A row of effects stays as somebody wrote it, with short names.
+-- | A row of effects remains in its original form, with short names.
 effects: List Token -> (depth: Nat) -> List Token -> Parsed
 effects given depth found = case given of
   [] -> None
@@ -327,7 +329,7 @@ starts-upper name = case string/unpack name of
 
 -- Tokens
 
--- Each token takes at least one byte.
+-- Each token has a length of at least one byte.
 #[diverges]
 tokens: Bytes -> Nat -> List Token -> List Token
 tokens source at found =
@@ -336,7 +338,7 @@ tokens source at found =
     in tokens source (at + size) (maybe found (\one -> one : found) token)
   else reverse found
 
--- | The token at a place, and how many bytes it takes.
+-- | The token at a position, and its length in bytes.
 token-at: Bytes -> Nat -> (Option Token, Nat)
 token-at source at =
   let
@@ -379,7 +381,8 @@ byte source at = if at < bytes/len source then bytes/get source at else 0
 while: (Nat -> Bool) -> Bytes -> Nat -> Nat
 while holds source at = if at < bytes/len source then (if holds (bytes/get source at) then while holds source (at + 1) else at) else at
 
--- | The end of a name, which can have `-` and `.` between letters, and `/` in a whole one.
+-- | The end of a name, which can contain `-` and `.` between letters, and also `/` if it's
+-- qualified.
 name-end: Bytes -> Nat -> Nat
 name-end source at =
   if at < bytes/len source then
@@ -393,7 +396,8 @@ name-end source at =
       else at
   else at
 
--- | Whether the name that ends here is a path, as an operator may follow it: `data/core.<>`.
+-- | Whether the name that ends here is a path. It can then be followed by an operator, as in
+-- `data/core.<>`.
 has-slash: Bytes -> Nat -> Bool
 has-slash source at = if at == 0 then False
   else
@@ -412,7 +416,7 @@ quote-end source at =
 is-space: Nat -> Bool
 is-space one = one == 32 || one == 10 || one == 9 || one == 13
 
--- | Anything beyond ASCII counts as a letter.
+-- | All characters outside ASCII are treated as letters.
 is-letter: Nat -> Bool
 is-letter one = one >= 97 && one <= 122 || one >= 65 && one <= 90 || one == 95 || one >= 128
 
@@ -425,7 +429,7 @@ is-bracket one = one == 40 || one == 41 || one == 91 || one == 93 || one == 123 
 is-sign: Nat -> Bool
 is-sign one = one /= 0 && not (is-space one || is-letter one || is-digit one || is-bracket one || one == 44 || one == 46 || one == 34)
 
--- A `forall` that says nothing
+-- A redundant `forall`
 
 without-needless: Tree -> Tree
 without-needless found = case found of
@@ -438,11 +442,11 @@ is-simple one = not one.hidden && (case one.kind of
   Some (Constant "Type") -> True
   _ -> False)
 
--- | Whether these are the first names that a type uses, in the same order.
+-- | Whether these are the first names that are used in a type, in the same order.
 in-order: (names: List String) -> (used: List String) -> Bool
 in-order names used = filter (\one -> elem one names) used == names
 
--- | The variables of a type, each where it first comes up.
+-- | The variables of a type, in the order of their first use.
 #[diverges]
 free: Tree -> List String -> List String
 free found seen = case found of
@@ -473,7 +477,7 @@ with-name name seen = if elem name seen then seen else append seen [name]
 
 -- Writing
 
--- | Where a type stands, which decides whether it needs brackets.
+-- | The position of a type, which determines whether brackets are required.
 data Place
   | Top
   | Element
@@ -560,7 +564,7 @@ spread between items = case items of
   [one] -> one
   one : rest -> append one (Plain between : spread between rest)
 
--- | The parts of a row, with a space where people put one. This gets the part before.
+-- | The parts of a row, with the usual spaces between them. `previous` is the part before.
 row-pieces: (previous: String) -> List Token -> List Piece
 row-pieces previous parts = case parts of
   [] -> []
@@ -584,7 +588,7 @@ words-of one = case one of
   Multiplicity words -> words
   Operator words -> words
 
--- | Neighbours that are both plain become one piece.
+-- | Adjacent parts that are both plain text are joined.
 joined: List Piece -> List Piece
 joined found = foldr (\one rest -> case (one, rest) of
   (Plain first, Plain second : others) -> Plain (first <> second) : others

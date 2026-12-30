@@ -1,6 +1,6 @@
--- Reads a package that one trusts. The compiler checks it, together with the rules that it
--- brings for compile time, and what comes out goes into a folder of data. Making pages from
--- that runs nothing.
+-- Reading a package that is trusted. It's checked by the compiler, which also runs its compile-time
+-- rules, and the results are written to a folder with data. No code from the package is run when
+-- the pages are generated from this folder.
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
@@ -42,30 +42,31 @@ export Reading (..), read, seen-from
 data Reading = {
   -- | The folder of the package.
   folder: String,
-  -- | Where to put what comes out.
+  -- | The folder for the results.
   into: String,
-  -- | A folder that only this package uses while it's being read.
+  -- | A folder for temporary files, which isn't used for any other package at the same time.
   work: String,
-  -- | Where this program's own tools are.
+  -- | The folder with the tools of this program.
   tools: String,
   -- | Whether to run the examples in comments and guides.
   examples: Bool,
-  -- | The address of the package's files on the web, if somebody gave one.
+  -- | The address of the files of the package on the web, if it was passed as an option.
   source: Option String,
 }
 
--- | A module with its text.
+-- | A module with its source code.
 data Given = { name: String, file: String, exposed: Bool, place: String, words: String }
 
--- | How the modules can be checked.
+-- | The results of checking the modules.
 data Checks = {
-  -- | Those that a program can't import as it is, each with the file that has its types.
+  -- | The modules that can't be imported in a program without further requirements, each with the
+  -- file that contains its types.
   alone: List (String, String),
-  -- | Those that the compiler doesn't accept, and why.
+  -- | The modules that aren't accepted by the compiler, with the error messages.
   refused: List (String, String),
 }
 
--- | Read a package, and write what a manual needs. The result says what the package has.
+-- | Read a package, and write the data for a manual. The result is a description of the package.
 read: Reading -> [IO] Checked Package
 read order = do
   folder <- absolute order.folder
@@ -80,9 +81,9 @@ read order = do
       sources <- all-of (each (source-in folder) listed)
       let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
       case sources of
-        _ | not (is-package one.name) -> wrong "a package needs a name like \"somebody/something\""
-        _ | not (is-version one.version) -> wrong "a package needs a version like \"0.1.0\""
-        _ | is-empty listed -> wrong "there are no modules here"
+        _ | not (is-package one.name) -> wrong "the name of the package isn't valid. Use a name like \"somebody/something\""
+        _ | not (is-version one.version) -> wrong "the version of the package isn't valid. Use a version like \"0.1.0\""
+        _ | is-empty listed -> wrong "there are no modules in this package"
         Err problems -> Err problems
         Ok given -> do
           checks <- check-all order folder given (Checks { alone = [], refused = [] })
@@ -102,7 +103,7 @@ read order = do
                       borrowed <- borrowed-by checkout places (map (\entry -> entry.name) given) described
                       gathered order checkout folder one needs given done.refused borrowed described
 
--- | The modules of a package that doesn't list any.
+-- | The modules of a package without a list of modules in its manifest.
 below-source: String -> [IO] List Listed
 below-source folder = do
   found <- files/below (under folder "src")
@@ -116,13 +117,13 @@ source-in folder one = do
   words <- files/read-text place
   let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
   case words of
-    _ | not (is-module one.name) -> wrong ("\"" <> one.name <> "\" can't be the name of a module")
+    _ | not (is-module one.name) -> wrong ("\"" <> one.name <> "\" isn't a valid name for a module")
     _ | not (is-inside folder place) -> wrong ("the file of " <> one.name <> " is outside the package")
     None -> wrong ("there's no file " <> one.file)
     Some source -> Ok (Given { name = one.name, file = one.file, exposed = one.exposed, place, words = source })
 
--- | A message with each file as seen from this folder, such as `../kit/src/kit.cinch`. A page
--- for others doesn't say where anything is on this computer.
+-- | A message with the path of each file relative to this folder, such as `../kit/src/kit.cinch`. A
+-- public page therefore doesn't contain any absolute paths from this computer.
 seen-from: (folder: String) -> String -> String
 seen-from folder message = climbing (reverse (filter (_ /= "") (split "/" folder))) "" message
 
@@ -136,9 +137,10 @@ is-inside folder place = scan/string-starts-with (folder <> "/") place
 
 -- What the compiler accepts
 
--- | Check a program that imports every module. A mistake in one of them also stops those that
--- use it, and the others can still be checked. A module can also have a rule against programs
--- such as this one, which don't have what it needs. That one gets checked by itself.
+-- | Check a program in which every module is imported. If there is an error in one of them, the
+-- modules that depend on it aren't checked either, but the others can still be checked. There can
+-- also be a compile-time rule in a module with requirements that aren't met by this program. Such a
+-- module is checked separately.
 #[diverges]
 check-all: Reading -> String -> List Given -> Checks -> [IO] Checked Checks
 check-all order folder given so-far = do
@@ -161,12 +163,12 @@ check-all order folder given so-far = do
         case ready of
           Err unrelated -> Err unrelated
           Ok _ -> do
-            -- It can be any of them.
+            -- Any of the modules could be the cause.
             let names = map (\one -> one.name) left
             by-themselves <- check-each 6 False (to-check order folder) names
             case parted by-themselves of
               (_, []) -> do
-                -- Together they fail, and each one alone doesn't.
+                -- There is an error if all of them are imported, but not in any single one.
                 kept <- check-each 6 True (to-check order folder) names
                 let (fine, failing) = parted kept
                 Ok (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
@@ -187,7 +189,7 @@ with-failing given failing so-far = foldl (\held (name, what) ->
 
 without: List Given -> (name: String) -> (what: String) -> Checks -> Checks
 without given name what so-far =
-  let more = map (\one -> (one, if one == name then what else "This uses " <> name <> ", which the compiler doesn't accept."))
+  let more = map (\one -> (one, if one == name then what else "This module depends on " <> name <> ", which contains an error."))
         (filter (\one -> is-none (lookup one so-far.refused)) (users given [name]))
   in Checks { ..so-far, refused = append so-far.refused more }
 
@@ -200,7 +202,7 @@ to-check: Reading -> String -> Order
 to-check order folder = Order
   { project = folder, program = under order.work "all.cinch", output = "", work = under order.work "check", release = False, linked = False, optional = True }
 
--- | The module that a mistake is in, if it's one of these.
+-- | The module that contains the error, if it's one of these.
 culprit: List Problem -> List Given -> Option (String, String)
 culprit problems given = case problems of
   [] -> None
@@ -208,7 +210,7 @@ culprit problems given = case problems of
     Some entry -> Some (entry.name, describe (Problem { ..one, file = entry.file }))
     None -> culprit rest given
 
--- | A module that a message names.
+-- | A module whose name is in a message.
 mentioned: String -> List Given -> Option String
 mentioned message given =
   let words = scan/string-words (string/pack (map (\one -> if is-in-name one then one else ' ') (string/unpack message)))
@@ -217,7 +219,7 @@ mentioned message given =
 is-in-name: Char -> Bool
 is-in-name one = char/is-ascii-alpha-numeric one || one == '-' || one == '/' || one == '_'
 
--- | These modules and all that import them, directly or not.
+-- | These modules and all that import them, directly or indirectly.
 #[diverges]
 users: List Given -> List String -> List String
 users given names =
@@ -253,16 +255,16 @@ open-types order checkout package into = do
   files/make-folder into
   (status, said) <- process/output-of ["env", "CINCH_ROOT=" <> checkout, checkout <> "/tools/cinch-bootstrap/target/release/cinch-bootstrap"
     , "inspect-package", package, "editable", into]
-  if status /= 0 then Err [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\n`mise run setup` builds what this needs")]
+  if status /= 0 then Err [problem "" 0 ("the types can't be read: " <> scan/string-strip said <> "\n\nTo build the required tools, run `mise run setup`")]
     else do
       (kept, why) <- process/output-of ["node", under order.tools "types.mjs", into]
-      if kept == 0 then Ok () else Err [problem "" 0 ("the types can't be read, which takes Node: " <> scan/string-strip why)]
+      if kept == 0 then Ok () else Err [problem "" 0 ("the types can't be read. Node is required for this: " <> scan/string-strip why)]
 
 -- Comments
 
 data Comments = {
   about: Option Doc,
-  -- | What's known by keys like `type:List`, `value:map` and `member:List.Cons`.
+  -- | The information for keys such as `type:List`, `value:map` and `member:List.Cons`.
   found: table/HashMap String Known,
   remarks: List Remark,
 }
@@ -275,7 +277,7 @@ comments-of order checkout given = do
   written <- files/write listed (string/to-bytes (json/print (array (\one -> object [("name", JStr one.name), ("file", JStr one.place)]) given)))
   (status, said) <- process/output-of
     ["node", under order.tools "comments.mjs", checkout <> "/website/scripts/library-docs.mjs", listed, result]
-  if status /= 0 then Err [problem "" 0 ("the comments can't be read, which takes Node: " <> scan/string-strip said)]
+  if status /= 0 then Err [problem "" 0 ("the comments can't be read. Node is required for this: " <> scan/string-strip said)]
     else do
       read <- from-json (list comments) result
       case (written, read) of
@@ -290,8 +292,8 @@ comments = (\name about found remarks -> (name, marked (Comments { about, found 
   <*> or-else [] "declarations" (list ((\key line said -> (key, Known { line, doc = said })) <$> required "key" text <*> required "line" whole <*> optional "doc" doc))
   <*> or-else [] "diagnostics" (list remark)
 
--- | A comment that starts with `-- |` is for the reader. Older modules don't have the mark, so
--- there every comment above a declaration counts.
+-- | Documentation comments start with `-- |`. In older modules without any of them, every comment
+-- above a declaration is included.
 marked: Comments -> List (String, Known) -> Comments
 marked comments found =
   if any (\(_, one) -> maybe False (\said -> not said.plain) one.doc) found
@@ -316,7 +318,7 @@ described known one types =
   let
     comments = table/lookup-str one.name known
     others = map (\(what, count) -> Remark
-      { line = 0, what = "a manual doesn't show its " <> nat-to-string count <> " " <> what <> (if count == 1 then "" else "s") }) types.others
+      { line = 0, what = nat-to-string count <> " " <> what <> (if count == 1 then "" else "s") }) types.others
   in Module
     { name = one.name, file = one.file, checked = True
     , doc = maybe None (\found -> found.about) comments
@@ -325,8 +327,8 @@ described known one types =
     , remarks = append (maybe [] (\found -> found.remarks) comments) others
     }
 
--- | In the order of the source, where one comment can refer to the one before. What comes from
--- other modules follows.
+-- | In the order of the source, so that a comment can refer to the one before. Declarations from
+-- other modules are at the end.
 by-line: String -> List Declaration -> List Declaration
 by-line name found =
   let (own-ones, others) = partition (\one -> one.line /= 0 && module-of one.id == name) found
@@ -334,8 +336,9 @@ by-line name found =
 
 -- What the types name from other packages
 
--- | Each such name with its kind, and a module there that exports it. `places` has the files
--- with the types of this package's modules. Those of all that they use are beside them.
+-- | Each of these names with its kind, and a module from which it's exported. `places` contains the
+-- files with the types of the modules in this package. The files for all modules that they depend
+-- on are in the same folders.
 borrowed-by: (checkout: String) -> (places: List (String, String)) -> (mine: List String) -> List Module -> [IO] List Loan
 borrowed-by checkout places mine modules =
   let
@@ -352,8 +355,8 @@ borrowed-from checkout folders names home = do
   each (\(id, kind) -> Loan { id, kind, home = home-in-library checkout home (short id) })
     (filter-map (\id -> if module-of id == home then map (\kind -> (id, kind)) (lookup id kinds) else None) names)
 
--- | The names that a module exports, each with its kind. The first of these files that's there
--- says it.
+-- | The names that are exported from a module, each with its kind, from the first of these files
+-- that exists.
 kinds-in: List String -> [IO] List (String, String)
 kinds-in places = case places of
   [] -> []
@@ -365,8 +368,8 @@ kinds-in places = case places of
         (map (\one -> (one.identity, "signature")) types.signatures)
         (append (map (\one -> (one.identity, "data")) types.types) (map (\one -> (one.identity, "alias")) types.aliases))
 
--- | `data/core` declares types for other modules, such as `List` for `data/list`, and the
--- manual of the library has them there.
+-- | `data/core` contains declarations of types that are exported from other modules, such as `List`
+-- from `data/list`, and are documented there in the manual of the standard library.
 home-in-library: (checkout: String) -> (home: String) -> (name: String) -> [IO] String
 home-in-library checkout home name = if home /= "data/core" then home
   else do
@@ -383,7 +386,7 @@ gathered order checkout folder one needs given refused borrowed modules = do
   here <- git-says folder ["rev-parse", "HEAD", "--show-prefix"]
   guides <- guides-of folder
   library <- packages (checkout <> "/packages/stdlib")
-  -- A compiler with patches of ours has links to the checkout in place of most folders.
+  -- A compiler with our patches mostly consists of links to the original checkout.
   revision <- git-says (checkout <> "/packages") ["rev-parse", "HEAD"]
   examples <- (if order.examples then examples-of order folder modules guides else [])
   let
@@ -410,13 +413,14 @@ gathered order checkout folder one needs given refused borrowed modules = do
     ])
   map (\_ -> about) written
 
--- | The output of a Git command in a folder, or nothing if it fails.
+-- | The output of a Git command in a folder, or an empty string if there is an error.
 git-says: (folder: String) -> List String -> [IO] String
 git-says folder words = do
   (status, said) <- process/output-of (append ["git", "-C", folder] words)
   if status == 0 then said else ""
 
--- | The README, the change log, what's in `guides` and `docs`, and the pictures in those.
+-- | The README, the changelog, the files in `guides` and `docs`, and the images that are used in
+-- them.
 guides-of: String -> [IO] List (String, Bytes)
 guides-of folder = do
   (_, top) <- process/output-of ["sh", "-c", "cd \"$0\" && ls", folder]
@@ -431,11 +435,12 @@ guides-of folder = do
   shown <- files-in folder (filter (\name -> is-file name && is-picture name) (nub pictures))
   append pages shown
 
--- | An SVG can have scripts in it, which run for somebody who opens it.
+-- | An SVG file can contain scripts, which are run when it's opened directly.
 is-picture: String -> Bool
 is-picture name = any (\end -> scan/string-ends-with end (scan/string-downcase-ascii name)) [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"]
 
--- | The files that are there and in the package. A link can lead out of it.
+-- | The files that exist and are inside the folder of the package, because a link can lead out of
+-- it.
 files-in: String -> List String -> [IO] List (String, Bytes)
 files-in folder names = filter-map identity (each (\name -> do
   place <- absolute (under folder name)
@@ -451,7 +456,8 @@ pictures-in (name, content) = do
       in if is-relative target.address then Some (linked-file name plain) else None) (targets document)
     Err _ -> []
 
--- | The address of the package in its repository, if somebody else can see this revision there.
+-- | The address of the package in its repository, if this revision is available to other people
+-- there.
 source-of: String -> [IO] Option Source
 source-of folder = do
   (status, said) <- process/output-of ["sh", "-c", """
@@ -473,12 +479,12 @@ source-of folder = do
         (on-the-web revision (if inside == "" then "" else "/" <> inside) origin)
     _ -> None
 
--- | Git writes `packages/web/`, or nothing for the whole repository.
+-- | The output of Git is `packages/web/`, or an empty string for the root of the repository.
 plain-folder: String -> String
 plain-folder inside = maybe inside identity (without-end "/" inside)
 
--- | `git@github.com:somebody/thing.git` is at `https://github.com/somebody/thing`. A name or a
--- password in the address stays out.
+-- | The address for `git@github.com:somebody/thing.git` is `https://github.com/somebody/thing`. A
+-- user name or a password isn't included.
 on-the-web: (revision: String) -> (inside: String) -> (origin: String) -> Option String
 on-the-web revision inside origin =
   let

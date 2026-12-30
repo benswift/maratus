@@ -1,5 +1,5 @@
--- The parser that editors use for Cinch, and what it finds in some code. The parser is in C,
--- made by tree-sitter from Cinch's grammar, and only this module calls it.
+-- Parsing Cinch code with tree-sitter. The parser is C code that is generated from the grammar for
+-- Cinch, and is only called in this module.
 import data/bytes as bytes
 import data/machine (saturating-i64-to-u32)
 import data/string as string
@@ -9,20 +9,20 @@ import maratus/memory (text-at)
 
 export Place (..), Event (..), Walked (..), walk
 
--- | A place in the code: how many bytes and how many lines come before it.
+-- | A position in the code: the number of bytes and the number of lines before it.
 data Place = { at: Nat, line: Nat }
 
--- | What a walk through the tree of some code meets. The names are those of the grammar, such
--- as `type_alias_declaration` and `kw_if`.
+-- | The events while the syntax tree is traversed. The names are from the grammar, such as
+-- `type_alias_declaration` and `kw_if`.
 data Event
   | Enter String
   | Leave
   | Token String Place Place
 
--- | Where a walk ended, and whether the parser could read all of the code.
+-- | The final state after the traversal, and whether all of the code could be parsed.
 data Walked s = { state: s, is-clean: Bool }
 
--- What the library passes around by value.
+-- Structs that are passed by value in the API of tree-sitter.
 #[repr(C)]
 data Node = { start: U32, row: U32, column: U32, alias: U32, id: I64, tree: I64 }
 
@@ -62,7 +62,7 @@ foreign import ccall "ts_node_start_point" first-point: Node -> [IO] Point
 #[sret]
 foreign import ccall "ts_node_end_point" end-point: Node -> [IO] Point
 
--- A cursor is 32 bytes, and an empty one is all zeros.
+-- A cursor has 32 bytes, and an empty one consists of zeros.
 #[byval]
 foreign import ccall "ts_tree_cursor_reset" set-cursor: (cursor: I64) -> Node -> [IO] Unit
 foreign import ccall "ts_tree_cursor_delete" empty-cursor: (cursor: I64) -> [IO] Unit
@@ -73,15 +73,15 @@ foreign import ccall "ts_tree_cursor_goto_parent" up: (cursor: I64) -> [IO] U8
 #[sret]
 foreign import ccall "ts_tree_cursor_current_node" node-at: (cursor: I64) -> [IO] Node
 
--- | Read some code, and take a step for each thing in its tree, from the first byte to the
--- last. The code can be anybody's, and doesn't have to be right.
+-- | Parse some code, and update the state for each event in the syntax tree, from the first byte to
+-- the last. The code doesn't have to be valid, and can come from any source.
 walk: (code: String) -> (step: s -> Event -> s) -> (start: s) -> [IO] Walked s
 walk code step start = do
   parser <- new-parser
   language <- cinch
   _ <- set-language parser language
   tree <- tree-of parser (string/to-bytes code)
-  -- There's only no tree if the parser was made for another version of the library.
+  -- This can only be 0 if the parser was generated for another version of the library.
   walked <- (if tree == 0 then Walked { state = start, is-clean = False } else walk-tree tree step start)
   delete-tree tree
   delete-parser parser
@@ -123,7 +123,7 @@ visit cursor step state = do
       _ <- down cursor
       visit cursor step (step state (Enter name))
 
--- What comes after a node: the one beside it, or else what comes after the one that it's in.
+-- Continue after a node: with the next sibling, or otherwise with the node after the parent.
 #[diverges]
 go-on: (cursor: I64) -> (step: s -> Event -> s) -> s -> [IO] s
 go-on cursor step state = do

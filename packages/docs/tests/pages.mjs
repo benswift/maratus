@@ -1,6 +1,6 @@
-// The manual of tests/package, which has mistakes, links that lead out of it and scripts in
-// its texts on purpose. It's read with the compiler, made into pages, and used in Chrome and
-// Firefox.
+// Test the manual of tests/package, which intentionally contains errors, links to files outside the
+// package, and scripts in its texts. The package is read with the compiler, the pages are
+// generated, and then tested in Chrome and Firefox.
 //
 //     node tests/pages.mjs PROGRAM
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -24,7 +24,7 @@ const check = (name, passed, more = "") => {
 };
 const same = (name, found, wanted) => check(name, JSON.stringify(found) === JSON.stringify(wanted), `is ${JSON.stringify(found)} and should be ${JSON.stringify(wanted)}`);
 
-/** Runs the program to its end. */
+/** Run the program until it ends. */
 const docs = (...words) => docsIn(here, ...words);
 const docsIn = (cwd, ...words) => new Promise((done) => execFile(program, words, { cwd, maxBuffer: 2 ** 26 },
   (error, stdout, stderr) => done({ status: error?.code ?? 0, said: stdout + stderr })));
@@ -32,7 +32,7 @@ const docsIn = (cwd, ...words) => new Promise((done) => execFile(program, words,
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const files = (root) => globSync("**/*", { cwd: root }).filter((name) => statSync(join(root, name)).isFile()).sort();
 
-// A copy, with a link to a file outside of it that nobody should publish.
+// A copy, with a link to a file outside the package that must not be published.
 const source = join(folder, "package"), data = join(folder, "data"), out = join(folder, "out");
 cpSync(join(here, "package"), source, { recursive: true });
 writeFileSync(join(folder, "secret.md"), "# A secret of this computer\n");
@@ -41,7 +41,7 @@ symlinkSync("../../secret.md", join(source, "docs/linked.md"));
 symlinkSync("../../secret.png", join(source, "docs/linked.png"));
 
 async function reading() {
-  // The folder for the data isn't there yet.
+  // The folder for the data doesn't exist yet.
   const read = await docsIn(folder, "read", "package", "--examples", "--out", "data");
   check("the package can be read", read.status === 0, read.said);
   const about = json(join(data, "package.json"));
@@ -68,7 +68,7 @@ async function reading() {
   same("only constructors that others can use are public", ["Shade", "Disc"].map((name) => round.find((found) => found.name === name)).map(({ children, hides }) => [children.map((part) => part.name), hides]), [[["Light"], true], [[], true]]);
 }
 
-/** Every link and picture of a folder of pages that leads to a file or an id that isn't there. */
+/** All links and images in a folder of pages whose file or ID doesn't exist. */
 function dangling(root) {
   const text = (name) => readFileSync(join(root, name), "utf8");
   const pages = files(root).filter((name) => name.endsWith(".html"));
@@ -111,7 +111,8 @@ async function making() {
   check("an error leads to the source, and back", report.includes('<a href="source/shapes/broken.html">') && wrong.includes('<a href="../../report.html">Has an error</a>'), wrong.slice(0, 2000));
   const again = await docs("pages", data, "--out", out);
   check("making it again takes the same folder", again.status === 0, again.said);
-  // The package can be in a folder of its repository, and what's around it is there too.
+  // The package can be in a subfolder of its repository, and there can be links to files in the
+  // rest of it.
   const placed = join(folder, "placed"), there = join(folder, "placed-out");
   cpSync(data, placed, { recursive: true });
   const leads = async (from) => {
@@ -130,10 +131,10 @@ async function making() {
 
 const entities = { "&lt;": "<", "&gt;": ">", "&#34;": '"', "&#39;": "'", "&amp;": "&" };
 const plain = (html) => html.replace(/<[^>]*>/g, "").replace(/&[^;]*;/g, (entity) => entities[entity] ?? entity);
-/** The parts of a piece of code that have a colour, each with its kind before it. */
+/** The highlighted parts of some code, each with its kind before it. */
 const marks = (html) => [...html.matchAll(/<span class="hl-([a-z]+)">(.*?)<\/span>/gs)].map(([, kind, text]) => `${kind} ${plain(text)}`);
 
-/** The colours of Cinch code. */
+/** Syntax highlighting of Cinch code. */
 async function colours() {
   const painted = join(folder, "painted"), there = join(folder, "painted-out");
   cpSync(data, painted, { recursive: true });
@@ -201,7 +202,7 @@ size <- measured (Square 2)
   same("the parts of an example can be of different kinds", marks(blocks[4]), ["keyword import", "constant Square", "number 2", 'string "é"']);
 }
 
-/** Texts of the data that a page shows, each with HTML in it. */
+/** Strings in the data that are displayed on a page, each with HTML in it. */
 const attack = `"><img src=x onerror="window.hurt=1"><script>window.hurt=1</script>`;
 function poisoned(value, key = "") {
   if (Array.isArray(value)) return value.map((one) => poisoned(one, key));
@@ -225,13 +226,13 @@ async function hostile(browser) {
   })) {
     writeFileSync(join(bad, "package.json"), JSON.stringify({ ...about, ...change }));
     const { status, said } = await docs("pages", bad, "--out", result);
-    check(`${what} is a mistake`, status === 1 && said.includes("can't be") && !existsSync(result), said);
+    check(`${what} is a mistake`, status === 1 && said.includes("isn't a valid") && !existsSync(result), said);
   }
   const keep = { name: about.name, version: about.version, guides: about.guides, modules: about.modules.map((one) => ({ ...one, problem: one.problem && one.problem + attack })) };
   writeFileSync(join(bad, "package.json"), JSON.stringify({ ...poisoned(about), ...keep, source: { address: `https://example.com/${attack}`, revision: attack } }));
   for (const name of globSync("modules/**/*.cinchdoc", { cwd: bad })) {
     const page = json(join(bad, name));
-    // Twice the same, too.
+    // Every declaration occurs twice, too.
     const declarations = poisoned(page.declarations);
     writeFileSync(join(bad, name), JSON.stringify({ ...poisoned(page), declarations: [...declarations, ...declarations] }));
   }
@@ -250,7 +251,7 @@ async function hostile(browser) {
     }));
     check(`${name} shows it as text`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
   }
-  // The search puts results together in the browser.
+  // The search results are generated in the browser.
   await page.go(pathToFileURL(join(result, "names.html")).href + "?q=script");
   await page.until(() => !document.querySelector("#Found").hidden);
   check("and so does the search", await page.run(() => !window.hurt && !document.querySelector("#Found script, #Found img")));
@@ -289,7 +290,7 @@ async function using(browser, root, where) {
   check(`${where}: Enter opens the page of a name`, await page.run(() => location.pathname.endsWith("/modules/shapes.html") && document.querySelector(":target h2").textContent.startsWith("area")));
 
   await typed("Shape -> F64");
-  same(`${where}: a type finds functions with it`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Types that fit", "area: Shape -> F64"]);
+  same(`${where}: a type finds functions with it`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Matching types", "area: Shape -> F64"]);
   await typed("grow");
   check(`${where}: a result names every module that has it`, await page.run(() => document.querySelector("#Results .where").textContent === "value in shapes/round, shapes"));
   await typed("two headings");
@@ -306,7 +307,7 @@ async function using(browser, root, where) {
   await page.close();
 }
 
-/** Serves a folder below /some/where/, and remembers what somebody asked for outside of it. */
+/** Serve a folder below /some/where/, and record all requests for files outside of it. */
 async function serving(root) {
   const strays = [];
   const kinds = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".json": "application/json" };
@@ -328,7 +329,7 @@ async function withoutScripts(browser) {
   const page = await browser.open();
   await page.send("Emulation.setScriptExecutionDisabled", { value: true });
   await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
-  // The page's own scripts are off, and those of this test still run.
+  // The scripts of the page are disabled, but those of this test are still run.
   await page.send("Page.navigate", { url: pathToFileURL(join(out, "modules/shapes.html")).href });
   await page.until(() => document.readyState === "complete" && !!document.querySelector("#Menu"));
   check("without scripts: a phone hides the menu", await page.run(() => document.querySelector("#Menu").getClientRects().length === 0));
@@ -343,12 +344,15 @@ async function withoutScripts(browser) {
   await page.close();
 }
 
-/** What `cinch doc extract` writes is enough for a manual, which then says what it isn't. */
+/**
+ * A manual can be generated from the output of `cinch doc extract`, with a note that the types
+ * aren't checked.
+ */
 async function extracted() {
   const compiler = join(home ?? "", "build/bootstrap/stage3/cinch");
   if (!home || !existsSync(compiler)) return console.log("skip what cinch doc extract writes: no Stage 3 here");
   const from = join(folder, "extracted"), result = join(folder, "extracted-out");
-  await docs("pages", data, "--out", from); // makes the folder
+  await docs("pages", data, "--out", from); // the folder is created
   rmSync(from, { recursive: true });
   cpSync(join(here, "package/docs"), from, { recursive: true });
   for (const name of ["shapes", "round"]) {
@@ -358,10 +362,10 @@ async function extracted() {
   const made = await docs("pages", from, "--out", result);
   check("the compiler's own extraction makes a manual", made.status === 0, made.said);
   const page = readFileSync(join(result, "modules/shapes.html"), "utf8");
-  check("which says that its signatures aren't checked", page.includes("The compiler hasn") && page.includes("undocumented"));
+  check("which says that its signatures aren't checked", page.includes("checked by the compiler") && page.includes("undocumented"));
 }
 
-/** Several packages in one folder. Two of them have something wrong. */
+/** Several packages in one folder, two of which contain errors. */
 async function many() {
   const tree = join(folder, "tree"), result = join(folder, "tree-out");
   const put = (name, words) => {
@@ -374,7 +378,7 @@ async function many() {
   put("plain/src/other.cinch", "-- | Something else.\nexport other\n\nother: Int\nother = 1\n");
   put("plain/src/plain.cinch", "-- | Says one number.\nexport one\n\none: Int\none = 1\n");
   put("plain/examples/inner/package.toml", manifest("test/inner", ["inner"]));
-  // Two packages that have their modules right in their folders, beside files of the same names.
+  // Two packages whose modules are directly in their folders, next to files with the same names.
   for (const name of ["kit", "uses"]) {
     put(`${name}/README.md`, `# ${name}\n`);
     put(`${name}/tests/run.cinch`, "main: Int\nmain = 0\n");
@@ -383,10 +387,11 @@ async function many() {
   put("kit/kit/tools.cinch", "export more\n\n-- | One more.\nmore: Int -> Int\nmore = (_ + 1)\n");
   put("uses/package.toml", `${manifest("test/uses", ["two"], "")}${needs("plain", "kit")}\n[[dependencies]]\nname = "cinch/stdlib"\nversion = "0.1.0"\n`);
   put("uses/two.cinch", "import kit/tools (more)\nimport plain (one)\n\nexport two\n\n-- | One more than `plain.one`.\ntwo: Int\ntwo = more one\n");
-  // A package with a module of the same name as one that it needs.
+  // A package that contains a module with the same name as one in a dependency.
   put("again/package.toml", manifest("test/again", ["plain"]) + needs("plain"));
   put("again/src/plain.cinch", "export one\n\none: Int\none = 1\n");
-  // The compiler doesn't say which module has two imports that clash.
+  // The error message from the compiler doesn't contain the name of the module with the two
+  // conflicting imports.
   put("clash/package.toml", manifest("test/clash", ["fine", "clashes", "uses"]));
   put("clash/src/fine.cinch", "export two\n\ntwo: Int\ntwo = 2\n");
   put("clash/src/clashes.cinch", "import data/result\nimport prim/sys/io/linux\n\nexport three\n\nthree: Bool\nthree = is-err 3\n");
@@ -411,7 +416,8 @@ async function many() {
   const index = readFileSync(join(result, "index.html"), "utf8");
   check("the first page has them all", ["test/clash", "test/plain", "test/uses", "again", "torn"].every((name) => index.includes(name)));
   same("a package can use others", uses.refused, []);
-  // A repository whose newest revision has been pushed, as far as Git knows.
+  // A repository whose latest revision has been pushed, according to Git's remote-tracking
+  // branches.
   const git = (...words) => execFileSync("git", ["-C", tree, "-c", "user.name=Vera", "-c", "user.email=vera@example.org", ...words], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
   git("init", "-q");
   git("add", ".");
@@ -431,7 +437,7 @@ async function many() {
   check("one address can't be for two trees", twice.status !== 0 && !existsSync(join(folder, "never")), twice.said);
 }
 
-/** A manual that shows itself again after a change. */
+/** The development server, on which the manual is updated after a change. */
 async function developing(browser) {
   const child = spawn(program, ["dev", source, "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
   process.once("exit", () => child.kill());
@@ -465,7 +471,7 @@ if (!whichChrome()) {
 }
 const browser = await chrome(), other = whichFirefox() && await firefox();
 if (!other) console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");
-// Ubuntu's Firefox is a snap, which can't see the system's folder for temporary files.
+// Firefox on Ubuntu is a snap, in which the system's folder for temporary files can't be accessed.
 const copy = mkdtempSync(join(process.env.MARATUS_CACHE || tmpdir(), "manual-"));
 process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
 cpSync(out, copy, { recursive: true });

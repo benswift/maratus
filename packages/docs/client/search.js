@@ -1,23 +1,24 @@
-// The search field of a manual, and a few comforts of its menu. Everything else on a page works
-// without this script, and then the field leads to the list of all names.
+// The search field of a manual, and some additional functions for the menu. Everything else on a
+// page works without this script. Without it, submitting the search form opens the list of all
+// names.
 //
-// `runHoogleSearch` is in front of this in the finished script.
+// In the generated script, `runHoogleSearch` is defined before this code.
 const root = new URL(".", document.currentScript.src);
 const field = document.querySelector("#Search");
 const form = field.form;
 const menu = document.querySelector("#Menu");
 
-/** The index is a script, because a page on a disk can't fetch a file. */
+/** The index is a script, because files can't be fetched by a page that was opened from a disk. */
 let index;
 const loaded = () => index ??= new Promise((done, failed) => {
   const script = document.createElement("script");
   script.src = new URL("search-index.js", root);
   script.onload = () => done(globalThis.manualIndex);
-  script.onerror = () => failed(new Error("the index for the search is missing"));
+  script.onerror = () => failed(new Error("the search index is missing"));
   document.head.append(script);
 });
 
-/** Makes an element, with children that are elements or text. */
+/** Create an element. The children are elements or strings. */
 const made = (name, given = {}, ...children) => {
   const element = document.createElement(name);
   for (const [key, value] of Object.entries(given)) element.setAttribute(key, value);
@@ -25,11 +26,14 @@ const made = (name, given = {}, ...children) => {
   return element;
 };
 
-// What's found
+// Searching
 
 const looksLikeType = (query) => /->|=>|:/.test(query);
 
-/** Texts with all of the words, those with more of them in their title first. */
+/**
+ * The texts that contain all of the words, in descending order of their scores. A word in the title
+ * increases the score more than one in the text.
+ */
 function inTexts({ entries, texts }, query) {
   const words = query.toLowerCase().split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word) && !/^(\+|-|is:|kind:|module:)/.test(word));
   if (!words.length || looksLikeType(query)) return [];
@@ -45,14 +49,14 @@ function inTexts({ entries, texts }, query) {
   }).sort((a, b) => b.score - a.score);
 }
 
-/** What to show for a query: names, then types that fit, then texts. */
+/** The results for a query: names, then matching types, then texts. */
 function search(given, query, most) {
   const hits = runHoogleSearch(given.entries, query);
   const named = hits.filter(({ mode }) => mode !== "type"), typed = hits.filter(({ mode }) => mode === "type");
   const shown = new Set(named.slice(0, most).map(({ entry }) => `modules/${entry.m}.html#${entry.h}`));
   return [
     ["Names", named.slice(0, most).map(({ entry }) => ofEntry(entry))],
-    ["Types that fit", typed.slice(0, most).map(({ entry }) => ofEntry(entry))],
+    ["Matching types", typed.slice(0, most).map(({ entry }) => ofEntry(entry))],
     ["In the text", inTexts(given, query).filter(({ address }) => !shown.has(address)).slice(0, most).map(ofText)],
   ].filter(([, results]) => results.length);
 }
@@ -61,7 +65,7 @@ const kinds = { t: "type", k: "constructor", c: "signature", m: "method", v: "va
 const ofEntry = ({ m, h, k, s, d, also = [] }) => ({ address: `modules/${m}.html#${h}`, main: made("code", {}, s), where: `${kinds[k]} in ${[m, ...also].join(", ")}`, what: d });
 const ofText = ({ address, title, where, text, words }) => ({ address, main: made("span", {}, title), where, what: excerpt(text, words) });
 
-/** The part of a text around the first word that somebody looks for, with all of them marked. */
+/** A part of the text around the first of these words, in which all of them are highlighted. */
 function excerpt(text, words) {
   const first = Math.min(...words.map((word) => text.toLowerCase().indexOf(word)).filter((at) => at >= 0), text.length);
   const start = first < 30 ? 0 : text.indexOf(" ", first - 25) + 1;
@@ -72,7 +76,7 @@ function excerpt(text, words) {
 
 const inside = ({ main, where, what }) => [main, made("span", { class: "where" }, where), ...(what?.length ? [made("span", { class: "what" }, ...[what].flat())] : [])];
 
-// The list below the field
+// The list of results below the field
 
 const list = made("div", { id: "Results", class: "found", role: "listbox", "aria-label": "Results", hidden: "" });
 const status = made("p", { role: "status", class: "unseen" });
@@ -101,14 +105,14 @@ async function look() {
   const query = field.value.trim(), mine = ++turn;
   if (!query) return open(false);
   const given = await loaded();
-  // Somebody has gone on typing.
+  // The input has changed in the meantime.
   if (mine !== turn) return;
   const groups = search(given, query, 12);
   let at = 0;
   list.replaceChildren(...groups.map(([title, results], number) => made("div", { role: "group", "aria-labelledby": `Results-${number}` },
     made("p", { class: "kind", id: `Results-${number}` }, title),
     ...results.map((one) => made("a", { role: "option", id: `Result-${at++}`, "aria-selected": "false", tabindex: "-1", href: new URL(one.address, root) }, ...inside(one))))));
-  if (!groups.length) list.append(made("p", { class: "none" }, `Nothing here has to do with “${query}”.`));
+  if (!groups.length) list.append(made("p", { class: "none" }, `No results for “${query}”.`));
   status.textContent = at === 1 ? "1 result" : `${at} results`;
   open(true);
 }
@@ -133,7 +137,7 @@ field.addEventListener("keydown", (event) => {
   }
 });
 form.addEventListener("focusout", ({ relatedTarget }) => { if (!form.contains(relatedTarget)) open(false); });
-// A press on an option would take the focus away from the field before the click.
+// Without this, the field would lose the focus when an option is pressed, before the click.
 list.addEventListener("mousedown", (event) => event.preventDefault());
 list.addEventListener("click", ({ target }) => { if (target.closest("a")) open(false); });
 
@@ -145,7 +149,7 @@ document.addEventListener("keydown", (event) => {
   field.select();
 });
 
-// The list of all names shows what somebody looked for, with links that stay.
+// On the page with all names, the results for the query in the address are displayed permanently.
 
 const found = document.querySelector("#Found");
 const asked = found && new URLSearchParams(location.search).get("q");
@@ -158,7 +162,7 @@ if (asked) {
       made("h2", {}, title),
       made("ul", { class: "results", role: "list" }, ...results.map((one) => made("li", {}, made("a", { href: new URL(one.address, root) }, one.main), ...inside(one).slice(1)))),
     ]));
-    if (!groups.length) found.append(made("p", {}, "Nothing here has to do with that. All names are below."));
+    if (!groups.length) found.append(made("p", {}, "No results. All names are listed below."));
     else document.querySelector(".summary.all").hidden = true;
     found.hidden = false;
   });

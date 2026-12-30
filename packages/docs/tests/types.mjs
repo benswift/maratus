@@ -1,5 +1,5 @@
-// Makes manuals of real packages, and compares the types in their search with how Cinch's own
-// website writes them.
+// Generate the manuals of real packages, and compare the types in the search index with those on
+// Cinch's own website.
 //
 //     node tests/types.mjs PROGRAM PACKAGE...
 import { execFileSync } from "node:child_process";
@@ -13,8 +13,8 @@ const { pretty_scheme } = await import(pathToFileURL(join(process.env.CINCH_HOME
 const folder = mkdtempSync(join(tmpdir(), "types-"));
 process.once("exit", () => rmSync(folder, { recursive: true, force: true }));
 
-// A manual leaves out a `forall` at the start if its variables are in the order in which the
-// type uses them. In another order they matter to a call that gives them as arguments.
+// In a manual, there is no `forall` at the start of a type if the variables are in the order of
+// their first use. Any other order is relevant for calls in which the types are passed explicitly.
 const withoutPlainForall = (type) => {
   const [start, names] = /^forall((?: [a-z][\w'-]*)+)\. /.exec(type) ?? [];
   if (!start) return type;
@@ -38,7 +38,7 @@ for (const [at, source] of packages.entries()) {
     for (const { kind, name, scheme } of declarations) {
       if (kind !== "value") continue;
       const entry = byName.get(`${module} ${name}`);
-      // Another module has the entry of a name that this one passes on.
+      // If a name is re-exported, the entry belongs to the other module.
       if (!entry) continue;
       const wanted = withoutPlainForall(pretty_scheme(scheme)), found = entry.s.slice(entry.s.indexOf(": ") + 2);
       if (found === wanted) same++;

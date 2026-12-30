@@ -1,5 +1,5 @@
--- Makes the manual of a Cinch package: a static site with its README and guides, its modules
--- with checked types, their sources, and a search. `maratus docs` runs this.
+-- Generate the manual of a Cinch package: a static site with the README and the guides, the modules
+-- with their checked types, the source code, and a search. This program is run by `maratus docs`.
 import algebra/semigroup
 import data/list (concat, length-nat, zip)
 import effect/stm (STM)
@@ -41,7 +41,7 @@ main = do
     "serve" : rest -> serve rest
     "check" : rest -> check rest
     "all" : rest -> all-in rest
-    -- `maratus build` ends with this, and there's nothing left to do.
+    -- This is the last step of `maratus build`, and nothing else is required.
     "build" : _ -> 0
     _ -> make words
 
@@ -49,34 +49,39 @@ usage: String
 usage = """
   maratus docs [PACKAGE] [--out FOLDER]
 
-    Makes the manual of the Cinch package in a folder, which is this one unless you name
-    another. The manual goes to build/docs there, or to --out.
+    generate the manual of a Cinch package. PACKAGE is the folder of the package, by default
+    the current one. The manual is written to build/docs there, or to FOLDER
 
   maratus docs dev [PACKAGE] [--port NUMBER] [--everywhere]
-    shows the manual, and makes it again after each change. It only answers this computer,
-    unless you add --everywhere
+    serve the manual, and generate it again after each change. It's only available on this
+    computer, unless you add --everywhere
   maratus docs check [PACKAGE]
-    says as JSON what the manual has and what's wrong, and ends with 1 if anything is
+    print a summary of the manual and its problems as JSON. If there are any problems, the exit
+    status is 1
   maratus docs all FOLDER... --out FOLDER
-    makes the manuals of all packages in some folders, with a page that lists them. A
-    packages.toml there says which ones, and otherwise it's every folder with a package.toml
+    generate the manuals of all packages in some folders, with a page that lists them. The
+    packages are those in packages.toml, or all folders with a package.toml if there's no such
+    file
 
-  The manual is made in two steps. The first compiles the package, which runs its rules, so use
-  it on packages that you trust. The second only reads the data of the first.
+  A manual is generated in two steps. In the first one, the package is compiled, and its
+  compile-time rules are run, so only use this for packages that you trust. For the second step,
+  only the data from the first one is read.
 
   maratus docs read PACKAGE --out DATA
   maratus docs pages DATA... --out FOLDER
 
-    --examples               run the examples too, those that start with ```cinch test
-    --source ADDRESS         where the package is on the web, for links to files in it. A
-                             clean Git checkout that has been pushed knows this itself
-    --link PACKAGE=ADDRESS   where the manual of another package is
+    --examples               also run the examples, which start with ```cinch test
+    --source ADDRESS         the address of the package on the web, for links to its files.
+                             It's found automatically for a clean Git checkout that has been
+                             pushed
+    --link PACKAGE=ADDRESS   the address of the manual of another package
   """
 
 known: List (String, String)
 known = [("out", "FOLDER"), ("source", "ADDRESS"), ("link", "PACKAGE=ADDRESS"), ("examples", "")]
 
--- | The manual of a package in `build/docs`, unless somebody wants it elsewhere.
+-- | Generate the manual of a package. It's written to `build/docs`, unless there is another folder
+-- in `--out`.
 make: List String -> [IO] Int
 make words = do
   asked <- understood known words
@@ -133,8 +138,8 @@ only-pages words = do
     (first : rest, Some out) -> together asked out (first : rest) []
     _ -> misused
 
--- | Read every package in some folders. Each one is read by a program of its own, so that
--- nothing that goes wrong with one stops the others.
+-- | Generate the manuals of all packages in some folders. Each package is read in a separate
+-- process, so that an error in one of them has no effect on the others.
 all-in: List String -> [IO] Int
 all-in words = do
   asked <- understood known words
@@ -146,7 +151,7 @@ all-in words = do
   found <- all-of (each folders-in trees)
   case map concat found of
     _ | is-some (option "source" asked) && length-nat trees /= 1 -> do
-      complain "With --source, name one folder"
+      complain "--source is only possible with a single folder"
       misused
     Err problems -> failed problems
     Ok all-folders -> do
@@ -160,13 +165,13 @@ all-in words = do
       lost <- each (told work) (filter (\(_, (status, _)) -> status /= 0) (zip folders results))
       together asked out (filter-map (\(place, (status, _)) -> if status == 0 then Some place else None) (zip places results)) lost
 
--- | Those that aren't in a folder that this program writes itself.
+-- | The folders that aren't inside one of the output folders of this program.
 outside: (written: List String) -> (folders: List String) -> [IO] List String
 outside written folders = do
   places <- each absolute folders
   filter-map (\(folder, place) -> if any (\one -> scan/string-starts-with one place) written then None else Some folder) (zip folders places)
 
--- | The option for a package whose tree has an address.
+-- | The option `--source` for a single package, if there is an address for the complete tree.
 source-in: Words -> (top: String) -> (folder: String) -> List String
 source-in asked top folder = case option "source" asked of
   Some address -> ["--source", maybe address identity (without-end "/" address) <> maybe "" ("/" <> _) (without-start (top <> "/") folder)]
@@ -178,7 +183,7 @@ top-of tree = if scan/string-ends-with ".toml" tree then files/folder-of tree el
 upto: (from: Nat) -> (count: Nat) -> List Nat
 upto from count = if count == 0 then [] else from : upto (from + 1) (count - 1)
 
--- | Says why a package can't be read, and gives it for the page with all of them.
+-- | Print the reason why a package can't be read, and return it for the page with all packages.
 told: (work: String) -> (String, (Nat, String)) -> [IO] Lost
 told work (folder, (_, said)) = do
   whole <- absolute folder
@@ -188,7 +193,7 @@ told work (folder, (_, said)) = do
 last-name: (folder: String) -> String
 last-name folder = maybe folder identity (last (split "/" folder))
 
--- | Several manuals in one folder, which can lead to each other.
+-- | Write several manuals to one folder, with links between them.
 together: Words -> (out: String) -> (folders: List String) -> List Lost -> [IO] Int
 together asked out folders lost = do
   about <- each (\one -> from-json package (under one "package.json")) folders
@@ -211,7 +216,7 @@ together asked out folders lost = do
         <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
       if is-empty more then 0 else 1
 
--- | Show the manual while somebody works on the package.
+-- | Serve the manual, and generate it again after each change in the package.
 develop: List String -> [IO, STM] Int
 develop words = do
   asked <- understood (append known serving) words
@@ -221,7 +226,7 @@ develop words = do
     result <-? made-from asked folder (under folder "build/docs.work")
     Ok result.outputs) asked
 
--- | Show the manual as it was made.
+-- | Serve an existing manual, without generating it again.
 serve: List String -> [IO, STM] Int
 serve words = do
   asked <- understood (append known serving) words
@@ -251,7 +256,7 @@ reading asked folder into work = do
   result <- read (Reading { folder, into, work, tools = under here "tools", examples = has "examples" asked, source = option "source" asked })
   map (\_ -> ()) result
 
--- | `beside` are the packages whose manuals are in the same folder.
+-- | `beside` contains the packages whose manuals are in the same folder.
 pages-of: Words -> (beside: List Package) -> (folder: String) -> [IO] Checked (Package, Result)
 pages-of asked beside folder = do
   manual <- load folder (\about -> append (links asked) (append (neighbours beside about) usual-links))
@@ -261,7 +266,7 @@ pages-of asked beside folder = do
     (_, Err problems) -> Err problems
     (Ok one, Ok ready) -> Ok (one.about, pages ready one)
 
--- | Where the manuals of other packages are.
+-- | The addresses of the manuals of other packages.
 links: Words -> List Link
 links asked = filter-map (\(name, value) ->
   if name == "link" then map (\address -> (before "=" value, address)) (after "=" value) else None) asked.options
@@ -269,7 +274,7 @@ links asked = filter-map (\(name, value) ->
 usual-links: List Link
 usual-links = [("cinch/stdlib", "https://cinch.systems/packages/stdlib/{module}/#{anchor}")]
 
--- | The folder of this application, which has its styles, scripts and tools. The program is in
+-- | The folder of this application, with the styles, scripts and tools. The program is in
 -- `build/dev` or `build/release` there.
 home: [IO] String
 home = do
@@ -283,4 +288,4 @@ own-files = do
   search <- files/read (under here "client/made/manual.js")
   case (styles, search) of
     (Some one, Some other) -> Ok [("/theme.css", style-sheet), ("/manual.css", one), ("/manual.js", other)]
-    _ -> Err [problem (under here "client") 0 "the styles or the search script aren't there. `mise run setup` makes them"]
+    _ -> Err [problem (under here "client") 0 "the styles or the search script are missing. To create them, run `mise run setup`"]

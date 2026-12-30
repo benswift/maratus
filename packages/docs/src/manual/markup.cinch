@@ -1,5 +1,5 @@
--- The HTML in `html!{…}`, and in `live!{…}` from Cinch's own package, which the grammar of Cinch
--- leaves as it is.
+-- Parsing the HTML in `html!{…}`, and in `live!{…}` from Cinch's own package, whose content is a
+-- single token in the grammar of Cinch.
 import algebra/semigroup
 import data/bytes as bytes
 import data/char as char
@@ -10,14 +10,14 @@ import maratus/highlight (Span)
 
 export Part (..), markup
 
--- | A part of some code: one whose kind is known, or an expression that has to be read by
--- itself.
+-- | A part of the code: either one of a known kind, or an expression that has to be parsed
+-- separately.
 data Part
   | Known Span
   | Expression Nat Nat
 
--- | Where a scan is: between tags, in one, or after `@if` and the like, which have so many
--- expressions before the braces around their HTML.
+-- | The state of the scanner: between tags, inside a tag, or after `@if` and similar keywords, with
+-- the number of expressions before the braces around the HTML.
 data Mode
   | Between
   | InTag
@@ -25,7 +25,7 @@ data Mode
 
 data Token = { end: Nat, parts: List Part, mode: Mode }
 
--- | The parts between two places, of which the last comes first.
+-- | The parts between two positions, in reverse order.
 markup: Bytes -> (start: Nat) -> (stop: Nat) -> List Part
 markup code start stop = scan code start stop Between []
 
@@ -39,7 +39,7 @@ scan code at stop mode found =
     in scan code next stop one.mode (one.parts <> found)
   else found
 
--- | A scan always goes on, also after something that it doesn't know.
+-- | The next position is always greater than the current one, also after unknown characters.
 later: (at: Nat) -> Nat -> { next: Nat | at < next }
 later at end = if at < end then end else at + 1
 
@@ -72,13 +72,14 @@ known: (kind: String) -> (start: Nat) -> (stop: Nat) -> Mode -> Token
 known kind start stop mode =
   Token { end = stop, parts = if start < stop then [Known (Span { start, stop, kind })] else [], mode }
 
--- | What's in the braces that open here.
+-- | The content of the braces that are opened at this position.
 expression: Bytes -> (at: Nat) -> Mode -> Token
 expression code at mode =
   let end = after-braces code (at + 1) 1
   in Token { end, parts = [Expression (at + 1) (nat/saturating-sub end 1)], mode }
 
--- Bytes. All of these stop at the end of the code.
+-- Bytes. The result of these functions is never greater than the length of the code, apart from
+-- `after-braces`.
 
 byte: Bytes -> Nat -> Nat
 byte code at = if at < bytes/len code then bytes/get code at else 0
@@ -94,7 +95,7 @@ after-name code at =
 is-in-name: Nat -> Bool
 is-in-name code = any (\one -> char/is-ascii-alpha-numeric one || elem one ['-', '_', ':']) (char/from-code code)
 
--- | `at` is after the quote.
+-- | `at` is the position after the quotation mark.
 after-string: Bytes -> (at: Nat) -> Nat
 after-string code at =
   if at < bytes/len code then case char/from-code (bytes/get code at) of
@@ -108,7 +109,8 @@ after-comment code at =
   if at < bytes/len code then (if has code at (string/to-bytes "-->") 0 then at + 3 else after-comment code (at + 1))
     else bytes/len code
 
--- | The place after so many closing braces, or one past the end of code that lacks them.
+-- | The position after this number of closing braces. If there aren't enough of them, it's one more
+-- than the length of the code.
 after-braces: Bytes -> (at: Nat) -> (open: Nat) -> Nat
 after-braces code at open =
   if at < bytes/len code then case char/from-code (bytes/get code at) of

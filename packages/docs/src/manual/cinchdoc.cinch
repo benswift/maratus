@@ -1,7 +1,7 @@
--- What a manual is made from. A folder has `package.json`, about the whole package, and a
--- `.cinchdoc` for each module, as Cinch's specification of documentation comments describes
--- it. `cinch doc extract` writes such files too, with less in them, and those can be shown as
--- well. Nothing in these files is trusted.
+-- The data for a manual. A folder contains `package.json`, with information about the complete
+-- package, and a `.cinchdoc` file for each module, in the format from Cinch's specification of
+-- documentation comments. The files that are written by `cinch doc extract` have the same format
+-- with less information, and can also be displayed. The content of these files isn't trusted.
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
@@ -26,44 +26,44 @@ export Doc (..), Tag (..), doc, remark, object, array, from-json
 data Package = {
   name: String,
   version: String,
-  -- | The revision of the compiler that read it.
+  -- | The revision of the compiler with which the package was read.
   compiler: String,
   source: Option Source,
   modules: List Listing,
-  -- | The files with its README and guides, as they're called in the package.
+  -- | The paths of the README and the guides in the package.
   guides: List String,
-  -- | The packages that it uses.
+  -- | The dependencies of the package.
   others: List Other,
-  -- | What its types name from those.
+  -- | The names from these dependencies that occur in the types of this package.
   borrowed: List Loan,
   examples: List Example,
 }
 
--- | A module, and what the compiler said if it didn't accept it.
+-- | A module, with the error message from the compiler if it isn't valid.
 data Listing = { name: String, file: String, exposed: Bool, problem: Option String }
 
--- | Where the files of the package are on the web, at one revision.
+-- | The address of the files of the package on the web, at one revision.
 data Source = {
   address: String,
   revision: String,
-  -- | The package's folder in its repository, as in `packages/web`, or nothing.
+  -- | The path of the package in the repository, such as `packages/web`, or an empty string.
   inside: String,
 }
 
--- | Another package with the modules that it has.
+-- | Another package, with the names of its modules.
 data Other = { name: String, version: String, modules: List String }
 
--- | A type or a signature of another package, and the module there that shows it.
+-- | A type or a signature of another package, and the module there in which it's documented.
 data Loan = { id: String, kind: String, home: String }
 
--- | An example in a comment or a guide, and what happened when it ran. `owner` is the whole
--- name of the declaration, or the file of the guide.
+-- | An example in a comment or a guide, and the result of running it. `owner` is the qualified name
+-- of the declaration, or the path of the guide.
 data Example = { owner: String, name: String, passed: Bool, said: String }
 
 data Module = {
   name: String,
   file: String,
-  -- | Whether the types are the compiler's.
+  -- | Whether the types are from the compiler.
   checked: Bool,
   doc: Option Doc,
   declarations: List Declaration,
@@ -72,43 +72,45 @@ data Module = {
 }
 
 data Declaration = {
-  -- | The whole name, which starts with the module that it comes from: `data/list.map`.
+  -- | The qualified name, which starts with the name of the module that contains the declaration:
+  -- `data/list.map`.
   id: String,
   -- | `data`, `record`, `alias`, `refinement`, `effect`, `signature`, `value`, `instance`, or
-  -- `named instance` for one that programs have to ask for.
+  -- `named instance` for one that has to be named explicitly where it's used.
   kind: String,
   name: String,
-  -- | Its type, with whole names. A `data` has none.
+  -- | The type, with qualified names. For a `data`, it's empty.
   scheme: String,
-  -- | Its first line as somebody wrote it, if nothing better is known.
+  -- | The first line of the declaration in the source, if no checked type is available.
   written: String,
   parameters: List Parameter,
   members: List Member,
-  -- | Whether it has constructors that the module keeps to itself.
+  -- | Whether there are constructors that aren't exported.
   hides: Bool,
-  -- | Its line in the source of the module that it comes from, or 0.
+  -- | The line in the source of the module that contains the declaration, or 0.
   line: Nat,
   doc: Option Doc,
 }
 
--- | A constructor, a field, an operation of an effect or a method.
+-- | A constructor, a field, an operation of an effect, or a method.
 data Member = { kind: String, name: String, scheme: String, line: Nat, doc: Option Doc }
 
 data Parameter = { name: String, kind: String }
 
 data Fixity = { sign: String, side: String, strength: Nat }
 
--- | Something about the comments, or that a manual can't show.
+-- | A problem in the comments, or a part of the module that isn't included in the manual.
 data Remark = { line: Nat, what: String }
 
 data Doc = { markdown: String, tags: List Tag, line: Nat, plain: Bool }
 
--- | A line such as `@param name what it is`.
+-- | A line such as `@param name description`.
 data Tag = { kind: String, name: String, words: String }
 
 -- Reading
 
--- | JSON is YAML too, and this way a mistake in it has a line.
+-- | JSON is also valid YAML, and with the parser for YAML, there is a line number in each error
+-- message.
 from-json: Decoder a -> (file: String) -> [IO] Checked a
 from-json decoder file = do
   source <- files/read-text file
@@ -174,12 +176,12 @@ remark: Decoder Remark
 remark = (\line code what -> Remark { line, what = said-of code what })
   <$> or-else 0 "line" whole <*> or-else "" "code" text <*> or-else "" "message" text
 
--- | The compiler's reader of comments has short names for what it finds.
+-- | A message about a comment, from the code for the kind of problem in the output of the compiler.
 said-of: (code: String) -> (what: String) -> String
 said-of code what = case code of
   "" -> what
-  "orphan-doc" -> "a comment that belongs to nothing with a name: " <> what
-  "duplicate-doc" -> "a second comment for one name: " <> what
+  "orphan-doc" -> "a comment without a declaration: " <> what
+  "duplicate-doc" -> "a second comment for the same declaration: " <> what
   _ -> code <> ": " <> what
 
 doc: Decoder Doc
@@ -189,14 +191,15 @@ doc = Doc
   <*> or-else 0 "line" whole
   <*> or-else False "plain" flag
 
--- | Tags are fields: words, a list of words, or a list with names.
+-- | Each kind of tag is a field, whose value is a string, a list of strings, or a list of objects
+-- with names.
 tags: Value -> Result String (List Tag)
 tags value = case value.content of
   Fields fields -> Ok (concat-map (\field -> case field.value.content of
     Words words -> [Tag { kind = field.name, name = "", words }]
     Items items -> filter-map (tag field.name) items
     _ -> []) fields)
-  _ -> Err "the tags of a comment should be fields"
+  _ -> Err "the tags of a comment should be an object"
 
 tag: String -> Value -> Option Tag
 tag kind value = case value.content of

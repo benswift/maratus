@@ -1,5 +1,5 @@
--- Comments and guides as HTML. Whoever wrote them isn't trusted: their HTML shows as text, and
--- their links only lead to places that a link should go to.
+-- Comments and guides as HTML. The text isn't trusted: HTML in it is displayed as text, and only
+-- links with safe addresses are included.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat)
@@ -26,16 +26,16 @@ import manual/places (Places, place)
 
 export Scope (..), Said (..), nothing, said, finished, linked, lost-in, first-sentence, all-words
 
--- | What names mean where a comment stands.
+-- | The meaning of names at the position of a comment.
 data Scope = {
   places: Places,
-  -- | The module that it's in, or nothing for a guide.
+  -- | The module that contains the comment, or an empty string for a guide.
   home: String,
-  -- | Addresses by the short names of that module.
+  -- | The addresses for the short names in this module.
   near: table/HashMap String String,
-  -- | Names that mean something else here, such as those of parameters.
+  -- | Names with another meaning here, such as those of parameters.
   taken: List String,
-  -- | The address for a link that starts from the file, if it leads anywhere.
+  -- | The address for a link relative to this file, or `None` if the target doesn't exist.
   leads: String -> Option String,
 }
 
@@ -43,39 +43,39 @@ data Said = {
   html: Html,
   -- | The first sentence.
   brief: String,
-  -- | All of its words, for search.
+  -- | The complete text without code, for search.
   words: String,
-  -- | Links that lead nowhere.
+  -- | The broken links.
   lost: List Target,
 }
 
 nothing: Said
 nothing = Said { html = html-raw "", brief = "", words = "", lost = [] }
 
--- | A comment. Its headings go below those of the page, and have no ids.
+-- | Convert a comment. The headings are below those of the page, and don't have IDs.
 said: Scope -> String -> [IO] Said
 said scope words = do
   read <- markdown/read markdown/usual (with-examples words)
   case read of
-    -- Something that can't be read shows as it is.
+    -- If it can't be parsed, the original text is displayed.
     Err _ -> Said
       { html = html-raw ("<pre>" <> html/escape words <> "</pre>"), brief = first-sentence words, words, lost = [] }
     Ok document -> do
       html <- finished True (linked scope (in-document (each-block (\node -> [Node { line = node.line, block = in-comment node.block }])) document))
       Said { html, brief = first-sentence (first-words document.content), words = all-words document.content, lost = lost-in scope document }
 
--- | Where a line of a comment stands.
+-- | The context of a line in a comment.
 data At = {
-  -- | The line before it is empty.
+  -- | Whether the previous line is empty.
   is-new: Bool,
   in-list: Bool,
   in-fence: Bool,
   in-example: Bool,
 }
 
--- | Cinch's own library sets examples and tables off by two spaces after an empty line. Markdown
--- would run their lines together, and takes four spaces as code, so they get two more here. In a
--- list, such lines belong to the item above.
+-- | In the standard library of Cinch, examples and tables are indented by two spaces after an empty
+-- line. In Markdown, code has to be indented by four spaces, and the lines would otherwise be
+-- joined, so two spaces are added here. In a list, such lines belong to the item above.
 with-examples: String -> String
 with-examples words = scan/join "\n" (moved (At { is-new = False, in-list = False, in-fence = False, in-example = False }) (split "\n" words))
 
@@ -101,7 +101,7 @@ passed at line =
     _ | not (scan/string-starts-with "  " line) -> { ..at, is-new = False, in-list = at.in-list && not at.is-new, in-example = False }
     _ -> { ..at, is-new = False, in-example = at.is-new && not at.in-list && not is-code }
 
--- | Whether a list has this line as the start of an item.
+-- | Whether a line is the start of a list item.
 is-item: String -> Bool
 is-item text =
   let mark = before " " text
@@ -112,13 +112,14 @@ in-comment block = case block of
   Heading level _ content -> Heading (if level < 4 then level + 2 else 6) None content
   _ -> block
 
--- | What every text goes through at the end.
+-- | The final steps, which are the same for all texts.
 finished: (is-comment: Bool) -> Document -> [IO] Html
 finished is-comment document = do
   coloured <- with-cinch is-comment (in-document (each-block parted) (untrusted document))
   markdown-html/document (with-wide-tables coloured)
 
--- | An example that can run shows its program, and then the rest of it under a title.
+-- | For an example that can be run, the program is displayed, followed by the other sections with a
+-- title for each.
 parted: Node -> List Node
 parted node = case node.block of
   Code info content -> (case test info content of
@@ -140,12 +141,12 @@ parted node = case node.block of
 
 -- Links
 
--- | Names in code become links to what they name, and `symbol:` addresses lead there.
+-- | Add links to names in code, and replace addresses such as `symbol:NAME`.
 linked: Scope -> Document -> Document
 linked scope document = in-document (each-block (\node -> [Node { line = node.line, block = in-block scope node.block }])) (led scope document)
 
--- | Links and pictures go to where the manual has them. Of one that it doesn't have, the words
--- stay.
+-- | Replace the addresses of links and images by those in the manual. If the target doesn't exist,
+-- only the text remains.
 led: Scope -> Document -> Document
 led scope document = in-document (each-inline (\inline -> case inline of
   Link target content -> maybe content (\to -> [Link (Target { ..target, address = to }) content]) (scope.leads target.address)
@@ -162,7 +163,7 @@ in-block scope block = case block of
   Table alignments rows -> Table alignments (map (map (concat-map (in-text scope False))) rows)
   _ -> block
 
--- A link can't have another inside it.
+-- A link can't contain another link.
 #[diverges]
 in-text: Scope -> (in-link: Bool) -> Inline -> List Inline
 in-text scope in-link inline = case inline of
@@ -182,8 +183,8 @@ in-text scope in-link inline = case inline of
 first-of: Option a -> Option a -> Option a
 first-of one other = if is-some one then one else other
 
--- | Where code in a text leads, if it's a name: that of a module, a whole one such as
--- `web/html.Html`, or a short one of the same module.
+-- | The address for some code in a text, if it's the name of a module, a qualified name such as
+-- `web/html.Html`, or a short name from the same module.
 meaning: Scope -> String -> Option String
 meaning scope name = case () of
   _ | elem name scope.taken || name == scope.home -> None
@@ -198,7 +199,7 @@ first-words nodes = case nodes of
   Node _ (Paragraph content) : _ -> plain-text content
   _ : rest -> first-words rest
 
--- | The first sentence, or the start of a long one.
+-- | The first sentence, or the start of it if it's longer than 220 characters.
 first-sentence: String -> String
 first-sentence words =
   let
@@ -211,7 +212,7 @@ until-end parts = case parts of
   [] -> []
   one : rest -> if any (\sign -> scan/string-ends-with sign one) [".", "!", "?"] then [one] else one : until-end rest
 
--- | Everything that a text says, without code.
+-- | The complete text without code.
 #[diverges]
 all-words: List Node -> String
 all-words nodes = scan/join " " (filter (\one -> one /= "") (map (\node -> case node.block of

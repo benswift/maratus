@@ -1,6 +1,6 @@
--- What the compiler knows about a module: a `.cinchif` file, as `cinch-bootstrap
--- inspect-package` writes it. It has the names that the module exports with their checked
--- types, and neither lines nor comments.
+-- The interface of a module, from a `.cinchif` file as written by
+-- `cinch-bootstrap inspect-package`. It contains the names that are exported from the module and
+-- their checked types, but no line numbers or comments.
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
@@ -23,7 +23,7 @@ data Interface = {
   values: List Export,
   instances: List Instance,
   fixities: List Fixity,
-  -- | What else it has that a manual doesn't show, with how many there are.
+  -- | The number of other declarations, by kind, which aren't included in a manual.
   others: List (String, Nat),
 }
 
@@ -34,7 +34,7 @@ data Shape = {
   parameters: List Parameter,
   constructors: List Constructor,
   fields: List String,
-  -- | Whether other modules only get its name.
+  -- | Whether only the name of the type is exported.
   abstract: Bool,
   refinement: Option (String, String, String),
 }
@@ -86,7 +86,7 @@ parameter = Parameter <$> required "name" text <*> or-else "Type" "kind" text
 method: Decoder Method
 method = Method <$> required "name" text <*> required "scheme" text <*> or-else [] "exports" (list text)
 
--- | The parts of an interface that nothing here reads, as far as somebody might miss them.
+-- | The number of declarations of each kind that isn't supported here, for the report.
 counts: Value -> List (String, Nat)
 counts value = case value.content of
   Fields fields -> filter-map (\(key, name) -> case find (\one -> one.name == key) fields of
@@ -100,11 +100,12 @@ counts value = case value.content of
 
 -- As declarations
 
--- | What the source of the package says about a name.
+-- | The line and the comment of a name, from the source of the package.
 data Known = { line: Nat, doc: Option Doc }
 
--- | Everything that a module exports. `about` gets a whole name, and what kind of name it is:
--- `type`, `value`, `instance`, or `member` for one inside a type or a signature.
+-- | All declarations that are exported from a module. The arguments of `about` are a qualified name
+-- and the kind of name: `type`, `value`, `instance`, or `member` for a name inside a type or a
+-- signature.
 declarations: (about: String -> String -> Known) -> Interface -> List Declaration
 declarations about found =
   let
@@ -136,14 +137,14 @@ of-type: (String -> String -> Known) -> List Export -> Shape -> Declaration
 of-type about values one =
   let
     known = about "type" one.identity
-    -- `export Shade, Red` shares only `Red`. A constructor with the name of its type isn't
-    -- marked as private then, and still nobody else can use it.
+    -- With `export Shade, Red`, only `Red` is exported. In this case, a constructor with the same
+    -- name as the type isn't marked as private, although it can't be used in other modules.
     public = filter (\constructor -> not constructor.private && not (one.abstract && constructor.name == one.name)) one.constructors
     member = \kind name scheme ->
       let inner = about "member" (one.identity <> "." <> name)
       in Member { kind, name, scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc }
     constructors = map (\constructor -> member "constructor" constructor.name constructor.scheme) public
-    -- The fields of a record are public if its constructor is.
+    -- The fields of a record are public if the constructor is.
     fields = case (one.kind, public) of
       ("effect", _) -> filter-map (\name -> case find (\value -> value.name == name) values of
         Some value -> Some (member "operation" name value.scheme)
@@ -156,7 +157,7 @@ of-type about values one =
     , name = one.name
     , scheme = maybe "" (\(binder, carrier, predicate) -> "{ " <> binder <> ": " <> carrier <> " | " <> predicate <> " }") one.refinement
     , parameters = one.parameters
-    -- A record's constructor is only worth a mention if it's called something else.
+    -- The constructor of a record is only listed if it has a different name than the type.
     , members = append (if is-empty fields then constructors else filter (\constructor -> constructor.name /= one.name) constructors) fields
     , hides = length-nat public /= length-nat one.constructors
     , line = known.line, doc = known.doc
