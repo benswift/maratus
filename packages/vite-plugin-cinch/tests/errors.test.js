@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 
 import { project } from "./project.js";
 
-/** Builds a page with one Cinch module, and gives the error with its place. */
+/** Build a page with one Cinch module, and return the error with its position. */
 async function failure(/** @type {Record<string, string>} */ files, options = {}) {
   const site = project(
     {
@@ -25,7 +25,7 @@ async function failure(/** @type {Record<string, string>} */ files, options = {}
 const start = "-- For a test.\n\nimport data/machine\n";
 const exporting = (/** @type {string} */ type) => `\nforeign export ccall "go" go: ${type}\n`;
 
-describe("a mistake has an error with the file and the line", { concurrency: true }, () => {
+describe("errors with the file and the line", { concurrency: true }, () => {
   test("a type error in an imported module", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}import part/one (one)\n\ngo: Unit -> I32\ngo _ = one\n${exporting("Unit -> I32")}`,
@@ -42,7 +42,7 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
     assert.equal(place, "browser.cinch:5");
   });
 
-  test("an import that isn't there", async () => {
+  test("an import that doesn't exist", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}import part/two (two)\n\ngo: Unit -> I32\ngo _ = two\n${exporting("Unit -> I32")}`,
     });
@@ -50,17 +50,17 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
     assert.match(message, /no module `part\/two`/);
   });
 
-  test("a file that hides part of the library", async () => {
+  test("a file that shadows a folder of the library", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}import data (one)\n\ngo: Unit -> I32\ngo _ = one\n${exporting("Unit -> I32")}`,
       "data.cinch":
         "-- One.\n\nimport data/machine\nimport data/float\n\nexport one\n\none: I32\none = 1\n",
     });
     assert.equal(place, "data.cinch:4");
-    assert.match(message, /`data\.cinch` hides the library's folder `data`/);
+    assert.match(message, /`data\.cinch` shadows the folder `data` of the standard library/);
   });
 
-  test("a name that the compiler keeps for itself", async () => {
+  test("a reserved name", async () => {
     const { message, place } = await failure({
       "main.js": 'import { load } from "./prelude.cinch?wasm";\nload();\n',
       "prelude.cinch": `${start}\ngo: I32 -> I32\ngo n = n\n${exporting("I32 -> I32")}`,
@@ -84,12 +84,12 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
     assert.match(message, /browser → pages\/home → secrets/);
   });
 
-  test("a part of the library that needs a server", async () => {
+  test("a part of the library for servers", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}import effect/file as file\n\ngo: Unit -> I32\ngo _ = 1\n${exporting("Unit -> I32")}`,
     });
     assert.equal(place, "browser.cinch:4");
-    assert.match(message, /`effect\/file` works with files/);
+    assert.match(message, /`effect\/file` is for files/);
   });
 
   test("a C function", async () => {
@@ -100,7 +100,7 @@ describe("a mistake has an error with the file and the line", { concurrency: tru
     assert.match(message, /`getpid` is a C function/);
   });
 
-  test("a function that needs the heap", async () => {
+  test("a function that depends on the heap", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}import part/list (total)\n\ngo: I32 -> I32\ngo n = total n\n${exporting("I32 -> I32")}`,
       "part/list.cinch": `-- Adds.
@@ -122,23 +122,23 @@ add-all numbers sum = case numbers of
 `,
     });
     assert.match(message, /reserve 256 MB/);
-    assert.match(message, /part\/list\.cinch:\d+: `\w+` needs the heap/);
+    assert.match(message, /part\/list\.cinch:\d+: `\w+` depends on the heap/);
     assert.match(place, /^part\/list\.cinch:/);
   });
 
-  test("a library function that needs the heap", async () => {
+  test("a library function that depends on the heap", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}import data/float\n\ngo: F64 -> F64\ngo x = pow-f64 x 1.5\n${exporting("F64 -> F64")}`,
     });
     assert.equal(place, "browser.cinch:6");
-    assert.match(message, /`go` needs the heap, through `[\w-]+` from `data\/float`/);
+    assert.match(message, /`go` depends on the heap, through `[\w-]+` from `data\/float`/);
   });
 
-  test("a type that can't cross", async () => {
+  test("a type that isn't supported in JavaScript", async () => {
     const { message, place } = await failure({
       "browser.cinch": `${start}\ngo: String -> I32\ngo _ = 1\n${exporting("String -> I32")}`,
     });
     assert.equal(place, "browser.cinch:8");
-    assert.match(message, /`String` can't cross/);
+    assert.match(message, /`String` isn't supported in JavaScript/);
   });
 });

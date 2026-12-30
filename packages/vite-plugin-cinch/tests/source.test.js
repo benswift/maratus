@@ -7,7 +7,7 @@ import { describe } from "../src/interface.js";
 import { findDefinition, readModule, readSignature, withoutComments } from "../src/source.js";
 import { counter } from "./project.js";
 
-test("comments, strings and characters are blanked, and the places stay", () => {
+test("comments, strings and characters are replaced by spaces, and positions are preserved", () => {
   const text = `a {- b {- "c" -} -- d -} e -- f "g\nh "-- i" '"' j'`;
   const code = withoutComments(text);
   assert.equal(code.length, text.length);
@@ -15,7 +15,7 @@ test("comments, strings and characters are blanked, and the places stay", () => 
   assert.equal(code.indexOf("e"), text.indexOf(" e ") + 1);
 });
 
-test("a signature gives its parameters and its result, without the effects", () => {
+test("the parameters and the result of a signature, without the effects", () => {
   assert.deepEqual(readSignature(" (across: I32) -> F64 -> [Global, IO] Field"), {
     parameters: [
       { name: "across", type: "I32" },
@@ -26,7 +26,7 @@ test("a signature gives its parameters and its result, without the effects", () 
   assert.deepEqual(readSignature("Unit -> [IO]\n  Unit"), { parameters: [], result: "Unit" });
 });
 
-test("a module gives its imports, exports, comments and names", () => {
+test("the imports, exports, comments and names of a module", () => {
   const module = readModule(counter);
   assert.deepEqual(
     module.imports.map(({ name }) => name),
@@ -36,9 +36,9 @@ test("a module gives its imports, exports, comments and names", () => {
   const [create] = module.exports;
   assert.deepEqual(create.docs, [
     "A counter that starts at `first`.",
-    "It has room for as many counts as `how-many` says.",
+    "There is space for `how-many` counts.",
   ]);
-  // The names are in the definition, and not beside the export.
+  // The names are only in the definition, and not in the export.
   assert.deepEqual(create.signature.parameters, [
     { name: "first", type: "F32" },
     { name: "how-many", type: "I32" },
@@ -49,7 +49,7 @@ test("a module gives its imports, exports, comments and names", () => {
   );
 });
 
-test("commented and quoted imports don't count, and conditional ones are marked", () => {
+test("imports in comments and strings are ignored, and conditional ones are marked", () => {
   const { imports, serverOnly } = readModule(`-- import a
 {- import b -}
 #![meta(server-only)]
@@ -73,30 +73,30 @@ import syntax as s
   assert.deepEqual(serverOnly, { line: 3, column: 1 });
 });
 
-test("only types that JavaScript can pass are allowed", () => {
+test("only types that are supported in JavaScript are allowed", () => {
   const exporting =
     (/** @type {string} */ type, more = "") =>
     () =>
       describe(readModule(`${more}foreign export ccall "f" f: ${type}\n`));
-  assert.throws(exporting("String -> I32"), /`String` can't cross/);
-  assert.throws(exporting("F32Array -> Unit"), /can only be a result/);
-  assert.throws(exporting("Loop -> Unit", "type Loop = Loop\n"), /`Loop` can't cross/);
+  assert.throws(exporting("String -> I32"), /`String` isn't supported in JavaScript/);
+  assert.throws(exporting("F32Array -> Unit"), /is only supported as a result/);
+  assert.throws(exporting("Loop -> Unit", "type Loop = Loop\n"), /`Loop` isn't supported in JavaScript/);
   assert.throws(
     () => describe(readModule('foreign export ccall "dispose" f: I32 -> I32\n')),
-    /has a `dispose` already/,
+    /`dispose` is already defined/,
   );
   assert.throws(
     () => describe(readModule('foreign export ccall "a-b" f: I32 -> I32\n')),
-    /isn't a name in JavaScript/,
+    /isn't a valid name in JavaScript/,
   );
-  assert.throws(() => describe(readModule("f: I32\n")), /Nothing here is for JavaScript/);
+  assert.throws(() => describe(readModule("f: I32\n")), /There are no exports for JavaScript/);
   assert.deepEqual(
     exporting("Size -> Size", "type Size = Count\ntype Count = I32\n")().handles,
     [],
   );
 });
 
-test("the compiler's messages lead to the real file", () => {
+test("error messages of the compiler have the path of the original file", () => {
   const source = { name: "a/b", file: "/project/a/b.cinch", text: "", module: readModule("") };
   const sources = new Map([["a/b", source]]);
   for (const output of [
@@ -109,7 +109,7 @@ test("the compiler's messages lead to the real file", () => {
   assert.equal(readMessage("cinch: something else", sources).message, "something else");
 });
 
-test("a function that needs the heap is found through the ones that call it", () => {
+test("a function that depends on the heap is found through its callers", () => {
   const ir = `define i32 @"start"() {
   %a = call i32 @"m/x.go$evk2"()
 }

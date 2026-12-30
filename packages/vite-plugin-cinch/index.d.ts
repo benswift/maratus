@@ -1,9 +1,12 @@
 import type { Plugin } from "vite";
 
 export interface Options {
-  /** Where a module's imports can be, besides its own folder. They're relative to Vite's root. */
+  /**
+   * The folders for imports, in addition to the folder of the module. They're relative to the root
+   * of the Vite project.
+   */
   folders?: string[];
 }
 
-/** Compiles `import { load } from "./module.cinch?wasm"` to WebAssembly. */
+/** Compile `import { load } from "./module.cinch?wasm"` to WebAssembly. */
 export default function cinch(options?: Options): Plugin;

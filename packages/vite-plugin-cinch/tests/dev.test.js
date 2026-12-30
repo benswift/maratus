@@ -6,9 +6,9 @@ import { setTimeout } from "node:timers/promises";
 
 import { counter, project, size } from "./project.js";
 
-test("the dev server serves the module, and compiles it again after an edit to an import", async () => {
-  // An import can be in another package, which a workspace links into `node_modules`. Vite doesn't
-  // watch files there or outside the project by itself.
+test("the module is available from the development server, and compiled again after a change to an import", async () => {
+  // An import can be in another package, which is linked into `node_modules` in a workspace. By
+  // default, files there and outside the project aren't watched by Vite.
   const shared = project({ "steps/size.cinch": size("0.5") });
   const site = project(
     {
@@ -28,11 +28,11 @@ test("the dev server serves the module, and compiles it again after an edit to a
     return response;
   };
 
-  /** Follows the page's imports to the binary, as a browser does. */
+  /** Follow the imports of the page to the binary, as in a browser. */
   const counted = async () => {
     const follow = async (/** @type {string} */ path, /** @type {RegExp} */ link) => {
       const text = await (await get(path)).text();
-      const [, found] = link.exec(text) ?? assert.fail(`${path} has no ${link}:\n${text}`);
+      const [, found] = link.exec(text) ?? assert.fail(`there's no ${link} in ${path}:\n${text}`);
       return found;
     };
     const glue = await follow("/main.js", /from "([^"]+cinch[^"]+)"/);
@@ -59,6 +59,6 @@ test("the dev server serves the module, and compiles it again after an edit to a
   });
   shared.write({ "steps/size.cinch": size("3.0") });
   const message = await changed;
-  assert.ok(message, "the page wasn't told");
+  assert.ok(message, "no message was sent to the page");
   assert.equal(await counted(), 4);
 });

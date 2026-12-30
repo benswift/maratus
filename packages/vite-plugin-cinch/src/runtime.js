@@ -1,4 +1,5 @@
-// Runs in the browser. It loads a Cinch module, and gives JavaScript instances of it.
+// This code runs in the browser. It loads a Cinch module, and creates instances of it for
+// JavaScript.
 
 /**
  * @typedef {import("./interface.js").Conversion} Conversion
@@ -8,7 +9,7 @@
 /**
  * @param {string} file for messages
  * @param {Source} source
- * @param {Record<string, Conversion>} functions what each function's result needs
+ * @param {Record<string, Conversion>} functions the conversion for the result of each function
  */
 export function loader(file, source, functions) {
   /** @type {Promise<{ instantiate: () => object }> | undefined} */
@@ -17,7 +18,7 @@ export function loader(file, source, functions) {
     loaded ??= compile(source).then((module) => ({
       instantiate: () => instantiate(file, module, functions),
     }));
-    // A failure isn't kept, so that a later call can try again.
+    // After an error, the promise is removed, so that another attempt is possible in a later call.
     loaded.catch(() => (loaded = undefined));
     return loaded;
   };
@@ -28,7 +29,7 @@ async function compile(source) {
   const found = await source();
   if (found instanceof Uint8Array) return WebAssembly.compile(found);
   if (!found.ok) throw new Error(`${found.url}: ${found.status} ${found.statusText}`);
-  // A browser only compiles while it downloads if the server gives the right type.
+  // Compiling during the download is only possible if the media type of the response is right.
   return found.headers.get("Content-Type")?.startsWith("application/wasm")
     ? WebAssembly.compileStreaming(found)
     : WebAssembly.compile(await found.arrayBuffer());
@@ -49,7 +50,8 @@ function instantiate(file, module, functions) {
     return exports;
   };
 
-  // The memory's buffer is a new one after it grows, and views of the old one are empty.
+  // When the size of the memory increases, its buffer is replaced, and views of the old one are
+  // empty.
   const numbers = (/** @type {bigint} */ packed) => {
     const start = Number(BigInt.asUintN(32, packed >> 32n));
     const length = Number(BigInt.asUintN(32, packed));
@@ -73,8 +75,8 @@ function instantiate(file, module, functions) {
     return call;
   };
 
-  // The browser takes the memory back once nothing refers to the instance, so disposal has to
-  // replace the functions too. A page can keep the object itself.
+  // The memory is freed once there are no more references to the instance. The object itself may
+  // still be referenced in the page, so the functions also have to be replaced when it's disposed.
   /** @type {Record<string, Function>} */
   const instance = {
     dispose() {

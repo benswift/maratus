@@ -1,10 +1,12 @@
--- The memory that a browser module shares with JavaScript.
+-- The memory that is shared by a browser module and JavaScript.
 --
--- A browser module can't use Cinch's heap, so what it keeps between calls is in blocks from
--- `allocate`. A block stays where it is until `release` gives them all back. Memory only
--- grows, and the next blocks use it again.
+-- Cinch's heap isn't available in a browser module, so data that is used in several calls has to be
+-- in blocks from `allocate`. The address of a block doesn't change until all blocks are freed with
+-- `release`. The size of the memory never decreases, and the freed part is used again for new
+-- blocks.
 --
--- Natively, where only tests run, a block is one of C's and lasts until the program ends.
+-- In a native program, which is only used for tests, a block is allocated with `calloc`, and isn't
+-- freed before the program ends.
 
 import data/machine
 import foreign/ptr (Ptr)
@@ -14,24 +16,24 @@ export allocate, release
 export after, read, write, clear, f32-array
 export Handle, to-handle, from-handle
 
--- | Numbers next to each other, as in a `Float32Array`.
+-- | Consecutive numbers, as in a `Float32Array`.
 type Floats = Ptr F32
 
--- | Numbers for JavaScript, which gets a view of them that it can read and write. The upper
--- half says where they start, and the lower half how many there are.
+-- | Numbers for JavaScript, where they can be read and written through a view. The upper half is
+-- the address of the first one, and the lower half is their count.
 type F32Array = U64
 
--- | A block as JavaScript passes it back.
+-- | The address of a block, as an argument from JavaScript.
 type Handle = U32
 
 -- Blocks ------------------------------------------------------------------------
 
--- The first byte that's free, or 0 before the first block.
+-- The address of the first free byte, or 0 before the first block is allocated.
 #[static_mut]
 static free: I64
 
--- | A block of `count` numbers, all zero. A module that needs more memory than the browser
--- gives it stops there, and JavaScript gets a `RuntimeError`.
+-- | Allocate a block of `count` numbers, which are all zero. If the browser can't provide enough
+-- memory, the call ends with a `RuntimeError` in JavaScript.
 #[when(target/arch == Wasm32)]
 allocate: (count: I64) -> [Global, IO] Floats
 #[when(target/arch == Wasm32)]
@@ -45,12 +47,12 @@ allocate count = do
   clear found count
   found
 
--- | Gives every block back.
+-- | Free all blocks.
 release: Unit -> [Global, IO] Unit
 release _ = store (free ()) 0
 
--- A block starts on a multiple of 16 bytes, and has room for `browser/lanes` to run past its
--- last number.
+-- A block starts at a multiple of 16 bytes. At the end, there is enough space for a vector of
+-- `browser/lanes` that starts at the last number.
 padded: (count: I64) -> I64
 padded count = wrapping-mul-i64 (wrapping-shr-i64 (wrapping-add-i64 count 6) 2) 4
 
@@ -62,7 +64,7 @@ prim allocate: (count: I64) -> [Global, IO] Floats
     ret ptr %p
   } uses (calloc: I64 -> I64 -> Floats)
 
--- The address of a byte in the part of memory that the linker leaves free.
+-- The address of a byte in the part of memory after the data of the module.
 #[when(target/arch == Wasm32)]
 prim heap: (offset: I64) -> I64
   unsafe llvm {
@@ -72,7 +74,7 @@ prim heap: (offset: I64) -> I64
     ret i64 %address
   }
 
--- Makes memory at least so many bytes long.
+-- Increase the size of the memory to at least this many bytes.
 #[when(target/arch == Wasm32)]
 prim reach: (end: I64) -> [IO] Unit
   unsafe llvm {
@@ -115,7 +117,7 @@ prim at-byte: (address: I64) -> Floats
 
 -- Numbers -----------------------------------------------------------------------
 
--- | What's left of a block after its first `count` numbers.
+-- | The rest of a block after the first `count` numbers.
 prim after: Floats -> (count: I64) -> Floats
   unsafe llvm {
     %p = getelementptr float, ptr %0, i64 %1
@@ -134,7 +136,7 @@ prim write: Floats -> F32 -> [IO] Unit
     ret void
   }
 
--- | Sets the first `count` numbers to zero.
+-- | Set the first `count` numbers to zero.
 prim clear: Floats -> (count: I64) -> [IO] Unit
   unsafe llvm {
     %bytes = mul i64 %1, 4

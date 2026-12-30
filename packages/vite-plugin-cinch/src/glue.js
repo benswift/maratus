@@ -1,4 +1,4 @@
-// The JavaScript that an import of a Cinch module becomes.
+// The JavaScript code for an import of a Cinch module.
 
 /** @import { Interface } from "./interface.js" */
 

@@ -1,4 +1,4 @@
-// Finds the files that make up a Cinch program, by following its imports.
+// Find the files of a Cinch program by following its imports.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -10,8 +10,8 @@ import { readModule } from "./source.js";
 
 /**
  * @typedef {{ name: string, file: string, text: string, module: Module }} Source
- * @typedef {{ entry: Source, sources: Map<string, Source> }} Program Every module of the
- *   program that isn't the compiler's, by its name. The entry is one of them.
+ * @typedef {{ entry: Source, sources: Map<string, Source> }} Program All modules of the
+ *   program by name, including the entry, but without those of the standard library.
  */
 
 /** An error in a Cinch file. */
@@ -25,21 +25,21 @@ export class CinchError extends Error {
   }
 }
 
-/** The Cinch modules that come with this plugin. */
+/** The Cinch modules that are included in this plugin. */
 export const ownModules = fileURLToPath(new URL("../cinch", import.meta.url));
 
-// Parts of the compiler's library that only do something on a server.
+// The parts of the standard library that can only be used on a server.
 const serverLibrary =
   /^(net|prim\/sys|effect\/(env|file|file-utils|find|fs|http|io|net|process|pty|resolv|rpc|signal|smtp|sql|syslog|tls|user|watch))(\/|$)/;
 
 /**
- * Reads a module and everything that it imports.
+ * Read a module and all modules that it imports, directly or indirectly.
  * @param {object} options
- * @param {string} options.file the module to start from
- * @param {string[]} options.folders where imports are, after the module's own folder
- * @param {string} options.library the folder of the compiler's library
- * @param {boolean} options.browser whether the program is for a browser, so that a module
- *   for servers is an error
+ * @param {string} options.file the path of the entry module
+ * @param {string[]} options.folders the folders for imports, in addition to that of the module
+ * @param {string} options.library the folder of the standard library
+ * @param {boolean} options.browser whether the program is for a browser, so that a module for
+ *   servers is an error
  * @returns {Program}
  */
 export function readProgram({ file, folders, library, browser }) {
@@ -47,7 +47,7 @@ export function readProgram({ file, folders, library, browser }) {
   const places = [root, ...folders, ownModules];
   /** @type {Map<string, Source>} */
   const sources = new Map();
-  /** @type {Map<string, Source>} who imported a module first */
+  /** @type {Map<string, Source>} the first module that imports each module */
   const importers = new Map();
 
   /** @param {Source} source */
@@ -61,14 +61,15 @@ export function readProgram({ file, folders, library, browser }) {
   /** @param {string} name @param {string} path @returns {Source} */
   const add = (name, path) => {
     const text = readFileSync(path, "utf8");
-    // Vite knows files by their real paths, also those in a package that a workspace links.
+    // Files are identified by their real paths in Vite, also those in a package that is linked in a
+    // workspace.
     const source = { name, file: realpathSync(path), text, module: readModule(text) };
     sources.set(name, source);
     return source;
   };
 
   const entry = add(relative(root, file).replace(/\.cinch$/, ""), file);
-  // A map visits what's added to it on the way.
+  // Sources that are added to the map during this loop are also visited.
   for (const source of sources.values()) {
     if (browser && source.module.serverOnly) {
       const importer = importers.get(source.name);
@@ -88,13 +89,13 @@ export function readProgram({ file, folders, library, browser }) {
         add(name, path);
       } else if (browser && !conditional && serverLibrary.test(name)) {
         throw new CinchError(
-          `\`${name}\` works with files, sockets or processes, which a browser module doesn't have: ${chain(source)} → ${name}.`,
+          `\`${name}\` is for files, sockets or processes, which aren't available in a browser: ${chain(source)} → ${name}.`,
           source.file,
           place,
         );
       } else if (!conditional && !existsSync(join(library, `${name}.cinch`))) {
         throw new CinchError(
-          `There's no module \`${name}\`. I looked in ${[...places, library].join(", ")}.`,
+          `There's no module \`${name}\` in any of these folders: ${[...places, library].join(", ")}.`,
           source.file,
           place,
         );

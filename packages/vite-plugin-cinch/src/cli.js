@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The parts that don't need Vite: declarations for TypeScript, and native tests.
+// The functions that don't depend on Vite: declarations for TypeScript, and native tests.
 
 import { spawn } from "node:child_process";
 import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,11 +16,11 @@ import { CinchError, readProgram } from "./sources.js";
 
 const help = `Usage:
   vite-plugin-cinch types [--check] [--out FILE] [FOLDER]
-      Declares the Cinch modules in FOLDER for TypeScript, in FOLDER/cinch-wasm.d.ts. With
-      --check, it only says whether that file is up to date.
+      Write TypeScript declarations for the Cinch modules in FOLDER, by default to
+      FOLDER/cinch-wasm.d.ts. With --check, only report whether this file is up to date.
   vite-plugin-cinch test [--folder FOLDER]... FILE...
-      Builds Cinch programs for this machine and runs them. Their imports are beside them or
-      in a FOLDER. A program passes if it exits with 0.
+      Build Cinch programs for this machine, and run them. Their imports have to be in the
+      same folder or in one of the FOLDERs. A program passes if its exit status is 0.
 `;
 
 const { values, positionals } = parseArgs({
@@ -70,7 +70,7 @@ function types(folder) {
   const problems = files.flatMap(({ file }, i) => {
     const twin = files.slice(0, i).find((other) => basename(other.file) === basename(file));
     return twin
-      ? [`${file}: ${twin.file} has the same name, and TypeScript can't tell their imports apart.`]
+      ? [`${file}: ${twin.file} has the same name, and their imports can't be distinguished in TypeScript.`]
       : [];
   });
   const modules = files.flatMap(({ file, module }) => {

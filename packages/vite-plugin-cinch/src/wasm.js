@@ -1,5 +1,5 @@
-// Reads the functions that a WebAssembly binary imports and exports, with their types.
-// `WebAssembly.Module.exports` gives only their names.
+// Read the imported and exported functions of a WebAssembly binary, with their types. The result of
+// `WebAssembly.Module.exports` only contains their names.
 
 /**
  * @typedef {{ parameters: string[], results: string[] }} FunctionType

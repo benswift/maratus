@@ -1,11 +1,11 @@
-// What JavaScript sees of a Cinch module: the types that can cross, and what each one is on
-// both sides.
+// The interface of a Cinch module in JavaScript: the types that are supported there, and their
+// representation on both sides.
 
 /** @import { Module, Place } from "./source.js" */
 
 /**
- * @typedef {"none" | "u32" | "u64" | "void" | "f32-array"} Conversion What a result needs
- *   after the call. A number that JavaScript already reads correctly needs nothing.
+ * @typedef {"none" | "u32" | "u64" | "void" | "f32-array"} Conversion The conversion of a
+ *   result after the call. It's `none` if the number is already correct in JavaScript.
  * @typedef {{ typescript: string, wasm: string | null, conversion: Conversion }} Type
  * @typedef {{
  *   name: string,
@@ -17,7 +17,7 @@
  * @typedef {{ handles: string[], functions: Call[] }} Interface
  */
 
-/** An error in a Cinch module, with the place that it's about. */
+/** An error in a Cinch module, with its position. */
 export class SourceError extends Error {
   /** @param {string} message @param {Place} [place] */
   constructor(message, place) {
@@ -40,7 +40,7 @@ const types = {
 };
 const supported = "I32, U32, I64, U64, F32, F64, Unit, F32Array and Handle";
 
-/** The names that an instance has besides the module's functions. */
+/** The names that are defined in every instance, in addition to the functions of the module. */
 const reserved = ["dispose"];
 
 /**
@@ -57,8 +57,8 @@ export function describe(module) {
     for (;;) {
       const last = /** @type {string} */ (seen.at(-1));
       if (last === "Handle") {
-        // A name for a handle is a type of its own in TypeScript, so that a field can't be
-        // passed where a font belongs.
+        // A type alias for a handle is a separate type in TypeScript, so that a field can't be
+        // passed where a font is required.
         handles.add(name);
         return { typescript: name, wasm: "i32", conversion: "u32" };
       }
@@ -68,7 +68,7 @@ export function describe(module) {
       seen.push(next);
     }
     throw new SourceError(
-      `\`${name}\` can't cross between Cinch and JavaScript. These can: ${supported}, and a \`type\` in this module that's another name for one of them.`,
+      `The type \`${name}\` isn't supported in JavaScript. The supported types are ${supported}, and a \`type\` in this module that's an alias of one of them.`,
       place,
     );
   };
@@ -77,13 +77,13 @@ export function describe(module) {
   const names = new Set();
   const functions = module.exports.map(({ name, signature, docs, place }) => {
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
-      throw new SourceError(`"${name}" isn't a name in JavaScript.`, place);
+      throw new SourceError(`"${name}" isn't a valid name in JavaScript.`, place);
     }
     if (reserved.includes(name) || names.has(name)) {
       throw new SourceError(
         names.has(name)
           ? `There are two exports called "${name}".`
-          : `Every instance has a \`${name}\` already.`,
+          : `\`${name}\` is already defined in every instance.`,
         place,
       );
     }
@@ -92,7 +92,7 @@ export function describe(module) {
       const resolved = resolve(type, place);
       if (resolved.conversion === "f32-array") {
         throw new SourceError(
-          `\`${type}\` can only be a result. JavaScript writes to the numbers that it gets, and passes the handle that they belong to.`,
+          `\`${type}\` is only supported as a result. To pass numbers from JavaScript, write them to the view of an existing block, and pass the handle of this block.`,
           place,
         );
       }
@@ -102,14 +102,14 @@ export function describe(module) {
   });
   if (functions.length === 0) {
     throw new SourceError(
-      'Nothing here is for JavaScript. Export a function with `foreign export ccall "name" name: …`.',
+      'There are no exports for JavaScript in this module. Export a function with `foreign export ccall "name" name: …`.',
     );
   }
   return { handles: [...handles], functions };
 }
 
 /**
- * A parameter's name in TypeScript: `glow-at` becomes `glowAt`.
+ * The name of a parameter in TypeScript: `glow-at` is converted to `glowAt`.
  * @param {string | null} name @param {number} index
  */
 function identifier(name, index) {
@@ -128,8 +128,8 @@ const keywords = new Set(
 );
 
 /**
- * Compares what the text says with what the compiler made. They only differ if this plugin
- * read the module wrongly.
+ * Compare the types in the source with those in the compiled module. A difference means that the
+ * source wasn't parsed correctly by this plugin.
  * @param {Interface} described
  * @param {Map<string, import("./wasm.js").FunctionType>} compiled
  */

@@ -13,7 +13,7 @@ const tsc = fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.m
 const types = (/** @type {string[]} */ ...args) =>
   spawnSync(process.execPath, [cli, "types", ...args], { encoding: "utf8" });
 
-test("TypeScript checks the calls from the declarations, without Vite or the compiler", () => {
+test("calls are checked with the declarations, without Vite or the compiler", () => {
   const site = project({
     "tsconfig.json": JSON.stringify({
       compilerOptions: {
@@ -65,7 +65,7 @@ module.previous();
   assert.match(types("--check", folder).stderr, /out of date/);
 });
 
-test("two modules with one name are an error, because TypeScript can't tell them apart", () => {
+test("two modules with the same name are an error", () => {
   const site = project({ "a/same.cinch": counter, "b/same.cinch": counter });
   const { status, stderr } = types(site.root);
   assert.equal(status, 1);

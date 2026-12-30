@@ -16,8 +16,8 @@ const runtime = fileURLToPath(new URL("./runtime.js", import.meta.url));
 
 /**
  * @param {object} [options]
- * @param {string[]} [options.folders] where a module's imports can be, besides its own
- *   folder. They're relative to Vite's root.
+ * @param {string[]} [options.folders] the folders for imports, in addition to the folder of the
+ *   module. They're relative to the root of the Vite project.
  * @returns {Plugin}
  */
 export default function cinch({ folders = [] } = {}) {
@@ -27,7 +27,7 @@ export default function cinch({ folders = [] } = {}) {
   let logger;
   /** @type {ReturnType<typeof findTools> | undefined} */
   let tools;
-  /** @type {Map<string, Promise<unknown>>} the last compilation of each module */
+  /** @type {Map<string, Promise<unknown>>} the latest compilation of each module */
   const running = new Map();
 
   /** @param {string} file */
@@ -83,9 +83,9 @@ export default function cinch({ folders = [] } = {}) {
       const file = id.slice(0, -"?wasm".length);
       try {
         const program = read(file);
-        // An edit to any of them compiles the module again.
+        // The module is compiled again after a change in any of these files.
         for (const { file } of program.sources.values()) this.addWatchFile(file);
-        // A second request for the same module waits for the first, and finds its result.
+        // A second request for the same module waits for the first one, and uses its result.
         const result = (running.get(file) ?? Promise.resolve()).then(
           () => build(file, program),
           () => build(file, program),
@@ -111,7 +111,7 @@ export default function cinch({ folders = [] } = {}) {
 }
 
 /**
- * An error with its place, for Vite to show with the lines around it.
+ * An error with its position, so that the lines around it are displayed by Vite.
  * @param {unknown} error @param {string} entry @param {string} root
  */
 function report(error, entry, root) {

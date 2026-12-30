@@ -1,4 +1,4 @@
-// Makes small projects outside this repository, to test the plugin as a stranger would use it.
+// Create small projects outside this repository, to test the plugin in the same way as it's used.
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,11 +13,12 @@ import cinch from "../src/index.js";
 const plugin = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * @param {Record<string, string>} files by their paths in the project
- * @param {{ folders?: string[] }} [options] for the plugin
+ * @param {Record<string, string>} files the content of each file, by its path in the project
+ * @param {{ folders?: string[] }} [options] the options of the plugin
  */
 export function project(files, options) {
-  // On macOS the temporary folder is behind a link, and Vite knows files by their real paths.
+  // On macOS, the path of the temporary folder contains a symbolic link, and files are identified
+  // by their real paths in Vite.
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vite-plugin-cinch-")));
   after(() => rmSync(root, { recursive: true, force: true }));
   const write = (/** @type {Record<string, string>} */ files) => {
@@ -42,7 +43,7 @@ export function project(files, options) {
       after(() => server.close());
       return server.listen();
     },
-    /** Loads a module in Node, as a test runner or a server-side renderer does. */
+    /** Load a module in Node, as in a test runner or a server-side renderer. */
     async load(/** @type {string} */ path) {
       const server = await createServer({
         ...config,
@@ -55,8 +56,8 @@ export function project(files, options) {
   };
 }
 
-/** A module that counts, in memory that lasts from one call to the next. */
-export const counter = `-- Counts, for the tests of the plugin.
+/** A module with a counter, in memory that remains allocated between calls. */
+export const counter = `-- A counter for the tests of the plugin.
 
 import browser/memory (F32Array, Handle, after, read, write)
 import browser/memory as memory
@@ -67,14 +68,14 @@ import steps/size (step)
 type Counter = Handle
 
 -- | A counter that starts at \`first\`.
--- It has room for as many counts as \`how-many\` says.
+-- There is space for \`how-many\` counts.
 create: (first: F32) -> (how-many: I32) -> [Global, IO] Counter
 create first how-many = do
   block <- memory/allocate (wrapping-add-i64 (i32-to-i64 how-many) 1)
   write block first
   memory/to-handle block
 
--- | Counts once more.
+-- | Increase the count.
 next: (counter: Counter) -> [IO] F32
 next counter = do
   let block = memory/from-handle counter
@@ -98,7 +99,7 @@ foreign export ccall "largest" largest: Unit -> U32
 foreign export ccall "wide" wide: U64 -> U64
 `;
 
-export const size = (/** @type {string} */ step) => `-- How far the counter goes at each step.
+export const size = (/** @type {string} */ step) => `-- The number that is added in each step.
 
 export step
 
