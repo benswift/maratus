@@ -1170,9 +1170,9 @@ const parts = {
       "/nothing",
       "/people/new/edit",
       "/events/x/programme",
-      "/people/%00",
     ])
       await expect(path, 404);
+    await expect("/people/%00", 400);
     for (const query of [
       "page=99999999999999999999",
       "page=9223372036854775807",

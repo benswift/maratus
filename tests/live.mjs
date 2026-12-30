@@ -394,6 +394,7 @@ for (const [name, fields, code] of [["900 fields", 900, null], ["1,100 fields", 
 // Requests that no browser sends
 
 check("not HTTP", (await raw("hello\r\n\r\n")).includes("400"));
+check("a path with the character U+0000", (await raw("GET /a%00b HTTP/1.1\r\nHost: x\r\n\r\n")).includes("400"));
 check("headers too long", /4(13|31|00)/.test(await raw(`GET / HTTP/1.1\r\nHost: x\r\nA: ${"b".repeat(40_000)}\r\n\r\n`)));
 check("body too long", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999\r\n\r\n")).includes("413"));
 for (const [name, body, kind, passes] of [
