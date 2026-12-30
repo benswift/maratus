@@ -192,6 +192,16 @@ async function seen(page, ...places) {
   return Promise.all(places.map((place) => page.run(colourOf, picture, ...place)));
 }
 
+/** What `look` finds once it's right, or after 5 seconds. A picture of the window can be older
+ * than what the page has just drawn. */
+async function settled(look, isRight) {
+  const end = performance.now() + 5000;
+  for (;;) {
+    const found = await look();
+    if (isRight(found) || performance.now() > end) return found;
+  }
+}
+
 /** How well one colour can be read on another, from 1 to 21, as the accessibility guidelines have it */
 function contrast(...colours) {
   const [darker, lighter] = colours
@@ -271,8 +281,9 @@ const everywhere = {
     const loaded = () =>
       performance.getEntriesByType("resource").some(({ name }) => name.endsWith("%27s%20plan.svg"));
     await page.until(loaded);
-    const [behind] = await seen(page, [1200, 100]);
-    check("a background has the whole slide", behind.join() === "29,111,214,255", behind);
+    const isBlue = ([colour]) => colour.join() === "29,111,214,255";
+    const behind = await settled(() => seen(page, [1200, 100]), isBlue);
+    check("a background has the whole slide", isBlue(behind), behind);
   },
 
   async "every slide has the same columns"({ check, open }) {
@@ -467,9 +478,11 @@ const everywhere = {
     const time = () => document.querySelector(".present .deck-timer span").textContent;
     check("it waits", (await page.run(time)) === "2:00");
     await page.click(".present .deck-timer button[value=start]");
-    await page.until(
-      () => document.querySelector(".present .deck-timer span").textContent === "1:58",
-    );
+    await page.until(() => {
+      const shown = document.querySelector(".present .deck-timer span").textContent;
+      const [minutes, seconds] = shown.split(":").map(Number);
+      return 60 * minutes + seconds <= 118;
+    });
     check("it counts down", true);
     await page.press("t");
     check(
@@ -494,11 +507,8 @@ const onlyInChrome = {
       for (const surface of ["board", "slide"]) {
         await (surface === "slide" ? page.press("W", { shift: true }) : page.press("w"));
         await drag(page, [100, 600], [500, 600]);
-        // While all these pages open at once, a picture can be older than the line.
-        const end = performance.now() + 5000;
-        let found;
-        do found = contrast(...(await seen(page, [300, 600], [300, 560])));
-        while (found <= 7 && performance.now() < end);
+        const line = async () => contrast(...(await seen(page, [300, 600], [300, 560])));
+        const found = await settled(line, (one) => one > 7);
         const on = `on the ${surface} with ${Object.values(media).join(" and ")}`;
         check(on, found > 7, `a contrast of ${found}`);
       }
@@ -542,15 +552,13 @@ const onlyInChrome = {
     for (const scheme of ["light", "dark"]) {
       const media = { "prefers-color-scheme": scheme };
       const readable = async (page, what, selector) => {
-        const end = performance.now() + 5000;
-        let worst;
-        do {
+        const isRight = (contrast) => contrast > 3 && contrast <= 21;
+        const worst = await settled(async () => {
           const found = await page.run(texts, selector);
           const behind = await seen(page, ...found.map(({ at }) => at));
-          worst = Math.min(...found.map(({ colour }, i) => contrast(colour, behind[i])));
-        } while (!(worst > 3 && worst <= 21) && performance.now() < end);
-        const on = `${what} in ${scheme} colours`;
-        check(on, worst > 3 && worst <= 21, `a contrast of ${worst}`);
+          return Math.min(...found.map(({ colour }, i) => contrast(colour, behind[i])));
+        }, isRight);
+        check(`${what} in ${scheme} colours`, isRight(worst), `a contrast of ${worst}`);
       };
       const notes = await open("/castles/?showNotes=true#/1", { media });
       await readable(notes, "the notes", ".speaker-notes p");

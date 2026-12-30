@@ -197,9 +197,9 @@ async function noting(browser) {
         good[name] = function () { calls.push(`${this.el.id} ${name}${name.endsWith("ed") && this.el.dataset.count ? ` ${this.el.dataset.count}` : ""}`); };
       window.maratusHooks = { good, bad: { mounted() { window.push = this.pushEvent; throw new Error("not mounted"); }, updated() { throw new Error("not updated"); } } };
       // The page asks every 30 seconds whether the server is still there, and waits as long.
-      for (const name of ["setTimeout", "setInterval"]) {
+      for (const [name, short] of [["setInterval", 300], ["setTimeout", 3000]]) {
         const real = window[name];
-        window[name] = (what, time, ...given) => real(what, time === 30_000 ? 300 : time, ...given);
+        window[name] = (what, time, ...given) => real(what, time === 30_000 ? short : time, ...given);
       }
     });
     await page.before(`() => document.addEventListener("readystatechange", () => document.readyState === "interactive" && (${first})())`);
@@ -317,7 +317,7 @@ async function noting(browser) {
   const silent = await page.until(() => document.documentElement.dataset.live === "disconnected");
   process.kill(server.pid, "SIGCONT");
   await page.until(answered);
-  check("notes: a server that doesn't answer any more counts as gone", silent < 3000 && (await page.run(() => window.mark)) === "still here", `after ${silent} ms`);
+  check("notes: a server that doesn't answer any more counts as gone", silent < 8000 && (await page.run(() => window.mark)) === "still here", `after ${silent} ms`);
   const told = (await page.run(() => calls)).join();
   const back = "good beforeUpdate,good updated 0,gone mounted,good reconnected 0,gone reconnected", sent = "good beforeUpdate,gone beforeUpdate,good updated 1,gone destroyed";
   check("notes: a hook hears of that too", new RegExp(`^good disconnected \\d+,${back},${sent}$`).test(told), told);

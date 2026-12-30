@@ -19,7 +19,8 @@ export function tap() {
     late: 0,
     /** Gets each message, and a function that passes it on to the page. */
     hear: (_data, pass) => pass(),
-    /** None gets here until this is over. */
+    /** None gets here until this is over, apart from the empty ones, which only say that the
+     *  server is still there. */
     hold(state) {
       isHeld = state;
       now?.flush();
@@ -49,6 +50,7 @@ export function tap() {
       if (isCut) return;
       this.#real = new Real(address);
       this.#real.onmessage = ({ data }) => {
+        if (isHeld && !data) return this.onmessage({ data });
         this.#queue.push(data);
         const arrive = () => {
           this.#due++;
