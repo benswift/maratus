@@ -791,8 +791,10 @@ def code(home: Path) -> None:
     }
     assert all(text != source for text, _, _ in mistakes.values())
     mistakes["a mistake in the syntax"] = (source + "\nx = (1 +\n", "", source.count("\n") + 3)
-    # Compiling is slow, so everything that can happens at the same time.
-    with ThreadPoolExecutor(min(32, os.cpu_count() or 1)) as pool:
+    # Compiling is slow, so everything that can happens at the same time, but no more than JOBS
+    # programs, with the one that's built here.
+    jobs = int(os.environ.get("JOBS") or min(32, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max(1, jobs - 1)) as pool:
         shutil.copytree(site, home / "tested")
         tested = pool.submit(run, home / "tested", "test")
         shutil.copytree(site, home / "crashed")

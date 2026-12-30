@@ -8,9 +8,9 @@
 # `programs` for the others. guides does what the guides say, and only runs by its name.
 # data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
 # guides need a Chrome, which CHROME can name. browser, decks and fields also use a Firefox if
-# there's one. JOBS is how many of the programs are compiled at the same time, one for each
-# processor but 12 at most unless it's set. Each takes 1 GB of memory. With fewer than 12
-# processors, tests that measure, use a browser or compile by themselves run one at a time.
+# there's one. JOBS is how many of the programs are compiled at the same time. Unless it's set,
+# that's one for each processor and for each 3 GB of memory, but 12 at most. With fewer than 12,
+# tests that measure, use a browser or compile by themselves run one at a time.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
@@ -20,7 +20,13 @@ mkdir -p "$bin"
 # pipe has a single line, for a test that runs alone. A folder can't do that: with the mkdir of
 # Ubuntu 26.04, two processes can both make the same one.
 processors=$(getconf _NPROCESSORS_ONLN)
-jobs=${JOBS:-$((processors < 12 ? processors : 12))}
+# A compile needs 2 GB, and what the tests start comes on top. The first command is for macOS.
+memory=$(sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal/ { printf "%.0f", $2 * 1024 }' /proc/meminfo)
+most=$((memory < 6000000000 ? 1 : memory / 3000000000))
+[ "$most" -le 12 ] || most=12
+jobs=${JOBS:-$((processors < most ? processors : most))}
+# For tests that compile several programs by themselves
+export JOBS="$jobs"
 pipes=$(mktemp -d "$bin/pipes.XXXXXX")
 mkfifo "$pipes/jobs" "$pipes/alone"
 exec 3<>"$pipes/jobs" 4<>"$pipes/alone"
@@ -39,7 +45,7 @@ program() {
 }
 
 alone() {
-    if [ "$processors" -ge 12 ]; then
+    if [ "$jobs" -ge 12 ]; then
         "$@"
         return
     fi
