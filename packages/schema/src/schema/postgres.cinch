@@ -1,6 +1,6 @@
--- What PostgreSQL makes of a project's migrations and statements. Its catalog has the tables, and
--- the types of what a statement takes and gives. `schema/postgres/values` and
--- `schema/postgres/uses` read the rest in the tree of the statement.
+-- Reading the migrations and statements of a project with PostgreSQL. The tables, and the types of
+-- the parameters and results of statements, are in the system catalog. Everything else is read from
+-- the syntax tree of the statement in `schema/postgres/values` and `schema/postgres/uses`.
 import algebra/semigroup
 import category/functor ((<$>))
 import data/list (concat, indexed, nub, zip, zip3)
@@ -30,8 +30,8 @@ import schema/postgres/values (
 
 export facts-of, facts-beside
 
--- | The tables and statements of a project, from the names and texts of its migrations and the
--- text of its statements.sql.
+-- | The tables and statements of a project, from the names and texts of the migrations and the text
+-- of statements.sql.
 facts-of: List (String, String) -> (statements: String) -> [IO] Result (List Problem) Facts
 facts-of files statements = do
   let (asked, misread) = source/read "statements.sql" statements
@@ -43,8 +43,9 @@ facts-of files statements = do
   _ <-? problems-or-none (alike-rows asked.statements tables stated)
   Ok (Facts { tables, statements = stated, sqlite = [], shape = "", postgres = steps files })
 
--- | The same for a project that has SQLite as well, whose facts are these. PostgreSQL has to have
--- the same tables, and statements that give the same types.
+-- | The same for a project that also has migrations for SQLite, with the result for that database.
+-- The tables have to be the same on PostgreSQL, and the results of the statements have to have the
+-- same types.
 facts-beside: Facts -> List (String, String) -> (statements: String) -> [IO] Result (List Problem) Facts
 facts-beside facts files statements = do
   let
@@ -56,16 +57,16 @@ facts-beside facts files statements = do
   _ <-? problems-or-none (append (differences facts.tables tables) (concat-map (\(at, (one, its)) -> other-types said at one its) (indexed both)))
   Ok (Facts { ..facts, tables = on-both facts.tables tables, postgres = steps files })
 
--- | What PostgreSQL finds wrong with a statement that SQLite accepts.
+-- | The errors on PostgreSQL in a statement that is valid on SQLite.
 other-types: Said -> Nat -> Asked -> Statement -> List Problem
 other-types said at one its =
   let wrong = \line why -> problem one.place.file line (one.name <> ": " <> why)
   in case (lookup (statement-name at) said.mistakes, types-of said at) of
-    (Some found, _) -> [wrong (line-in one found.line) ("PostgreSQL says " <> with-names (parameters-in one.sql) found.what)]
+    (Some found, _) -> [wrong (line-in one found.line) ("error on PostgreSQL: " <> with-names (parameters-in one.sql) found.what)]
     (_, Some (_, given)) -> filter-map (\(value, type-of) ->
       if holds-by type-of == Some (plain value.holds) then None
         else Some (wrong one.place.line (value.name <> " is " <> type-of <> " on PostgreSQL, and has to be " <> type-on-postgres value.holds))) (zip its.gives given)
-    _ -> [wrong one.place.line "PostgreSQL has said nothing about it"]
+    _ -> [wrong one.place.line "there's no result from PostgreSQL for this statement"]
 
 problems-or-none: List Problem -> Result (List Problem) Unit
 problems-or-none problems = if is-empty problems then Ok () else Err problems
@@ -78,7 +79,7 @@ named file = maybe file identity (without-end ".sql" (maybe file identity (last 
 
 -- Tables
 
--- | A column of a table or a view, as the catalog has it.
+-- | A column of a table or a view, as in the system catalog.
 data Stored = {
   number: String,
   table: String,
@@ -133,7 +134,8 @@ tables-in said comments =
   in all-of (map (\name -> (\found -> Table { name, comment = comment name, columns = found, references = references name, rules = rules name })
     <$> all-of (map column-of (filter (\one -> one.table == name) all))) (nub (map (\one -> one.table) all)))
 
--- | What the values of a statement can refer to. A view can use those that were there before it.
+-- | The context for the values in a statement. For a view, it contains the relations that were
+-- created before the view.
 around-in: Said -> Around
 around-in said =
   let
@@ -159,7 +161,7 @@ statement-of said around notes (at, one) =
     names = parameters-in one.sql
   in case (lookup (statement-name at) said.mistakes, types-of said at) of
     (Some found, _) -> Err [problem one.place.file (line-in one found.line) (one.name <> ": " <> with-names names found.what)]
-    (_, None) -> Err [wrong ": PostgreSQL has said nothing about it"]
+    (_, None) -> Err [wrong ": there's no result from PostgreSQL for this statement"]
     (_, Some (taken, given)) ->
       let
         trees = trees-in (maybe "" identity (lookup (statement-name at) (pairs-of said "tree")))
@@ -201,19 +203,21 @@ listed words = if words == "" then [] else split "," words
 relations-of: Said -> List (String, (String, Bool))
 relations-of said = nub (map (\one -> (one.number, (one.table, one.is-view))) (stored-in said))
 
--- | The line in statements.sql. The first one that PostgreSQL gets has the name for it.
+-- | The line in statements.sql. The first line that is sent to PostgreSQL contains the name for the
+-- statement.
 line-in: Asked -> Option Nat -> Nat
 line-in one line = case line of
   Some number | number > 2 -> one.first + saturating-sub number 2
   _ -> one.first
 
--- | PostgreSQL's words with the names of the parameters, which it only knows by their numbers.
+-- | An error message from PostgreSQL with the names of the parameters, for which there are only
+-- numbers in the original.
 with-names: List String -> String -> String
 with-names names what =
   let
     said = foldl (\words (at, name) -> replace ("$" <> string/from-nat (at + 1)) name words) what (reverse (indexed names))
     unclear = head (filter (\name -> said == "could not determine data type of parameter " <> name) names)
-  in maybe said (\name -> said <> ". Say it where it stands first, as in CAST(" <> name <> " AS bigint)") unclear
+  in maybe said (\name -> said <> ". Add the type at the first use, as in CAST(" <> name <> " AS bigint)") unclear
 
 without-sign: String -> String
 without-sign name = maybe name identity (without-start ":" name)
@@ -229,12 +233,12 @@ value-of wrong (name, type-of, known) =
     (Some Words, Typed (OneOf table column)) -> value (OneOf table column)
     (Some holds, _) -> value holds
 
--- | What's wrong with the names of a statement, its parameters and its results.
+-- | The errors in the names of a statement, the parameters and the results.
 misnamed: (wrong: String -> Problem) -> Asked -> (takes: List String) -> (gives: List String) -> List Problem
 misnamed wrong one takes gives = map wrong (concat
   [if is-value-name one.name then [] else [": a name has small letters and digits, with dashes between the words, and isn't a word that Cinch reserves"]
   , if maybe True is-value-name one.row then [] else [": \"-- row:\" takes a name like those of statements and tables"]
-  , if is-empty one.takes && is-empty one.gives then [] else [": \"-- takes:\" and \"-- gives:\" are for SQLite. PostgreSQL knows the types, and a CAST gives a value another one"]
+  , if is-empty one.takes && is-empty one.gives then [] else [": \"-- takes:\" and \"-- gives:\" are only for SQLite. On PostgreSQL, the types are known, and can be changed with a CAST"]
   , map (\name -> ": the parameter " <> name <> " needs a name, as in :id") (filter (\name -> without-start ":" name == None) takes)
   , map (\name -> ": two parameters would be the field \"" <> name <> "\". Give one of them another name") (twice (map field-name takes))
   , if length gives < 2 then [] else append
@@ -247,8 +251,8 @@ twice names = case names of
   [] -> []
   name : rest -> if elem name rest then name : filter (_ /= name) (twice rest) else twice rest
 
--- | Statements that give their rows the same name have to give the same columns, and so do those
--- that call them after a table.
+-- | Statements with the same name for their rows have to have the same columns. This also applies
+-- if the rows are named after a table.
 alike-rows: List Asked -> List Table -> List Statement -> List Problem
 alike-rows asked tables statements =
   let

@@ -1,5 +1,5 @@
--- Whether a statement says of each table that it uses who may see its rows: with a `may_see`
--- that every row has to pass, or with a line such as `-- open: account`.
+-- Checking that each statement defines who may see the rows of every table in it: with a `may_see`
+-- as a condition for every row, or with a line such as `-- open: account`.
 import algebra/semigroup
 import data/list (concat, find-map)
 
@@ -10,32 +10,32 @@ import schema/pieces (are-seen, mark-name)
 
 export Use (..), with-policies
 
--- | A table or a view in a FROM, or a table that's changed.
+-- | A table or a view in a FROM, or a table that is changed.
 data Use = {
   table: String,
-  -- | What the statement calls it.
+  -- | The alias in the statement.
   alias: String,
   is-view: Bool,
-  -- | Whether each of its rows has to pass a `may_see`.
+  -- | Whether there is a `may_see` as a condition for each row.
   is-seen: Bool,
-  -- | The names of all that are about it, wherever they are.
+  -- | The names of all `may_see` for this table, wherever they are.
   about: List String,
 }
 
--- | The parts of a statement with the table that each `may_see` is about. `open` has the tables
--- that anybody may see all of.
+-- | The parts of a statement with the table for each `may_see`. `open` contains the tables of which
+-- anybody may see all rows.
 with-policies: (wrong: String -> Problem) -> (open: List String) -> (sql: String) -> List Use -> List Piece -> Checked (List Piece)
 with-policies wrong open sql uses pieces =
   let
     tables = filter (\use -> not use.is-view) uses
-    lost = \alias -> wrong (": may_see(" <> (if alias == "" then "" else alias <> ".") <> "id) is about no table of the statement")
+    lost = \alias -> wrong (": may_see(" <> (if alias == "" then "" else alias <> ".") <> "id) doesn't refer to a table of the statement")
     placed-all = all-of (placed tables lost 0 pieces)
     problems = concat
-      [if are-seen sql pieces then [] else [wrong ": may_see takes the id of a table, as in may_see(person.id)"]
+      [if are-seen sql pieces then [] else [wrong ": the argument of may_see has to be the ID of a table, as in may_see(person.id)"]
       , case placed-all of
           Err some -> some
           Ok _ -> []
-      , map (\name -> wrong (" has the line \"-- open: " <> name <> "\", and doesn't use " <> name)) (filter (\name -> not (any (\use -> use.table == name) uses)) open)
+      , map (\name -> wrong (" has the line \"-- open: " <> name <> "\", but " <> name <> " isn't used in it")) (filter (\name -> not (any (\use -> use.table == name) uses)) open)
       , map (unsaid wrong) (filter (\use -> not use.is-seen && not (elem use.table open)) uses)
       ]
   in if is-empty problems then placed-all else Err problems
@@ -48,13 +48,13 @@ placed uses lost at pieces = case pieces of
     in maybe (Err [lost alias]) Ok about : placed uses lost (at + 1) rest
   piece : rest -> Ok piece : placed uses lost at rest
 
--- | What's wrong if nothing says who may see a table.
+-- | The error message if it isn't defined who may see a table.
 unsaid: (wrong: String -> Problem) -> Use -> Problem
 unsaid wrong use =
   let
     line = "the line \"-- open: " <> use.table <> "\" if everybody may"
     policy = "may_see(" <> use.alias <> ".id)"
   in wrong (case () of
-    _ | use.is-view -> " uses the view " <> use.table <> ", and may_see can only be about a table. Use the tables themselves, or add " <> line <> " see all of it"
-    _ | not (is-empty use.about) -> ": " <> policy <> " keeps no rows out where it is. Put it after WHERE, or after the ON of the join that adds " <> use.alias <> ", with AND between it and the other conditions"
-    _ -> " doesn't say who may see " <> use.alias <> ". Add " <> policy <> " to its conditions, or " <> line)
+    _ | use.is-view -> ": may_see isn't possible for the view " <> use.table <> ". Use the tables themselves, or add " <> line <> " see all of it"
+    _ | not (is-empty use.about) -> ": " <> policy <> " has no effect at this position. Put it after WHERE, or after the ON of the join with " <> use.alias <> ", with AND between it and the other conditions"
+    _ -> ": there's no rule for who may see " <> use.alias <> ". Add " <> policy <> " to the conditions, or " <> line)

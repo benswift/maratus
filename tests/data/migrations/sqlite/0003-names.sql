@@ -1,4 +1,4 @@
--- Tables with names that Cinch or maratus/data/table use for something else.
+-- Tables with names that are used for something else in Cinch or maratus/data/table.
 
 CREATE TABLE field (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7,7 +7,7 @@ CREATE TABLE field (
 
 CREATE TABLE option (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- Texts that can't be names as they are
+    -- Values that can't be used as names without a change
     type TEXT NOT NULL CONSTRAINT option_type_check CHECK (type IN ('', '2026', 'case', 'Not yet!')),
     field_id INTEGER REFERENCES field (id)
 ) STRICT;

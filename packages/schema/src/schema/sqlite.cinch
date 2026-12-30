@@ -1,8 +1,9 @@
--- What SQLite makes of a project's migrations and statements.
+-- Reading the migrations and statements of a project with SQLite.
 --
--- The migrations run on a database in memory, and cinch-sqlite's checker says what's in it and
--- which types the parameters and results of a statement have. This says which of its columns
--- hold more than a number or a text: an id, a flag, a day, a moment or one of some texts.
+-- The migrations are run in a database in memory. The tables, and the types of the parameters and
+-- results of statements, are determined with the checker of cinch-sqlite. This module adds which
+-- columns contain more specific values than a number or a string: an ID, a boolean, a date, a
+-- timestamp, or one of several strings.
 import algebra/semigroup
 import data/list (concat, indexed, length-nat, nub, sort-by)
 import data/string as string
@@ -41,8 +42,8 @@ import sqlite as sqlite
 
 export facts-of
 
--- | The tables and statements of a project, from the names and texts of its migrations and the
--- text of its statements.sql.
+-- | The tables and statements of a project, from the names and texts of the migrations and the text
+-- of statements.sql.
 facts-of: List (String, String) -> (statements: String) -> [IO] Result (List Problem) Facts
 facts-of files statements = do
   opened <- sqlite/open-in-memory
@@ -80,7 +81,7 @@ facts-on db files statements = do
     { tables, statements = stated, shape = maybe "" identity migrations.shape, postgres = []
     , sqlite = map (\one -> Migration { name = one.name, checksum = one.checksum, fingerprint = one.fingerprint, sql = one.sql }) migrations.steps })
 
--- | Do something with the database, and explain what goes wrong.
+-- | Run an action with the database, and convert an error to a problem.
 explained: [IO] Result Error a -> [IO] Result (List Problem) a
 explained action = do
   outcome <- action
@@ -89,7 +90,7 @@ explained action = do
 unless-any: List source/Problem -> Result (List Problem) Unit
 unless-any found = if is-empty found then Ok () else Err (map from-checker found)
 
--- | What stands for the policies in a statement.
+-- | The declaration of the function `may_see` for the checker.
 may-see: Declared
 may-see =
   let any = values/Held { holds = values/Anything, typed = None, nullable = False }
@@ -118,7 +119,7 @@ table-of rules all comments raises table =
       _ -> []
     columns = all-of (map (column-of all table allowed comments) table.columns)
   in if not table.strict then Err [problem "migrations/sqlite" 0
-      (table.name <> " isn't STRICT, so SQLite would also take a text for a number. End its CREATE TABLE with \") STRICT;\"")]
+      (table.name <> " isn't STRICT, so a string could also be stored in place of a number. End the CREATE TABLE with \") STRICT;\"")]
     else case columns of
       Err problems -> Err problems
       Ok found -> Ok (Table
@@ -158,7 +159,7 @@ holds-in all table allowed texts column = case (schema/holds column, parent-of a
     _ -> Words)
   _ -> None
 
--- | The table whose `id` a column has: its own, or the one that it refers to.
+-- | The table to whose `id` a column refers: the table itself, or the one in the foreign key.
 parent-of: Schema -> schema/Table -> schema/Column -> Option String
 parent-of all table column =
   if column.name == "id" && keys table == ["id"] then Some table.name
@@ -177,8 +178,8 @@ is-day column condition = case condition of
     _ -> False
   _ -> False
 
--- | The names that a program gets when a write breaks a rule of the table, each with the column to
--- blame. `maratus/data/sqlite` makes the same names of SQLite's messages.
+-- | The names of the constraints in the errors for a program, each with the column for the message.
+-- The same names are extracted from the messages of SQLite in `maratus/data/sqlite`.
 rules-of: schema/Table -> List Column -> (raises: List (String, String)) -> List Constraint
 rules-of table columns raises =
   let
@@ -191,8 +192,8 @@ rules-of table columns raises =
     more = filter (\(name, _) -> is-none (lookup name others)) raised-here
   in map (\(name, column) -> Constraint { name, column, usual = name }) (sort-by-name (append others more))
 
--- | What the triggers say when they stop a change, as in `RAISE(ABORT, 'booking_overlap')`, each
--- with its table. That's the name of a rule too.
+-- | The texts of the errors in triggers, as in `RAISE(ABORT, 'booking_overlap')`, each with the
+-- table. These are also names of constraints.
 raised: Ref (Conn ReadWrite) -> [IO] Result Error (List (String, String))
 raised db = do
   triggers <-? sqlite/query db (sqlite/dynamic "SELECT tbl_name, sql FROM sqlite_schema WHERE type = 'trigger'" (\row -> do
@@ -217,10 +218,11 @@ unique-rule table index =
     names = filter-map (\part -> part.column) index.parts
     (_, inside) = span (\one -> not (is-sign "(" one)) (tokens (maybe "" identity index.sql))
   in if length names == length index.parts then map (\name -> (scan/join "_" (concat [[table.name], names, ["key"]]), name)) (last names)
-    -- One on an expression, whose name SQLite says
+    -- An index on an expression, whose name is part of the message from SQLite
     else map (\name -> (index.name, name)) (last (mentioned table inside))
 
--- | What only says that a column holds a flag or a day is no rule, as the type says that too.
+-- | A check isn't included if it only restricts a column to a boolean or a date, because this is
+-- already part of the type.
 check-rule: schema/Table -> List Column -> (String, List Token) -> Option (String, String)
 check-rule table columns (name, words) =
   let about = mentioned table words
@@ -234,7 +236,7 @@ check-rule table columns (name, words) =
         column = scan/string-downcase-ascii first
       in if is-flag || (holds == Some Day && text-of == [column, "is", "date", "(", column, ")"]) then None else Some (name, first)
 
--- | The columns of a table that some words name, apart from the names of functions.
+-- | The columns of a table that are mentioned in some tokens, apart from the names of functions.
 mentioned: schema/Table -> List Token -> List String
 mentioned table words = case words of
   [] -> []
@@ -243,8 +245,9 @@ mentioned table words = case words of
     Some column -> column.name : mentioned table rest
     None -> mentioned table rest
 
--- | Each CHECK: its name, and the words in its brackets. SQLite calls one without a name by its
--- condition. `depth` counts the brackets that are open in a CHECK, and `inside` is backwards.
+-- | Each CHECK: the name, and the tokens inside the brackets. A check without a name is identified
+-- by the condition in SQLite. `depth` is the number of brackets that are open in a CHECK, and
+-- `inside` is in reverse order.
 checks-in: (sql: String) -> (name: Option String) -> (depth: Nat) -> (inside: List Token) -> List Token -> List (String, List Token)
 checks-in sql name depth inside words = case words of
   [] -> []
@@ -259,8 +262,9 @@ checks-in sql name depth inside words = case words of
   check : open : rest | is-word "CHECK" check && is-sign "(" open -> checks-in sql name 1 [] rest
   one : rest -> checks-in sql (if is-sign "," one then None else name) 0 [] rest
 
--- | What the checker is told of the columns that hold more than a number or a text. It follows
--- them to the parameters and results of statements, and says these types when they don't fit.
+-- | The columns with more specific values than a number or a string, for the checker. These types
+-- are then also determined for the parameters and results of statements, and are used in the error
+-- messages if they don't match.
 typings: Table -> List (Typing, Holds)
 typings table = filter-map (\column ->
   let of-class class = Some (Typing
@@ -289,18 +293,18 @@ statement-of rules all types notes one =
     pieces = case map uses-in (read rules (marked 0 (tokens one.sql))) of
       Some found | not found.is-strange ->
         with-policies wrong (maybe [] (\its -> its.open) note) one.sql (map (in-schema all) found.uses) parts
-      _ -> Err [wrong " has something in it that this can't read, so it can't tell who may see what"]
+      _ -> Err [wrong " contains syntax that isn't supported here, so it can't be checked who may see which rows"]
     made takes gives found = Statement
       { name = one.name, comment = maybe [] (\its -> its.comment) note, is-reading = one.reads-only, takes, gives, row = one.row, pieces = found }
   in both (both (map made (values-of one.takes)) (values-of one.gives)) pieces
 
--- | A use of a table by the name that the migrations have for it.
+-- | The use of a table with the name from the migrations.
 in-schema: Schema -> Use -> Use
 in-schema all use = case schema/table-named all use.table of
   Some table -> Use { ..use, table = table.name, is-view = table.shape /= Ordinary }
   None -> Use { ..use, is-view = True }
 
--- | The name of a parameter without what's before it.
+-- | The name of a parameter without the sign before it.
 without-sign: String -> String
 without-sign name = scan/string-drop-while (\letter -> letter == ':' || letter == '@' || letter == '$' || letter == '?') name
 

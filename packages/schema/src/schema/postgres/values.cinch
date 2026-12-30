@@ -1,5 +1,5 @@
--- What the tree of a statement says about its values: which column each is from, and whether it
--- can be NULL. PostgreSQL only says their types.
+-- Information about values from the syntax tree of a statement: the column from which each value is
+-- read, and whether it can be NULL. Only the types are available from PostgreSQL directly.
 import algebra/semigroup
 import data/list (concat, length-nat, nub)
 import data/string as string
@@ -13,50 +13,50 @@ export functions, operators
 
 data Sort
   | Free
-  -- ^ NULL or a parameter, which can stand anywhere
+  -- ^ NULL or a parameter, which are possible for any type
   | Plain
-  -- ^ nothing but its type in the database
+  -- ^ only the type in the database is known
   | Typed Holds
-  -- ^ the id of a row, or one of the texts of a column
+  -- ^ the ID of a row, or one of the strings in a column
   deriving (Eq)
 
 data Known = { sort: Sort, is-optional: Bool }
   deriving (Eq)
 
--- | What's known about the columns of some rows, by their numbers.
+-- | What is known about the columns of some rows, by number.
 type Columns = List (String, Known)
 
--- | What's in the FROM of a query, by its number, and which columns of that (by both numbers)
--- can't be NULL because of a condition.
+-- | The tables in the FROM of a query, by number, and the columns (as a pair of numbers) that can't
+-- be NULL because of a condition.
 data From = { tables: List (String, Columns), sure: List (String, String) }
 
--- | What the values in a tree can refer to.
+-- | The context to which the values in a tree can refer.
 data Around = {
-  -- | The columns of each table and view, by its number.
+  -- | The columns of each table and view, by number.
   relations: List (String, Columns),
-  -- | The names of functions and operators, by their numbers.
+  -- | The names of functions and operators, by number.
   names: List (String, String),
   given: Columns,
-  -- | The query around a value, and then the queries around that one.
+  -- | The query that contains a value, and then the queries that contain that one.
   queries: List From,
   -- | The queries in a WITH.
   withs: List (String, Columns),
-  -- | Whether the query has a GROUP BY, so that every group has a row.
+  -- | Whether there is a GROUP BY in the query, so that there is a row in every group.
   is-grouped: Bool,
 }
 
--- | At the start of a statement.
+-- | The context at the start of a statement.
 nowhere: Around
 nowhere = Around { relations = [], names = [], given = [], queries = [], withs = [], is-grouped = False }
 
--- | Nothing is known about it, so it could also be NULL.
+-- | Nothing is known about the value, so it could also be NULL.
 unknown: Known
 unknown = Known { sort = Plain, is-optional = True }
 
 certain: Known
 certain = Known { sort = Plain, is-optional = False }
 
--- | A value that's one of these.
+-- | A value that is one of these.
 one-of: List Known -> Known
 one-of all = foldl (\one other -> Known
   { is-optional = one.is-optional || other.is-optional
@@ -66,7 +66,7 @@ one-of all = foldl (\one other -> Known
       (sort, another) -> if sort == another then sort else Plain
   }) (Known { sort = Free, is-optional = False }) all
 
--- | A value that's worked out from these, and is only NULL if one of them is.
+-- | A value that is computed from these, and is only NULL if one of them is.
 from-all: List Known -> Known
 from-all all = Known { sort = Plain, is-optional = any (\one -> one.is-optional) all }
 
@@ -79,18 +79,18 @@ all-optional known = all (\one -> one.is-optional) known
 
 -- Functions and operators
 
--- | What gives NULL only if it gets one.
+-- | Functions whose result is only NULL if an argument is NULL.
 functions: List String
 functions = nub (concat [never-null, grouping, picking, faithful])
 
 never-null: List String
 never-null = ["concat", "count", "cume_dist", "dense_rank", "percent_rank", "rank", "row_number"]
 
--- | Aggregates that give NULL if there's no row, or nothing but NULL in them.
+-- | Aggregates whose result is NULL if there are no rows, or only NULL in them.
 grouping: List String
 grouping = ["array_agg", "avg", "bool_and", "bool_or", "every", "max", "min", "string_agg", "sum"]
 
--- | What gives one of the values that it gets.
+-- | Functions whose result is one of the arguments.
 picking: List String
 picking = ["first_value", "lag", "last_value", "lead", "max", "min", "nth_value"]
 
@@ -151,7 +151,7 @@ value around tree = case tree of
           -- EXISTS and ARRAY
           "0" -> certain
           "6" -> certain
-          -- A query in brackets, which gives NULL if it finds no row
+          -- A query in brackets, which is NULL if there are no rows
           "4" -> let found = one-of rows in Known { ..found, is-optional = found.is-optional || not (all has-one-row (part "subselect" fields)) }
           -- ALL, and ANY or IN
           "1" -> from-all (append rows (inside "testexpr"))
@@ -164,7 +164,7 @@ value around tree = case tree of
       _ -> unknown
   _ -> unknown
 
--- | Whether a query always gives one row, because it adds up all that it finds.
+-- | Whether the result of a query is always one row, because it's an aggregate over all rows.
 has-one-row: Tree -> Bool
 has-one-row tree = case tree of
   Made _ fields -> said "hasAggs" fields == "true"
@@ -181,7 +181,7 @@ column-at around fields =
       rows <-? lookup (said "varno" fields) from.tables
       lookup (said "varattno" fields) rows
     known = maybe unknown identity found
-    -- An outer join can leave out its table.
+    -- For a table in an outer join, there may be no row.
     is-always-there = case part "varnullingrels" fields of
       [Word "b"] -> True
       _ -> False
@@ -194,7 +194,8 @@ column-at around fields =
 sure-in: Around -> Tree -> List (String, String)
 sure-in around tree = case tree of
   Made _ fields ->
-    -- A left, a full or a right join keeps the rows of a side whether or not its condition is true.
+    -- In a left, a full or a right join, the rows of one side are included even if the condition
+    -- isn't true.
     let parts = maybe ["larg", "rarg", "fromlist", "quals"] identity (lookup (said "jointype" fields) [("1", ["larg"]), ("2", []), ("3", ["rarg"])])
     in concat-map (\(name, trees) -> case () of
       _ | not (elem name parts) -> []
@@ -202,7 +203,7 @@ sure-in around tree = case tree of
       _ -> concat-map (\one -> sure-in around one) trees) fields
   _ -> []
 
--- | The columns that can't be NULL where a condition is true.
+-- | The columns that can't be NULL if a condition is true.
 if-true: Around -> Tree -> List (String, String)
 if-true around tree = case tree of
   Made kind fields | kind == "BOOLEXPR" && said "boolop" fields == "and" ->
@@ -211,7 +212,7 @@ if-true around tree = case tree of
     concat-map (\one -> if-not-null around one) (part "arg" fields)
   _ -> if-not-null around tree
 
--- | The columns that can't be NULL where a value isn't.
+-- | The columns that can't be NULL if a value isn't NULL.
 if-not-null: Around -> Tree -> List (String, String)
 if-not-null around tree = case tree of
   Made kind fields ->
@@ -220,7 +221,7 @@ if-not-null around tree = case tree of
         "OPEXPR" | lookup (said "opno" fields) around.names /= None -> ["args"]
         "FUNCEXPR" | elem (said "funcformat" fields) ["1", "2"] -> ["args"]
         "BOOLEXPR" | said "boolop" fields == "not" -> ["args"]
-        -- x IN (…), with some values or with a query
+        -- x IN (…), with values or with a query
         "SCALARARRAYOPEXPR" -> ["args"]
         "SUBLINK" | said "subLinkType" fields == "2" -> ["testexpr"]
         "RELABELTYPE" -> ["arg"]
@@ -232,7 +233,7 @@ if-not-null around tree = case tree of
 
 -- Queries
 
--- | The columns of the rows that a query gives.
+-- | The columns in the rows of a query.
 columns: Around -> Tree -> Columns
 columns around tree = case tree of
   Word _ -> []
@@ -246,10 +247,10 @@ columns around tree = case tree of
         _ -> None) trees else []) fields
     in case (part "setOperations" fields, inside.queries) of
       (_ : _, from : _) -> together (map (\(_, rows) -> rows) from.tables)
-      -- With ROLLUP and the like, what isn't in a group is NULL.
+      -- With ROLLUP and similar clauses, columns that aren't part of a group are NULL.
       _ -> if is-empty (part "groupingSets" fields) then results else map (\(at, _) -> (at, unknown)) results
 
--- | A SELECT gives its targets, and a change what's in its RETURNING.
+-- | The results of a SELECT are in the target list, and those of a change in RETURNING.
 list-of-results: Fields -> String
 list-of-results fields = if said "commandType" fields == "1" then "targetList" else "returningList"
 
@@ -258,7 +259,7 @@ names-in fields = filter-map (\one -> case one of
   Made _ its | said "resjunk" its /= "true" -> Some (said "resname" its)
   _ -> None) (part (list-of-results fields) fields)
 
--- | The columns of rows from several places.
+-- | The columns of rows from several sources.
 together: List Columns -> Columns
 together all = case all of
   [] -> []
@@ -267,21 +268,21 @@ together all = case all of
 counted: List Known -> Columns
 counted all = map (\(at, known) -> (string/from-nat (at + 1), known)) (indexed all)
 
--- | What the values of a query with these fields can refer to.
+-- | The context for the values of a query with these fields.
 within: Around -> Fields -> Around
 within around fields =
   let
     known = foldl (\so-far (field, trees) -> if field /= "cteList" then so-far
       else foldl (\before one -> Around { ..before, withs = append (common before one) before.withs }) so-far trees) around fields
-    -- What an UPDATE gives is a changed row, for which its condition can be wrong.
+    -- The result of an UPDATE is the changed row, for which the condition can be false.
     sure = if said "commandType" fields == "2" then [] else concat-map (\one -> sure-in around one) (part "jointree" fields)
-    -- A join, or a subquery with LATERAL, can use what's before it.
+    -- A join, or a subquery with LATERAL, can refer to the tables before it.
     tables = foldl (\so-far (field, trees) -> if field /= "rtable" then so-far
       else foldl (\before one -> append before
         [(string/from-nat (length-nat before + 1), source (Around { ..known, queries = From { tables = before, sure } : around.queries }) one)]) so-far trees) [] fields
   in Around { ..known, queries = From { tables, sure } : around.queries, is-grouped = not (is-empty (part "groupClause" fields)) }
 
--- | The columns of something in a FROM.
+-- | The columns of an item in a FROM.
 source: Around -> Tree -> Columns
 source around tree = case tree of
   Made _ fields ->
@@ -289,7 +290,7 @@ source around tree = case tree of
     in case said "rtekind" fields of
       "0" -> maybe [] identity (lookup (said "relid" fields) around.relations)
       "1" -> concat-map (\(field, trees) -> if field == "subquery" then concat-map (\one -> columns around one) trees else []) fields
-      -- The names of a join don't say on which side a column is.
+      -- The names in a join don't contain the side to which a column belongs.
       "2" -> counted (if said "jointype" fields == "0" then inside "joinaliasvars" else map (\one -> Known { ..one, is-optional = True }) (inside "joinaliasvars"))
       "5" -> together (concat-map (\(field, trees) -> if field == "values_lists" then map (\row -> case row of
         Several all -> counted (map (\one -> value around one) all)
@@ -299,8 +300,9 @@ source around tree = case tree of
       _ -> []
   _ -> []
 
--- | A query in a WITH, by its name. The rows of a recursive one can come from its own rows. So
--- this starts as if nothing was known of those, and goes on until it finds the same again.
+-- | A query in a WITH, by name. The rows of a recursive query can depend on its own rows. The first
+-- step is therefore done as if nothing was known about them, and the analysis is repeated until the
+-- result doesn't change any more.
 common: Around -> Tree -> List (String, Columns)
 common around tree = case tree of
   Made _ fields ->
@@ -317,7 +319,7 @@ common around tree = case tree of
 
 -- Parameters
 
--- | What's known about each of the parameters with these numbers, by what's beside it.
+-- | What is known about each of the parameters with these numbers, from the values next to it.
 given-to: Around -> List Tree -> (numbers: List String) -> Columns
 given-to around trees numbers =
   let found = concat-map (\tree -> beside around tree) trees
@@ -325,7 +327,7 @@ given-to around trees numbers =
     let its = filter-map (\(at, known) -> if at == number then Some known else None) found
     in (number, Known { sort = sort-among its, is-optional = any (\one -> one.is-optional) its })) numbers
 
--- | The first one that says more than a type in the database.
+-- | The first one with more information than a type in the database.
 sort-among: List Known -> Sort
 sort-among all = maybe Plain identity (head (filter-map (\one -> case one.sort of
   Typed holds -> Some (Typed holds)
@@ -339,7 +341,7 @@ beside around tree = case tree of
     let inside = if kind == "QUERY" then within around fields else around
     in append (here inside kind fields) (concat-map (\(_, trees) -> concat-map (\one -> beside inside one) trees) fields)
 
--- | What a node says about the parameters right below it.
+-- | Information about the parameters directly below a node.
 here: Around -> (kind: String) -> Fields -> Columns
 here around kind fields = case kind of
   "OPEXPR" | elem (maybe "" identity (lookup (said "opno" fields) around.names)) comparisons -> alike around False (part "args" fields)
@@ -347,7 +349,7 @@ here around kind fields = case kind of
   "DISTINCTEXPR" -> alike around True (part "args" fields)
   "COALESCEEXPR" -> alike around True (part "args" fields)
   "NULLTEST" -> alike around True (part "arg" fields)
-  -- A value and the list after its IN
+  -- A value and the list after IN
   "SCALARARRAYOPEXPR" -> alike around False (concat-map (\one -> case one of
     Made "ARRAYEXPR" its -> part "elements" its
     _ -> [one]) (part "args" fields))
@@ -355,7 +357,7 @@ here around kind fields = case kind of
   "QUERY" -> written around fields
   _ -> []
 
--- | What values that are compared, or of which one is taken, say about the parameters among them.
+-- | Information about the parameters among values that are compared, or of which one is selected.
 alike: Around -> (is-optional: Bool) -> List Tree -> Columns
 alike around is-optional trees =
   let sort = sort-among (map (\one -> value around one) trees)
@@ -366,7 +368,8 @@ parameters tree = case tree of
   Made "PARAM" fields | said "paramkind" fields == "0" -> [said "paramid" fields]
   _ -> []
 
--- | What the columns of a table say about the parameters that an INSERT or an UPDATE puts there.
+-- | Information about parameters from the columns to which they're written by an INSERT or an
+-- UPDATE.
 written: Around -> Fields -> Columns
 written around fields =
   let
@@ -381,7 +384,7 @@ written around fields =
         None -> []
       _ -> []) (append (part "targetList" fields) on-conflict)
 
--- | The value itself, or what a VALUES or a SELECT in this query has in its place.
+-- | The value itself, or the corresponding values in a VALUES or a SELECT of this query.
 sources: Fields -> Tree -> List Tree
 sources fields tree = case tree of
   Made "VAR" its -> concat-map (\(at, entry) -> case entry of

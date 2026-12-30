@@ -1,4 +1,4 @@
--- Rules that a CHECK can't have: one between rows, and one about a change.
+-- Rules that can't be expressed as a CHECK: one for several rows, and one for a change.
 CREATE TABLE booking (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     starts_on TEXT NOT NULL CONSTRAINT booking_starts_on_check CHECK (starts_on IS date(starts_on)),

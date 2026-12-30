@@ -1,8 +1,9 @@
--- Which tables a statement uses, and which of them only give the rows that somebody may see.
+-- The tables that are used in a statement, and those of which the result only contains rows that
+-- the person may see.
 --
--- This reads a statement as SQLite does, so it finds what a search in the SQL would miss, such as
--- a table after a comma, one in a subquery, or the same table twice. Each `may_see` in it has a
--- number here, as in `may_see_0(p.id)`.
+-- The statement is parsed with the grammar of SQLite. This also covers cases that a search in the
+-- text would miss, such as a table after a comma, one in a subquery, or the same table twice. Each
+-- `may_see` has a number here, as in `may_see_0(p.id)`.
 import data/list as list
 import data/option as option
 import text/scan as scan
@@ -19,14 +20,14 @@ import schema/policies (Use)
 
 export Found (..), Mark, uses-in, conditions
 
--- | A `may_see` with its number, and the column that it gets, as in `["p", "id"]`.
+-- | A `may_see` with its number, and the column in the argument, as in `["p", "id"]`.
 type Mark = (String, List String)
 
 data Found = {
   uses: List Use,
-  -- | Those that are about no table here.
+  -- | Those that don't refer to a table at this level.
   marks: List Mark,
-  -- | Whether there's something that can't be read.
+  -- | Whether there is syntax that can't be parsed.
   is-strange: Bool,
 }
 
@@ -49,7 +50,7 @@ uses-in statement = case statement of
   Changes change -> in-change change
   _ -> Found { ..nothing, is-strange = True }
 
--- Expressions. `withs` has the names of the queries in a WITH, which aren't tables.
+-- Expressions. `withs` contains the names of the queries in a WITH, which aren't tables.
 
 in-expr: (withs: List String) -> Expr -> Found
 in-expr withs expr = case expr of
@@ -106,7 +107,7 @@ in-select withs rows =
     known = append (map (\(one, _) -> one.name) rows.withs) withs
     after = both (in-exprs known rows.order) (in-exprs known rows.limit)
   in both (in-withs known rows.withs) (case rows.arms of
-    -- Only a SELECT by itself has its own tables in the ORDER BY.
+    -- The tables can only be used in the ORDER BY if there is a single SELECT.
     [(_, only)] -> in-arm known only after
     arms -> both (in-arms known arms) after)
 
@@ -120,7 +121,7 @@ in-arms withs all = case all of
   [] -> nothing
   (_, arm) : rest -> both (in-arm withs arm nothing) (in-arms withs rest)
 
--- | One SELECT, with what's in the parts after it, which can use its columns.
+-- | One SELECT, and the clauses after it, in which the columns can also be used.
 in-arm: (withs: List String) -> Arm -> (after: Found) -> Found
 in-arm withs arm after =
   let
@@ -148,7 +149,7 @@ in-rows withs all = case all of
   [] -> nothing
   one : rest -> both (in-exprs withs one) (in-rows withs rest)
 
--- | What's inside the sources of a FROM and in the conditions between them.
+-- | The content of the sources in a FROM, and the conditions between them.
 in-sources: (withs: List String) -> List (Join, Source) -> Found
 in-sources withs all = case all of
   [] -> nothing
@@ -162,10 +163,10 @@ in-source withs source = case source of
   Rows rows _ -> in-select withs rows
   Group inside _ -> in-sources withs inside
 
--- | What a FROM has. `table` is None for a subquery and the like.
+-- | A source in a FROM. `table` is `None` for a subquery and similar sources.
 data Known = { alias: String, table: Option String }
 
--- | The sources of a query, and the names of those of which each row has to pass a `may_see`.
+-- | The sources of a query, and the names of those for which a `may_see` applies to every row.
 data From = { sources: List Known, deciding: List String }
 
 joined: (withs: List String) -> (before: List Known) -> List (Join, Source) -> From
@@ -175,8 +176,8 @@ joined withs before all = case all of
     let
       here = known-in withs source
       sources = append before here.sources
-      -- A row of the left side is there without the condition in a LEFT JOIN, and one of the
-      -- right side in a RIGHT JOIN.
+      -- In a LEFT JOIN, the rows of the left side are included without the condition, and in a
+      -- RIGHT JOIN, those of the right side.
       held = append (if join.pads-right then [] else before)
         (if join.pads-left then [] else here.sources)
       decided = list/filter (\alias -> list/any (\one -> one.alias == alias) held)
@@ -198,7 +199,7 @@ known-in withs source =
     Rows _ alias -> only (option/from "" (list/head alias)) None
     Group inside _ -> joined withs [] inside
 
--- | The names of the sources whose rows have to pass a `may_see` in these conditions.
+-- | The names of the sources whose rows are restricted by a `may_see` in these conditions.
 marks-among: List Known -> List Expr -> List String
 marks-among sources all = list/filter-map (\one -> case one of
   Calls call -> and-then (\(_, column) -> about sources column) (mark-of call)
@@ -210,14 +211,15 @@ conditions expr = case expr of
   Binary "and" one other -> append (conditions one) (conditions other)
   _ -> [expr]
 
--- | The source that the column of a `may_see` is from. Without a name, there has to be only one.
+-- | The source of the column in a `may_see`. Without a name, there has to be exactly one source.
 about: List Known -> (column: List String) -> Option String
 about sources column = case (column, sources) of
   ([_], [only]) -> Some only.alias
   ([alias, _], _) | list/any (\one -> one.alias == alias) sources -> Some alias
   _ -> None
 
--- | A query once its sources are known. Marks inside it that are about one of them belong here.
+-- | A query for which the sources are known. Marks inside it that refer to one of them belong to
+-- this level.
 in-query: From -> Found -> Found
 in-query from inside =
   let

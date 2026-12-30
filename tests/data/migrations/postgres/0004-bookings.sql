@@ -1,4 +1,4 @@
--- Rules that a CHECK can't have: one between rows, and one about a change.
+-- Rules that can't be expressed as a CHECK: one for several rows, and one for a change.
 CREATE TABLE booking (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     starts_on date NOT NULL,

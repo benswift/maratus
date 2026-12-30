@@ -1,4 +1,4 @@
--- Who has borrowed what, for conditions over two tables and columns of each kind.
+-- The loans of things, for conditions on two tables and columns of each type.
 CREATE TABLE loan (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     thing_id INTEGER NOT NULL REFERENCES thing (id) ON DELETE CASCADE,

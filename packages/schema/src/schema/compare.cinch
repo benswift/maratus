@@ -1,4 +1,4 @@
--- Whether SQLite and PostgreSQL have the same tables, for a project with migrations for both.
+-- Comparing the tables on SQLite and PostgreSQL, for a project with migrations for both.
 import algebra/semigroup
 import data/list (concat, sort-by)
 import text/scan as scan
@@ -11,7 +11,7 @@ import schema/facts (
 
 export differences, on-both, plain, type-on-postgres
 
--- | What's in the tables of only one of them, or isn't the same in both.
+-- | Everything that is only in the tables of one database, or that is different in the two.
 differences: (sqlite: List Table) -> (postgres: List Table) -> List Problem
 differences sqlite postgres = concat
   [missing "migrations/postgres" "SQLite" (names sqlite) (names postgres)
@@ -24,7 +24,7 @@ names tables = map (\table -> table.name) tables
 
 missing: (file: String) -> (other: String) -> (wanted: List String) -> (there: List String) -> List Problem
 missing file other wanted there =
-  map (\name -> problem file 0 ("there's no " <> name <> ", which " <> other <> " has")) (filter (\name -> not (elem name there)) wanted)
+  map (\name -> problem file 0 ("there's no " <> name <> ", which exists on " <> other)) (filter (\name -> not (elem name there)) wanted)
 
 between: (sqlite: Table) -> (postgres: Table) -> List Problem
 between one other =
@@ -33,7 +33,7 @@ between one other =
     wrong = \what -> problem "migrations" 0 (one.name <> what)
     calls = \table -> concat-map (\rule -> [rule.name, rule.usual]) table.rules
     without = \file engine wanted there ->
-      map (\rule -> problem file 0 (one.name <> " has nothing like " <> rule.name <> ", which " <> engine <> " has"))
+      map (\rule -> problem file 0 (one.name <> " has no rule like \"" <> rule.name <> "\", which exists on " <> engine))
         (filter (\rule -> not (elem rule.name (calls there) || elem rule.usual (calls there))) wanted.rules)
   in concat
     [missing "migrations/postgres" "SQLite" (of-table one) (of-table other)
@@ -71,7 +71,8 @@ in-column one other =
     , if one.texts == other.texts then [] else [name <> " can be " <> all one.texts <> " on SQLite, and " <> all other.texts <> " on PostgreSQL"]
     ]
 
--- | What a value is without the tables that it's about. `between` compares those by themselves.
+-- | The kind of value without the table to which it refers. References are compared separately in
+-- `between`.
 plain: Holds -> Holds
 plain holds = case holds of
   IdOf _ -> Whole
@@ -86,18 +87,20 @@ type-on-postgres holds = case plain holds of
   Moment -> "timestamptz"
   _ -> "text"
 
--- | The type of a column on SQLite, and what it needs to hold the same as on PostgreSQL.
+-- | The type of a column on SQLite, and what is required for the same kind of value as on
+-- PostgreSQL.
 on-sqlite: (sqlite: Column) -> (postgres: Column) -> String
 on-sqlite one other = case (plain one.holds, plain other.holds) of
-  (Whole, Flag) -> "INTEGER on SQLite, which needs CHECK (" <> one.name <> " IN (0, 1))"
-  (Words, Day) -> "TEXT on SQLite, which needs CHECK (" <> one.name <> " IS date(" <> one.name <> "))"
+  (Whole, Flag) -> "INTEGER on SQLite, where CHECK (" <> one.name <> " IN (0, 1)) is missing"
+  (Words, Day) -> "TEXT on SQLite, where CHECK (" <> one.name <> " IS date(" <> one.name <> ")) is missing"
   (Whole, Moment) -> "INTEGER on SQLite, where the name has to end in _at"
-  (Moment, Whole) -> "a moment on SQLite, because its name ends in _at"
+  (Moment, Whole) -> "a timestamp on SQLite, because the name ends in _at"
   (Words, _) -> "TEXT on SQLite"
   (Day, _) -> "TEXT on SQLite"
   _ -> "INTEGER on SQLite"
 
--- | SQLite's tables with the rules of both, because a rule can have another name on each.
+-- | The tables of SQLite with the constraints of both databases, because the name of a constraint
+-- can be different in each.
 on-both: (sqlite: List Table) -> (postgres: List Table) -> List Table
 on-both sqlite postgres = map (\one ->
   let

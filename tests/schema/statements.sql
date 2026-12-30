@@ -1,5 +1,5 @@
--- Statements for which both databases have to give the same types: each kind of value that a
--- result can be, and each place that a parameter can stand in.
+-- Statements for which the types have to be the same on both databases, with each type of result,
+-- and a parameter in each possible position.
 
 -- name: plain
 -- open: book
@@ -181,7 +181,7 @@ SELECT min(title) AS title, CAST(sum(pages) AS BIGINT) AS pages, count(DISTINCT 
 -- open: book
 SELECT id, max(id) AS same, min(state) AS state FROM book GROUP BY id;
 
--- Conditions that say what can't be NULL, and some that don't
+-- Conditions from which it follows that a value can't be NULL, and some from which it doesn't
 -- name: known
 -- open: book
 SELECT author_id, mood FROM book WHERE author_id IS NOT NULL AND mood = :mood;
