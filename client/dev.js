@@ -17,7 +17,9 @@
   source.onopen = async () => {
     if (lost) return location.reload();
     // Something can have changed before this was listening.
-    const now = await (await fetch("/_maratus/now")).json();
+    const now = await fetch("/_maratus/now").then((answer) => answer.json()).catch(() => {});
+    // Somebody is leaving the page, or the program has just ended.
+    if (!now) return;
     if (now.changes !== changes) return location.reload();
     if (!told) show(now.problems);
   };
