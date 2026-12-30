@@ -48,7 +48,7 @@ for (const [at, source] of packages.entries()) {
   const { name } = JSON.parse(readFileSync(join(data, "package.json"), "utf8"));
   const passed = same > 0 && !different.length;
   if (!passed) failed++;
-  console.log(`${passed ? "ok  " : "FAIL"} ${name}: ${same} types are like those of Cinch's website, and ${different.length} aren't`);
+  console.log(`${passed ? "ok  " : "FAIL"} ${name}: ${same} types are the same as on the website of Cinch, and ${different.length} are different`);
   if (different.length) console.log(different.slice(0, 12).join("\n"));
 }
 process.exit(failed ? 1 : 0);

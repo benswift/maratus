@@ -33,7 +33,7 @@ layout of the repository, the [guides](guides/install.md) for its use, and
   function in a comment, unless the name and the type are enough
 - write pure functions for parsing, validation, rendering and decisions, and
   keep functions with effects small
-- report a mistake of the user with the file and the line
+- report errors in a user's files with the file name and the line number
 
 ## Texts
 

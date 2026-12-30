@@ -1,3 +1,3 @@
 # About areas
 
-The README has no link to this.
+There's no link to this page in the README.

@@ -43,29 +43,29 @@ symlinkSync("../../secret.png", join(source, "docs/linked.png"));
 async function reading() {
   // The folder for the data doesn't exist yet.
   const read = await docsIn(folder, "read", "package", "--examples", "--out", "data");
-  check("the package can be read", read.status === 0, read.said);
+  check("the data of the package is generated", read.status === 0, read.said);
   const about = json(join(data, "package.json"));
   same("the name and version are those of the manifest", [about.name, about.version], ["test/shapes", "1.2.0"]);
   same("the revision is that of the compiler", about.compiler, readFileSync(join(here, "../../../tools/cinch-revision"), "utf8").trim());
   const problems = Object.fromEntries(about.modules.map(({ name, problem }) => [name, problem]));
-  check("a mistake in a module is told with its place", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: this is a String, and an Int is needed here"), problems["shapes/broken"]);
-  check("a module that needs it is left out too", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
-  same("the others are fine", [problems.shapes, problems["shapes/round"], problems["shapes/plain"]], [null, null, null]);
+  check("an error in a module, with the position", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: this is a String, and an Int is needed here"), problems["shapes/broken"]);
+  check("a module that depends on it is also left out", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
+  same("the other modules are included", [problems.shapes, problems["shapes/round"], problems["shapes/plain"]], [null, null, null]);
   same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "square", true], ["shapes.corner", "wrong", false]]);
   const names = files(data);
-  check("nothing from outside the package is read", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
-  check("no page knows where the package was", !names.some((name) => readFileSync(join(data, name), "utf8").includes(folder)));
+  check("no files outside the package are read", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
+  check("the path of the package isn't on any page", !names.some((name) => readFileSync(join(data, name), "utf8").includes(folder)));
 
   const shapes = json(join(data, "modules/shapes.cinchdoc"));
   const one = (name) => shapes.declarations.find((found) => found.name === name);
-  same("everything that the module exports is there", shapes.declarations.filter(({ kind }) => kind !== "instance").map(({ name }) => name).sort(),
+  same("all exports of the module are included", shapes.declarations.filter(({ kind }) => kind !== "instance").map(({ name }) => name).sort(),
     ["Box", "Circle", "Corner", "HasArea", "Riddle", "Shape", "area", "corner", "described", "grow", "riddle", "twice", "undocumented"]);
-  same("a type that's only exported by name keeps what's in it", [one("Corner").children, one("Corner").hides], [[], true]);
+  same("the content of a type that is only exported by name isn't displayed", [one("Corner").children, one("Corner").hides], [[], true]);
   same("a type with a comment for each part", one("Box").children.map(({ name, scheme, doc }) => [name, scheme, doc.markdown.slice(0, 11)]), [["width", "F64", "How wide it"], ["height", "F64", "How high it"]]);
-  same("a type from elsewhere keeps its home", one("Circle").id, "shapes/round.Circle");
-  check("without a comment there's none", !one("undocumented").doc);
+  same("a type from another module is linked to that module", one("Circle").id, "shapes/round.Circle");
+  check("without a comment, there's none in the manual", !one("undocumented").doc);
   const round = json(join(data, "modules/shapes/round.cinchdoc")).declarations;
-  same("only constructors that others can use are public", ["Shade", "Disc"].map((name) => round.find((found) => found.name === name)).map(({ children, hides }) => [children.map((part) => part.name), hides]), [[["Light"], true], [[], true]]);
+  same("only exported constructors are public", ["Shade", "Disc"].map((name) => round.find((found) => found.name === name)).map(({ children, hides }) => [children.map((part) => part.name), hides]), [[["Light"], true], [[], true]]);
 }
 
 /** All links and images in a folder of pages whose file or ID doesn't exist. */
@@ -89,28 +89,28 @@ const twice = (name, root) => {
 
 async function making() {
   const made = await docs("pages", data, "--out", out);
-  check("the pages are made", made.status === 0, made.said);
+  check("the pages are generated", made.status === 0, made.said);
   const manual = json(join(out, "manual.json"));
-  same("the manual says what it has", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 17, 15, { passed: 1, failed: 1 }]);
-  same("and what it lacks", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
-  same("no link leads nowhere", dangling(out), []);
+  same("the content of the manual is in the report", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 17, 15, { passed: 1, failed: 1 }]);
+  same("and what is missing", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
+  same("there are no broken links", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
-  check("a name says which other modules have it", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
+  check("the other modules with the same name are listed", circle?.includes('Also in <a href="../shapes.html">shapes</a>'), circle);
   const shapes = readFileSync(join(out, "modules/shapes.html"), "utf8");
   const blocks = [...shapes.split('<section class="entry"')[0].matchAll(/<pre.*?<\/pre>/gs)].map(([block]) => block);
-  same("what's set off in a comment keeps its lines", blocks.map((block) => plain(block).trim()), ["import shapes (Shape, area)\nimport shapes/round as round", "sides  name\n4      square"]);
-  same("it has colours if it's Cinch", blocks.map((block) => marks(block).length > 0), [true, false]);
-  check("and a list its paragraphs", /<p>a corner<\/p>\s*<p>Nobody can see into it\.<\/p>\s*<ol>/.test(shapes), shapes.slice(shapes.indexOf("Shapes have"), shapes.indexOf("Shapes have") + 400));
-  same("no page has an id twice", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
+  same("the lines of an indented block in a comment are preserved", blocks.map((block) => plain(block).trim()), ["import shapes (Shape, area)\nimport shapes/round as round", "sides  name\n4      square"]);
+  same("it's highlighted if it's Cinch", blocks.map((block) => marks(block).length > 0), [true, false]);
+  check("and the paragraphs of a list", /<p>a corner<\/p>\s*<p>Nobody can see into it\.<\/p>\s*<ol>/.test(shapes), shapes.slice(shapes.indexOf("Shapes have"), shapes.indexOf("Shapes have") + 400));
+  same("all IDs on a page are unique", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
   const names = files(out);
-  check("no file from outside is there", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
-  same("the source of a private module is there if something links to it", ["shapes/hidden", "shapes/alone"].map((name) => names.includes(`source/${name}.html`)), [true, false]);
+  check("there are no files from outside the package", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
+  same("the source of a private module is included if there's a link to it", ["shapes/hidden", "shapes/alone"].map((name) => names.includes(`source/${name}.html`)), [true, false]);
   const wrong = readFileSync(join(out, "source/shapes/broken.html"), "utf8");
-  check("an error leads to the source, and back", report.includes('<a href="source/shapes/broken.html">') && wrong.includes('<a href="../../report.html">Has an error</a>'), wrong.slice(0, 2000));
+  check("there are links from an error to the source, and back", report.includes('<a href="source/shapes/broken.html">') && wrong.includes('<a href="../../report.html">Has an error</a>'), wrong.slice(0, 2000));
   const again = await docs("pages", data, "--out", out);
-  check("making it again takes the same folder", again.status === 0, again.said);
+  check("the same folder is used for the next build", again.status === 0, again.said);
   // The package can be in a subfolder of its repository, and there can be links to files in the
   // rest of it.
   const placed = join(folder, "placed"), there = join(folder, "placed-out");
@@ -122,11 +122,11 @@ async function making() {
     return [...readFileSync(join(there, "index.html"), "utf8").matchAll(/<a href="(https:[^"]*)">(something|out of)/g)].map(([, to]) => to);
   };
   const web = "https://example.org/blob/main";
-  same("a link to another file leads to the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), [`${web}/packages/more/shapes/docs/gone.md`, `${web}/packages/secret.md`]);
-  same("one out of the repository leads nowhere", await leads({ address: `${web}/shapes`, inside: "shapes" }), [`${web}/shapes/docs/gone.md`]);
-  same("and so does one out of the package, if nobody knows where that is", await leads({ address: `${web}/shapes`, inside: "another" }), [`${web}/shapes/docs/gone.md`]);
+  same("the target of a link to another file is the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), [`${web}/packages/more/shapes/docs/gone.md`, `${web}/packages/secret.md`]);
+  same("a link out of the repository is removed", await leads({ address: `${web}/shapes`, inside: "shapes" }), [`${web}/shapes/docs/gone.md`]);
+  same("and also a link out of the package, if the repository isn't known", await leads({ address: `${web}/shapes`, inside: "another" }), [`${web}/shapes/docs/gone.md`]);
   const taken = await docs("pages", data, "--out", source);
-  check("a folder with somebody's files stays as it is", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
+  check("a folder with other files isn't changed", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
 }
 
 const entities = { "&lt;": "<", "&gt;": ">", "&#34;": '"', "&#39;": "'", "&amp;": "&" };
@@ -181,13 +181,13 @@ size <- measured (Square 2)
 \`\`\`
 `);
   const made = await docs("pages", painted, "--out", there);
-  check("pages with code of all kinds are made", made.status === 0, made.said);
+  check("pages with all types of code blocks are generated", made.status === 0, made.said);
   const text = (name) => readFileSync(join(there, name), "utf8");
   const source = (name) => /<pre tabindex="0"><code>(.*)<\/code><\/pre>/s.exec(text(`source/${name}.html`))[1];
   const sources = globSync("**/*.html", { cwd: join(there, "source") }).map((name) => name.slice(0, -5));
-  same("each module that something leads to has a page with its source", sources.sort(), ["shapes", "shapes/above", "shapes/broken", "shapes/hidden", "shapes/plain", "shapes/round"]);
-  same("a page of a source has its text", sources.filter((name) => plain(source(name)) !== readFileSync(join(painted, `sources/${name}.cinch`), "utf8")), []);
-  same("the parts of a source have colours, also in its HTML", marks(source("shapes/plain")), [
+  same("there's a page with the source of each linked module", sources.sort(), ["shapes", "shapes/above", "shapes/broken", "shapes/hidden", "shapes/plain", "shapes/round"]);
+  same("the page of a source contains the complete text", sources.filter((name) => plain(source(name)) !== readFileSync(join(painted, `sources/${name}.cinch`), "utf8")), []);
+  same("the source is highlighted, also in the HTML", marks(source("shapes/plain")), [
     "comment -- A page", "meta #[inline(never)]",
     "function title", "keyword forall", "variable a", "type Name", "variable a", "type Html",
     "function title", "constant Name", "keyword html!", "comment <!-- {no} -->", "tag <h1", "property class", 'string "a {b}"', "property id", "constant One", "tag >", 'string "}"', "tag </h1>",
@@ -196,10 +196,10 @@ size <- measured (Square 2)
     "keyword @if", "tag <b/>", "keyword @else", "tag </ul>",
   ]);
   const blocks = [...text("index.html").matchAll(/<pre[^>]*><code[^>]*>(.*?)<\/code><\/pre>/gs)].map(([, block]) => block);
-  same("an example can be a module, or lines from one", blocks.slice(0, 2).map(marks), [["keyword import", "function main", "keyword do", "constant Ok"], ["constant Square", "number 2", 'string "é"']]);
-  same("a guide has to say that something is Cinch", marks(blocks[2]), []);
-  same("and what isn't keeps its text", plain(blocks[3]), 'this isn\'t Cinch ( at all: "\n');
-  same("the parts of an example can be of different kinds", marks(blocks[4]), ["keyword import", "constant Square", "number 2", 'string "é"']);
+  same("an example can be a module, or a part of one", blocks.slice(0, 2).map(marks), [["keyword import", "function main", "keyword do", "constant Ok"], ["constant Square", "number 2", 'string "é"']]);
+  same("in a guide, the language has to be given", marks(blocks[2]), []);
+  same("and other code is unchanged", plain(blocks[3]), 'this isn\'t Cinch ( at all: "\n');
+  same("an example can consist of different types of code", marks(blocks[4]), ["keyword import", "constant Square", "number 2", 'string "é"']);
 }
 
 /** Strings in the data that are displayed on a page, each with HTML in it. */
@@ -216,17 +216,17 @@ async function hostile(browser) {
   cpSync(data, bad, { recursive: true });
   const about = json(join(bad, "package.json"));
   for (const [what, change] of Object.entries({
-    "a module's name that leads out of the manual": { modules: [{ ...about.modules[0], name: "../../../evil" }] },
-    "a package's name that does": { name: "../evil" },
-    "a package's name with HTML": { name: attack },
-    "a version that leads out of it": { version: "../../1.0" },
-    "a guide's name that does": { guides: ["../../evil.md"] },
-    "a guide's whole path": { guides: ["/etc/passwd.md"] },
+    "a module name with a path out of the manual": { modules: [{ ...about.modules[0], name: "../../../evil" }] },
+    "a package name with a path out of the manual": { name: "../evil" },
+    "a package name with HTML": { name: attack },
+    "a version with a path out of the manual": { version: "../../1.0" },
+    "a guide name with a path out of the manual": { guides: ["../../evil.md"] },
+    "an absolute path as the name of a guide": { guides: ["/etc/passwd.md"] },
     "a script as the source": { source: { address: "javascript:alert(1)//", revision: "" } },
   })) {
     writeFileSync(join(bad, "package.json"), JSON.stringify({ ...about, ...change }));
     const { status, said } = await docs("pages", bad, "--out", result);
-    check(`${what} is a mistake`, status === 1 && said.includes("isn't a valid") && !existsSync(result), said);
+    check(`${what} is an error`, status === 1 && said.includes("isn't a valid") && !existsSync(result), said);
   }
   const keep = { name: about.name, version: about.version, guides: about.guides, modules: about.modules.map((one) => ({ ...one, problem: one.problem && one.problem + attack })) };
   writeFileSync(join(bad, "package.json"), JSON.stringify({ ...poisoned(about), ...keep, source: { address: `https://example.com/${attack}`, revision: attack } }));
@@ -239,8 +239,8 @@ async function hostile(browser) {
   for (const name of globSync("sources/**/*.cinch", { cwd: bad })) writeFileSync(join(bad, name), `${attack}\n${readFileSync(join(bad, name))}`);
   writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n`);
   const made = await docs("pages", bad, "--out", result);
-  check("pages of hostile data are made", made.status === 0, made.said);
-  same("each name that's there twice has its own id", files(result).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, result)), []);
+  check("pages with malicious data are generated", made.status === 0, made.said);
+  same("the IDs of duplicate names are different", files(result).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, result)), []);
   const page = await browser.open();
   for (const name of files(result).filter((name) => name.endsWith(".html"))) {
     await page.go(pathToFileURL(join(result, name)).href);
@@ -249,12 +249,12 @@ async function hostile(browser) {
       made: document.querySelectorAll("script:not([src$='manual.js']), iframe, [onerror], img[src=x], object, embed, form:not([role=search])").length,
       links: [...document.querySelectorAll("a[href], img[src]")].map((one) => one.href ?? one.src).filter((address) => !/^(https?|mailto|file):/.test(address)),
     }));
-    check(`${name} shows it as text`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
+    check(`it's displayed as text in ${name}`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
   }
   // The search results are generated in the browser.
   await page.go(pathToFileURL(join(result, "names.html")).href + "?q=script");
   await page.until(() => !document.querySelector("#Found").hidden);
-  check("and so does the search", await page.run(() => !window.hurt && !document.querySelector("#Found script, #Found img")));
+  check("it's also displayed as text in the search", await page.run(() => !window.hurt && !document.querySelector("#Found script, #Found img")));
   await page.close();
 }
 
@@ -269,20 +269,20 @@ async function using(browser, root, where) {
     await page.until(listed);
   };
   const press = async (key) => { await page.press(key); };
-  same(`${where}: the menu has the guides and modules`, await page.run(() => [...document.querySelectorAll("#Menu a")].map((one) => one.textContent)),
+  same(`${where}: the guides and modules are in the menu`, await page.run(() => [...document.querySelectorAll("#Menu a")].map((one) => one.textContent)),
     ["Shapes", "Using shapes", "About areas", "Changes", "A note", "shapes", "shapes/plain", "shapes/round", "All names", "About this manual"]);
   await press("/");
-  check(`${where}: / goes to the search`, await page.run(() => document.activeElement.id === "Search"));
+  check(`${where}: / selects the search field`, await page.run(() => document.activeElement.id === "Search"));
   await page.type("area");
   await page.until(listed);
   check(`${where}: names come first`, await page.run(() => document.querySelector("#Results [role=option]").textContent.startsWith("area: Shape -> F64")));
   await press("ArrowDown");
-  check(`${where}: an arrow chooses the first`, (await page.run(active))?.startsWith("area:"), await page.run(active));
-  check(`${where}: and says so to a screen reader`, await page.run(() => document.querySelector("#Search").getAttribute("aria-activedescendant") === document.querySelector("#Results [aria-selected=true]").id));
+  check(`${where}: the first result is selected with an arrow key`, (await page.run(active))?.startsWith("area:"), await page.run(active));
+  check(`${where}: and this is announced by screen readers`, await page.run(() => document.querySelector("#Search").getAttribute("aria-activedescendant") === document.querySelector("#Results [aria-selected=true]").id));
   await press("Escape");
   check(`${where}: Escape closes the results`, await page.run(() => document.querySelector("#Results").hidden && document.querySelector("#Search").value === "area"));
   await press("Escape");
-  check(`${where}: and then empties the field`, await page.run(() => document.querySelector("#Search").value === ""));
+  check(`${where}: and then clears the field`, await page.run(() => document.querySelector("#Search").value === ""));
   await typed("area");
   await press("ArrowDown");
   await press("Enter");
@@ -290,11 +290,11 @@ async function using(browser, root, where) {
   check(`${where}: Enter opens the page of a name`, await page.run(() => location.pathname.endsWith("/modules/shapes.html") && document.querySelector(":target h2").textContent.startsWith("area")));
 
   await typed("Shape -> F64");
-  same(`${where}: a type finds functions with it`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Matching types", "area: Shape -> F64"]);
+  same(`${where}: functions with a type are found by searching for the type`, await page.run(() => [document.querySelector("#Results .kind").textContent, document.querySelector("#Results code").textContent]), ["Matching types", "area: Shape -> F64"]);
   await typed("grow");
-  check(`${where}: a result names every module that has it`, await page.run(() => document.querySelector("#Results .where").textContent === "value in shapes/round, shapes"));
+  check(`${where}: all modules with a name are listed in the result`, await page.run(() => document.querySelector("#Results .where").textContent === "value in shapes/round, shapes"));
   await typed("two headings");
-  same(`${where}: words find a guide`, await page.run(() => { const one = document.querySelector("#Results [role=option]"); return [one.closest("[role=group]").firstChild.textContent, new URL(one.href).hash, one.querySelector("mark")?.textContent]; }), ["In the text", "#setup", "two"]);
+  same(`${where}: a guide is found by its words`, await page.run(() => { const one = document.querySelector("#Results [role=option]"); return [one.closest("[role=group]").firstChild.textContent, new URL(one.href).hash, one.querySelector("mark")?.textContent]; }), ["In the text", "#setup", "two"]);
   await typed("undocumented");
   await press("Enter");
   await page.until(() => location.search === "?q=undocumented" && document.querySelector("#Found") && !document.querySelector("#Found").hidden);
@@ -302,7 +302,7 @@ async function using(browser, root, where) {
   await page.type("nothing has this name");
   await page.run(() => { const field = document.querySelector("#Search"); field.focus(); field.value = "zzzzzz"; field.dispatchEvent(new InputEvent("input", { bubbles: true })); });
   await page.until(() => !!document.querySelector("#Results .none"));
-  check(`${where}: something that isn't there says so`, true);
+  check(`${where}: there's a message without a result`, true);
   same(`${where}: nothing complains`, page.problems, []);
   await page.close();
 }
@@ -332,15 +332,15 @@ async function withoutScripts(browser) {
   // The scripts of the page are disabled, but those of this test are still run.
   await page.send("Page.navigate", { url: pathToFileURL(join(out, "modules/shapes.html")).href });
   await page.until(() => document.readyState === "complete" && !!document.querySelector("#Menu"));
-  check("without scripts: a phone hides the menu", await page.run(() => document.querySelector("#Menu").getClientRects().length === 0));
+  check("without scripts: the menu is hidden on a phone", await page.run(() => document.querySelector("#Menu").getClientRects().length === 0));
   await page.click(".menu-button");
   await page.until(() => document.querySelector("#Menu").matches(":popover-open"));
-  check("without scripts: and its button shows it", await page.run(() => document.querySelector("#Menu a").getClientRects().length > 0));
-  check("without scripts: the page fits a phone", await page.run(() => document.documentElement.scrollWidth <= innerWidth), String(await page.run(() => document.documentElement.scrollWidth)));
+  check("without scripts: it's displayed with the button", await page.run(() => document.querySelector("#Menu a").getClientRects().length > 0));
+  check("without scripts: the page fits on a phone", await page.run(() => document.documentElement.scrollWidth <= innerWidth), String(await page.run(() => document.documentElement.scrollWidth)));
   await page.click("#Menu .more a");
   await page.until(() => location.pathname.endsWith("/names.html"));
   check("without scripts: all names are on a page", await page.run(() => document.querySelectorAll(".summary.all a").length >= 15));
-  check("without scripts: the search leads there", await page.run(() => new URL(document.querySelector("#Search").form.action).pathname === location.pathname));
+  check("without scripts: this page is linked from the search", await page.run(() => new URL(document.querySelector("#Search").form.action).pathname === location.pathname));
   await page.close();
 }
 
@@ -350,7 +350,7 @@ async function withoutScripts(browser) {
  */
 async function extracted() {
   const compiler = join(home ?? "", "build/bootstrap/stage3/cinch");
-  if (!home || !existsSync(compiler)) return console.log("skip what cinch doc extract writes: no Stage 3 here");
+  if (!home || !existsSync(compiler)) return console.log("skip the output of cinch doc extract: Stage 3 isn't available");
   const from = join(folder, "extracted"), result = join(folder, "extracted-out");
   await docs("pages", data, "--out", from); // the folder is created
   rmSync(from, { recursive: true });
@@ -360,9 +360,9 @@ async function extracted() {
       (error, _, said) => error ? stop(new Error(said)) : done()));
   }
   const made = await docs("pages", from, "--out", result);
-  check("the compiler's own extraction makes a manual", made.status === 0, made.said);
+  check("a manual is generated from the data of the compiler", made.status === 0, made.said);
   const page = readFileSync(join(result, "modules/shapes.html"), "utf8");
-  check("which says that its signatures aren't checked", page.includes("checked by the compiler") && page.includes("undocumented"));
+  check("with a note that the signatures weren't checked", page.includes("checked by the compiler") && page.includes("undocumented"));
 }
 
 /** Several packages in one folder, two of which contain errors. */
@@ -399,23 +399,23 @@ async function many() {
   put("torn/package.toml", "name = \n");
 
   const made = await docs("all", tree, "--source", "https://example.org/blob/main/", "--out", result);
-  check("some of many packages can't be read", made.status === 1, `${made.status} ${made.said}`);
+  check("some of the packages contain errors", made.status === 1, `${made.status} ${made.said}`);
   const { packages, failed: without } = json(join(result, "results.json"));
-  same("the others have manuals", packages.map(({ name, version, at }) => [name, version, at]),
+  same("manuals are generated for the others", packages.map(({ name, version, at }) => [name, version, at]),
     ["clash", "kit", "plain", "uses"].map((name) => [`test/${name}`, "0.1.0", `/test/${name}/0.1.0/index.html`]));
-  same("each failure is told", without.map(({ folder }) => folder), ["again", "torn"]);
-  same("also one that no module is to blame for", without[0].why, "../plain/src/plain.cinch: there's another module with this name in src/plain.cinch");
+  same("all failures are listed", without.map(({ folder }) => folder), ["again", "torn"]);
+  same("including one that isn't caused by a module", without[0].why, "../plain/src/plain.cinch: there's another module with this name in src/plain.cinch");
   const texts = files(result).map((name) => readFileSync(join(result, name), "utf8"));
-  check("no page knows where the packages were", !texts.some((text) => text.includes(folder)));
+  check("the paths of the packages aren't on any page", !texts.some((text) => text.includes(folder)));
   const [clash, , plain, uses] = packages.map(({ manual }) => manual);
-  same("a module is found that the compiler didn't name, and what uses it", clash.refused.map(({ module }) => module), ["clashes", "uses"]);
-  check("with the compiler's reason", clash.refused[0]?.why.includes("is-err"), clash.refused[0]?.why);
-  same("a package without a README has the words of its own module", plain.brief, "Says one number.");
+  same("a module that isn't named by the compiler is found, and the modules that depend on it", clash.refused.map(({ module }) => module), ["clashes", "uses"]);
+  check("with the message of the compiler", clash.refused[0]?.why.includes("is-err"), clash.refused[0]?.why);
+  same("for a package without a README, the comment of the main module is used", plain.brief, "Says one number.");
   const page = readFileSync(join(result, "test/plain/0.1.0/source/plain.html"), "utf8");
-  check("the address of a tree leads to each package's files", page.includes('href="https://example.org/blob/main/plain/src/plain.cinch"'), /href="https:[^"]*"/.exec(page)?.[0]);
+  check("the source links of all packages are based on the address of the tree", page.includes('href="https://example.org/blob/main/plain/src/plain.cinch"'), /href="https:[^"]*"/.exec(page)?.[0]);
   const index = readFileSync(join(result, "index.html"), "utf8");
-  check("the first page has them all", ["test/clash", "test/plain", "test/uses", "again", "torn"].every((name) => index.includes(name)));
-  same("a package can use others", uses.refused, []);
+  check("all packages are on the first page", ["test/clash", "test/plain", "test/uses", "again", "torn"].every((name) => index.includes(name)));
+  same("a package can depend on others", uses.refused, []);
   // A repository whose latest revision has been pushed, according to Git's remote-tracking
   // branches.
   const git = (...words) => execFileSync("git", ["-C", tree, "-c", "user.name=Vera", "-c", "user.email=vera@example.org", ...words], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
@@ -426,15 +426,15 @@ async function many() {
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   const revision = git("rev-parse", "HEAD"), pushed = join(folder, "pushed");
   await docs("read", join(tree, "plain"), "--out", pushed);
-  same("a revision that has been pushed has an address", json(join(pushed, "package.json")).source, { address: `https://github.com/somebody/things/blob/${revision}/plain`, revision, inside: "plain" });
+  same("there's an address for a revision that was pushed", json(join(pushed, "package.json")).source, { address: `https://github.com/somebody/things/blob/${revision}/plain`, revision, inside: "plain" });
   writeFileSync(join(tree, "plain/README.md"), "# Not in there yet\n");
   await docs("read", join(tree, "plain"), "--out", pushed);
-  same("one with changes hasn't", json(join(pushed, "package.json")).source, null);
+  same("there's none for one with changes", json(join(pushed, "package.json")).source, null);
   await docsIn(tree, "all", "--out", "manuals");
   const again = await docsIn(tree, "all", "--out", "manuals");
-  check("what's made in the tree isn't a package of it", again.said.startsWith("Reading 6 packages"), again.said);
+  check("generated folders in the tree aren't packages", again.said.startsWith("Reading 6 packages"), again.said);
   const twice = await docs("all", tree, join(tree, "plain"), "--source", "https://example.org/", "--out", join(folder, "never"));
-  check("one address can't be for two trees", twice.status !== 0 && !existsSync(join(folder, "never")), twice.said);
+  check("an address is only possible for a single tree", twice.status !== 0 && !existsSync(join(folder, "never")), twice.said);
 }
 
 /** The development server, on which the manual is updated after a change. */
@@ -453,7 +453,7 @@ async function developing(browser) {
   const file = join(source, "src/shapes.cinch"), before = readFileSync(file, "utf8");
   writeFileSync(file, before.replace("\nundocumented: Int", "\n-- | Not any more.\nundocumented: Int"));
   const took = await page.until(() => document.querySelector("#v-undocumented")?.textContent.includes("Not any more."), { limit: 60_000 });
-  check("dev: a new comment shows by itself", true);
+  check("dev: a new comment is displayed automatically", true);
   console.log(`     after ${took} ms`);
   writeFileSync(file, before);
   child.kill();
@@ -466,11 +466,11 @@ await colours();
 await extracted();
 await many();
 if (!whichChrome()) {
-  console.log("There's no Chrome here, so nobody has looked at the pages. Set CHROME to one");
+  console.log("Chrome wasn't found, so the pages weren't tested in a browser. Set CHROME to use one");
   process.exit(failed ? 1 : 0);
 }
 const browser = await chrome(), other = whichFirefox() && await firefox();
-if (!other) console.log("There's no Firefox here, so only Chrome looks at the pages. FIREFOX can name one");
+if (!other) console.log("Firefox wasn't found, so the pages are only tested in Chrome. Set FIREFOX to use one");
 // Firefox on Ubuntu is a snap, in which the system's folder for temporary files can't be accessed.
 const copy = mkdtempSync(join(process.env.MARATUS_CACHE || tmpdir(), "manual-"));
 process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
@@ -482,7 +482,7 @@ try {
     await using(one, pathToFileURL(copy).href + "/", `${name}, from a disk`);
     await using(one, server.root, `${name}, in a folder of a site`);
   }
-  same("in a folder of a site: nothing outside of it is needed", server.strays, []);
+  same("in a folder of a site: no files outside of the folder are requested", server.strays, []);
   server.stop();
   await withoutScripts(browser);
   await hostile(browser);
