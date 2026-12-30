@@ -67,22 +67,7 @@ The site is at `http://localhost:4000`, and changes there when you save a file.
 9. [Testing](guides/testing.md)
 10. [JavaScript and WebAssembly](guides/javascript.md)
 11. [Slides](guides/decks.md)
-
-## What to import
-
-A project only compiles what it imports, so a site without a database has none
-of the code for one.
-
-| For        | Start with                                                                        | And then                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| sites      | [maratus/site](src/maratus/site.cinch) and [articles](src/maratus/articles.cinch) | [decode](src/maratus/decode.cinch) and [decode/file](src/maratus/decode/file.cinch) for what files say, [content](src/maratus/content.cinch) and [content/links](src/maratus/content/links.cinch) for files with other rules, [assets](src/maratus/assets.cinch), [vite](src/maratus/vite.cinch), [feed](src/maratus/feed.cinch), [sitemap](src/maratus/sitemap.cinch), [theme](src/maratus/theme.cinch) |
-| Markdown   | [maratus/markdown](src/maratus/markdown.cinch)                                    | [tree](src/maratus/markdown/tree.cinch), [html](src/maratus/markdown/html.cinch), [headings](src/maratus/markdown/headings.cinch), [code](src/maratus/markdown/code.cinch), [links](src/maratus/markdown/links.cinch), [components](src/maratus/markdown/components.cinch), [untrusted](src/maratus/markdown/untrusted.cinch)                                                                            |
-| slides     | [maratus/decks](src/maratus/decks.cinch)                                          | [player](src/maratus/decks/player.cinch) for the browser, [slides](src/maratus/decks/slides.cinch), [qr](src/maratus/qr.cinch)                                                                                                                                                                                                                                                                           |
-| live pages | [maratus/live](src/maratus/live.cinch)                                            | [serve](src/maratus/serve.cinch) and [program](src/maratus/program.cinch) for the server around them, [serve/folder](src/maratus/serve/folder.cinch), [uploads](src/maratus/uploads.cinch)                                                                                                                                                                                                               |
-| databases  | [maratus/data](src/maratus/data.cinch)                                            | [sqlite](src/maratus/data/sqlite.cinch), [postgres](src/maratus/data/postgres.cinch), or [open](src/maratus/data/open.cinch) for a program with both, [table](src/maratus/data/table.cinch)                                                                                                                                                                                                              |
-| resources  | [maratus/resource](src/maratus/resource.cinch)                                    | [pages](src/maratus/resource/pages.cinch), [store](src/maratus/resource/store.cinch)                                                                                                                                                                                                                                                                                                                     |
-| tests      | [maratus/testing](src/maratus/testing.cinch)                                      | [story](src/maratus/testing/story.cinch), [explore](src/maratus/testing/explore.cinch), [testing/sqlite](src/maratus/testing/sqlite.cinch) or [testing/postgres](src/maratus/testing/postgres.cinch)                                                                                                                                                                                                     |
-| any code   | [maratus/each](src/maratus/each.cinch) for lists                                  | [words](src/maratus/words.cinch) for numbers in texts, [files](src/maratus/files.cinch), [terminal](src/maratus/terminal.cinch)                                                                                                                                                                                                                                                                          |
+12. [What to import](guides/imports.md)
 
 ## Examples
 
@@ -103,29 +88,9 @@ application with accounts and rights, and runs on PostgreSQL too.
 
 ## Working on Maratus
 
-```sh
-mise run test                 # the framework's tests, two minutes with 24 cores
-mise run test browser         # one of them
-mise run test:guides          # does what the guides say, three minutes
-mise run test:docs            # the manuals, one minute
-mise run test:admin           # the example, on SQLite and PostgreSQL, three minutes
-mise run test:plugin          # Cinch as WebAssembly
-mise run lint
-```
-
-The tests start PostgreSQL servers of their own under `.local`, and stop them.
-Those that look at pages need a Chrome, and are skipped if there's none. Some
-use a Firefox too, if there's one. `CHROME` and `FIREFOX` can name them.
-`mise run measure` times the framework, and `mise tasks` lists the rest.
-
-- `src/`, `client/` and `command/` are the framework, its scripts for browsers
-  and the command. `templates/` has what `maratus new` copies
-- `packages/schema/` writes the module with the tables and statements of a
-  project's database, `packages/docs/` makes manuals, and
-  `packages/vite-plugin-cinch/` imports Cinch as WebAssembly in a Vite project
-- `upstream/` is for the packages that Maratus uses, and has our patches for two
-  of them and for the compiler. `mise run setup` gets and patches them
-- `vendor/` has the C libraries that read Markdown and YAML
+`mise run test` runs the framework's tests and `mise run lint` checks the code.
+[docs/development.md](docs/development.md) has the other tests, how long they
+take, and what's in each folder.
 
 ## Licence
 
