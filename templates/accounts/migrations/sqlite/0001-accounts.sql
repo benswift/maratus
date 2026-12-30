@@ -1,12 +1,12 @@
--- Who can sign in, and how.
+-- The tables for accounts and for signing in.
 --
--- Maratus needs the columns id, name, email and active of account, and the other tables as they
--- are here. The constraints have the names that PostgreSQL would give them, so that a program gets
--- the same name from both databases. Times are microseconds since 1970.
+-- Maratus needs the columns id, name, email and active of account, and the other tables unchanged.
+-- The constraints have the names that PostgreSQL would generate, so that failures contain the same
+-- names on both databases. Times are in microseconds since 1970.
 
 CREATE TABLE account (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- Goes up with each change. A change names the version that somebody saw.
+    -- Every change increments it, which is how concurrent edits are detected.
     version INTEGER NOT NULL DEFAULT 1,
     name TEXT NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
     email TEXT NOT NULL CONSTRAINT account_email_check CHECK (email LIKE '%_@_%'),
@@ -16,13 +16,13 @@ CREATE TABLE account (
 
 CREATE UNIQUE INDEX account_email_key ON account (lower(email));
 
--- Sessions, proofs that somebody has just signed in, links for signing in, challenges for
--- passkeys, and tries with a password. The browser has a random token, and this only has its
--- digest, so nobody can sign in with what's in here.
+-- The tokens of sessions, recent sign-ins, links, passkey challenges and password attempts. The
+-- browser has the random token, and this table only contains its SHA-256 digest, so a copy of the
+-- database contains no token that works.
 CREATE TABLE account_token (
     digest TEXT PRIMARY KEY,
     kind TEXT NOT NULL CONSTRAINT account_token_kind_check CHECK (kind IN ('session', 'recent', 'link', 'challenge', 'try')),
-    -- Challenges and tries have none.
+    -- NULL for challenges and attempts
     account_id INTEGER REFERENCES account (id) ON DELETE CASCADE,
     ends_at INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
@@ -31,24 +31,24 @@ CREATE INDEX account_token_account_id_idx ON account_token (account_id);
 CREATE INDEX account_token_ends_at_idx ON account_token (ends_at);
 CREATE INDEX account_token_kind_ends_at_idx ON account_token (kind, ends_at);
 
--- An account that's switched off is signed out for good. Its links stop working then, and also
--- when it gets another address, because the old one could be somebody else's.
+-- Deactivating an account ends its sessions and links. Changing its email address ends its links,
+-- because the old address could belong to somebody else.
 CREATE TRIGGER account_token_outdated AFTER UPDATE OF active, email ON account
 BEGIN
     DELETE FROM account_token
     WHERE account_id = NEW.id AND (NOT NEW.active OR (kind = 'link' AND NEW.email <> OLD.email));
 END;
 
--- The public halves of passkeys. What's text without a meaning is in Base64url.
+-- The public keys of passkeys. Binary values are encoded as Base64url.
 CREATE TABLE account_passkey (
     id TEXT PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES account (id) ON DELETE CASCADE,
-    -- What stands for the account in the passkey. It's random, so it says nothing about them.
+    -- The ID of the account in the passkey. It's random, and contains no personal data.
     user_handle TEXT NOT NULL,
     public_key TEXT NOT NULL,
-    -- How many signatures it had made when it was last used, if it counts them
+    -- The signature counter when the passkey was last used, or 0 if it doesn't count
     signatures INTEGER NOT NULL,
-    -- The kind of device or program that keeps it, by its AAGUID
+    -- The AAGUID of the device or password manager that stores the passkey
     provider TEXT NOT NULL,
     added_at INTEGER NOT NULL,
     used_at INTEGER
@@ -58,9 +58,9 @@ CREATE INDEX account_passkey_account_id_idx ON account_passkey (account_id);
 
 CREATE TABLE account_password (
     account_id INTEGER PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
-    -- With its salt and the parameters of Argon2id
+    -- The Argon2id hash with its salt and parameters
     hash TEXT NOT NULL,
-    -- Wrong tries since the last right one, and from when on another counts
+    -- The number of wrong attempts since the last right one, and the earliest time for the next
     failures INTEGER NOT NULL DEFAULT 0,
     next_at INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;

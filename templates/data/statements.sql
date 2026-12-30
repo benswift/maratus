@@ -1,4 +1,4 @@
--- The module src/schema.cinch has a type for each of these.
+-- The generated module src/schema.cinch has the types of these statements.
 
 -- name: all-choices
 -- open: choice

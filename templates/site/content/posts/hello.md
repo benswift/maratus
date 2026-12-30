@@ -4,12 +4,12 @@ date: @DATE@
 tags: [first]
 ---
 
-A page with a date shows up in the list on the front page and in the feed. The lines at the top
-say things about the page:
+Pages with a date appear on the front page and in the feeds. The frontmatter at the top of the file
+is YAML, with fields such as these:
 
 - `title`, `description` and `date`
-- `tags`, each of which gets a page of its own
-- `draft: true`, which keeps a page out of `maratus build`
+- `tags`: each tag has an index page
+- `draft: true`: `maratus build` omits the page, and `maratus dev` displays it
 
 ## Code
 

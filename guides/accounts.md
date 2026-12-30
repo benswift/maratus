@@ -40,7 +40,7 @@ answer: Db r -> WireRequest -> [IO, STM] Answer
 answer db request = files-first "public" request (\_ ->
   signed-in members db layout request (for-members db request))
 
--- | What's at which address for somebody who has signed in.
+-- | The routes for somebody who has signed in.
 for-members: Db r -> WireRequest -> Visit MemberRow -> MemberRow -> [IO, STM] Answer
 for-members db request visit me = case split "/" (http/req-path request) of
   ["", ""] -> Live (visited visit (lunch db)) (layout (Some me))

@@ -1,6 +1,6 @@
--- The module src/schema.cinch has a type for each of these.
+-- The generated module src/schema.cinch has the types of these statements.
 
--- Who somebody is, by the number of their account.
+-- The person with this account, if it's active.
 -- name: member
 -- open: account
 SELECT id, name, role FROM account WHERE id = :id AND active;

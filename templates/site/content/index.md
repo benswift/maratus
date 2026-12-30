@@ -2,8 +2,8 @@
 title: Welcome
 ---
 
-This is the first page of your site. It's in `content/index.md`, and every other Markdown file in
-`content` is a page too. There's [one more](posts/hello.md).
+This is the front page of your site. Its source is `content/index.md`. Every other Markdown file in
+`content` becomes a page too, such as [this post](posts/hello.md).
 
-Run `maratus dev` to see your changes while you write, and `maratus build` to make the files
-that you can put on a server.
+`maratus dev` reloads the page when you save a file, and `maratus build` writes the finished site to
+`dist`.
