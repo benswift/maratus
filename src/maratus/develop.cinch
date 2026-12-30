@@ -1,7 +1,7 @@
 -- Adds to a program what helps somebody who's working on it: its pages load again when they
 -- have changed, and show what's wrong when they can't be made.
 import algebra/semigroup
-import data/json (JArr, JArrEnd, JObj, JObjEnd, JStr)
+import data/json (JStr)
 import data/string as string
 import effect/stm (STM)
 import text/http (WireRequest, WireResponse)
@@ -10,9 +10,11 @@ import text/json as json
 import text/scan as scan
 import text/show (nat-to-string)
 
+import maratus/addresses (is-near)
 import maratus/develop/watch (Watch, look, watching)
 import maratus/files as files
 import maratus/html (html-raw, html-string)
+import maratus/json (listed, object)
 import maratus/live (Message)
 import maratus/made/client (dev-js)
 import maratus/serve (Answer, App, FromFile, Live, News, Reply, Telling)
@@ -35,7 +37,7 @@ data Working s = {
 
 -- | News for the browser: these addresses have changed.
 changed: List String -> Message
-changed addresses = Message { topics = ["changed"], body = foldr (\one rest -> JArr (JStr one) rest) JArrEnd addresses }
+changed addresses = Message { topics = ["changed"], body = listed (map JStr addresses) }
 
 -- | News for the browser: this is wrong, or nothing is, if it's empty.
 problems: String -> Message
@@ -51,23 +53,16 @@ develop file public app = App
   , origins = app.origins
   , limits = app.limits
   , state = Working { state = app.state, program = "", pages = "", public = watching public, changes = 0 }
-  , answer = \working request -> if app.everywhere || is-local (http/req-host request) then helped app.answer working request
+  , answer = \working request -> if app.everywhere || is-near (http/req-host request) then helped app.answer working request
       else Reply (http/response-text 403 "While you work on this, it only answers to localhost, or to any name with --everywhere")
   , pace = 200
   , every = \working -> watched file public app.every working
   }
 
--- | Whether a browser asked for this computer by a name that nobody else can have. The name of
--- another site can lead here too, and then its pages could read what's here.
-is-local: (host: String) -> Bool
-is-local host =
-  let name = before ":" host
-  in elem name ["localhost", "127.0.0.1"] || scan/string-ends-with ".localhost" name || host == "[::1]" || scan/string-starts-with "[::1]:" host
-
 helped: (s -> WireRequest -> [IO, STM] Answer) -> Working s -> WireRequest -> [IO, STM] Answer
 helped answer working request = case http/req-path request of
   "/_maratus/changes" -> News ["changed", "problems"]
-  "/_maratus/now" -> Reply (http/resp-with-header (http/response-text 200 (json/print (JObj "changes" (JStr (nat-to-string working.changes)) (JObj "problems" (JStr (wrong working)) JObjEnd)))) "Cache-Control" "no-store")
+  "/_maratus/now" -> Reply (http/resp-with-header (http/response-text 200 (json/print (object [("changes", JStr (nat-to-string working.changes)), ("problems", JStr (wrong working))]))) "Cache-Control" "no-store")
   "/_maratus/dev.js" -> Reply (http/resp-with-header (http/response-bytes 200 "text/javascript; charset=utf-8" (string/to-bytes dev-js)) "Cache-Control" "no-store")
   _ -> do
     found <- answer working.state request
