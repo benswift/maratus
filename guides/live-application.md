@@ -277,7 +277,9 @@ For checks of your own, return one of these failures:
 
 If the result of `news` is one of these, the page is reloaded. After any other
 failure of `news`, there is a message on the page that it may be out of date,
-and `news` is called again every few seconds.
+and `news` is called again every few seconds until it succeeds. The list of
+messages is then empty, even if new ones have arrived, so read all data again if
+the list is empty.
 
 These error messages are displayed in a `<p class="alert" role="alert">` after
 the content of the page. With the styles in `theme.css`, this paragraph is at
