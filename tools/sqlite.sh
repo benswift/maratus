@@ -18,7 +18,7 @@ trap 'rm -rf "$source"' EXIT
 curl -fsSL --max-time 120 -o "$source/sqlite.tar.gz" "$url"
 if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
 [ "$($sum <"$source/sqlite.tar.gz" | cut -d ' ' -f 1)" = "$checksum" ] || {
-    echo "$url has changed, because the checksum is different" >&2
+    echo "the checksum of $url is different, so the file has changed" >&2
     exit 1
 }
 tar -xzf "$source/sqlite.tar.gz" -C "$source" --strip-components 1 sqlite-autoconf-3550000/sqlite3.c

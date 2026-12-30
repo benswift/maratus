@@ -5,9 +5,10 @@
 #     tools/build.sh PROGRAM.cinch OUTPUT [OPTION]...
 #
 # If the name of the file is main.cinch, the other modules in the folder are part of the program.
-# The options are passed to the compiler, and CINCH_HOME is its checkout. With RELEASE=1, the program
-# is built as with `maratus build --release`. Otherwise, it's linked with the library of
-# tools/library.sh, if there is one. The program is only built if one of its files has changed.
+# The options are passed to the compiler, and CINCH_HOME is its checkout. With RELEASE=1, the
+# program is built as with `maratus build --release`. Otherwise, it's linked with the library of
+# tools/library.sh, if there is one. An existing program is only built again if a source file, the
+# compiler or the options have changed.
 set -eu
 main=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 case $2 in /*) output=$2 ;; *) output=$PWD/$2 ;; esac
