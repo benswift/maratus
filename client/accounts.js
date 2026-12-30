@@ -1,6 +1,8 @@
 // Scripts for the pages of accounts: passkeys, a box that shows a password, and a button that
 // copies a link. Without this, people sign in with a password or a link.
 const all = (selector) => document.querySelectorAll(selector);
+/** Shows what only works with this script. It has kept its place until now, so nothing jumps. */
+const show = (element) => element.removeAttribute("data-needs-script");
 
 // The second click of a double one would send a form again, and a link works only once. The browser
 // can also bring this page back as it was.
@@ -50,10 +52,11 @@ async function suggest(form) {
   ask(form, "conditional").catch(() => clearTimeout(again));
 }
 
-if (globalThis.PublicKeyCredential?.parseCreationOptionsFromJSON) {
-  for (const form of all("form[data-passkey]")) {
+for (const form of all("form[data-passkey]")) {
+  form.hidden = !globalThis.PublicKeyCredential?.parseCreationOptionsFromJSON;
+  if (!form.hidden) {
     const signsIn = form.getAttribute("action") === "/sign-in", problem = form.querySelector(".problem");
-    form.hidden = false;
+    show(form);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       problem.textContent = "";
@@ -86,7 +89,7 @@ for (const { dataset } of all("form[data-passkey]")) tell(dataset);
 
 for (const box of all("[data-shows]")) {
   const field = document.getElementById(box.dataset.shows);
-  box.closest("[hidden]").hidden = false;
+  show(box.closest("[data-needs-script]"));
   box.addEventListener("change", () => (field.type = box.checked ? "text" : "password"));
   field.form.addEventListener("submit", () => {
     // Browsers keep what was typed into other fields. The same letters can also come as other
@@ -97,7 +100,7 @@ for (const box of all("[data-shows]")) {
 }
 
 for (const button of all("[data-copies]")) {
-  button.hidden = false;
+  show(button);
   button.addEventListener("click", async () => {
     const field = document.getElementById(button.dataset.copies);
     field.select();

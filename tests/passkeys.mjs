@@ -31,7 +31,7 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 const handy = (page, address, { click } = page) => Object.assign(page, {
   /** Waits for a button first that only the page's script shows. */
   async click(selector) {
-    await page.until((selector) => document.querySelector(selector)?.checkVisibility(), { given: [selector] });
+    await page.until((selector) => document.querySelector(selector)?.checkVisibility({ visibilityProperty: true }), { given: [selector] });
     await click(selector);
   },
   arrives: (path) => page.until((path) => document.readyState === "complete" && location.pathname === path, { given: [path] }),
@@ -98,6 +98,26 @@ async function device(page) {
       return JSON.stringify(await all());
     },
   };
+}
+
+/** The page for signing in while its script is still on the way, and in a browser without scripts. */
+async function withoutScript(browser, address) {
+  const page = handy(await browser.open(address + "/sign-in"), address);
+  const seen = () => page.run(() => [
+    Math.round(document.querySelector("#password").getBoundingClientRect().y),
+    ...["form[data-passkey]", ".shows"].map((selector) => document.querySelector(selector)).map((one) => one.checkVisibility({ visibilityProperty: true })),
+  ].join());
+  const usual = await seen(), [at] = usual.split(",");
+  await page.send("Network.enable");
+  await page.send("Network.setBlockedURLs", { urls: ["*accounts.js*"] });
+  await page.visit("/sign-in");
+  check("nothing jumps when the script comes", [usual, await seen()], [`${at},true,true`, `${at},false,false`]);
+  await page.send("Emulation.setScriptExecutionDisabled", { value: true });
+  await page.navigate(address + "/sign-in");
+  await page.until(() => matchMedia("(scripting: none)").matches && document.querySelector("#password"));
+  const [above, ...shown] = (await seen()).split(",");
+  check("without scripts there's no gap", Number(above) < Number(at) && shown.join() === "false,false");
+  await page.close();
 }
 
 async function withPasskeys(browser, address, link) {
@@ -219,7 +239,7 @@ async function withPassword(browser, address, link) {
   await other.arrives("/sign-in");
   check("signing out reaches the other window", true);
 
-  check("the button for passkeys", await page.run(() => document.querySelector("form[data-passkey]").checkVisibility()));
+  check("the button for passkeys", await page.run(() => document.querySelector("form[data-passkey]").checkVisibility({ visibilityProperty: true })));
   await page.signIn("five other words, and a comma");
   await page.says(".notice", "The address or the password isn't right.");
   check("the address stays there", await page.run(() => document.querySelector("#email").value), "admin@example.org");
@@ -230,7 +250,7 @@ async function withPassword(browser, address, link) {
   await page.visit("/account/links/1");
   await page.click("main button");
   // The script shows the button once it works.
-  await page.until(() => document.querySelector("[data-copies]")?.checkVisibility());
+  await page.until(() => document.querySelector("[data-copies]")?.checkVisibility({ visibilityProperty: true }));
   await page.click("[data-copies]");
   await page.says("[data-copies]", "Copied");
   check("a link to copy", await page.run(() => document.querySelector("#link").value), new RegExp(`^${address}/sign-in/[0-9a-f]{64}$`));
@@ -246,6 +266,7 @@ const link = () => spawnSync(join(project, "build/dev/lunch"), ["link", "admin@e
 for (const [name, make] of [["Chrome", chrome], ...(whichFirefox() ? [["Firefox", firefox]] : [])]) {
   where = name;
   const browser = await make();
+  if (name === "Chrome") await withoutScript(browser, server.address);
   if (name === "Chrome") await withPasskeys(browser, server.address, /^Sign in as admin@example\.org with (\S+)$/m.exec(server.said)[1]);
   await withPassword(browser, server.address, link());
   await browser.close();
