@@ -12,7 +12,7 @@ LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
 WHERE talk.event_id = :event AND may_see(talk.id)
 ORDER BY talk.given_on NULLS LAST, talk.id, speaker.position;
 
--- The person with this account
+-- The account with this ID, if it's active
 -- name: actor
 -- open: account
 SELECT id, name, role FROM account WHERE id = :id AND active;

@@ -4,7 +4,8 @@
 
 CREATE TABLE account (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- Incremented in every change, so that concurrent edits are detected.
+    -- Incremented in every change, and compared with the version that the person has seen, so that
+    -- concurrent edits are detected.
     version bigint NOT NULL DEFAULT 1,
     name text NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
     -- With the collation "C", only the letters A to Z are changed by lower(). In other collations,
