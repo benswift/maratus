@@ -1,15 +1,15 @@
-// Drives Firefox without a window, the same way as chrome.mjs. Its pages can do the same, apart
-// from `send`, which is for commands that only Chrome has.
+// Control a headless Firefox, with the same functions as in chrome.mjs. The pages have the same
+// functions, apart from `send`, which is for commands that only exist in Chrome.
 //
-// In Firefox only the window in front has the focus, and the others hear nothing when somebody
-// enters or leaves a field. So each person gets a Firefox of their own, and the next person gets
-// it once that one's pages are closed.
+// In Firefox, only the window in front has the focus, and there are no focus events in the others.
+// So each person has a separate Firefox process, which is used for the next person when all of its
+// pages are closed.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tap, withMore } from "./page.mjs";
 
-/** The Firefox in FIREFOX, or the system's. */
+/** The Firefox in the variable FIREFOX, or that of the system. */
 export const whichFirefox = () => [
   process.env.FIREFOX,
   ...(process.env.PATH ?? "").split(":").map((path) => join(path, "firefox")),
@@ -19,15 +19,16 @@ export const whichFirefox = () => [
 const settings = {
   "app.normandy.enabled": false,
   "browser.aboutwelcome.enabled": false,
-  // Suggestions from forms sent earlier open a moment after typing, and scroll to the field.
+  // The list of values from forms that were sent earlier is opened a moment after typing, and the
+  // page is scrolled to the field.
   "browser.formfill.enable": false,
   "browser.shell.checkDefaultBrowser": false,
   "datareporting.policy.dataSubmissionEnabled": false,
-  // Its window is in front, whatever other programs do.
+  // The window is treated as if it was in front, regardless of other programs.
   "focusmanager.testmode": true,
 };
 
-/** The characters that WebDriver uses for keys without one. */
+/** The characters for special keys in WebDriver. */
 const keys = {
   Backspace: "\uE003", Tab: "\uE004", Enter: "\uE007", Escape: "\uE00C", ArrowLeft: "\uE012",
   ArrowUp: "\uE013", ArrowRight: "\uE014", ArrowDown: "\uE015", Delete: "\uE017",
@@ -36,16 +37,17 @@ const shiftKey = "\uE008";
 
 const clear = (profile) => rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 
-/** The processes, each with its profile. */
+/** The processes, with the profile of each. */
 const running = new Map();
 process.once("exit", () => {
   for (const child of running.keys()) child.kill("SIGKILL");
   for (const profile of running.values()) clear(profile);
 });
 
-/** One process, and a way to send it commands. `pages` are those that are open. */
+/** Start a process, and return a function for sending commands. `pages` are the open pages. */
 async function start() {
-  // Ubuntu's Firefox is a snap, which can't see a profile in the system's folder for such files.
+  // On Ubuntu, Firefox is a snap, which has no access to a profile in the system's folder for
+  // temporary files.
   const folder = process.env.MARATUS_CACHE || join(import.meta.dirname, "../../build");
   mkdirSync(folder, { recursive: true });
   const profile = mkdtempSync(join(folder, "firefox-"));
@@ -65,7 +67,7 @@ async function start() {
   const socket = new WebSocket(`${address}/session`);
   await new Promise((done, failed) => {
     socket.onopen = done;
-    socket.onerror = () => failed(new Error(`Firefox doesn't answer at ${address}`));
+    socket.onerror = () => failed(new Error(`there's no response from Firefox at ${address}`));
   });
 
   const answers = new Map(), pages = new Map();
@@ -74,7 +76,7 @@ async function start() {
     const id = ++last;
     const late = setTimeout(() => {
       answers.delete(id);
-      failed(new Error(`${method}: no answer from Firefox in 30 s ${JSON.stringify(params).slice(0, 200)}`));
+      failed(new Error(`${method}: no response from Firefox in 30 s ${JSON.stringify(params).slice(0, 200)}`));
     }, 30_000).unref();
     answers.set(id, { done, failed, method, late });
     socket.send(JSON.stringify({ id, method, params }));
@@ -108,12 +110,12 @@ export async function firefox() {
   const all = [], idle = [];
 
   return {
-    /** Opens a page, in the same browser as `beside` or in a new one. */
+    /** Open a page, in the same browser context as `beside`, or in a new one. */
     async open(url, { beside, width = 900, height = 700 } = {}) {
       let context = beside?.context;
       if (!context) {
         const process = idle.pop() ?? (await start().then((one) => (all.push(one), one)));
-        // It has nothing from the person before, such as cookies.
+        // This context contains no data of the previous person, such as cookies.
         context = { process, person: (await process.call("browser.createUserContext")).userContext };
       }
       const { call, pages } = context.process;

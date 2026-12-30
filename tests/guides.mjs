@@ -1,22 +1,23 @@
-// Does what the guides say, from top to bottom, each guide in a new folder:
+// Follow the instructions in the guides from top to bottom, with a new folder for each guide:
 //
 //     node tests/guides.mjs COMMAND FOLDER [GUIDE]...
 //
-// COMMAND is maratus. The blocks of code in a guide are taken like this:
+// COMMAND is maratus. The code blocks in a guide are interpreted as follows:
 //
-// - `sh` runs line by line. `maratus dev` and `maratus serve` keep running until the next
-//   one, or until the guide ends. With `fails` after `sh`, the last line has to
-// - `text` is a part of what the commands before it wrote, with … for anything
-// - a block with title="FILE" is a whole file, which is written there
-// - `diff` with a title is a change of that file. A line with only … leads to the next place
-// - `json` is what goes over the wire, for the checks to compare
-// - any other block has to be in a file of the project or of this repository, apart from the
-//   white space. A line with only … leaves something out
+// - `sh` is run line by line. `maratus dev` and `maratus serve` run until the next one is started,
+//   or until the end of the guide. With `fails` after `sh`, the last line has to fail
+// - `text` is a part of the output of the previous commands, with … for anything
+// - a block with title="FILE" is a complete file, which is written there
+// - `diff` with a title is a change to that file. A line with only … stands for any lines before
+//   the next part
+// - `json` is a message that was sent over the network, for comparison in the checks
+// - any other block has to be contained in a file of the project or of this repository, apart from
+//   white space. A line with only … stands for omitted lines
 //
-// `skip` after the language leaves a block out. Links to files have to lead somewhere.
+// A block with `skip` after the language is ignored. Files in links have to exist.
 //
-// Then come the checks below, which use what the guide has made. A guide can go on with the
-// project of another one.
+// After that, there are the checks below, with the project from the guide. A guide can also
+// continue with the project of another one.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -31,7 +32,7 @@ if (!whichChrome()) {
 const framework = resolve(import.meta.dirname, "..");
 const env = { ...process.env, PATH: `${dirname(resolve(command))}:${process.env.PATH}` };
 
-/** The blocks of code in a guide, with the line that each starts on. */
+/** The code blocks in a guide, with the line number of each. */
 function blocks(source) {
   const found = [];
   let open;
@@ -58,7 +59,7 @@ function blocks(source) {
   return found;
 }
 
-/** A text after these changes, each of which has to fit whole lines in one place. */
+/** The text after these changes. The old lines of each change have to occur exactly once. */
 function changed(source, lines) {
   const places = [[]];
   for (const line of lines) line === "…" ? places.push([]) : places.at(-1).push(line);
@@ -67,13 +68,13 @@ function changed(source, lines) {
       place.filter((line) => line[0] !== mark).map((line) => line.slice(1)).join("\n");
     const before = `\n${without("+")}\n`;
     const count = `\n${source}`.split(before).length - 1;
-    if (count !== 1) throw new Error(`this is there ${count} times:${before}`);
+    if (count !== 1) throw new Error(`this occurs ${count} times:${before}`);
     source = `\n${source}`.replace(before, () => `\n${without("-")}\n`).slice(1);
   }
   return source;
 }
 
-/** What's wrong with the links to files in one of them, and to their headings. */
+/** The broken links in a file, including links to headings. */
 function deadLinks(file) {
   const wrong = [];
   const without = (source) => source.replace(/^(`{3,}).*?^\1$/gms, "").replace(/`[^`]*`/g, "");
@@ -86,12 +87,12 @@ function deadLinks(file) {
         heading.toLowerCase().replace(/[^\w\s-]/g, "").replaceAll(" ", "-"),
       );
     if (!existsSync(target) || (part && !names().includes(part)))
-      wrong.push(`${basename(file)}: the link to ${to} leads nowhere`);
+      wrong.push(`${basename(file)}: broken link to ${to}`);
   }
   return wrong;
 }
 
-/** Runs a line in a folder, and gives its status and what it said. */
+/** Run a line in a folder, and return the exit status and the output. */
 const run = (line, folder) =>
   new Promise((done) => {
     const child = spawn("sh", ["-c", line], {
@@ -107,7 +108,7 @@ const run = (line, folder) =>
     child.once("close", (status) => done({ status, said }));
   });
 
-/** Starts a server on a free port, and waits until it says where it is. */
+/** Start a server on a free port, and wait until the address is printed. */
 async function serve(line, folder) {
   const child = spawn("sh", ["-c", `exec ${line.replace(/ --port \d+|$/, " --port 0")}`], {
     cwd: folder,
@@ -133,10 +134,10 @@ async function serve(line, folder) {
         if (found) done(found[0]);
       });
     child.once("exit", () => fail(new Error(`${line} ended: ${server.said}`)));
-    // With a mistake in the program, `dev` waits until somebody corrects it.
+    // After an error in the program, `dev` waits until it's corrected.
     setTimeout(() => {
       stop();
-      fail(new Error(`${line} had no address after 4 minutes: ${server.said}`));
+      fail(new Error(`no address from ${line} after 4 minutes: ${server.said}`));
     }, 240_000).unref();
   });
   return server;
@@ -145,7 +146,7 @@ async function serve(line, folder) {
 const squeezed = (text) => text.replace(/\s+/g, " ").trim();
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The text files below a folder that somebody wrote. */
+/** The text files below a folder, without generated ones. */
 function* files(folder) {
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     if (/^(build|dist|made|node_modules|vendor|guides|\..*)$/.test(entry.name)) continue;
@@ -167,13 +168,13 @@ const known = places
   .flatMap((place) => [...files(join(framework, place))])
   .map((file) => squeezed(readFileSync(file, "utf8")));
 
-/** Whether a file has all of this, in its order. */
+/** Whether a file contains all of these parts, in this order. */
 const isIn = (parts) => (text) => {
   let from = 0;
   return parts.every((part) => (from = text.indexOf(part, from)) >= 0);
 };
 
-/** Does what a guide says, and gives what went wrong. */
+/** Follow the instructions in a guide, and return the errors. */
 async function follow(name, home) {
   const file = join(framework, "guides", `${name}.md`);
   const wrong = deadLinks(file);
@@ -220,7 +221,7 @@ async function follow(name, home) {
         }
       } else if (block.language === "text") {
         const pattern = new RegExp(escaped(text).replaceAll("…", "[^\\n]*"));
-        if (!pattern.test(said)) problem(`the output isn't this, but\n${said}`);
+        if (!pattern.test(said)) problem(`this isn't in the output, which is\n${said}`);
       } else if (block.language === "json") wire.push(text);
       else {
         const parts = text
@@ -250,23 +251,26 @@ async function follow(name, home) {
   return wrong;
 }
 
-/** Which project a guide goes on with. */
+/** The guides that continue with the project of another one. */
 const goesOn = { testing: "live-application/lunch" };
 
 let browser;
 const open = async (address) => (await (browser ??= chrome())).open(address);
-/** Waits until `maratus dev` has what was just written. It looks a few times a second. */
+/**
+ * Wait until the last change is served by `maratus dev`, which checks for changes a few times per
+ * second.
+ */
 async function served(address) {
   const end = performance.now() + 10_000;
   while (!(await fetch(address)).ok) {
-    if (performance.now() > end) throw new Error(`${address} isn't there after 10 s`);
+    if (performance.now() > end) throw new Error(`${address} isn't available after 10 s`);
     await new Promise((done) => setTimeout(done, 50));
   }
 }
 const shows = (selector, text) =>
   [...document.querySelectorAll(selector)].map((one) => one.textContent.trim()).join("|") === text;
 
-/** What a reader should have in the end. */
+/** The expected results of the guides. */
 const checks = {
   async install({ home, expect }) {
     expect(
@@ -277,11 +281,11 @@ const checks = {
   },
   async "static-site"({ folder, read, server, expect }) {
     expect(
-      "the tip is shown as one",
+      "the callout has the class for a tip",
       read("dist/posts/compost/index.html").includes("Worms don’t like onions."),
     );
     expect(
-      "the link leads to a page",
+      "the target of the link exists",
       read("dist/posts/compost/index.html").includes('<a href="/posts/hello/">first post</a>'),
     );
     expect(
@@ -291,14 +295,14 @@ const checks = {
       ),
     );
     expect(
-      "it has a layout of its own",
+      "the page has the new layout",
       ["<title>Compost in The garden</title>", '<li><a href="/posts/">Posts</a></li>', "<p>Grown by Vera</p>"].every((part) =>
         read("dist/posts/compost/index.html").includes(part),
       ),
       read("dist/posts/compost/index.html"),
     );
     const page = await open(`${server.address}/posts/compost/`);
-    // The server looks for changes a few times a second, and then the page loads again.
+    // The server checks for changes a few times per second, and then the page is reloaded.
     await page.until(shows, { given: ["h1", "Compost"] });
   },
   async markdown({ read, expect }) {
@@ -324,15 +328,15 @@ const checks = {
     }
     await page.press("ArrowRight");
     await page.until(() => document.querySelector(".present .fragment.visible"));
-    expect("the paragraph comes before the next slide", await page.run(isAt, 3));
+    expect("the text is before the next slide", await page.run(isAt, 3));
     const whole = await open(`${server.address}/everything/?long#/start`);
-    expect("the long one has another", (await whole.run(count)) === 11, await whole.run(count));
+    expect("there's a text for the long one", (await whole.run(count)) === 11, await whole.run(count));
     const short = await open(`${server.address}/short/#/2`);
     await short.until(shows, { given: [".present h2", "Thank you"] });
     const front = await open(`${server.address}/`);
     await front.until(() => document.querySelector('a[href="/sourdough/"]'));
     const problems = [first, page, whole, short, front].flatMap((one) => one.problems);
-    expect("the pages have nothing to complain about", !problems.length, problems);
+    expect("there are no errors in the console", !problems.length, problems);
   },
   async javascript({ server, expect }) {
     const page = await open(`${server.address}/posts/frost/`);
@@ -343,13 +347,13 @@ const checks = {
       slider.dispatchEvent(new Event("input", { bubbles: true }));
       return document.querySelector("frozen-ground output").value;
     });
-    expect("the slider works it out again", after === "After 0 days, the frost is 0 cm deep.", after);
-    expect("the page has nothing to complain about", !page.problems.length, page.problems);
+    expect("the result is computed again for the slider", after === "After 0 days, the frost is 0 cm deep.", after);
+    expect("there are no errors in the console", !page.problems.length, page.problems);
   },
   async "live-application"({ server, wire, expect }) {
     const [vera, edda] = await Promise.all([open(server.address), open(server.address)]);
     const connected = () => document.documentElement.dataset.live === "connected";
-    // The server has compiled what the guide wrote, and the pages have come back.
+    // The code from the guide has been compiled, and the pages are connected again.
     for (const page of [vera, edda])
       await page.until(() => document.querySelector("form") && globalThis.maratusHooks?.count, { limit: 90_000 });
     await vera.until(connected);
@@ -365,17 +369,17 @@ const checks = {
       await vera.type("Pizza");
       await vera.press("Enter");
       await vera.until(more);
-      expect("the cursor stays in the field", await vera.run(() => document.activeElement.name === "name"));
+      expect("the position of the cursor is preserved", await vera.run(() => document.activeElement.name === "name"));
     }
     await edda.until(shows, { given: ["li button", "Soup|Salad|Sandwich|Pizza"] });
-    expect("the last answer is the one in the guide", (await vera.run(() => globalThis.heard.at(-1))) === wire[0], await vera.run(() => globalThis.heard.at(-1)));
-    expect("the pages have nothing to complain about", !vera.problems.length && !edda.problems.length, [...vera.problems, ...edda.problems]);
+    expect("the last response is the one in the guide", (await vera.run(() => globalThis.heard.at(-1))) === wire[0], await vera.run(() => globalThis.heard.at(-1)));
+    expect("there are no errors in the console", !vera.problems.length && !edda.problems.length, [...vera.problems, ...edda.problems]);
     const wrong = [...(await vera.differences()), ...(await edda.differences())];
-    expect("the pages are what the server has sent", !wrong.length, wrong);
+    expect("the pages are the same as on the server", !wrong.length, wrong);
   },
   async "site-with-a-program"({ read, expect }) {
     const page = (name) => read(`dist/${name}index.html`);
-    expect("a recipe says how long it takes", page("recipes/pancakes/").includes("<p>20 minutes, easy</p>"));
+    expect("the time is on the page of a recipe", page("recipes/pancakes/").includes("<p>20 minutes, easy</p>"));
     expect(
       "it's in the list, and under its tag",
       ["recipes/", "tags/breakfast/"].every((name) =>
@@ -384,7 +388,7 @@ const checks = {
       page("recipes/"),
     );
     expect(
-      "its own layout, with everything in the menu",
+      "the new layout, with all entries in the menu",
       page("").replace(/>\s+</g, "><").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li><li><a href="/cups/">Cups</a></li></ul></nav>') &&
         page("").includes('<footer class="page-foot"><p>Cooked and written by Edda</p></footer>'),
       page(""),
@@ -404,7 +408,7 @@ for (const one of deadLinks(join(framework, "README.md"))) {
   console.log(one);
   failed++;
 }
-// Compiling takes a processor for each guide.
+// Compiling uses one processor for each guide.
 await Promise.all(
   Array.from({ length: Math.min(8, Math.ceil(availableParallelism() / 4)) }, async () => {
     while (waiting.size) {

@@ -1,8 +1,11 @@
-// A live page without a browser, for tests that send what no browser would.
+// A live page without a browser, for tests with messages that aren't sent by any browser.
 import crypto from "node:crypto";
 import net from "node:net";
 
-/** One frame of a WebSocket. `op` is 1 for a text, 8 to close, 9 for a ping and 10 for its answer. */
+/**
+ * A WebSocket frame. `op` is 1 for text, 8 for closing the connection, 9 for a ping and 10 for a
+ * pong.
+ */
 export function frame(text, { op = 1, isLast = true, isMasked = true } = {}) {
   const body = Buffer.from(text), size = body.length, key = isMasked ? crypto.randomBytes(4) : Buffer.alloc(0);
   const head = Buffer.alloc(size < 126 ? 2 : size < 65_536 ? 4 : 10);
@@ -13,7 +16,7 @@ export function frame(text, { op = 1, isLast = true, isMasked = true } = {}) {
   return Buffer.concat([head, key, isMasked ? body.map((byte, at) => byte ^ key[at & 3]) : body]);
 }
 
-/** The first frame in some bytes, and what comes after it, if all of it is there. */
+/** The first frame in these bytes and the remaining bytes, if the frame is complete. */
 function frameIn(bytes) {
   if (bytes.length < 2) return null;
   const short = bytes[1] & 127, start = short < 126 ? 2 : short === 126 ? 4 : 10;
@@ -24,8 +27,10 @@ function frameIn(bytes) {
   return { op: bytes[0] & 15, body, text: String(body), size: start + size, rest: bytes.subarray(start + size) };
 }
 
-/** Asks the server at this address, such as `http://127.0.0.1:4000`, for a page over a WebSocket.
- *  Gives the connection once the server has answered. */
+/**
+ * Open a WebSocket connection to a page on the server with this address, such as
+ * `http://127.0.0.1:4000`. The result is the connection, once the response has arrived.
+ */
 export const connect = (address, path = "/", headers = { Origin: address }) =>
   new Promise((done) => {
     const { host, hostname, port } = new URL(address), socket = net.connect(port, hostname);
@@ -33,17 +38,17 @@ export const connect = (address, path = "/", headers = { Origin: address }) =>
     let held = Buffer.alloc(0);
     const one = {
       socket,
-      /** The status of the answer, which is 101 if there's a connection. */
+      /** The status of the response, which is 101 if the connection was accepted. */
       status: null,
-      /** Why the server has closed it. */
+      /** The code with which the connection was closed by the server. */
       code: null,
       isClosed: false,
-      /** How many bytes have come. */
+      /** The number of bytes that have arrived. */
       bytes: 0,
       send: (text, options) => socket.write(frame(text, options)),
       /** The next frame, or null after the end. */
       next: () => new Promise((give) => { waits.push(give); wake(); }),
-      /** All frames that nobody has read. */
+      /** All frames that weren't read yet. */
       take: () => frames.splice(0),
     };
     const wake = () => {

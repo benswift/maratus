@@ -1,11 +1,13 @@
-// Starts programs that serve pages. They end with the test at the latest.
+// Start programs with a web server. They're stopped at the end of the test at the latest.
 import { spawn } from "node:child_process";
 
 const running = new Set();
 process.once("exit", () => running.forEach((one) => one.kill()));
 
-/** Starts a server, and waits until it says where it is, on a line of its own. `said` is what it
- *  has said until then, and its log if `options` don't send that to another place. */
+/**
+ * Start a server, and wait until its address is printed on a separate line. `said` is the output up
+ * to this point, including the log, unless that is written somewhere else because of `options`.
+ */
 export async function start(program, words, options = {}) {
   const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"], ...options });
   running.add(child);

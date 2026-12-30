@@ -1,8 +1,8 @@
-// Measures the framework: node measure.mjs COMMAND [PART]...
+// Measure the performance of the framework: node measure.mjs COMMAND [PART]...
 //
-// COMMAND is bin/maratus. The parts are `site`, `server`, `compile` and `manual`, and all
-// of them take 12 minutes. Each line has the median, and in brackets the lowest and the highest
-// value and how many there are. Everything else on this computer makes the numbers worse.
+// COMMAND is bin/maratus. The parts are `site`, `server`, `compile` and `manual`, and all of them
+// together take 12 minutes. Each line contains the median, and in brackets the minimum, the maximum
+// and the number of values. Any other program on this computer makes the results worse.
 import net from "node:net";
 import os from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -40,7 +40,7 @@ const say = (name, values, unit, digits = 0) => {
 };
 const run = (folder, ...given) =>
   execFileSync(command, given, { cwd: folder, stdio: ["ignore", "ignore", "inherit"] });
-/** How long something takes, in milliseconds. */
+/** Measure the time of a function in milliseconds. */
 const timed = async (act) => {
   const from = performance.now();
   await act();
@@ -53,7 +53,7 @@ const times = async (count, act) => {
 };
 const seconds = (all) => all.map((one) => one / 1000);
 
-/** A server, once it has said its address. */
+/** Start a server, and wait until its address is printed. */
 async function serving(program, folder, ...given) {
   const child = spawn(program, given, { cwd: folder, stdio: ["ignore", "pipe", "ignore"] });
   running.add(child);
@@ -70,9 +70,9 @@ async function serving(program, folder, ...given) {
   return {
     address,
     port: Number(new URL(address).port),
-    /** Milliseconds of processor time so far. */
+    /** The processor time so far, in milliseconds. */
     used: () => (Number(stat()[11]) + Number(stat()[12])) * 10,
-    /** Kilobytes. */
+    /** In kilobytes. */
     memory: () =>
       Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${child.pid}/status`, "utf8"))[1]),
     stop: () =>
@@ -83,7 +83,7 @@ async function serving(program, folder, ...given) {
   };
 }
 
-/** Waits for news about changes, as an open page does. */
+/** Wait for messages about changes, like an open page. */
 async function follower(address) {
   const reader = (await fetch(`${address}/_maratus/changes`)).body.getReader(),
     text = new TextDecoder();
@@ -151,14 +151,14 @@ const parts = {
     run(home, "new", "garden");
     const garden = join(home, "garden");
     say(
-      "a new site, built from nothing",
+      "a new site, the first build",
       await times(11, () => {
         rmSync(join(garden, "build"), { recursive: true, force: true });
         run(garden, "build");
       }),
       "ms",
     );
-    say("the same again, with nothing changed", await times(11, () => run(garden, "build")), "ms");
+    say("the same again, without a change", await times(11, () => run(garden, "build")), "ms");
 
     run(home, "new", "many");
     const many = join(home, "many"),
@@ -171,7 +171,7 @@ const parts = {
     }
     const what = `1,000 posts, ${(size / 1e6).toFixed(0)} MB of Markdown`;
     say(
-      `${what}, built from nothing`,
+      `${what}, the first build`,
       seconds(
         await times(5, () => {
           rmSync(join(many, "build"), { recursive: true, force: true });
@@ -182,7 +182,7 @@ const parts = {
       2,
     );
     say(
-      "the same again, with nothing changed",
+      "the same again, without a change",
       seconds(await times(5, () => run(many, "build"))),
       "s",
       2,
@@ -206,7 +206,7 @@ const parts = {
       const told = await follower(server.address);
       await new Promise((done) => setTimeout(done, 500));
       say(
-        `\`dev\` with ${name}: from saving a file until the browser hears of it`,
+        `\`dev\` with ${name}: from saving a file until the message arrives in the browser`,
         seconds(
           await times(5, async (i) => {
             appendFileSync(edited, `\nOne more line, number ${i}.\n`);
@@ -260,8 +260,8 @@ const parts = {
       Promise.all(Array.from({ length: connections }, () => ask(path, many)));
     await crowd("/calls", 50, 100);
     for (const [name, path, connections, many] of [
-      ["a small answer", "/calls", 50, 1000],
-      ["a small answer", "/calls", 1000, 50],
+      ["a small response", "/calls", 50, 1000],
+      ["a small response", "/calls", 1000, 50],
       ["a page with a live view", "/", 50, 200],
     ]) {
       const each = [],
@@ -278,7 +278,7 @@ const parts = {
         "µs",
         1,
       );
-      say("and how many a second, with the program that asks on the same computer", rate, "");
+      say("and the number per second, with the client on the same computer", rate, "");
     }
     say("memory of the server after that", [server.memory() / 1024], "MB");
     await server.stop();
@@ -305,7 +305,7 @@ const parts = {
         "s",
         1,
       );
-      say("with nothing changed", seconds(await times(3, () => run(folder, "build"))), "s", 2);
+      say("without a change", seconds(await times(3, () => run(folder, "build"))), "s", 2);
       say(
         "for a release",
         seconds(await times(1, () => run(folder, "build", "--release"))),
@@ -329,7 +329,7 @@ const parts = {
       );
       const pages = join(out, `${as}-again`);
       say(
-        "its pages alone, from what the compiler said",
+        "only the pages, from the data of the compiler",
         seconds(
           await times(5, () =>
             run(root, "docs", "pages", join(out, `${as}.work/data`), "--out", pages),
@@ -345,7 +345,7 @@ const parts = {
 const unknown = words.filter((word) => !(word in parts));
 if (unknown.length)
   throw new Error(
-    `there's no part ${unknown.join(", ")}. There are ${Object.keys(parts).join(", ")}`,
+    `there's no part ${unknown.join(", ")}. The parts are ${Object.keys(parts).join(", ")}`,
   );
 console.log(
   `${new Date().toLocaleDateString("sv")}, ${os.cpus()[0].model}, ${os.cpus().length} threads, Linux ${os.release()}, load ${os.loadavg()[0].toFixed(1)} before this\n`,

@@ -1,11 +1,11 @@
-// What's in the fields of a live page, in Chrome, in Firefox and in the browser that stories use.
-// First the same random steps in all of them, compared after each one. Then steps while the
-// server's answers are late, and steps before the page's script is there. After those, somebody
-// goes to another page and comes back.
+// Compare the content of fields on a live page in Chrome, in Firefox and in the simulated browser
+// for stories. First, the same random steps are taken in all of them, with a comparison after each
+// step. Then there are steps with delayed responses of the server, and steps before the script of
+// the page is loaded. After those, the page is left and opened again.
 //
 //     node tests/fields.mjs PROGRAM [STORIES] [SEED]
 //
-// PROGRAM is tests/programs/fields.cinch.
+// PROGRAM is the compiled tests/programs/fields.cinch.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +26,7 @@ const check = (name, passed, more = "") => {
 };
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
-/** Random numbers that are the same for the same seed. */
+/** Random numbers, always the same ones for the same seed. */
 const randomFrom = (seed) => {
   let state = seed;
   const next = () => {
@@ -75,13 +75,13 @@ for (const number of [1, 2, 3])
 const isText = (label) => /Text|Long|Bare|Solo|Reason|Filter|Line/.test(label),
   isPick = (label) => /Pick|Land|Town/.test(label),
   isWay = (label) => label.includes("Way");
-/** Enter in one of these presses Send. */
+/** In these fields, Enter has the same effect as a click on Send. */
 const isSent = (label) => /^(Text|Reason)$/.test(label);
 const isButton = (label) => ["Send", "Keep", "Add", "Drop", "Mark", "Give", "Nothing"].includes(label);
-/** The server doesn't take an event with a "no" in it. */
+/** An event with a "no" in it is rejected by the server. */
 const words = ["one", " two ", "given", "a line", "x", "no"];
 
-/** What's in a field now: its text, whether it's ticked, or null if it isn't there. */
+/** The current content of a field: the text, whether it's checked, or null if it doesn't exist. */
 const contentOf = (selector) => {
   const field = document.querySelector(selector);
   return ["checkbox", "radio"].includes(field?.type) ? field.checked : (field?.value ?? null);
@@ -90,8 +90,10 @@ const contentOf = (selector) => {
 const optionsOf = (selector) =>
   Array.from(document.querySelector(selector).options, (option) => option.value);
 
-/** Gives the page a function that says what's in it, in the words of `maratus/testing/page`
- *  without the buttons. */
+/**
+ * Add a function to the page that returns its content, in the format of `maratus/testing/page`
+ * without the buttons.
+ */
 const prepare = () => {
   globalThis.described = () =>
     [...document.querySelectorAll("p:not(.alert)")]
@@ -110,14 +112,18 @@ const prepare = () => {
 
 const isAnswered = () =>
   document.documentElement.dataset.live === "connected" && !line.asked.length;
-/** The page is connected, and nothing is on its way that it wouldn't send again: only a change in
- *  a form. */
+/**
+ * Whether the page is connected, and there are no unanswered events that wouldn't be sent again.
+ * Only a change in a form is sent again.
+ */
 const isSettled = () =>
   document.documentElement.dataset.live === "connected" &&
   !line.asked.some((words) => /^(send|keep|search|lined|solo|alone)\?/.test(words));
 
-/** Opens a window that's taller than the page. In a smaller one, Firefox can scroll between
- *  pressing the mouse and releasing it, when rows further up have gone and come back. */
+/**
+ * Open a window that is higher than the page. In a smaller one in Firefox, the page can be scrolled
+ * between pressing and releasing the mouse, if rows further up are removed and added again.
+ */
 const open = (browser) => browser.open(undefined, { height: 1600 });
 
 const connected = async (page) => {
@@ -133,7 +139,10 @@ const cut = async (page) => {
   await page.run(() => line.cut());
   await page.until(() => document.documentElement.dataset.live === "disconnected");
 };
-/** Connects the page again. If the server's messages are late, the answer to this is too. */
+/**
+ * Connect the page again. If the messages of the server are delayed, the response to this is
+ * delayed as well.
+ */
 const connect = async (page) => {
   const isLate = await page.run(() => (line.mend(), line.late > 0));
   if (!isLate) await page.until(() => document.documentElement.dataset.live === "connected");
@@ -151,7 +160,7 @@ const put = (selector, given) => {
   }
 };
 
-/** Takes a step like a person does. */
+/** Take a step like a person. */
 const take = async (page, [verb, label, given]) => {
   const selector = selectors[label];
   if (verb === "disconnect") await cut(page);
@@ -161,7 +170,7 @@ const take = async (page, [verb, label, given]) => {
   else await page.click(selector);
 };
 
-/** A step for this field or button that people can take now. */
+/** A step for this field or button that is possible now. */
 const stepFor = async (page, label, random) => {
   if (isButton(label)) return ["click", label];
   const now = await page.run(contentOf, selectors[label]);
@@ -175,7 +184,7 @@ const stepFor = async (page, label, random) => {
   return [now ? "untick" : "tick", label];
 };
 
-/** One of these, or Enter in the field that was just filled in. */
+/** One of these steps, or Enter in the field that was filled in last. */
 const nextStep = async (page, last, labels, random) =>
   last?.[0] === "fill" && !/Long|Line/.test(last[1]) && random.below(5) === 0
     ? ["enter"]
@@ -184,11 +193,13 @@ const nextStep = async (page, last, labels, random) =>
 // The same steps in both
 
 const everything = Object.keys(selectors);
-/** A few of these for one story, so that several of its steps are about the same field. */
+/** Only a few of these for each story, so that there are several steps for the same field. */
 const few = (labels, random) => labels.filter(() => random.below(5) === 0);
 
-/** Stories that random steps seldom make: hidden fields while a change around them has no answer,
- *  and a line that somebody has removed. */
+/**
+ * Stories that rarely result from random steps: hidden fields during an unanswered change around
+ * them, and a line that was removed by somebody else.
+ */
 const written = [
   [
     ["fill", "Line 1", "no"],
@@ -218,8 +229,10 @@ const written = [
   ],
 ];
 
-/** Takes these steps, or random ones. `name` is the story's own, because the server keeps what the
- *  others have done in it. */
+/**
+ * Take these steps, or random ones. `name` is different for each story, because the state that was
+ * changed by others is stored on the server.
+ */
 const compared = async (page, address, name, random, given = []) => {
   await visit(page, `${address}/?${name}`);
   const story = [],
@@ -231,7 +244,7 @@ const compared = async (page, address, name, random, given = []) => {
       given[story.length] ??
       [["others"], [isOn ? "disconnect" : "reconnect"]][random.below(isOn ? 9 : 5)] ??
       (await nextStep(page, story.at(-1)?.step, labels, random));
-    // Stories have no clicks while the page isn't connected.
+    // In stories, clicks aren't possible while the page isn't connected.
     if (!step || (!isOn && (step[0] === "enter" || isButton(step[1])))) continue;
     if (step[0] === "others") await fetch(`${address}/others?${name}`, { method: "POST" });
     else await take(page, step);
@@ -247,10 +260,12 @@ const compared = async (page, address, name, random, given = []) => {
   return story;
 };
 
-// Late answers
+// Delayed responses
 
-/** Lets the server's messages arrive up to a tenth of a second late, in their order, and notes
- *  what they change in the fields. */
+/**
+ * Delay the messages of the server by up to a tenth of a second, in the same order, and record
+ * which fields are changed by them.
+ */
 const delay = () => {
   globalThis.changes = [];
   // Each line of the page by its label
@@ -266,8 +281,10 @@ const delay = () => {
   };
 };
 
-/** What the server makes of a text or a choice, what a form has after it's sent, and what the
- *  server only gets again after a new connection if an event was waiting. */
+/**
+ * The conversion of a text or an option on the server, the content of a form after it was sent, and
+ * the input that only arrives on the server after a new connection if an event was waiting.
+ */
 const isFine = (story) => {
   const did = (name) =>
     story.some(
@@ -285,7 +302,7 @@ const isFine = (story) => {
       after === before.replace(/" (.*) "$/, '"$1"') ||
       (before === "(x) Way c" && after === "( ) Way c") ||
       after === "(x) Way a" ||
-      // A field that goes and comes back is empty until the answer to its text.
+      // A field that was removed and added again is empty until the response to its text arrives.
       after === `${name} "${filled(name)}"`
     )
       return true;
@@ -296,9 +313,9 @@ const isFine = (story) => {
 };
 
 const late = async (page, address, name, number, random) => {
-  // The others give the second form something else, and then it matters who was first. And a
-  // change that comes before the answer to Add, Drop, Mark or Land doesn't have what they've
-  // changed.
+  // The second form is also changed by others, so the result can depend on the order. And a change
+  // that is sent before the response to Add, Drop, Mark or Land doesn't include the effect of
+  // those.
   const labels = few(
     everything.filter(
       (label) =>
@@ -312,19 +329,21 @@ const late = async (page, address, name, number, random) => {
   const story = [];
   let isOn = true;
   while (story.length < steps || !isOn) {
-    // Nothing arrives while a step is chosen and taken, because that could change what it's for.
+    // No message arrives while a step is chosen and taken, because the target of the step could be
+    // changed by it.
     await page.run(() => line.hold(true));
     const step = (isOn ? random.below(8) : random.below(4) && story.length < steps)
       ? await nextStep(page, story.at(-1), labels, random)
       : [isOn ? "disconnect" : "reconnect"];
-    // The server is about to tick A itself if the last one was C, and to remove the reason for
-    // another choice.
+    // If the last option was C, A is about to be selected by the server, and the field for the
+    // reason is about to be removed after another choice.
     const last = (kind) => story.findLast(([, label]) => label?.startsWith(kind));
     const isFit =
       step &&
       (isOn || !(step[0] === "enter" || isButton(step[1]))) &&
-      // A story has the answers to these, and to a new connection, before the connection breaks.
-      // With a "no" in the form, the server doesn't take the changes before it either.
+      // In a story, the responses to these steps and to a new connection arrive before the
+      // connection is lost. If there is a "no" in the form, earlier changes are also rejected by
+      // the server.
       (step[0] !== "disconnect" ||
         (await page.run(story.some((one) => one.includes("no")) ? isAnswered : isSettled))) &&
       !(step[2] === "no" && !isOn) &&
@@ -338,7 +357,8 @@ const late = async (page, address, name, number, random) => {
     }
     await page.run(() => line.hold(false));
     if (!isFit) continue;
-    // A change comes with the whole form. So one right after Send would have what was just sent.
+    // A change is sent with the complete form. Directly after Send, it would therefore include the
+    // values that were just sent.
     if (step[1] === "Send" || (step[0] === "enter" && isSent(story.at(-2)[1])))
       await page.until(isAnswered);
     await pause(random.below(60));
@@ -351,8 +371,10 @@ const late = async (page, address, name, number, random) => {
   };
 };
 
-/** Somebody sends a form with Enter, and types on before the answer is there. Gives what's in the
- *  field once everything is answered, and after they've left it. */
+/**
+ * Send a form with Enter, and continue typing before the response arrives. The results are the
+ * content of the field after all responses, and after the focus has left the field.
+ */
 const typedOn = async (page, address, name) => {
   await visit(page, `${address}/?${name}`);
   await page.run(delay);
@@ -366,9 +388,11 @@ const typedOn = async (page, address, name) => {
   return [during, await page.run(contentOf, selectors.Text)];
 };
 
-/** Somebody is in a field that's only there because of another choice when the connection breaks.
- *  The next one starts without this field, until the answer to the form brings it back. Gives where
- *  they are then. */
+/**
+ * The connection is lost while the focus is in a field that depends on another choice. On the new
+ * page, this field doesn't exist until the response to the form arrives. The result is the element
+ * with the focus after that.
+ */
 const backIn = async (page, address, name) => {
   await visit(page, `${address}/?${name}`);
   await take(page, ["choose", "Pick", "three"]);
@@ -385,10 +409,12 @@ const backIn = async (page, address, name) => {
   });
 };
 
-// Before the script
+// Before the script is loaded
 
-/** Takes these steps in a page that has just arrived, before its script runs. If somebody has
- *  come back to it, there are none. */
+/**
+ * Take these steps on a page that has just arrived, before the script is run. When a page is opened
+ * again from the history, there are no steps.
+ */
 const takeEarly = (steps, selectors, put) => {
   if (performance.getEntriesByType("navigation")[0].type === "back_forward") return;
   document.addEventListener("readystatechange", () => {
@@ -401,7 +427,7 @@ const takeEarly = (steps, selectors, put) => {
 };
 
 const nothing = ["click", "Nothing"];
-/** What's in a page after all answers, with one more event. */
+/** The content of a page after all responses, with one more event. */
 const settled = async (page) => {
   await take(page, nothing);
   await page.until(isAnswered);
@@ -423,7 +449,7 @@ const early = async (browser, address, name, random) => {
   await visit(page, `${address}/?${name}`);
   const shown = await settled(page);
   await visit(page, `${address}/?${name}-first`);
-  // Chrome can leave the page before it has answered this.
+  // In Chrome, the page can be left before the response to this arrives.
   await page.run(() => history.back()).catch(() => {});
   await page.until((name) => location.search === name, { given: [`?${name}`] });
   await connected(page);
@@ -434,7 +460,7 @@ const early = async (browser, address, name, random) => {
 
 // Both browsers
 
-/** What the browser in `maratus/testing/story` has after each step. */
+/** The content of the page after each step in the simulated browser of `maratus/testing/story`. */
 const replayed = (folder, all) => {
   const file = join(folder, "steps");
   writeFileSync(
@@ -459,7 +485,7 @@ const replayed = (folder, all) => {
     );
 };
 
-/** Checks these stories, and shows the shortest that have something wrong. */
+/** Check these stories, and print the shortest ones with a difference. */
 const report = (name, all, wrong) =>
   check(
     name,
@@ -472,7 +498,7 @@ const report = (name, all, wrong) =>
           .join("\n    ")}`,
   );
 const listed = (story) => story.map((step) => step.join(" ")).join(", ");
-/** Only the fields, without the number of events and what was wrong with the last one. */
+/** Only the fields, without the number of events and the error for the last one. */
 const inFields = (shown = []) => shown.filter((line) => !/ events, |a no in it/.test(line));
 const apart = (name, shown, there = []) =>
   shown
@@ -508,7 +534,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
   );
   problems.push(...soon.flatMap((one) => one.problems));
   check(
-    `${name}: the pages reported no problem`,
+    `${name}: no errors in the console`,
     problems.length === 0,
     problems.slice(0, 3).join("\n"),
   );
@@ -535,16 +561,16 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     slow.map(({ story }) => story),
   );
   report(
-    `${name}: and at the end of ${slow.length} with late answers`,
+    `${name}: and at the end of ${slow.length} with delayed responses`,
     slow,
     slow.flatMap(({ story, shown }, number) => {
-      // How often a form is sent again depends on when the connection is back.
+      // The number of times that a form is sent again depends on the time of the new connection.
       const [end, there] = [shown, ends[number]?.at(-1)].map(inFields);
       return end.join() === there.join() ? [] : [`${listed(story)}${apart(name, end, there)}`];
     }),
   );
   report(
-    `${name}: a late answer never brings back what was there before`,
+    `${name}: an old value is never restored by a delayed response`,
     slow,
     slow.flatMap(({ story, changes }) => {
       const wrong = changes.filter((change) => !isFine(story)(change));
@@ -557,17 +583,17 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
   );
 
   check(
-    `${name}: what somebody types after Enter stays until they leave the field`,
+    `${name}: text that is typed after Enter is preserved until the focus leaves the field`,
     typed.join("|") === " two |two",
     typed.join("|"),
   );
   check(
-    `${name}: somebody is still in a field that goes and comes back with a new connection`,
+    `${name}: the focus is still in a field that is removed and added again by a new connection`,
     kept === "reason,a line,2,4",
     kept,
   );
 
-  // To the server, these are changes that wait for the connection.
+  // On the server, these are the same as changes that were waiting for the connection.
   const starts = replayed(
     folder,
     soon.map(({ story }) => [["disconnect"], ...story, ["reconnect"], nothing]),
@@ -576,7 +602,8 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     `${name}: the same after 4 steps before the script, ${soon.length} times`,
     soon,
     soon.flatMap(({ story, shown }, number) => {
-      // The page sends each change with all of the form as it is then, so a "no" is in all of them.
+      // Each change is sent with the current content of the complete form, so a "no" is included in
+      // all of them.
       const isTaken = !story.some((step) => step.includes("no"));
       const [end, there] = [shown, starts[number]?.at(-1)].map(
         isTaken ? (all = []) => all : inFields,
@@ -584,13 +611,14 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
       return end.join() === there.join() ? [] : [`${listed(story)}${apart(name, end, there)}`];
     }),
   );
-  // Chrome puts old content back. It stays in Bare, because the server gives that no `value`.
+  // In Chrome, the old content of the fields is restored. In Bare, it isn't replaced, because this
+  // field has no `value` from the server.
   const [fresh, ...others] = [
     replayed(folder, [[nothing]])[0][0],
     ...soon.map((one) => one.back),
   ].map((all) => all.filter((part) => !part.startsWith("Bare")));
   report(
-    `${name}: a page that somebody comes back to is like a new one`,
+    `${name}: a page that is opened again from the history is the same as a new one`,
     soon,
     soon.flatMap(({ story }, number) =>
       others[number].join() === fresh.join()
@@ -608,7 +636,7 @@ const address = await new Promise((ready) =>
 const folder = mkdtempSync(join(tmpdir(), "fields-"));
 const browsers = [["Chrome", chrome, 6]];
 if (whichFirefox()) browsers.push(["Firefox", firefox, 3]);
-else console.log("There's no Firefox here, so only Chrome takes the steps. FIREFOX can name one");
+else console.log("Firefox wasn't found, so the steps are only taken in Chrome. Set FIREFOX to use one");
 try {
   for (const [name, start, lanes] of browsers) {
     const browser = await start();

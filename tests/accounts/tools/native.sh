@@ -1,4 +1,5 @@
 #!/bin/sh
-# SQLite for this program: native.sh CLANG FOLDER. It has no C of its own, so there's no archive.
+# Compile SQLite for this program: native.sh CLANG FOLDER. There's no archive, because the project
+# doesn't contain any C.
 set -eu
 sh ../../tools/sqlite.sh "$1" "$2"

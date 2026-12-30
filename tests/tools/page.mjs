@@ -1,31 +1,36 @@
-// What a test can do with a page in any browser, built from the few things that the driver of
-// that browser gives it: `run`, `navigate` and `mouse`.
+// Functions for a page in any browser. They're based on the few functions that have to be provided
+// for each browser: `run`, `navigate` and `mouse`.
 import "./stopped.mjs";
 
 export const wait = (time) => new Promise((done) => setTimeout(done, time));
 
-/** Stands between a live page and the server, as `line` in the page. So a test knows what the
- *  server has said, and can make the connection slow or cut it. Runs before the page's scripts. */
+/**
+ * Intercept the messages between a live page and the server, with the variable `line` in the page.
+ * This way, a test can read the messages of the server, and delay or close the connection. This has
+ * to be run before the scripts of the page.
+ */
 export function tap() {
   const Real = globalThis.WebSocket;
   let now = null, isCut = false, isHeld = false;
 
   const line = globalThis.line = {
-    /** The page as the server has it, by all that has got here. */
+    /** The current page on the server, according to all messages that have arrived. */
     html: null,
-    /** The events that the server hasn't answered, as in `add?name=Soup`. */
+    /** The events without a response so far, such as `add?name=Soup`. */
     get asked() { return now?.asked ?? []; },
-    /** Messages come up to this much later, in ms, and in their order. */
+    /** The maximum delay of messages in ms. Their order isn't changed. */
     late: 0,
-    /** Gets each message, and a function that passes it on to the page. */
+    /** Called with each message, and a function with which it's passed on to the page. */
     hear: (_data, pass) => pass(),
-    /** None gets here until this is over, apart from the empty ones, which only say that the
-     *  server is still there. */
+    /**
+     * Hold back all messages until this is over, apart from the empty ones, which only show that
+     * the server is still available.
+     */
     hold(state) {
       isHeld = state;
       now?.flush();
     },
-    /** Breaks the connection. There's no other one until `mend`. */
+    /** Close the connection. No other one is possible until `mend` is called. */
     cut() {
       isCut = true;
       now?.close();
@@ -34,7 +39,7 @@ export function tap() {
       isCut = false;
       now?.end(1006);
     },
-    /** Ends the connection as the server does, with this code. */
+    /** Close the connection with this code, like the server. */
     end: (code) => now?.end(code),
   };
 
@@ -93,8 +98,11 @@ export function tap() {
   };
 }
 
-/** Where a live page isn't what the server has last sent, such as a button that has kept the
- *  value of an earlier one. What people have typed or opened doesn't count. Runs in the page. */
+/**
+ * The differences between a live page and the last content from the server, such as a button with
+ * an old value. Fields and other elements that were changed by people are ignored. This is run in
+ * the page.
+ */
 function differences() {
   const found = [];
   const compare = (is, wanted, path) => {
@@ -123,30 +131,35 @@ function differences() {
   return found;
 }
 
-/** The page of a driver, with everything that's built from it.
+/**
+ * Add all of these functions to a page.
  * @template {object} Page
- * @param {Page} page */
+ * @param {Page} page
+ */
 export const withMore = (page) => Object.assign(page, {
-  /** Waits until a function in the page says yes, and tells how long that took in ms. */
+  /** Wait until the result of a function in the page is true, and return the time in ms. */
   async until(what, { given = [], limit = 10_000 } = {}) {
     const start = performance.now();
     for (;;) {
-      // The page can be on its way to another one.
+      // This fails while another page is being loaded.
       if (await page.run(what, ...given).catch(() => false)) return Math.round(performance.now() - start);
       if (performance.now() - start > limit) throw new Error(`waited ${limit} ms for ${what} ${JSON.stringify(given)}`);
       await wait(10);
     }
   },
-  /** Goes to an address. The browser can drop this if the page is just arriving at another
-   *  one, so wait for that first. */
+  /**
+   * Open an address. This can be cancelled by the browser if another page is just being loaded, so
+   * wait for that first.
+   */
   async go(address) {
     await page.navigate(address);
     await page.until((wanted) => document.readyState === "complete" && location.href === wanted, { given: [new URL(address).href] });
   },
-  /** Clicks in the middle of an element, as a mouse does that stays down for `hold` ms. */
+  /** Click in the middle of an element. The mouse button is held down for `hold` ms. */
   async click(selector, { hold = 0 } = {}) {
     const [x, y] = await page.run(async (selector) => {
-      // Firefox scrolls to a text that was just typed when it draws the next frame.
+      // In Firefox, the page is scrolled to a text that was just typed when the next frame is
+      // drawn.
       if (document.activeElement?.matches("input, textarea")) await new Promise(requestAnimationFrame);
       const element = document.querySelector(selector);
       if (!element) throw new Error(`there's no ${selector} to click`);
@@ -157,7 +170,7 @@ export const withMore = (page) => Object.assign(page, {
     await page.mouse("down", x, y);
     if (hold) await wait(hold);
     await page.mouse("up", x, y);
-    // The page may have kept messages until now.
+    // The page may have held back messages until now.
     await page.run(() => new Promise((done) => setTimeout(done))).catch(() => {});
   },
   differences: () => page.run(differences),

@@ -1,10 +1,10 @@
-// Decks in a real Chrome with a real mouse and real keys, and most of it in a Firefox too, if
-// there's one.
+// Test slide decks in Chrome with real mouse and keyboard events. Most of the tests are also run in
+// Firefox if it's installed.
 //
 //     node tests/decks.mjs PROGRAM FOLDER
 //
-// PROGRAM is tests/programs/decks.cinch, built. It makes a site of the decks in tests/decks/talks
-// in FOLDER, and serves it.
+// PROGRAM is the compiled tests/programs/decks.cinch. With it, a site with the decks in
+// tests/decks/talks is generated in FOLDER and served.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -26,7 +26,7 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 
 rmSync(folder, { recursive: true, force: true });
 mkdirSync(folder, { recursive: true });
-// It looks for tests/decks from here.
+// The path tests/decks is relative to this folder.
 const cwd = join(import.meta.dirname, "..");
 const out = ["--out", join(folder, "site")];
 console.log(execFileSync(program, ["build", ...out], { cwd, encoding: "utf8" }).trim());
@@ -40,25 +40,27 @@ const address = await new Promise((done, stop) => {
       const found = /http:\/\/[\w.]+:\d+/.exec(said);
       if (found) done(found[0]);
     });
-  server.once("exit", () => stop(new Error(`the server ended: ${said}`)));
+  server.once("exit", () => stop(new Error(`the server has stopped: ${said}`)));
 });
 
 const browsers = {
-  // A page may film itself without asking, and `talks.test` is a name for this machine that isn't
-  // a secure place, like a laptop's address in a lecture hall.
+  // Pages can record themselves without a confirmation. `talks.test` is a name for this computer
+  // that isn't a secure context, like the address of a laptop in a lecture hall.
   Chrome: await chrome({
     flags: ["--auto-accept-this-tab-capture", "--host-resolver-rules=MAP talks.test 127.0.0.1"],
   }),
   ...(whichFirefox() ? { Firefox: await firefox() } : {}),
 };
 
-/** Opens a deck in the size that its slides have, for a person who may have seen it before. Only
- * Chrome can have another address or other media. */
+/**
+ * Open a deck in a window with the size of the slides, for a person who has seen a deck before or,
+ * without `greeted`, for a new one. Another address and other media are only possible in Chrome.
+ */
 async function openDeck(browser, path, { at = address, greeted = true, media = {} } = {}) {
   const page = await browser.open(undefined, { width: 1280, height: 720 });
   await page.before((greeted) => {
     Object.defineProperty(navigator, "webdriver", { value: false });
-    // Firefox also runs this in the empty page that a window starts with.
+    // In Firefox, this is also run in the empty page of a new window.
     if (greeted && location.host)
       sessionStorage.setItem(`maratus:greeted:${location.pathname}`, "yes");
     globalThis.heard = [];
@@ -82,7 +84,7 @@ async function openDeck(browser, path, { at = address, greeted = true, media = {
   return page;
 }
 
-/** Moves the mouse from one place to another with its button down. */
+/** Move the mouse from one position to another with the button pressed. */
 async function drag(page, [x, y], [toX, toY]) {
   await page.mouse("down", x, y);
   for (let i = 1; i <= 12; i++)
@@ -90,10 +92,10 @@ async function drag(page, [x, y], [toX, toY]) {
   await page.mouse("up", toX, toY);
 }
 
-// What runs in the page
+// Functions that are run in the page
 
 const isReady = () => document.querySelector(".reveal.ready") && globalThis.heard?.length > 0;
-/** Whether there's ink at a place of the window. */
+/** Whether there is ink at a position in the window. */
 const inked = (x, y) => {
   const canvas = document.querySelector(".deck-board canvas");
   return canvas.getContext("2d").getImageData(x, y, 1, 1).data[3] > 200;
@@ -103,7 +105,10 @@ const present = () =>
   1;
 const isAt = (wanted) => location.hash === `#/${wanted}`;
 
-/** The picture that a page has saved. Chrome gives a file its name once it's complete. */
+/**
+ * The picture that was saved from a page. In Chrome, a file only has the final name once it's
+ * complete.
+ */
 async function saved({ saves }) {
   const end = performance.now() + 5000;
   for (;;) {
@@ -122,7 +127,7 @@ async function saved({ saves }) {
     await pause(20);
   }
 }
-/** The colour at a place of a saved picture. */
+/** The colour at a position in a saved picture. */
 const colourOf = async (picture, x, y) => {
   const image = new Image();
   image.src = `data:image/png;base64,${picture}`;
@@ -132,7 +137,7 @@ const colourOf = async (picture, x, y) => {
   return [...sheet.getImageData(x, y, 1, 1).data];
 };
 
-/** Where the words of the first of each of these are on a slide. */
+/** For each of these selectors, the position of the text of the first match on a slide. */
 const boxes = (selectors) =>
   selectors.map((selector) => {
     const range = document.createRange();
@@ -143,7 +148,7 @@ const boxes = (selectors) =>
     return { left, top, right, bottom };
   });
 
-/** The colour of each text in the window, and a place beside it on the same slide. */
+/** The colour of each text in the window, and a position next to it on the same slide. */
 const texts = (selector) => {
   const dot = new OffscreenCanvas(1, 1).getContext("2d");
   return [...document.querySelectorAll(selector)].flatMap((text) => {
@@ -156,7 +161,10 @@ const texts = (selector) => {
   });
 };
 
-/** Each text of a deck with its colour and that of what it's on. All slides get this class first. */
+/**
+ * Each text in a deck, with the text colour and the background colour. This class is added to all
+ * slides first.
+ */
 const written = (kind) => {
   const dot = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
   const mixed = (...colours) => {
@@ -186,14 +194,16 @@ const written = (kind) => {
   });
 };
 
-/** The colours at places of the window. */
+/** The colours at these positions in the window. */
 async function seen(page, ...places) {
   const picture = await page.picture();
   return Promise.all(places.map((place) => page.run(colourOf, picture, ...place)));
 }
 
-/** What `look` finds once it's right, or after 5 seconds. A picture of the window can be older
- * than what the page has just drawn. */
+/**
+ * The result of `look` once it's right, or after 5 seconds. A picture of the window can be older
+ * than the last change of the page.
+ */
 async function settled(look, isRight) {
   const end = performance.now() + 5000;
   for (;;) {
@@ -202,7 +212,7 @@ async function settled(look, isRight) {
   }
 }
 
-/** How well one colour can be read on another, from 1 to 21, as the accessibility guidelines have it */
+/** The contrast ratio of two colours, from 1 to 21, as defined in the accessibility guidelines */
 function contrast(...colours) {
   const [darker, lighter] = colours
     .map(([red, green, blue]) => {
@@ -216,10 +226,10 @@ function contrast(...colours) {
 }
 
 const everywhere = {
-  async "keys go through the slides, and the address goes along"({ check, open }) {
+  async "navigating with keys changes the address"({ check, open }) {
     const page = await open("/castles/");
     check(
-      "four of the five slides are there",
+      "four of the five slides are in the deck",
       (await page.run(() => heard[0].total)) === 4,
       await page.run(() => heard),
     );
@@ -230,19 +240,22 @@ const everywhere = {
     await page.press("ArrowLeft");
     await page.until(isAt, { given: [2] });
     check(
-      "others hear about each slide",
+      "an event is sent for each slide",
       (await page.run(() => heard.map(({ index, title }) => `${index} ${title}`).join())) ===
         "1 A castle,2 The tower,3 The tower,2 The tower",
       await page.run(() => heard),
     );
     await page.run(() => document.querySelector("a[href='#/start']").click());
     await page.until(() => document.querySelector("#start.present"));
-    check("a link leads to the slide with this id", true);
+    check("a link to a slide with an ID", true);
     const long = await open("/castles/?long");
-    check("an address can ask for more slides", (await long.run(() => heard[0].total)) === 5);
+    check(
+      "hidden slides can be included with the address",
+      (await long.run(() => heard[0].total)) === 5,
+    );
   },
 
-  async "what's on a slide decides where it goes"({ check, open }) {
+  async "the layout of a slide depends on the content"({ check, open }) {
     const page = await open("/bread/#/2");
     const picture = await page.run(() => {
       const { x, y, width, height } = document
@@ -257,7 +270,7 @@ const everywhere = {
       };
     });
     check(
-      "a picture alone gets the whole slide",
+      "a picture without other content fills the slide",
       picture.x === 0 && picture.y === 0 && picture.width === 1280 && picture.height === 720,
       picture,
     );
@@ -272,7 +285,7 @@ const everywhere = {
       };
     });
     check(
-      "a sentence alone is large, and in the middle",
+      "a sentence without other content is large, and in the middle",
       sentence.size > 60 && Math.abs(sentence.middle - 360) < 2,
       sentence,
     );
@@ -283,10 +296,10 @@ const everywhere = {
     await page.until(loaded);
     const isBlue = ([colour]) => colour.join() === "29,111,214,255";
     const behind = await settled(() => seen(page, [1200, 100]), isBlue);
-    check("a background has the whole slide", isBlue(behind), behind);
+    check("a background fills the slide", isBlue(behind), behind);
   },
 
-  async "every slide has the same columns"({ check, open }) {
+  async "all slides have the same columns"({ check, open }) {
     const page = await open("/places/#/1");
     await page.run(() => document.fonts.ready);
     const [title, text, label, note, item, cell, line] = await page.run(boxes, [
@@ -305,7 +318,7 @@ const everywhere = {
       { title, label, cell, line },
     );
     check(
-      "texts start at the same place further in",
+      "texts have the same indentation",
       [note, item].every(({ left }) => near(left, text.left)) && text.left > 200,
       { text, note, item },
     );
@@ -315,7 +328,11 @@ const everywhere = {
         (one) => document.querySelector(`.present ${one}`).getBoundingClientRect().height,
       ),
     );
-    check("a line with a bullet is as high as any other", near(...heights), heights);
+    check(
+      "the height of a line with a bullet is the same as of any other",
+      near(...heights),
+      heights,
+    );
 
     await page.press("ArrowRight");
     await page.until(isAt, { given: [2] });
@@ -332,7 +349,7 @@ const everywhere = {
       { short, long, list, sentence },
     );
     check(
-      "something with a place of its own has it on the whole slide",
+      "elements with a fixed position are positioned on the whole slide",
       near(credit.right, 1270) && near(credit.bottom, 714),
       credit,
     );
@@ -341,13 +358,13 @@ const everywhere = {
     await page.until(isAt, { given: [3] });
     const [timer, numbers] = await page.run(boxes, [".deck-timer", ".deck-timer span"]);
     check(
-      "a timer is in the corner, and its numbers end at the margin",
+      "a timer is in the corner, and the digits are aligned with the margin",
       near(timer.right, 1280) && near(timer.bottom, 720) && near(numbers.right, 1216),
       { timer, numbers },
     );
   },
 
-  async "the look has its own fonts, and any rule of a site goes before it"({ check, open }) {
+  async "the theme includes fonts, and any rule of a site has precedence"({ check, open }) {
     const page = await open("/places/#/1");
     const fonts = await page.run(async () => {
       await document.fonts.ready;
@@ -366,7 +383,7 @@ const everywhere = {
         return range.getBoundingClientRect().width / word.length;
       });
     });
-    check("in code, two letters never share a place", Math.abs(letters[0] - letters[1]) < 0.01, {
+    check("there are no ligatures in code", Math.abs(letters[0] - letters[1]) < 0.01, {
       letters,
     });
     const colours = await page.run(() => {
@@ -376,16 +393,16 @@ const everywhere = {
       return ["h2", "th"].map((one) => getComputedStyle(document.querySelector(one)).color);
     });
     check(
-      "short selectors and an earlier place don't matter",
+      "regardless of the specificity and the order",
       colours.join() === "rgb(1, 2, 3),rgb(4, 5, 6)",
       colours,
     );
   },
 
-  async "the speaker has notes in a window of their own"({ check, open }) {
+  async "the speaker notes are in a separate window"({ check, open }) {
     const page = await open("/castles/");
     await page.press("s");
-    // The same name gives the same window again.
+    // The same name refers to the same window again.
     const say = (wanted) => {
       const notes = window
         .open("", "reveal.js - Notes")
@@ -400,10 +417,10 @@ const everywhere = {
     check("they're there", true);
     await page.press("ArrowRight");
     await page.until(say, { given: [""] });
-    check("they go along with the slides", true);
+    check("they follow the slides", true);
   },
 
-  async "a mouse draws"({ check, open }) {
+  async "drawing with a mouse"({ check, open }) {
     const page = await open("/castles/#/2");
     await page.press("w");
     await drag(page, [900, 300], [1270, 300]);
@@ -418,12 +435,12 @@ const everywhere = {
           .data[3],
       { given: [1000, 400] },
     );
-    check("Z takes the last one back", await page.run(inked, 1000, 300));
-    check("the slide stays", (await page.run(present)) === 2);
+    check("Z undoes the last line", await page.run(inked, 1000, 300));
+    check("the slide is unchanged", (await page.run(present)) === 2);
     await page.press("Escape");
     await page.press("ArrowRight");
     await page.until(isAt, { given: [3] });
-    check("after it, keys go through the slides again", true);
+    check("afterwards, keys change the slide again", true);
   },
 
   async "G, O and ? find a slide or a key"({ check, open }) {
@@ -433,19 +450,19 @@ const everywhere = {
     await page.type("4");
     await page.press("Enter");
     await page.until(isAt, { given: [4] });
-    check("G goes to a slide by its number", true);
+    check("G opens a slide by number", true);
     await page.press("o");
     await page.until(() => document.querySelector(".reveal.overview"));
     await page.press("ArrowLeft");
     await page.press("Enter");
     await page.until(() => !document.querySelector(".reveal.overview"));
-    check("in the overview, a key goes to the one before", (await page.run(present)) === 3);
+    check("in the overview, a key selects the previous slide", (await page.run(present)) === 3);
     await page.press("?", { shift: true });
     await page.until(() => document.querySelector(".r-overlay-help"));
     const keys = await page.run(() => document.querySelector(".r-overlay-help").textContent);
     const wanted = ["Whiteboard", "Draw on the slide", "Clock", "Speaker notes view"];
     check(
-      "? lists the keys, ours too",
+      "? lists the keys, including those of Maratus",
       wanted.every((one) => keys.includes(one)),
       keys,
     );
@@ -454,7 +471,7 @@ const everywhere = {
     check("and Escape closes the list", true);
   },
 
-  async "a deck greets somebody who's new"({ check, open }) {
+  async "a new visitor sees the note about the keys"({ check, open }) {
     const page = await open("/castles/", { greeted: false });
     await page.until(() =>
       document
@@ -463,17 +480,23 @@ const everywhere = {
     );
     await page.press("ArrowRight");
     await page.until(() => !document.querySelector(".deck-greeting"));
-    check("a key sends the note away, and goes on", (await page.run(present)) === 2);
+    check(
+      "any key closes the note, and also has its usual effect",
+      (await page.run(present)) === 2,
+    );
     await page.run(() => {
       globalThis.heard = undefined;
       location.reload();
     });
     await page.until(isReady);
     await pause(200);
-    check("it only comes once", await page.run(() => !document.querySelector(".deck-greeting")));
+    check(
+      "the note is only displayed once",
+      await page.run(() => !document.querySelector(".deck-greeting")),
+    );
   },
 
-  async "a timer runs, and T shows the time"({ check, open }) {
+  async "a timer is running, and T displays the clock"({ check, open }) {
     const page = await open("/castles/#/4");
     const time = () => document.querySelector(".present .deck-timer span").textContent;
     check("it waits", (await page.run(time)) === "2:00");
@@ -493,13 +516,16 @@ const everywhere = {
           /^\d\d:\d\d$/.test(document.querySelector(".deck-clock").textContent),
       ),
     );
-    check("the slide stays", (await page.run(present)) === 4);
+    check("the slide is unchanged", (await page.run(present)) === 4);
   },
 };
 
-/** What needs another colour scheme, another address, or a look at files that the page saves */
+/**
+ * Tests that require another colour scheme, another address, or access to files that are saved from
+ * the page
+ */
 const onlyInChrome = {
-  async "an ink stands out from what it's on"({ check, open }) {
+  async "the contrast between the pens and the background is high enough"({ check, open }) {
     const light = { "prefers-color-scheme": "light" };
     const dark = { "prefers-color-scheme": "dark" };
     for (const media of [light, dark, { ...dark, "forced-colors": "active" }]) {
@@ -515,7 +541,7 @@ const onlyInChrome = {
     }
   },
 
-  async "every kind of text can be read on every kind of slide"({ check, open }) {
+  async "the contrast of all types of text is high enough on all types of slides"({ check, open }) {
     for (const scheme of ["light", "dark"]) {
       const page = await open("/kinds/", { media: { "prefers-color-scheme": scheme } });
       for (const kind of ["", "impact", "dark", "light"]) {
@@ -545,7 +571,7 @@ const onlyInChrome = {
     check("impact slides are the same in both", grounds[0] === grounds[1], grounds);
   },
 
-  async "every slide can be read in the overview, and so can the notes and the field for a number"({
+  async "the contrast is high enough in the overview, in the notes and in the field for a number"({
     check,
     open,
   }) {
@@ -575,7 +601,7 @@ const onlyInChrome = {
     }
   },
 
-  async "a line can leave the window, and D saves the board"({ check, open }) {
+  async "a line can be continued outside of the window, and D saves the board"({ check, open }) {
     const page = await open("/castles/#/2");
     await page.press("w");
     await drag(page, [900, 300], [1270, 300]);
@@ -584,7 +610,7 @@ const onlyInChrome = {
     await page.mouse("up", 1500, 400);
     await page.mouse("move", 700, 500);
     await pause(100);
-    check("a line can leave the window", await page.run(inked, 1200, 400));
+    check("a line can be continued outside of the window", await page.run(inked, 1200, 400));
     check(
       "and ends there",
       !(await page.run(inked, 1000, 480)) && !(await page.run(inked, 720, 500)),
@@ -599,7 +625,7 @@ const onlyInChrome = {
       board.name,
     );
     check(
-      "with its colour",
+      "with the background colour",
       (await page.run(colourOf, board.picture, 20, 20))[3] === 255 &&
         (await page.run(colourOf, board.picture, 1000, 300))[0] < 60,
     );
@@ -623,18 +649,18 @@ const onlyInChrome = {
     );
   },
 
-  async "a place that isn't secure still has a whiteboard"({ check, open }) {
+  async "the whiteboard is also available without a secure context"({ check, open }) {
     const page = await open("/castles/", {
       at: address.replace(/localhost|127\.0\.0\.1/, "talks.test"),
     });
-    check("this one isn't", !(await page.run(() => isSecureContext)));
+    check("this context isn't secure", !(await page.run(() => isSecureContext)));
     await page.press("W", { shift: true });
     await drag(page, [100, 600], [500, 600]);
     check("there's a line", await page.run(inked, 300, 600));
     await page.press("d");
     const { name, width, picture } = await saved(page);
     check(
-      "D saves the drawing alone",
+      "D saves only the drawing",
       width === 1280 && (await page.run(colourOf, picture, 1200, 40))[3] === 0,
       name,
     );
@@ -661,7 +687,7 @@ async function run(where, name, test) {
 
 try {
   const tests = { Chrome: { ...everywhere, ...onlyInChrome }, Firefox: everywhere };
-  // How many run at the same time. Each page in Firefox is a process of its own.
+  // The number of tests that run in parallel. Each page in Firefox is a separate process.
   const lanes =
     availableParallelism() < 12 ? { Chrome: 2, Firefox: 1 } : { Chrome: 24, Firefox: 4 };
   await Promise.all(
@@ -688,11 +714,11 @@ const different = wanted.filter((name) => {
   return !existsSync(file) || !readFileSync(file).equals(readFileSync(join(source, name)));
 });
 tell(
-  "the site has every file of client/decks as it is, fonts and licences too",
+  "all files of client/decks are part of the site, including fonts and licences",
   wanted.length > 20 && filesIn(inSite).length === wanted.length && different.length === 0,
   different,
 );
-// A deck belongs to its site, and both have their own copy of the colours.
+// Each deck is part of a site, but the colours are defined separately for decks and sites.
 const coloursIn = (file) =>
   new Map(
     readFileSync(join(cwd, "client", file), "utf8")
@@ -703,7 +729,7 @@ const coloursIn = (file) =>
   );
 const [ofPages, ofSlides] = ["theme.css", "decks/look.css"].map(coloursIn);
 const others = [...ofSlides].filter(([name, colour]) => ofPages.get(name) !== colour);
-tell("slides have the colours of pages", ofSlides.size === 19 && others.length === 0, [
+tell("the colours of slides and pages are the same", ofSlides.size === 19 && others.length === 0, [
   ofSlides.size,
   ...others,
 ]);

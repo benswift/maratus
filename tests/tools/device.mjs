@@ -1,11 +1,11 @@
-// A device that keeps a passkey. It signs with OpenSSL what a browser would ask it to, and tests
-// can have it say anything else.
+// An authenticator with a passkey. The data that would be requested by a browser is signed with
+// OpenSSL, and all parts of it can be changed in a test.
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 
 export const text = (bytes) => Buffer.from(bytes).toString("base64url");
 export const sha256 = (data) => createHash("sha256").update(data).digest();
 
-/** The kinds of keys that Maratus asks for. */
+/** The key types that are requested by Maratus. */
 export const kinds = {
   "P-256": { algorithm: -7, hash: "sha256", keys: () => generateKeyPairSync("ec", { namedCurve: "P-256" }) },
   Ed25519: { algorithm: -8, hash: null, keys: () => generateKeyPairSync("ed25519") },
@@ -15,10 +15,13 @@ export const kinds = {
 /** The AAGUID of Google Password Manager. */
 export const provider = Buffer.from("ea9b8d664d011d213ce4b6b48cb575d4", "hex");
 
-/** The flags for: there, unlocked, can have a copy, has a copy, with the key of a new passkey. */
+/**
+ * The flags for: user present, user verified, eligible for a backup, backed up, and data of a new
+ * passkey included.
+ */
 export const there = 1, unlocked = 4, copied = 8, copy = 16, fresh = 64;
 
-/** A device with a new passkey for the site of this origin. */
+/** An authenticator with a new passkey for the site with this origin. */
 export function device(kind, here) {
   const { publicKey, privateKey } = kinds[kind].keys(), id = randomBytes(32), handle = randomBytes(64);
   const key = publicKey.export({ type: "spki", format: "der" });
@@ -29,9 +32,9 @@ export function device(kind, here) {
   const answer = (response) => JSON.stringify({ id: text(id), rawId: text(id), type: "public-key", authenticatorAttachment: "platform", clientExtensionResults: {}, response });
   return {
     id: text(id), person: text(handle), key: text(key),
-    /** A challenge for a new passkey, which ends with the user handle. */
+    /** A challenge for a new passkey, with the user handle at the end. */
     asked: text(Buffer.concat([randomBytes(32), handle])),
-    /** What `navigator.credentials.create` returns. */
+    /** The result of `navigator.credentials.create`. */
     make(challenge, change = {}) {
       const size = change.id?.length ?? id.length;
       const more = Buffer.concat([provider, Buffer.from([size >> 8, size]), change.id ?? id, Buffer.from("a5010203262001", "hex")]);
@@ -45,7 +48,7 @@ export function device(kind, here) {
         ...change.response,
       });
     },
-    /** What `navigator.credentials.get` returns, for the user handle in `person`. */
+    /** The result of `navigator.credentials.get`, with the user handle in `person`. */
     show(challenge, change = {}) {
       const data = about({ flags: there | unlocked, ...change }), said = client(change.type ?? "webauthn.get", { challenge, ...change });
       return answer({

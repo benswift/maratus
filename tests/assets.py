@@ -2,11 +2,11 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Names that change with the content of a file, and those from Vite's manifest.
+"""Test file names that depend on the content of the file, and names from the manifest of Vite.
 
     tests/assets.py PROGRAM
 
-PROGRAM is tests/programs/assets.cinch, built."""
+PROGRAM is the compiled tests/programs/assets.cinch."""
 
 from __future__ import annotations
 
@@ -58,19 +58,19 @@ def folders(home: Path) -> None:
     check("a font", f"/a/css/fonts/a%20b.{digits(font)}.woff2 < assets/css/fonts/a b.woff2" in lines, text)
     check("a style with a font", f"/a/css/base.{digits(new_base)}.css = {new_base}" in lines, text)
     check("a style with another one", f"/a/css/main.{digits(new_main)}.css = {new_main}" in text, text)
-    check("addresses for links", lines[-5:] == [
+    check("the addresses for links", lines[-5:] == [
         f"css/main.css -> /a/css/main.{digits(new_main)}.css", f"css/fonts/a b.woff2 -> /a/css/fonts/a%20b.{digits(font)}.woff2",
         f"app.min.js -> /a/app.{digits('let x = 1;')}.min.js", f"LICENSE -> /a/LICENSE.{digits('words')}", "there's no nope.css among the assets"], text)
     lines = run(home, "assets", "plain", "css/main.css")
-    check("their own names while somebody works on it", "/a/css/main.css < assets/css/main.css" in lines and lines[-1] == "css/main.css -> /a/css/main.css", lines)
+    check("the original names during development", "/a/css/main.css < assets/css/main.css" in lines and lines[-1] == "css/main.css -> /a/css/main.css", lines)
     write(home / "assets/css/main.css", "a {}\nb { background: url(gone.svg) }")
     check("a missing file", run(home, "assets", "hashed") == ["assets/css/main.css:2: there's no file assets/css/gone.svg"], run(home, "assets", "hashed"))
     write(home / "assets/css/main.css", "@import 'base.css';")
     write(home / "assets/css/base.css", "@import 'main.css';")
     check("a circle", all("there's a cycle in the imports of these styles" in line for line in run(home, "assets", "hashed")))
     write(home / "scripts/a.js", 'import { b } from "./b.js";')
-    check("a script that needs another one", "Build the script with Vite" in run(home, "scripts", "hashed")[0])
-    check("a folder that isn't there", run(home, "nothing", "hashed") == [""])
+    check("a script that depends on another one", "Build the script with Vite" in run(home, "scripts", "hashed")[0])
+    check("a folder that doesn't exist", run(home, "nothing", "hashed") == [""])
 
 
 def manifest(home: Path) -> None:
@@ -84,19 +84,19 @@ def manifest(home: Path) -> None:
     }
     write(home / "built/manifest.json", json.dumps(chunks, indent=2))
     text = "\n".join(run(home, "built", "script", "src/main.ts"))
-    check("what a script needs", re.findall(r"<[^/].*?>", text) == [
+    check("the dependencies of a script", re.findall(r"<[^/].*?>", text) == [
         '<link rel="stylesheet" href="/client/b-5.css">', '<link rel="stylesheet" href="/client/main-4.css">',
         '<link rel="modulepreload" href="/client/a-2.js">', '<link rel="modulepreload" href="/client/b-3.js">',
         '<script type="module" src="/client/main-1.js">'], text)
     check("all its files", text.count(" < built/") == 6 and "manifest" not in text, text)
-    check("a script that isn't there", run(home, "built", "script", "y.ts")[-1] == "there's no y.ts in the Vite manifest")
+    check("a script that doesn't exist", run(home, "built", "script", "y.ts")[-1] == "there's no y.ts in the Vite manifest")
     styles = {name: run(home, "built", "style", name)[-1] for name in ("site.css", "fonts/a b.woff2", "c/d.css", "b.woff2")}
-    check("a stylesheet, by the end of its name if that's enough", styles == {
+    check("a stylesheet, by the end of the name if it's unique", styles == {
         "site.css": '<link rel="stylesheet" href="/client/site-7.css">', "fonts/a b.woff2": '<link rel="stylesheet" href="/client/a%20b-9.woff2">',
         "c/d.css": "there are several files that end with c/d.css in the Vite manifest", "b.woff2": "there's no b.woff2 in the Vite manifest"}, styles)
     (home / "built/.vite").mkdir()
     (home / "built/manifest.json").rename(home / "built/.vite/manifest.json")
-    check("the usual place of a manifest", run(home, "built", "script", "src/main.ts")[-1] == text.split("\n")[-1])
+    check("the default path of a manifest", run(home, "built", "script", "src/main.ts")[-1] == text.split("\n")[-1])
     check("no manifest", "there's no manifest.json here" in run(home, "scripts", "script", "x")[0])
 
 

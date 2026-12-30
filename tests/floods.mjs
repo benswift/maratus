@@ -1,8 +1,9 @@
-// Floods a server with requests, messages and connections, while somebody else asks for a page
-// every 10 ms: node floods.mjs PROGRAM [WORD]...
+// Send large numbers of requests, messages and connections to a server, while another client
+// requests a page every 10 ms: node floods.mjs PROGRAM [WORD]...
 //
-// PROGRAM is tests/programs/counter.cinch. Each attack gets a server of its own. It fails if the
-// others wait for long, or if the server keeps much memory during an attack or after it.
+// PROGRAM is the compiled tests/programs/counter.cinch. There's a separate server for each attack.
+// The test fails if the response times for the other client are too long, or if the server uses too
+// much memory during or after an attack.
 import net from "node:net";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { Worker } from "node:worker_threads";
@@ -13,8 +14,10 @@ const [program, ...words] = process.argv.slice(2);
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 const repeat = (count, make) => Array.from({ length: count }, (_, i) => make(i));
 
-/** The most megabytes that a server may still have after an attack. macOS counts what a program
- *  has given back until something else needs it. */
+/**
+ * The maximum memory of a server after an attack, in megabytes. On macOS, memory that was released
+ * by a program is still counted until it's needed elsewhere.
+ */
 const mostAfter = process.platform === "darwin" ? 200 : 60;
 
 const running = new Set();
@@ -28,13 +31,13 @@ async function start() {
   return {
     address: said.trim(),
     port: Number(new URL(said).port),
-    /** Megabytes. */
+    /** In megabytes. */
     memory: () => Math.round(Number(execFileSync("ps", ["-o", "rss=", "-p", child.pid])) / 1024),
     stop: () => child.kill(),
   };
 }
 
-/** A connection for requests, which this side writes as it likes. */
+/** A connection for requests, to which any data can be written. */
 const open = (server) =>
   new Promise((done, failed) => {
     const socket = net.connect(server.port, "127.0.0.1", () => done(socket));
@@ -43,7 +46,7 @@ const open = (server) =>
     socket.once("error", failed);
   });
 
-/** A live page that's all there. */
+/** A live page that has arrived completely. */
 async function live(server) {
   const page = await connect(server.address);
   await page.next();
@@ -51,14 +54,15 @@ async function live(server) {
 }
 
 const until = async (done) => { while (!done()) await pause(2); };
-/** Does something many times, 50 at once. */
+/** Call a function many times, with 50 calls in parallel. */
 const crowd = async (count, make) => {
   const all = [];
   while (all.length < count) all.push(...await Promise.all(repeat(50, make)));
   return all;
 };
 
-// Each says what happened, or throws. `most` is how many megabytes the server may have meanwhile.
+// Each of these returns a description of the result, or throws an error. `most` is the maximum
+// memory of the server during the attack, in megabytes.
 const attacks = {
   async "a body in small pieces"(server) {
     const socket = await open(server), piece = Buffer.alloc(1000, "a"), from = performance.now();
@@ -92,7 +96,7 @@ const attacks = {
     for (const [name, text] of Object.entries(kinds)) {
       const page = await live(server), from = performance.now();
       page.send(text);
-      if ((await page.next())?.text !== '{"answer":[]}') throw new Error(`${name} has no answer`);
+      if ((await page.next())?.text !== '{"answer":[]}') throw new Error(`there's no response for ${name}`);
       times.push(`${name} ${Math.round(performance.now() - from)} ms`);
       page.socket.destroy();
     }
@@ -106,7 +110,7 @@ const attacks = {
     return "100,000 frames";
   },
 
-  async "a browser that connects again and again"(server) {
+  async "a browser that connects repeatedly"(server) {
     for (let i = 0; i < 2000; i++) (await live(server)).socket.destroy();
     return "2,000 times";
   },
@@ -118,7 +122,7 @@ const attacks = {
     return "1,000 at once";
   },
 
-  async "bodies that never end"(server) {
+  async "incomplete bodies"(server) {
     const part = Buffer.alloc(9_000_000, "a"), sockets = await Promise.all(repeat(100, () => open(server)));
     let away = 0;
     await Promise.all(sockets.map((socket) => new Promise((done) => {
@@ -128,16 +132,16 @@ const attacks = {
       socket.write(part, done);
     })));
     await pause(200);
-    // A small request still gets through, also in two parts.
+    // A small request still succeeds, also in two parts.
     const small = await open(server), answer = new Promise((done) => small.once("data", (data) => done(String(data).slice(0, 12))));
     small.write("GET /calls HTTP/1.1\r\nHo");
     await pause(50);
     small.write("st: x\r\nConnection: close\r\n\r\n");
     const said = await answer;
     for (const socket of sockets) socket.destroy();
-    if (!away) throw new Error("the server takes all of them");
-    if (said !== "HTTP/1.1 200") throw new Error(`a small request gets ${said}`);
-    return `100 times 9 MB of 10, of which ${away} are turned away`;
+    if (!away) throw new Error("none of them is rejected");
+    if (said !== "HTTP/1.1 200") throw new Error(`the response to a small request is ${said}`);
+    return `100 times 9 MB of 10, of which ${away} are rejected`;
   },
 
   async "browsers that don't read"(server) {
@@ -151,28 +155,29 @@ const attacks = {
     return "100 times 150 requests for a script";
   },
 
-  async "news for many pages"(server) {
+  async "messages for many pages"(server) {
     const pages = await crowd(1000, () => live(server)), before = pages.map((page) => page.bytes), from = performance.now();
     await fetch(`${server.address}/add`, { method: "POST", redirect: "manual" });
     await until(() => pages.every((page, i) => page.bytes > before[i]));
     const took = Math.round(performance.now() - from);
     for (const page of pages) page.socket.destroy();
-    return `1,000 pages, and the last has it after ${took} ms`;
+    return `1,000 pages, and the message arrives on the last one after ${took} ms`;
   },
 
-  async "pages that nobody connects to"(server) {
+  async "pages without a connection"(server) {
     await crowd(5000, async () => (await fetch(server.address)).text());
     return "5,000";
   },
 
-  async "browsers that leave at once"(server) {
+  async "browsers that disconnect immediately"(server) {
     await crowd(3000, async () => (await live(server)).socket.destroy());
     return "3,000";
   },
 
   async "as many connections as possible"(server) {
-    // Six programs, because one alone doesn't keep the server busy. With more connections at once,
-    // the system drops some, and whoever is dropped only tries again after a second.
+    // Six programs, because the server isn't busy enough with only one. With more simultaneous
+    // connections, some are dropped by the system, and the next attempt for those is only made
+    // after a second.
     const code = `const net = require("node:net"), until = Date.now() + 3000;
       let made = 0;
       const one = () => Date.now() < until && net.connect(${server.port}, "127.0.0.1").on("error", () => {})
@@ -184,8 +189,10 @@ const attacks = {
   },
 };
 
-/** Somebody who asks for a page every 10 ms, in a thread of their own, because an attack keeps this
- *  one busy. The answer ends that, and says how long they have waited at most. */
+/**
+ * Another client that requests a page every 10 ms, in a separate thread, because this one is busy
+ * with the attack. The returned function stops it, and returns the longest response time.
+ */
 function other(address) {
   const thread = new Worker(`const { parentPort, workerData } = require("node:worker_threads");
     let on = true, longest = 0;
@@ -204,7 +211,7 @@ function other(address) {
   return () => { thread.postMessage("enough"); return longest; };
 }
 
-/** Does an attack while somebody else uses a server, and says how that went. */
+/** Run an attack while another client uses the server, and return the result. */
 async function attacked(attack) {
   const server = await start(), waited = other(server.address);
   let peak = 0, broken = false;
@@ -219,15 +226,15 @@ async function attacked(attack) {
   server.stop();
   return {
     fine: !broken && longest < 500 && peak < 200 && after < mostAfter,
-    text: `(${said}): others wait ${longest} ms at most, ${peak} MB meanwhile, ${after} MB afterwards`,
+    text: `(${said}): at most ${longest} ms for other requests, ${peak} MB during the attack, ${after} MB afterwards`,
   };
 }
 
 let failed = 0;
 for (const [name, attack] of Object.entries(attacks)) {
   if (words.length && !words.some((word) => name.includes(word))) continue;
-  // Other programs on this machine can make somebody wait as well, so it has three tries, and time
-  // for the others to finish.
+  // Response times can also be longer because of other programs on this computer, so there are
+  // three attempts, with a pause in which those can finish.
   let one = { fine: false };
   for (let tries = 0; tries < 3 && !one.fine; tries++) {
     await pause(tries * 10_000);

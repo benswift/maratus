@@ -1,11 +1,11 @@
-// What `maratus schema` says about migrations and statements that are wrong. Each case makes
-// one change to those of tests/data, and names what the tool has to say about it. It's tried in a
-// project with SQLite, in one with PostgreSQL, and in one that has both. Then there's where the
-// tool writes the module, when it does, and how that's laid out:
+// Test the errors of `maratus schema` in migrations and statements. Each case is a change to the
+// migrations or statements of tests/data, with the expected message. It's tested in a project with
+// SQLite, in one with PostgreSQL, and in one with both. After that, the location and the layout of
+// the generated module are tested, and the commands with which it's generated:
 //
 //     node tests/schema.mjs COMMAND
 //
-// COMMAND is maratus, which calls the tool before it compiles a project.
+// COMMAND is maratus, which runs the tool before a project is compiled.
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,18 +26,18 @@ const loans = { sqlite: 'migrations/sqlite/0002-loans.sql', postgres: 'migration
 const own = 'statements.sql'
 const made = 'src/schema.cinch'
 
-// The databases that a project has
+// The databases of each project
 const projects = { sqlite: ['sqlite'], postgres: ['postgres'], both: ['sqlite', 'postgres'] }
 
 // Another statement in place of `latest-loan`, and a new migration for each database
 const instead = (sql) => [own, 'SELECT max(lent_at) AS latest FROM loan WHERE may_see(loan.id);', sql]
 const migration = (name, sql) => ['sqlite', 'postgres'].map((engine) => [`migrations/${engine}/0005-${name}.sql`, null, sql])
 const view = migration('view', 'CREATE VIEW named AS SELECT id, name FROM thing;\n')
-// A changed statement that's right only makes the module out of date.
+// After a valid change to a statement, the only message is that the module isn't up to date.
 const fine = /^src\/schema\.cinch isn't up to date with the migrations and statements\. Run `maratus schema`\s*$/
 
-// The name of a case, its edits, what the tool has to say, and the projects that it's for, if
-// it isn't for all of them. An edit has a file, what to replace there, and with what.
+// The name of each case, the edits, the expected message, and the projects, if the case isn't for
+// all of them. An edit consists of a file, the text to replace, and the new text.
 const cases = [
   ['nothing changed', [], null],
   ['a module that is out of date', [[sqlite, 'email TEXT,', 'email TEXT, phone TEXT,'], [postgres, 'email text,', 'email text, phone text,']], /src\/schema\.cinch isn't up to date with the migrations and statements\. Run `maratus schema`/],
@@ -101,7 +101,7 @@ const cases = [
   ['a statement with other types on PostgreSQL', [[own, 'max(lent_at) AS latest', 'sum(id) AS latest']], /latest is numeric on PostgreSQL, and has to be bigint/, 'both'],
 ]
 
-// A copy of a project with some databases, and without the module.
+// A copy of a project for these databases, without the module.
 function copied(project, name, from = base) {
   const folder = join(scratch, project, name)
   mkdirSync(join(folder, 'src'), { recursive: true })
@@ -110,8 +110,8 @@ function copied(project, name, from = base) {
   return folder
 }
 
-// The module that a project has to get. It only has the migrations of its own databases, and so
-// another checksum.
+// The expected module of each project. Only the migrations for its own databases are included, so
+// the checksum is different as well.
 const whole = readFileSync(join(base, made), 'utf8')
 const checksum = /(?<=Their checksum is )[0-9a-f]{16}(?=\.\n)/
 const modules = {
@@ -130,8 +130,8 @@ async function sums() {
   assert.equal(new Set(all).size, all.length)
 }
 
-// Copy the project, make the change, and see what the tool says. A file that isn't there yet has
-// nothing to replace.
+// Copy the project, make the change, and compare the message of the tool. If the file doesn't exist
+// yet, there's no text to replace.
 async function check(project, [name, edits, wanted], number) {
   const folder = copied(project, String(number))
   writeFileSync(join(folder, made), modules[project])
@@ -150,7 +150,8 @@ async function check(project, [name, edits, wanted], number) {
   return wanted.test(outcome.said) ? null : `${title}: the output is ${outcome.said}`
 }
 
-// The tool finds its module in any folder of src, and otherwise writes src/schema.cinch.
+// If the module already exists in any folder of src, it's updated there. Otherwise, it's written to
+// src/schema.cinch.
 async function places() {
   for (const project of Object.keys(projects)) {
     const [first, moved] = [copied(project, 'first'), copied(project, 'moved')]
@@ -163,8 +164,8 @@ async function places() {
   }
 }
 
-// Every command that compiles calls the tool with --if-changed. As long as the SQL is the same, it
-// needs no server and leaves the module alone.
+// In all commands that compile a project, the tool is run with --if-changed. If the SQL hasn't
+// changed, no database server is started, and the module is left as it is.
 async function changes() {
   for (const project of Object.keys(projects)) {
     const folder = copied(project, 'changes')
@@ -196,8 +197,9 @@ async function changes() {
   }
 }
 
-// Each command that compiles says what's wrong with the SQL. `dev` then waits for a change, and
-// goes on once the module is right. The compiler never gets to end here.
+// Errors in the SQL are printed by every command that compiles a project. With `dev`, the project
+// is compiled once the errors are corrected. The compiler is always stopped here before it's
+// finished.
 async function commands() {
   const folder = join(scratch, 'votes')
   await run(command, ['new', folder, '--data'])
@@ -213,7 +215,7 @@ async function commands() {
   let said = ''
   for (const stream of [server.stdout, server.stderr]) stream.setEncoding('utf8').on('data', (more) => { said += more })
   const says = async (wanted) => {
-    // The first build compiles SQLite too, which is slow while other tests run.
+    // SQLite is also compiled in the first build, which is slow while other tests are running.
     const end = Date.now() + 60_000
     while (!wanted.test(said)) {
       assert(Date.now() < end, `the output of dev after a minute is ${said}, without ${wanted}`)
@@ -234,8 +236,9 @@ async function commands() {
   }
 }
 
-// SQLite and PostgreSQL say the same about the statements in tests/schema, which have a value of
-// each kind and a parameter in each place. Only the migrations in their modules differ.
+// The generated types for the statements in tests/schema are the same for SQLite and PostgreSQL.
+// These statements contain a value of each type, and a parameter in each position. The modules only
+// differ in the migrations.
 async function library() {
   const [sqlite, postgres, both] = await Promise.all(Object.keys(projects).map(async (project) => {
     const folder = copied(project, 'library', join(here, 'schema'))
@@ -247,11 +250,11 @@ async function library() {
   assert.equal(both[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
 }
 
-// The modules of the templates and of the framework's own tables are up to date.
+// The modules of the templates, and the module for the framework's own tables, are up to date.
 const kept = ['templates/data', 'templates/accounts', 'packages/accounts'].map((folder) => join(here, '..', folder))
 const fresh = () => Promise.all(kept.map((folder) => run('sh', [tool, '--check'], { cwd: folder })))
 
-// `cinch fmt` leaves the modules as they are. Only Stage 3 has it.
+// The modules are already in the format of `cinch fmt`, which is only available in Stage 3.
 async function layout() {
   const cinch = join(process.env.CINCH_HOME, 'build/bootstrap/stage3/cinch')
   if (!existsSync(cinch)) return console.log('the layout wasn\'t checked, because Stage 3 isn\'t available')

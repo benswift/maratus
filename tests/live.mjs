@@ -1,5 +1,5 @@
-// Runs tests/programs/counter.cinch, and talks to it without a browser: what it sends for a
-// change, then clients that misbehave.
+// Test the server with tests/programs/counter.cinch, without a browser: the messages for a change,
+// and then clients that don't follow the protocol.
 //
 //     node tests/live.mjs PROGRAM
 import net from "node:net";
@@ -24,17 +24,17 @@ const get = (path, options) => fetch(origin + path, { redirect: "manual", ...opt
 const post = (path, options) => get(path, { method: "POST", ...options });
 const repeat = (count, make) => Array.from({ length: count }, (_, at) => make(at));
 
-/** Opens a page, and reads the first message, which has all of it. */
+/** Open a page, and read the first message, which contains the whole page. */
 const open = async (path, headers) => {
   const one = await connect(origin, path, headers), first = await one.next();
   return Object.assign(one, { first, page: first?.op === 1 ? JSON.parse(first.text) : null });
 };
-/** The next message of a connection. */
+/** The next message on a connection. */
 const heard = async (one) => {
   const { op, text, size } = (await one.next()) ?? {};
   return { ...(op === 1 && text ? JSON.parse(text) : {}), op, text, size };
 };
-/** Waits until the server ends a connection, for five seconds at most, and gives its code. */
+/** Wait for up to five seconds until the server closes a connection, and return the code. */
 const ended = async (one) => {
   const late = pause(5000);
   while (await Promise.race([one.next(), late]));
@@ -45,10 +45,10 @@ const changed = (html, ...all) => {
   for (const [at, gone, come] of all.flat()) html = html.slice(0, at) + come + html.slice(at + gone);
   return html;
 };
-/** What's in the elements with an `id` after them. */
+/** The content of the elements with an `id` after these changes. */
 const after = (...all) =>
   Object.fromEntries([...changed(...all).matchAll(/id="(\w+)"[^>]*>([^<]*)</g)].map(([, id, text]) => [id, text]));
-/** Sends these bytes over a connection of its own, and gives the first line of the answer. */
+/** Send these bytes on a separate connection, and return the first line of the response. */
 const raw = (text) =>
   new Promise((done) => {
     const socket = net.connect(port, "127.0.0.1");
@@ -60,9 +60,9 @@ const raw = (text) =>
     setTimeout(() => socket.destroy(), 1500);
   });
 
-// These take a while, so everything else goes on meanwhile.
+// These take some time, so the other tests run in parallel.
 
-/** Sends a body of 918,000 bytes in 17 seconds. */
+/** Send a body of 918,000 bytes in 17 seconds. */
 const steady = new Promise((done) => {
   const socket = net.connect(port, "127.0.0.1");
   let got = "", sent = 0;
@@ -75,7 +75,10 @@ const steady = new Promise((done) => {
     if (++sent === 170) clearInterval(each);
   }, 100);
 });
-/** Announces a body, sends a part of it, and gives the seconds until the server ends that. */
+/**
+ * Send the headers for a body and only a part of the body. The result is the time in seconds until
+ * the server closes the connection.
+ */
 const halfway = (whole, part) =>
   new Promise((done) => {
     const socket = net.connect(port, "127.0.0.1"), from = Date.now();
@@ -85,7 +88,7 @@ const halfway = (whole, part) =>
     socket.write(`POST /both HTTP/1.1\r\nHost: x\r\nContent-Length: ${whole}\r\n\r\n`);
     socket.write(Buffer.alloc(part, "a"));
   });
-/** The same for a message, with pings after its first part. */
+/** The same for a message, with pings after the first part. */
 const halfMessage = async () => {
   const one = await open("/patient"), from = Date.now();
   one.send("mo", { isLast: false });
@@ -97,7 +100,7 @@ const halfMessage = async () => {
 };
 const stopped = Promise.all([halfway(1000, 2), halfway(5_000_000, 4_000_000), halfMessage()]);
 
-/** A page that's called again every few seconds, until it has been twice. */
+/** A page that is updated every few seconds, until that has happened twice. */
 const patient = (async () => {
   const one = await open("/patient"), from = Date.now(), texts = [await heard(one), await heard(one)].map(({ news }) => news);
   const took = Date.now() - from;
@@ -107,16 +110,16 @@ const patient = (async () => {
   return { texts, took, more };
 })();
 
-// What a page and its reader say to each other
+// Messages between a page and the server
 
 const html = await (await get("/")).text(), note = /data-note="(\w+)"/.exec(html)[1];
 const ada = await open("/");
-check("the whole page comes first", html.includes(ada.page.page) && ada.page.title === "Counter" && ada.page.note === note, `${ada.first.size} bytes for ${ada.page.page.length} characters`);
+check("the first message contains the whole page", html.includes(ada.page.page) && ada.page.title === "Counter" && ada.page.note === note, `${ada.first.size} bytes for ${ada.page.page.length} characters`);
 {
   ada.send("more?by=2");
   const answer = await heard(ada), clicked = after(ada.page.page, answer.answer);
   check("a click", clicked.count === "2", `${answer.size} bytes: ${answer.text}`);
-  check("the page has its own news with the answer", clicked.heard === "1" && clicked.told === "1", JSON.stringify(clicked));
+  check("the response includes the page's own message", clicked.heard === "1" && clicked.told === "1", JSON.stringify(clicked));
   ada.send("rename?name=Grace %26 Søren");
   const named = await heard(ada);
   check("one field", after(ada.page.page, answer.answer, named.answer).shown === "Grace &amp; Søren", `${named.size} bytes: ${named.text}`);
@@ -126,14 +129,14 @@ check("the whole page comes first", html.includes(ada.page.page) && ada.page.tit
   ada.send("entitle?name=Ada+L&tags[]=a%26b&tags[]=c%3Dd&&empty&_target=tags[]");
   const entitled = await heard(ada);
   check("a new title, with all the fields", entitled.text === '{"answer":[],"title":"name=Ada L tags[]=a&b tags[]=c=d empty= _target=tags[]"}', entitled.text);
-  check("no title if it's the same", html.includes("<title>Counter</title>") && ![answer, named, none].some(({ title }) => title));
+  check("no title without a change", html.includes("<title>Counter</title>") && ![answer, named, none].some(({ title }) => title));
   ada.send("");
-  check("an empty message gets one back", (await ada.next()).size === 2);
+  check("the response to an empty message is empty", (await ada.next()).size === 2);
 }
 {
   const same = (one, other) => ["content-type", "cache-control", "content-security-policy"].every((name) => one.headers.get(name) === other.headers.get(name));
   const [got, head, none] = await Promise.all([get("/"), get("/", { method: "HEAD" }), get("/none", { method: "HEAD" })]);
-  check("HEAD gives what GET does, without the body", head.status === 200 && same(got, head) && Number(head.headers.get("content-length")) > 100 && (await head.text()) === "" && none.status === 404, `${head.status} ${head.headers.get("content-length")} ${none.status}`);
+  check("the response to HEAD is the same as to GET, without the body", head.status === 200 && same(got, head) && Number(head.headers.get("content-length")) > 100 && (await head.text()) === "" && none.status === 404, `${head.status} ${head.headers.get("content-length")} ${none.status}`);
 }
 {
   const calls = async () => Number(await (await get("/calls")).text()), first = await calls(), from = Date.now();
@@ -148,24 +151,24 @@ check("the whole page comes first", html.includes(ada.page.page) && ada.page.tit
   abort.abort();
   const passed = Date.now() - from, more = (await calls()) - first;
   check("a stream of events", stream.headers.get("content-type") === "text/event-stream" && /event: calls\ndata: "\d+"\n\n/.test(got) && /event: counter\ndata: null\n\n/.test(got));
-  check("the hook keeps its pace and its state", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`);
+  check("the interval and the state of `every`", more >= 5 && more <= passed / 100 + 2, `${more} calls in ${passed} ms`);
   await heard(ada);
   const both = await heard(ada);
   ada.send("nothing?");
   const next = await heard(ada);
-  check("a message on two topics comes once", both.news?.length && next.answer, next.text);
+  check("a message on two topics arrives once", both.news?.length && next.answer, next.text);
 }
 {
-  check("news from a request", (await post("/add")).status === 303 && (await heard(ada)).news.length);
-  // The page shows how many messages it heard, and how often it was told some.
+  check("a message from a request", (await post("/add")).status === 303 && (await heard(ada)).news.length);
+  // The numbers of messages and of updates are displayed on the page.
   const one = await open("/");
   await post("/add-many?count=900");
   const { news, text } = await heard(one), { heard: count, told } = after(one.page.page, news);
-  check("900 messages at once reach a page in one call", count === "900" && told === "1", text);
+  check("900 messages at once are delivered in one call", count === "900" && told === "1", text);
   one.socket.destroy();
   await heard(ada);
 }
-for (const [name, leave] of [["says goodbye", (one) => one.send("", { op: 8 })], ["hangs up", (one) => one.socket.end()]]) {
+for (const [name, leave] of [["closes the WebSocket", (one) => one.send("", { op: 8 })], ["closes the connection", (one) => one.socket.end()]]) {
   const one = await open("/"), other = await open("/"), changes = [];
   for (let i = 0; i < 5; i++) other.send("more?");
   leave(other);
@@ -176,13 +179,13 @@ for (const [name, leave] of [["says goodbye", (one) => one.send("", { op: 8 })],
     changes.push(...said.news);
     count = after(one.page.page, changes).heard;
   }
-  check(`what somebody sent before their browser ${name} is still done`, count === "5", count);
+  check(`events that were sent before the browser ${name} are still processed`, count === "5", count);
   one.socket.destroy();
   await pause(50);
   ada.take();
 }
 
-// Events and news that fail
+// Events and messages that fail
 
 {
   const one = await open("/moody"), other = await open("/moody");
@@ -199,30 +202,30 @@ for (const [name, leave] of [["says goodbye", (one) => one.send("", { op: 8 })],
     const { news } = await heard(one);
     page = changed(page, news ?? []);
   };
-  check("a page that's fine says nothing", !alert());
+  check("a page without an error has no message", !alert());
   await does("away");
-  check("one whose event fails stays as it is, and says why", alert()?.startsWith("The database isn&#39;t available") && after(page).now === "fine", page);
+  check("after an event that fails, the page is unchanged, with the reason", alert()?.startsWith("The database isn&#39;t available") && after(page).now === "fine", page);
   await does("rejected");
-  check("the program can give a reason of its own", alert() === "Not &lt;today&gt;.", alert());
+  check("a failure with a message of the application", alert() === "Not &lt;today&gt;.", alert());
   await does("fault");
-  check("a mistake in the program is only in the log", alert()?.includes("an error in the application") && !page.includes("a test of"), alert());
+  check("the details of an error in the application are only in the log", alert()?.includes("an error in the application") && !page.includes("a test of"), alert());
   await does("calm");
-  check("the next event takes that away", !alert() && after(page).now === "calm", page);
+  check("the message is removed with the next event", !alert() && after(page).now === "calm", page);
   const gone = await does("elsewhere");
-  check("an event that needs another page first leads there", gone.go === "/patient" && !alert(), gone.text);
+  check("an event with a redirect to another page", gone.go === "/patient" && !alert(), gone.text);
 
   await learns("away");
-  check("a page that can't take in its news says so", alert()?.startsWith("This page may be out of date"), alert());
+  check("there's a notice on a page that can't be updated", alert()?.startsWith("This page may be out of date"), alert());
   const from = Date.now();
   page = changed(page, (await heard(one)).news);
-  check("and catches up by itself", !alert() && Date.now() - from < 3500, `after ${Date.now() - from} ms: ${page}`);
+  check("it's updated automatically later", !alert() && Date.now() - from < 3500, `after ${Date.now() - from} ms: ${page}`);
   await learns("away");
   await does("quiet");
-  check("or at its next event", !alert() && after(page).now === "quiet", page);
+  check("or with the next event", !alert() && after(page).now === "quiet", page);
   one.take();
   await post("/mood?is=gone");
   const codes = await Promise.all([one, other].map(ended));
-  check("a page that isn't there any more loads again", codes.join() === "4000,4000", codes.join());
+  check("a page that doesn't exist any more is reloaded", codes.join() === "4000,4000", codes.join());
 }
 for (const [why, status, words] of [
   ["away", 503, "<h1>Not available at the moment</h1>"],
@@ -233,19 +236,19 @@ for (const [why, status, words] of [
   ["elsewhere", 303, ""],
 ]) {
   const answer = await get(`/refused?why=${why}`), text = await answer.text();
-  check(`a page that can't be shown (${why})`, answer.status === status && text.includes(words) && !text.includes("a test") && (status === 303 ? answer.headers.get("location") === "/patient" : text.includes("live.js")), `${answer.status} ${text}`);
+  check(`a page that can't be displayed (${why})`, answer.status === status && text.includes(words) && !text.includes("a test") && (status === 303 ? answer.headers.get("location") === "/patient" : text.includes("live.js")), `${answer.status} ${text}`);
 }
 {
   const watching = await open("/moody"), form = (event) => post(`/moody?event=${event}`);
   const [calm, away, gone] = [await form("calm"), await form("away"), await form("elsewhere")], texts = [await calm.text(), await away.text()];
-  check("a posted form does what the event does", calm.status === 200 && after(texts[0]).now === "calm", `${calm.status} ${texts[0]}`);
-  check("and other pages hear of it", after(watching.page.page, (await heard(watching)).news).heard === "1");
-  check("one that fails says why", away.status === 422 && texts[1].includes('role="alert">The database isn'), `${away.status} ${texts[1]}`);
-  check("and one that leads elsewhere is a redirect", gone.status === 303 && gone.headers.get("location") === "/patient", gone.status);
+  check("a submitted form has the same effect as the event", calm.status === 200 && after(texts[0]).now === "calm", `${calm.status} ${texts[0]}`);
+  check("the message arrives on other pages", after(watching.page.page, (await heard(watching)).news).heard === "1");
+  check("the reason for a failure is on the page", away.status === 422 && texts[1].includes('role="alert">The database isn'), `${away.status} ${texts[1]}`);
+  check("a redirect to another page", gone.status === 303 && gone.headers.get("location") === "/patient", gone.status);
   watching.socket.destroy();
 }
 
-// Other sites, and other readers
+// Other sites, and other people
 
 {
   const add = (headers) => raw(`POST /add HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\nConnection: close\r\n${headers.map((one) => `${one}\r\n`).join("")}\r\n`);
@@ -269,20 +272,21 @@ for (const [why, status, words] of [
     check(`no change ${name}`, said.includes("403"), said);
   }
   const seen = await get("/", { headers: { "Sec-Fetch-Site": "cross-site" } });
-  check("another site can link to us", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'");
+  check("a link from another site", seen.status === 200 && seen.headers.get("content-security-policy") === "frame-ancestors 'self'");
 }
 for (const [name, headers] of [
   ["another site's page", { Origin: "http://evil.example" }],
   ["a page without an origin", {}],
   ["an origin that only starts like ours", { Origin: `${origin}.evil.example` }],
 ]) check(`${name} can't connect`, (await connect(origin, "/", headers)).status === 403);
-// Somebody on the way can show any page at http:// and the name of a site with HTTPS.
+// In an attack on the network, any page can be displayed at an http:// address with the name of a
+// site that uses HTTPS.
 for (const [name, status, headers] of [
   ["a page with HTTPS", 101, { Origin: "https://lunch.example" }],
   ["one without it, on a site that has none", 101, { Origin: "http://lunch.example" }],
   ["the same through a proxy", 101, { Origin: "http://lunch.example", "X-Forwarded-Proto": "http" }],
-  ["one without it, though the proxy has it", 403, { Origin: "http://lunch.example", "X-Forwarded-Proto": "https" }],
-  ["one without it, though the cookie is from one with it", 403, { Origin: "http://lunch.example", Cookie: "__Host-session=somebody" }],
+  ["one without it, although the proxy uses it", 403, { Origin: "http://lunch.example", "X-Forwarded-Proto": "https" }],
+  ["one without it, although the cookie is from one with it", 403, { Origin: "http://lunch.example", Cookie: "__Host-session=somebody" }],
   ["one without it, as Firefox marks it", 403, { Origin: "http://lunch.example", "Sec-Fetch-Site": "cross-site" }],
   ["one on this computer", 101, { Origin: origin, Host: new URL(origin).host, "X-Forwarded-Proto": "https" }],
 ]) {
@@ -294,11 +298,11 @@ for (const [name, status, headers] of [
   const cookie = { Cookie: "session=somebody" };
   const [other, same] = await Promise.all([open("/", { Origin: origin, ...cookie }), open("/")]);
   const theirs = /data-note="(\w+)"/.exec(await (await get("/", { headers: cookie })).text())[1];
-  check("a page has another note if somebody else has signed in", other.page.note !== note && other.page.note === theirs && same.page.note === note);
+  check("the note of a page is different if another person has signed in", other.page.note !== note && other.page.note === theirs && same.page.note === note);
   for (const one of [other, same]) one.socket.destroy();
 }
 
-// Pages that can't be shown
+// Pages that can't be displayed
 
 {
   let away;
@@ -311,18 +315,18 @@ for (const [name, status, headers] of [
     one.socket.destroy();
   }
   const words = await away?.text();
-  check("a page that can't be shown now", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available at the moment</title>") && words.includes("live.js"), words);
-  check("a browser that connects is asked to wait, and gets it later", seen.size === 2 && seen.has(1013) && seen.has("shown"), [...seen].join(" "));
+  check("a page that isn't available", away?.status === 503 && away.headers.get("retry-after") === "5" && words.includes("<title>Not available at the moment</title>") && words.includes("live.js"), words);
+  check("the connection remains open, and the page is sent later", seen.size === 2 && seen.has(1013) && seen.has("shown"), [...seen].join(" "));
   const none = await get("/none"), text = await none.text();
-  check("a page that isn't there has the layout of the others", none.status === 404 && text.includes("<title>Not found</title>") && text.includes("live.js"), text);
+  check("a page that doesn't exist has the same layout as the others", none.status === 404 && text.includes("<title>Not found</title>") && text.includes("live.js"), text);
   const codes = await Promise.all(["/none", "/calls", "/nowhere"].map(async (path) => (await open(path)).code));
-  check("a browser that connects to one loads it again", codes.join() === "4000,4000,4000", codes.join());
+  check("a page that doesn't exist is reloaded after connecting", codes.join() === "4000,4000,4000", codes.join());
 }
 {
   const broken = await get("/said?it=a%0d%0aX-Other:%20b"), alone = await get("/said?it=a%0ab"), whole = await get("/said?it=a%09b");
-  check("a line break can't add a header", broken.status === 500 && !broken.headers.has("x-other") && !broken.headers.has("x-said") && alone.status === 500 && whole.status === 200 && whole.headers.get("x-said") === "a\tb", `${broken.status} ${[...broken.headers.keys()]}`);
+  check("headers can't be added with a line break", broken.status === 500 && !broken.headers.has("x-other") && !broken.headers.has("x-said") && alone.status === 500 && whole.status === 200 && whole.headers.get("x-said") === "a\tb", `${broken.status} ${[...broken.headers.keys()]}`);
   const sent = await get("/to?it=/%09/evil.example"), split = await get("/to?it=/a%0d%0aX-Other:%20b"), to = [sent, split].map((one) => one.headers.get("location"));
-  check("a redirect escapes its address", sent.status === 303 && to[0] === "/%09/evil.example" && split.status === 303 && !split.headers.has("x-other") && to[1].startsWith("/a%0D%0AX-Other:"), to.join(" "));
+  check("the address of a redirect is escaped", sent.status === 303 && to[0] === "/%09/evil.example" && split.status === 303 && !split.headers.has("x-other") && to[1].startsWith("/a%0D%0AX-Other:"), to.join(" "));
 }
 {
   const script = (headers) => get("/_maratus/live.js", { headers }), first = await script({}), text = await first.text();
@@ -330,17 +334,17 @@ for (const [name, status, headers] of [
   check("a script that hasn't changed isn't sent again", first.status === 200 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
   const names = ["live.js", "resources.js", "resources.css", "theme.css"];
   const same = await Promise.all(names.map(async (name) => (await (await get(`/_maratus/${name}`)).text()) === readFileSync(new URL(`../client/${name}`, import.meta.url), "utf8")));
-  check("the server has its files as they are", same.every(Boolean) && (await get("/_maratus/none.css")).status === 404, names.filter((_, at) => !same[at]).join());
+  check("the files are served unchanged", same.every(Boolean) && (await get("/_maratus/none.css")).status === 404, names.filter((_, at) => !same[at]).join());
 }
 
-// Messages that no browser sends
+// Messages that aren't sent by any browser
 
 for (const [name, code, ...frames] of [
   ["a frame without a mask", 1002, ["more?", { isMasked: false }]],
   ["a message that isn't UTF-8", 1007, [Buffer.from([0x61, 0x3f, 0xff, 0xfe])]],
   ["an event with a wrong escape", 1003, ["more?by=%zz"]],
-  ["one that hides bytes that aren't UTF-8", 1003, ["more?by=%ff"]],
-  ["one without its fields", 1003, ["more"]],
+  ["one with escaped bytes that aren't valid UTF-8", 1003, ["more?by=%ff"]],
+  ["one without the fields", 1003, ["more"]],
   ["JSON", 1003, ['{"more":1}']],
 ]) {
   const one = await open("/");
@@ -352,7 +356,7 @@ for (const [name, code, ...frames] of [
   const one = await open("/");
   one.socket.write(Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 1, 2, 3, 4]));
   const code = await ended(one);
-  check("a frame that says it's huge", code === 1009, `close ${code}`);
+  check("a frame with a very large length", code === 1009, `close ${code}`);
 }
 {
   const one = await open("/");
@@ -362,7 +366,7 @@ for (const [name, code, ...frames] of [
   const pong = await one.next(), { answer } = await heard(one);
   check("a message in parts, with a ping between", pong.op === 10 && pong.text === "p" && after(one.page.page, answer).shown === "Eve");
   one.send("", { op: 8 });
-  check("a goodbye gets one back", (await ended(one)) === 1000);
+  check("the response to a close frame is a close frame", (await ended(one)) === 1000);
 }
 {
   const one = await open("/");
@@ -381,7 +385,7 @@ for (const [name, fields, code] of [["900 fields", 900, null], ["1,100 fields", 
   const one = await open("/");
   await post("/add-many?count=1001");
   const code = await ended(one), again = await open("/");
-  check("a page that's too far behind has to connect again, and can", code === 1001 && again.page, `close ${code}`);
+  check("a page with too many queued messages is disconnected, and can connect again", code === 1001 && again.page, `close ${code}`);
   again.socket.destroy();
 }
 {
@@ -391,7 +395,7 @@ for (const [name, fields, code] of [["900 fields", 900, null], ["1,100 fields", 
   check("a message in 100,000 frames", code === 1009 && took < 500, `close ${code} after ${took} ms`);
 }
 
-// Requests that no browser sends
+// Requests that aren't sent by any browser
 
 check("not HTTP", (await raw("hello\r\n\r\n")).includes("400"));
 check("a path with the character U+0000", (await raw("GET /a%00b HTTP/1.1\r\nHost: x\r\n\r\n")).includes("400"));
@@ -410,7 +414,7 @@ for (const [name, body, kind, passes] of [
 }
 check("two lengths", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello")).includes("400"));
 check("length and chunks", (await raw("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")).includes("400"));
-check("a second request before the first is answered ends the connection", await new Promise((done) => {
+check("the connection is closed after a second request before the first response", await new Promise((done) => {
   const socket = net.connect(port, "127.0.0.1");
   let got = "";
   socket.on("data", (data) => (got += data));
@@ -422,20 +426,20 @@ check("a body in chunks", (await raw("POST /both HTTP/1.1\r\nHost: x\r\nTransfer
 check("a body of 900 kB that takes 17 seconds arrives", (await steady).includes("303"), await steady);
 {
   const all = await stopped;
-  check("bodies and a message that stop are given up after 15", all.every((one) => one > 14 && one < 18), `${all.map((one) => one.toFixed(1))} s`);
+  check("incomplete bodies and messages are cancelled after 15", all.every((one) => one > 14 && one < 18), `${all.map((one) => one.toFixed(1))} s`);
   const { texts, took, more } = await patient;
-  check("a page can be called again every few seconds", JSON.stringify(texts) === '[[[3,1,"1"]],[[3,1,"2"]]]' && took < 7000 && more === 0, `${took} ms, ${more} more, ${JSON.stringify(texts)}`);
+  check("a page can be updated every few seconds", JSON.stringify(texts) === '[[[3,1,"1"]],[[3,1,"2"]]]' && took < 7000 && more === 0, `${took} ms, ${more} more, ${JSON.stringify(texts)}`);
 }
 check("still serving", (await get("/")).status === 200);
 {
   const lines = new Set(logged.split("\n").filter((line) => line && !/^\(\d+ more like this\)$/.test(line)));
   const expected = [
     "the database isn't available: a test",
-    "a test of a mistake",
+    "a test of an error",
     "The response to /said isn't sent, because there is a line break in X-Said",
     "A page is disconnected, because of an event with more than 1000 fields",
   ];
-  check("the log has what went wrong, and nothing else", [...lines].sort().join("\n") === expected.sort().join("\n"), [...lines].join("; "));
+  check("the log contains all errors, and nothing else", [...lines].sort().join("\n") === expected.sort().join("\n"), [...lines].join("; "));
 }
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);

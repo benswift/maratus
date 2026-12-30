@@ -1,5 +1,5 @@
--- Forms with files as browsers send them, forms that are cut off or damaged, pictures, and the
--- folder that keeps them. The first argument is an empty folder.
+-- Forms with files as they're sent by browsers, incomplete and damaged forms, pictures, and the
+-- folder in which they're stored. The first argument is an empty folder.
 import algebra/semigroup
 import data/bytes as bytes
 import data/string as string
@@ -22,8 +22,8 @@ main = do
   keeping <- in-folder folder
   suite
     [("a form from a browser", from-browser)
-    , ("a form that isn't whole", cut-off)
-    , ("a form with a mistake", mistaken)
+    , ("an incomplete form", cut-off)
+    , ("an invalid form", mistaken)
     , ("a form with many parts", many)
     , ("pictures", pictures)
     , ("damaged pictures", damaged)
@@ -36,7 +36,8 @@ kind = "multipart/form-data; boundary=----WebKitFormBoundaryAbC123"
 lines: List String -> Bytes
 lines all = string/to-bytes (string/join all "\r\n")
 
--- | What Chrome sends for a version, two boxes of one name, a file and an input without one.
+-- | The data from Chrome for a version, two checkboxes with the same name, a file, and a file input
+-- without a file.
 form: Bytes
 form = lines
   ["------WebKitFormBoundaryAbC123", "Content-Disposition: form-data; name=\"form.version\"", "", "12"
@@ -62,10 +63,10 @@ from-browser =
     found = parts kind form
     all = either (\_ -> []) identity found
   in
-    [assert-eq "names, files and what's in them" "form.version=12 | tags[]=4 | tags[]= | größe=two\r\n\r\nlines – ü | file (Zoë %22at home%22.png)=\r\n--\r\n------WebKitFormBoundaryAbC12\r\n | other ()=" (shown found)
+    [assert-eq "names, files and their content" "form.version=12 | tags[]=4 | tags[]= | größe=two\r\n\r\nlines – ü | file (Zoë %22at home%22.png)=\r\n--\r\n------WebKitFormBoundaryAbC12\r\n | other ()=" (shown found)
     , assert-eq "the fields" "form.version=12 | tags[]=4 | tags[]= | größe=two\r\n\r\nlines – ü" (string/join (map (\(name, text) -> name <> "=" <> text) (fields all)) " | ")
     , assert-eq "the file" "file" (maybe "" (\part -> part.name) (file-called "file" all))
-    , assert "no file was chosen here" (is-none (file-called "other" all))
+    , assert "no file was chosen" (is-none (file-called "other" all))
     , assert "a field isn't a file" (is-none (file-called "form.version" all))
     , assert-eq "a form without parts" "" (shown (parts kind (lines ["------WebKitFormBoundaryAbC123--", ""])))
     , assert-eq "a boundary in quotes, and names in other cases" "a=b" (shown (parts "Multipart/Form-Data; charset=utf-8; Boundary=\"a b\"" (lines ["--a b", "content-type: text/plain", "CONTENT-DISPOSITION: Form-Data; NAME=a", "", "b", "--a b--"])))
@@ -90,7 +91,8 @@ upto count = counted count []
 counted: Nat -> List Nat -> List Nat
 counted left found = if left == 0 then found else counted (left - 1) (left - 1 : found)
 
--- | Whatever's missing at the end, the form is an error, until the two hyphens are there.
+-- | A form that is cut off at any position is an error, unless only the line break after the two
+-- hyphens is missing.
 cut-off: List Check
 cut-off =
   let
@@ -115,14 +117,14 @@ mistaken =
     , assert-eq "another boundary" whole (shown (parts "multipart/form-data; boundary=other" form))
     , assert-eq "nothing" whole (shown (parts kind (bytes/new 0)))
     , assert-eq "a part without a name" whole (with-head ["Content-Disposition: form-data"])
-    , assert-eq "a part without lines above it" whole (with-head [])
+    , assert-eq "a part without headers" whole (with-head [])
     , assert-eq "two names" whole (with-head ["Content-Disposition: form-data; name=a; name=b"])
-    , assert-eq "something else than a form's part" whole (with-head ["Content-Disposition: attachment; name=a"])
+    , assert-eq "a part with another disposition" whole (with-head ["Content-Disposition: attachment; name=a"])
     , assert-eq "a name that isn't UTF-8" whole (shown (parts "multipart/form-data; boundary=x" (spoilt (lines ["--x", "Content-Disposition: form-data; name=\"?\"", "", "text", "--x--"]))))
-    , assert-eq "a text that isn't UTF-8 isn't a field" "" (string/join (map (\(name, _) -> name) (either (\_ -> []) fields (parts "multipart/form-data; boundary=x" (spoilt (lines ["--x", "Content-Disposition: form-data; name=a", "", "?", "--x--"]))))) ",")
+    , assert-eq "a text that isn't UTF-8 is ignored" "" (string/join (map (\(name, _) -> name) (either (\_ -> []) fields (parts "multipart/form-data; boundary=x" (spoilt (lines ["--x", "Content-Disposition: form-data; name=a", "", "?", "--x--"]))))) ",")
     ]
 
--- | With the byte 255, which UTF-8 doesn't have, in place of each question mark.
+-- | Replace each question mark by the byte 255, which isn't valid in UTF-8.
 spoilt: Bytes -> Bytes
 spoilt content = foldl (\out at -> if at < bytes/len out && bytes/get out at == 63 then with-byte out at 255 else out) content (upto (bytes/len content))
 
@@ -137,7 +139,7 @@ many =
 length: List a -> Nat
 length all = foldl (\count _ -> count + 1) 0 all
 
--- Pictures of 3 by 2 pixels
+-- Pictures with a size of 3 by 2 pixels
 
 png: Bytes
 png = decoded "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGNwaDgAQQxwFgBXFAkBU3oiMwAAAABJRU5ErkJggg=="
@@ -169,8 +171,8 @@ pictures =
   , assert-eq "nothing" "Use a PNG or a JPEG." (answer (picture 1000 3 (bytes/new 0)))
   ]
 
--- | Reading the size of a picture that's cut off, or has another byte somewhere, gives an
--- answer each time.
+-- | There is always a result for the size of a picture, also if the file is cut off or a byte is
+-- changed.
 damaged: List Check
 damaged =
   let
@@ -207,16 +209,16 @@ in-folder folder = do
   another <- kept folder "secret.png" (request "")
   failed <- keep "/dev/null/no" "png" png
   let header = \called found -> maybe "" (\response -> maybe "" identity (http/resp-header response called)) found
-  [assert-eq "the name is the digest that sha256sum gives" "ce103e02c63e55cf26e384b040ad1c03c98d45308759b0ba202021225dcd885c.png" name
-  , assert-eq "the same picture has the same name" name (either identity identity again)
-  , assert-eq "each is there once" "2" (string/from-nat (length names))
-  , assert "and another has another" (either identity identity other /= name)
-  , assert-eq "what comes back" "200" (maybe "" (\response -> string/from-nat (http/resp-status response)) got)
+  [assert-eq "the name is the same digest as with sha256sum" "ce103e02c63e55cf26e384b040ad1c03c98d45308759b0ba202021225dcd885c.png" name
+  , assert-eq "the name of the same picture is the same" name (either identity identity again)
+  , assert-eq "each one is only stored once" "2" (string/from-nat (length names))
+  , assert "the name of another picture is different" (either identity identity other /= name)
+  , assert-eq "the response" "200" (maybe "" (\response -> string/from-nat (http/resp-status response)) got)
   , assert "with the same bytes" (maybe False (\response -> bytes/content-eq (http/resp-body response) png) got)
   , assert-eq "as a picture" "image/png" (header "Content-Type" got)
-  , assert-eq "and as nothing else" "nosniff" (header "X-Content-Type-Options" got)
-  , assert-eq "a browser that has it gets no bytes" "304 0" (maybe "" (\response -> string/concat-all [string/from-nat (http/resp-status response), " ", string/from-nat (bytes/len (http/resp-body response))]) same)
-  , assert "a file that's gone" (is-none gone), assert "a file outside the folder" (is-none outside)
-  , assert "a file with a name of its own" (either (\_ -> False) (\_ -> is-none another) placed)
+  , assert-eq "and not interpreted as another type" "nosniff" (header "X-Content-Type-Options" got)
+  , assert-eq "it isn't sent again if it's in the cache of the browser" "304 0" (maybe "" (\response -> string/concat-all [string/from-nat (http/resp-status response), " ", string/from-nat (bytes/len (http/resp-body response))]) same)
+  , assert "a file that was deleted" (is-none gone), assert "a file outside the folder" (is-none outside)
+  , assert "a file with another name" (either (\_ -> False) (\_ -> is-none another) placed)
   , assert "a folder that can't be made" (either (\_ -> True) (\_ -> False) failed)
   ]

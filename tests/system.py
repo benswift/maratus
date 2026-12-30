@@ -2,11 +2,11 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Files, other programs and the terminal, compared with what Python says about them.
+"""Test functions for files, other programs and the terminal, and compare the results with Python.
 
     tests/system.py PROGRAM
 
-PROGRAM is made of programs/system.cinch."""
+PROGRAM is the compiled tests/programs/system.cinch."""
 
 from __future__ import annotations
 
@@ -44,13 +44,14 @@ def until(what: Callable[[], object], within: float = 10) -> object:
 
 
 def is_there(process: int) -> bool:
-    """Whether it still runs. One that has ended may be waiting for its parent to ask."""
+    """Whether a process is still running. If it has ended, it can remain in the list of processes
+    until the parent process has read the exit status."""
     said = subprocess.run(["ps", "-o", "stat=", "-p", str(process)], capture_output=True, text=True).stdout.strip()
     return said != "" and not said.startswith("Z")
 
 
 def number_in(file: Path) -> int:
-    """The number of a process, as soon as it has written it."""
+    """Wait for the file with a process ID, and return the ID."""
     until(lambda: file.exists() and file.read_text().endswith("\n"))
     return int(file.read_text())
 
@@ -92,7 +93,7 @@ def listing(home: Path) -> None:
     status, said, _ = run("below", tree)
     found = [(int(size), int(changed), name.encode()) for size, changed, name in (line.split(" ", 2) for line in said.splitlines())]
     check("the files below a folder, in order", status == 0 and found == expected(os.fsencode(tree)), said[:2000])
-    check("a folder in itself is only followed so far", max(name.count(b"/") for _, _, name in found) <= 66)
+    check("a link to a parent folder is only followed to a limited depth", max(name.count(b"/") for _, _, name in found) <= 66)
     many = home / "many"
     many.mkdir()
     for at in range(3000):
@@ -101,7 +102,7 @@ def listing(home: Path) -> None:
     said = run("below", many)[1]
     took = time.monotonic() - start
     check("thousands of files in one folder", [line.split(" ", 2)[2] for line in said.splitlines()] == sorted(os.listdir(many)) and took < 1, f"{took:.2f} s")
-    check("a file has nothing below it, nor has what isn't there", run("below", tree / "b.md")[1] == run("below", home / "no")[1] == run("below", "")[1] == "\n")
+    check("there are no files below a file, or below a folder that doesn't exist", run("below", tree / "b.md")[1] == run("below", home / "no")[1] == run("below", "")[1] == "\n")
 
     small = home / "small"
     small.mkdir()
@@ -113,7 +114,7 @@ def listing(home: Path) -> None:
         return run("marks", small, small / "one.md", small / "no")[1].split()
 
     before = marks()
-    check("marks: the same as long as nothing changes", before == marks() and before[2] == "0" and "0" not in before[:2], before)
+    check("marks: the same without a change", before == marks() and before[2] == "0" and "0" not in before[:2], before)
     seen = [before[0]]
 
     def changes(name: str, act: Callable[[], object], file: bool = False) -> None:
@@ -129,11 +130,11 @@ def listing(home: Path) -> None:
     changes("another name", lambda: (small / "two.md").rename(small / "three.md"))
     changes("another folder", lambda: (small / "three.md").rename(small / "sub/three.md"))
     changes("a new file", lambda: (small / "sub/four.md").touch())
-    changes("a file less", lambda: (small / "sub/three.md").unlink())
+    changes("a deleted file", lambda: (small / "sub/three.md").unlink())
     old = marks()
     (small / ".hidden").touch()
     (small / "nothing").mkdir()
-    check("marks: hidden files and empty folders don't count", marks() == old)
+    check("marks: hidden files and empty folders are ignored", marks() == old)
 
 
 def copies(home: Path) -> None:
@@ -147,36 +148,36 @@ def copies(home: Path) -> None:
         check(f"copy: {name}", status == 0 and to.read_bytes() == content and about.st_mtime_ns == 1_700_000_000_123_456_789, about)
         plain = home / "plain"
         plain.touch()
-        check("copy: it can be read by whom other files can", about.st_mode == plain.stat().st_mode, oct(about.st_mode))
+        check("copy: the permissions are those of other files", about.st_mode == plain.stat().st_mode, oct(about.st_mode))
     to = home / "copies/small/of it"
     status, _, _ = run("copy", home / "more", to)
     check("copy: in place of another file", status == 0 and to.read_bytes() == (home / "more").read_bytes())
     for name, source, target in (("no such file", home / "no", to), ("a folder", home / "copies", to), ("onto a folder", home / "small", home / "copies/small")):
         status, _, said = run("copy", source, target)
         check(f"copy: {name}", (status, said) == (1, f"can't copy {source} to {target}\n"), said)
-    check("copy: a failure leaves nothing behind", to.read_bytes() == (home / "more").read_bytes() and not list(home.rglob("*.part")))
+    check("copy: no file is left after a failure", to.read_bytes() == (home / "more").read_bytes() and not list(home.rglob("*.part")))
     (home / "none").mkdir()
-    check("an empty folder can go", run("remove-empty", home / "none")[0] == 0 and not (home / "none").exists())
-    check("one with something in it can't", run("remove-empty", home / "copies")[0] == 1 and (home / "copies").exists())
+    check("an empty folder can be deleted", run("remove-empty", home / "none")[0] == 0 and not (home / "none").exists())
+    check("one with content can't", run("remove-empty", home / "copies")[0] == 1 and (home / "copies").exists())
 
 
 def programs(home: Path) -> None:
     words = ["with space", "", "'\"$HOME\\", "ü", "-n", *map(str, range(400))]
     status, said, _ = run("start", "", "sh", "-c", "printf '%s\\n' \"$@\"", "sh", *words)
-    check("start: the words arrive as they are", status == 0 and said == "".join(word + "\n" for word in words), said[:300])
+    check("start: the arguments arrive unchanged", status == 0 and said == "".join(word + "\n" for word in words), said[:300])
     check("start: in a folder", run("start", home, "pwd")[1] == f"{home.resolve()}\n")
     by_another("printf '#!/bin/sh\\nexit 7\\n' > \"$0\" && chmod +x \"$0\"", home / "script")
-    check("start: a program in that folder, and how it ends", run("start", home, "./script")[0] == 7)
-    check("start: our own input", run("start", "", "cat", input=b"some words")[1] == "some words")
-    check("start: a signal ended it", run("start", "", "sh", "-c", "kill -9 $$")[0] == 137)
+    check("start: a program in that folder, and the exit status", run("start", home, "./script")[0] == 7)
+    check("start: the same standard input", run("start", "", "cat", input=b"some words")[1] == "some words")
+    check("start: ended by a signal", run("start", "", "sh", "-c", "kill -9 $$")[0] == 137)
     check("start: no such program", run("start", "", "no-such-program") == (127, "", "no-such-program: No such file or directory\n"), run("start", "", "no-such-program"))
     check("start: no such folder", run("start", home / "no", "pwd") == (127, "", f"{home / 'no'}: No such file or directory\n"), run("start", home / "no", "pwd"))
     said = run("outputs", home / "logs", "sleep 0.3; echo one", "echo two >&2; exit 2", "sleep 0.1; echo three", "echo four", "kill -9 $$")[1]
-    check("some programs at a time: what each of them said", said == "0 one/\n2 two/\n0 three/\n0 four/\n137 \n", said)
+    check("several programs in parallel: the output of each", said == "0 one/\n2 two/\n0 three/\n0 four/\n137 \n", said)
 
 
-# Each puts the number of its process into a file. The number is there as soon as the file is,
-# because some tests end the script at that moment.
+# In each of these scripts, the process ID is written to a file. The complete ID is there as soon as
+# the file exists, because in some tests, the script is stopped at that moment.
 SLOW = 'echo $$ > "$0.new"; mv "$0.new" "$0"; exec sleep 60'
 STUBBORN = 'trap "" TERM; echo $$ > "$0.new"; mv "$0.new" "$0"; while :; do sleep 0.05; done'
 FAMILY = '(trap "" TERM; echo $(exec sh -c "echo \\$PPID") > "$0.new"; mv "$0.new" "$0"; sleep 60; sleep 60) & wait'
@@ -189,21 +190,22 @@ def signals(home: Path) -> None:
         return running, number_in(file)
 
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        # What a shell script starts with `&` has SIGINT ignored at first.
+        # In programs that are started with `&` in a shell script, SIGINT is ignored by default.
         running, child = started(number.name, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-        # To this process alone, so that the child only hears of it from there.
+        # Only to this process, so that the signal can only be passed on to the child by this
+        # process.
         os.kill(running.pid, number)
         status = running.wait(10)
-        check(f"{number.name} ends it and its child", status == 128 + number and until(lambda: not is_there(child)), status)
+        check(f"{number.name} ends the program and the child process", status == 128 + number and until(lambda: not is_there(child)), status)
     if LINUX:
         running, child = started("killed")
         running.kill()
         running.wait(10)
-        check("its child ends even after a SIGKILL", until(lambda: not is_there(child)))
+        check("the child process also ends after a SIGKILL", until(lambda: not is_there(child)))
     running, child = started("nohup", preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
     os.killpg(running.pid, signal.SIGHUP)
     time.sleep(0.3)
-    check("after nohup, SIGHUP does nothing", running.poll() is None and is_there(child))
+    check("after nohup, SIGHUP is ignored", running.poll() is None and is_there(child))
     os.kill(running.pid, signal.SIGTERM)
     check("but SIGTERM does", running.wait(10) == 143 and until(lambda: not is_there(child)))
 
@@ -217,14 +219,14 @@ def stops(home: Path) -> None:
         check(f"stop: a {name} one", (status, said) == (0, "stopped\n") and not is_there(number_in(file)) and least < took < most, f"{said} {took:.1f} s")
     file = home / "family"
     said = run("unless", file, home / "said", "sh", "-c", FAMILY, str(file))[1]
-    check("a program that isn't wanted any more ends with all that it has started", said == "gave up\n" and not is_there(number_in(file)), said)
+    check("a cancelled program is ended together with all its child processes", said == "gave up\n" and not is_there(number_in(file)), said)
     said = run("unless", home / "no", home / "said", "sh", "-c", "echo words; echo wrong >&2; exit 3")[1]
-    check("one that ends by itself, with what it said", said == "3 words\nwrong\n\n", said)
+    check("a program that isn't cancelled, with the output", said == "3 words\nwrong\n\n", said)
 
 
 def by_another(command: str, *words: str | Path) -> None:
-    """Write a program that's going to be run, in a process of its own. If this one wrote it, what
-    another test starts at the same time could still have it open, and then Linux doesn't run it."""
+    """Write a program in a separate process. Otherwise, the file could still be open for writing in
+    a child process that is started here at the same time, and then it can't be executed on Linux."""
     subprocess.run(["sh", "-c", command, *words], check=True)
 
 
@@ -242,14 +244,14 @@ def replaced(home: Path) -> None:
     ready.touch()
     second = running.stdout.readline()
     running.wait(10)
-    check("where a program is, after another one has taken its name", first == second == f"{(folder / 'program').resolve()}\n", first + second)
+    check("the path of a program after its file was replaced", first == second == f"{(folder / 'program').resolve()}\n", first + second)
 
 
 def lines() -> None:
     said = run("log", "one", "one", "one", "two", "one", "one")[2]
-    check("a line that comes again at once is counted", said == "one\n(2 more like this)\ntwo\none\n", said)
+    check("a repeated line is counted", said == "one\n(2 more like this)\ntwo\none\n", said)
     said = run("log", "one", "one", "wait", "one")[2]
-    check("after ten seconds it's written again", said == "one\n(1 more like this)\none\n", said)
+    check("after ten seconds, it's written again", said == "one\n(1 more like this)\none\n", said)
 
 
 with tempfile.TemporaryDirectory(prefix="maratus-system-") as place, ThreadPoolExecutor() as pool:

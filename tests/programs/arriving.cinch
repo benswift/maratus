@@ -1,4 +1,4 @@
--- Requests, and messages of a WebSocket, that arrive in parts: cut anywhere, byte for byte, too
+-- Requests and WebSocket messages that arrive in parts: split at any position, byte by byte, too
 -- long, and in too many parts.
 import algebra/semigroup
 import data/bytes as bytes
@@ -18,13 +18,13 @@ import maratus/testing (suite)
 
 main: [IO, STM] Int
 main = suite
-  [("requests that are cut in two", concat-map cut-in-two requests)
-  , ("requests that come byte for byte", map (\(text, _, found) -> assert-eq text found (in-parts 1 text)) requests)
-  , ("requests that come in threes", map (\(text, _, found) -> assert-eq text found (in-parts 3 text)) requests)
-  , ("how much is there", counted)
+  [("requests in two parts", concat-map cut-in-two requests)
+  , ("requests byte by byte", map (\(text, _, found) -> assert-eq text found (in-parts 1 text)) requests)
+  , ("requests in parts of three bytes", map (\(text, _, found) -> assert-eq text found (in-parts 3 text)) requests)
+  , ("the amount of data", counted)
   , ("a long body", long)
-  , ("messages that are cut in two", concat-map in-halves messages)
-  , ("messages that come in small parts", map in-bits messages)
+  , ("messages in two parts", concat-map in-halves messages)
+  , ("messages in small parts", map in-bits messages)
   , ("messages in many frames", in-frames)
   , ("masks", masks)
   ]
@@ -32,7 +32,7 @@ main = suite
 lines: List String -> String
 lines all = string/join all "\r\n"
 
--- | What arrives, up to where the answer can't be known, and what is found in the end.
+-- | The input, the length up to which the result can't be determined yet, and the final result.
 requests: List (String, Nat, String)
 requests =
   [whole (lines ["GET /a HTTP/1.1", "Host: x", "", ""]) "GET /a []"
@@ -42,10 +42,10 @@ requests =
   , whole (lines ["POST /b HTTP/1.1", "Content-Length: 5", "Content-Length: 5", "", "hello"]) "POST /b [hello]"
   , whole (lines ["POST /b HTTP/1.1", "Content-Length: 0", "", ""]) "POST /b []"
   , whole (lines ["GET / HTTP/1.1", "X: " <> string/concat-all (replicate 40 "b"), "", ""]) "GET / []"
-  -- Too long, and it says so before it has all arrived
+  -- Too long, which is detected before everything has arrived
   , (lines ["GET / HTTP/1.1", "X: " <> string/concat-all (replicate 200 "b"), "", ""], 101, "413")
   , (lines ["POST / HTTP/1.1", "Content-Length: 21", "", "hello"], 39, "413")
-  -- Chunks, and what isn't a request
+  -- Chunks, and invalid requests
   , (lines ["POST / HTTP/1.1", "Transfer-Encoding: chunked", "", "2", "ab", "0", "", ""], 47, "411")
   , (lines ["POST / HTTP/1.1", "Transfer-Encoding: chunked", "Content-Length: 5", "", "hello"], 66, "400")
   , (lines ["POST / HTTP/1.1", "Content-Length: 5", "Content-Length: 6", "", "hello"], 57, "400")
@@ -66,15 +66,16 @@ shown found = case found of
 add: Arriving -> Bytes -> Found
 add before part = with-part 100 20 before part
 
--- | Wherever it's cut, the first part waits and both together give the same.
+-- | For every position of the split, the first part is incomplete, and the result for both parts
+-- together is the same.
 cut-in-two: (String, Nat, String) -> List Check
 cut-in-two (text, known, found) =
   let all = string/to-bytes text
   in concat-map (\at ->
     let (first, second) = cut at all
     in case add nothing-yet first of
-      Partly so-far -> [assert (text <> " waits at " <> nat-to-string at) (at < known), assert-eq (text <> " cut at " <> nat-to-string at) found (shown (add so-far second))]
-      early -> [assert-eq (text <> " is known at " <> nat-to-string at) found (shown early), assert (text <> " is known too early, at " <> nat-to-string at) (known <= at)])
+      Partly so-far -> [assert (text <> " is incomplete at " <> nat-to-string at) (at < known), assert-eq (text <> " cut at " <> nat-to-string at) found (shown (add so-far second))]
+      early -> [assert-eq (text <> " is determined at " <> nat-to-string at) found (shown early), assert (text <> " is determined too early, at " <> nat-to-string at) (known <= at)])
     (numbers 1 (bytes/len all))
 
 numbers: (from: Nat) -> (count: Nat) -> List Nat
@@ -106,13 +107,13 @@ counted =
         _ -> [assert "a part of the body is enough" False])
     _ -> [assert "the headers are enough" False]
 
--- | 2 MB in parts of 20 bytes. This takes minutes if each part copies what was there.
+-- | 2 MB in parts of 20 bytes. This would take minutes if the previous parts were copied each time.
 long: List Check
 long =
   let head = string/to-bytes (lines ["POST / HTTP/1.1", "Content-Length: 2000000", "", ""])
   in case with-part 100 2000000 nothing-yet head of
     Partly so-far -> [assert-eq "all of it" "2000000" (filled 100000 (string/to-bytes "aaaaaaaaaaaaaaaaaaaa") so-far)]
-    _ -> [assert "it waits for the body" False]
+    _ -> [assert "the body is still missing" False]
 
 filled: (left: Nat) -> Bytes -> Arriving -> String
 filled left part so-far = if left == 0 then "waits" else case with-part 100 2000000 so-far part of
@@ -120,9 +121,9 @@ filled left part so-far = if left == 0 then "waits" else case with-part 100 2000
   Whole request _ -> nat-to-string (bytes/len (http/req-body request))
   Wrong status -> nat-to-string status
 
--- Messages of a WebSocket
+-- WebSocket messages
 
--- | A frame from a browser, which hides the payload with a mask of four bytes.
+-- | A frame from a browser, in which the payload is masked with four bytes.
 frame: (first: U8) -> Bytes -> Bytes
 frame first payload =
   let
@@ -146,7 +147,7 @@ digits count number = if count == 0 then [] else append (digits (count - 1) (nat
 of-size: Nat -> Bytes
 of-size count = string/to-bytes (string/concat-all (replicate count "a"))
 
--- | A name, what arrives, and what the server reads in it.
+-- | A name, the input, and the result on the server.
 messages: List (String, Bytes, String)
 messages =
   [("short", frame 129 (string/to-bytes "hello"), "[hello]")
@@ -160,23 +161,23 @@ messages =
   , ("a pong and the end", build/concat [frame 138 (bytes/new 0), frame 136 (bytes/new 0), frame 129 (string/to-bytes "late")], "pong leave")
   , ("too long", frame 129 (of-size 70001), "broken 1009")
   , ("too long in frames", build/concat [frame 1 (of-size 40000), frame 128 (of-size 40000)], "broken 1009")
-  , ("as long as it can be, with a ping", build/concat [frame 1 (of-size 70000), frame 137 (string/to-bytes "?"), frame 128 (bytes/new 0)], "ping 70000 bytes")
-  , ("a letter in two frames", build/concat [frame 1 (bytes/from-u8s [195]), frame 128 (bytes/from-u8s [169])], "[é]")
-  -- What no browser sends
-  , ("half a letter", frame 129 (bytes/from-u8s [195]), "broken 1007")
+  , ("the maximum length, with a ping", build/concat [frame 1 (of-size 70000), frame 137 (string/to-bytes "?"), frame 128 (bytes/new 0)], "ping 70000 bytes")
+  , ("a character in two frames", build/concat [frame 1 (bytes/from-u8s [195]), frame 128 (bytes/from-u8s [169])], "[é]")
+  -- Messages that aren't sent by any browser
+  , ("an incomplete character", frame 129 (bytes/from-u8s [195]), "broken 1007")
   , ("without a mask", bytes/from-u8s [129, 1, 97], "broken 1002")
-  , ("a bit without a meaning", frame 193 (bytes/new 0), "broken 1002")
-  , ("a kind without a meaning", frame 131 (bytes/new 0), "broken 1002")
-  , ("one for the end without a meaning", frame 139 (bytes/new 0), "broken 1002")
+  , ("an undefined bit", frame 193 (bytes/new 0), "broken 1002")
+  , ("an undefined type", frame 131 (bytes/new 0), "broken 1002")
+  , ("an undefined control type", frame 139 (bytes/new 0), "broken 1002")
   , ("bytes", frame 130 (bytes/new 0), "broken 1003")
-  , ("the end of nothing", frame 128 (bytes/new 0), "broken 1002")
+  , ("a continuation without a message", frame 128 (bytes/new 0), "broken 1002")
   , ("a message in a message", build/concat [frame 1 (bytes/new 0), frame 129 (bytes/new 0)], "broken 1002")
-  , ("half a ping", frame 9 (bytes/new 0), "broken 1002")
+  , ("a fragmented ping", frame 9 (bytes/new 0), "broken 1002")
   , ("a long ping", frame 137 (of-size 126), "broken 1002")
-  , ("the longest that can be written", bytes/from-u8s (append [129, 255] (replicate 12 255)), "broken 1009")
+  , ("the largest possible length", bytes/from-u8s (append [129, 255] (replicate 12 255)), "broken 1009")
   ]
 
--- | Everywhere in a short message, and around the head and the end of a long one.
+-- | All positions in a short message, and in a long one those near the header and the end.
 cuts: Bytes -> List Nat
 cuts all =
   let count = bytes/len all
@@ -191,7 +192,7 @@ in-halves (name, all, found) = map (\at ->
 in-bits: (String, Bytes, String) -> Check
 in-bits (name, all, found) = assert-eq name found (heard 70000 (pieces (if bytes/len all > 1000 then 999 else 1) all))
 
--- | Every length around those that fit into eight bytes.
+-- | All lengths from 0 to 21 bytes. The mask is removed for eight bytes at a time.
 masks: List Check
 masks = map (\count -> assert-eq (nat-to-string count <> " bytes")
   (string/concat-all ["[", string/concat-all (replicate count "a"), "]"])
@@ -221,8 +222,8 @@ told input = case input of
   Leave -> "leave"
   Broken code -> "broken " <> string/from-u64 (u16-to-u64 code)
 
--- | A message can come in 1,000 frames. The time for more would grow with their square if each
--- added up those before.
+-- | A message can consist of up to 1,000 frames. If the previous frames were added up for each new
+-- one, the time would grow quadratically.
 in-frames: List Check
 in-frames =
   let

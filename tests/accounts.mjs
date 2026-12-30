@@ -1,7 +1,7 @@
-// Checks how Maratus checks passwords and passkeys: node accounts.mjs PROGRAM
+// Test the verification of passwords and passkeys: node accounts.mjs PROGRAM
 //
-// PROGRAM is tests/programs/accounts.cinch. This plays the browser and the device that keeps the
-// passkeys, and signs with OpenSSL.
+// PROGRAM is the compiled tests/programs/accounts.cinch. The browser and the authenticator are
+// simulated here, with signatures from OpenSSL.
 import { spawnSync } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { copied, copy, device, fresh, kinds, provider, sha256, text, there, unlocked } from "./tools/device.mjs";
@@ -14,7 +14,7 @@ function check(name, found, expected) {
   console.log(fine ? "ok  " : "FAIL", fine ? name : `${name}: ${found}\n     and not ${expected}`);
 }
 
-/** What the program says, or why it has turned something down. */
+/** The output of the program, or the reason for a rejection. */
 function ask(...words) {
   const { status, stdout, stderr } = spawnSync(program, words, { encoding: "utf8" });
   return status === 0 ? stdout.trimEnd() : `no: ${stderr.trimEnd()}`;
@@ -25,7 +25,10 @@ const here = "https://lunch.example", site = "lunch.example";
 // Passkeys
 
 const challenge = text(randomBytes(32));
-/** How many bytes each public key of a kind has in common, apart from its sizes. */
+/**
+ * The number of bytes in the encoding of a public key before or between its numbers, which are the
+ * same for all keys of a type, apart from the lengths.
+ */
 const frames = { "P-256": 27, Ed25519: 12, RSA: 32 };
 for (const kind of Object.keys(kinds)) {
   const mine = device(kind, here), other = device(kind, here);
@@ -34,9 +37,9 @@ for (const kind of Object.keys(kinds)) {
 
   check(`${kind}: a new passkey`, made(), `${mine.id} ${mine.key} 0 ${provider.toString("hex")} ${mine.person} ${mine.asked}`);
   check(`${kind}: signing in with it`, shown(), `${mine.id} ${mine.person} 0 ${challenge}`);
-  check(`${kind}: one that counts, and has a copy`, shown({ count: 4_000_000_000, flags: there | unlocked | copied | copy }),
+  check(`${kind}: one with a counter and a backup`, shown({ count: 4_000_000_000, flags: there | unlocked | copied | copy }),
     `${mine.id} ${mine.person} 4000000000 ${challenge}`);
-  // The first digits of a number in a signature can be zeros, which are left out.
+  // Zeros at the start of a number are left out in a signature.
   check(`${kind}: 200 signatures`, String(Array.from({ length: 200 }, () => text(randomBytes(32)))
     .filter((one) => ask("shown", here, mine.key, mine.show(one)) === `${mine.id} ${mine.person} 0 ${one}`).length), "200");
 
@@ -46,23 +49,23 @@ for (const kind of Object.keys(kinds)) {
     check(`${kind}: ${what} without HTTPS`, ask({ origin: "http://lunch.example" }), /^no: the origin of the page was http:/);
     check(`${kind}: ${what} in a frame`, ask({ client: { crossOrigin: true } }), "no: the page was in a frame of another site");
     check(`${kind}: ${what} in a frame of a site`, ask({ client: { topOrigin: "https://elsewhere.example" } }), "no: the page was in a frame of another site");
-    check(`${kind}: ${what} with nobody there`, ask({ flags: unlocked | fresh }), "no: the passkey wasn't unlocked");
-    check(`${kind}: ${what} without unlocking it`, ask({ flags: there | fresh }), "no: the passkey wasn't unlocked");
-    check(`${kind}: ${what} with flags that can't be`, ask({ flags: there | unlocked | copy | fresh }), "no: the passkey is marked as backed up, but not as eligible for a backup");
+    check(`${kind}: ${what} without a user present`, ask({ flags: unlocked | fresh }), "no: the passkey wasn't unlocked");
+    check(`${kind}: ${what} without user verification`, ask({ flags: there | fresh }), "no: the passkey wasn't unlocked");
+    check(`${kind}: ${what} with an invalid combination of flags`, ask({ flags: there | unlocked | copy | fresh }), "no: the passkey is marked as backed up, but not as eligible for a backup");
     check(`${kind}: ${what} without client data`, ask({ response: { clientDataJSON: undefined } }), "no: there's no clientDataJSON");
     check(`${kind}: ${what} with other client data`, ask({ response: { clientDataJSON: text("{") } }), "no: the client data isn't JSON");
     check(`${kind}: ${what} without authenticator data`, ask({ response: { authenticatorData: null } }), "no: there's no authenticatorData");
     check(`${kind}: ${what} with short authenticator data`, ask({ response: { authenticatorData: text(sha256(site)) } }), "no: the passkey wasn't unlocked");
   }
-  check(`${kind}: a new passkey from an answer for signing in`, made({ type: "webauthn.get" }), "no: the client data is for webauthn.get");
-  check(`${kind}: signing in with an answer for a new passkey`, shown({ type: "webauthn.create" }), "no: the client data is for webauthn.create");
+  check(`${kind}: a new passkey from a response for signing in`, made({ type: "webauthn.get" }), "no: the client data is for webauthn.get");
+  check(`${kind}: signing in with a response for a new passkey`, shown({ type: "webauthn.create" }), "no: the client data is for webauthn.create");
   check(`${kind}: a new passkey without its identifier`, made({ flags: there | unlocked }), "no: the authenticator data is for another passkey");
   check(`${kind}: a new passkey with another identifier`, made({ id: randomBytes(32) }), "no: the authenticator data is for another passkey");
   check(`${kind}: a new passkey with a shorter identifier`, made({ id: Buffer.alloc(0) }), "no: the authenticator data is for another passkey");
   check(`${kind}: a new passkey for another algorithm`, made({ algorithm: -37 }), "no: the key isn't of a requested type");
   const key = Buffer.from(mine.key, "base64url"), unusable = "no: the key isn't of a requested type";
-  check(`${kind}: a new passkey with a broken key`, made({ key: randomBytes(key.length) }), unusable);
-  check(`${kind}: one that has lost its last byte`, made({ key: key.subarray(0, -1) }), unusable);
+  check(`${kind}: a new passkey with an invalid key`, made({ key: randomBytes(key.length) }), unusable);
+  check(`${kind}: one without the last byte`, made({ key: key.subarray(0, -1) }), unusable);
   check(`${kind}: one with another byte`, made({ key: Buffer.concat([key, Buffer.alloc(1)]) }), unusable);
   check(`${kind}: one with a bit changed, for every byte before its numbers`, String(Array.from({ length: frames[kind] }, (_, at) => {
     const wrong = Buffer.from(key);
@@ -90,7 +93,7 @@ for (const kind of Object.keys(kinds)) {
     return changed({ signature: text(wrong) }) !== "no: it's signed by somebody else";
   }).length), "0");
 }
-check("P-384, which nobody has asked for", ask("made", here, device("P-256", here).make(challenge, {
+check("P-384, which wasn't requested", ask("made", here, device("P-256", here).make(challenge, {
   key: generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey.export({ type: "spki", format: "der" }),
 })), "no: the key isn't of a requested type");
 {
@@ -102,7 +105,7 @@ for (const [size, expected] of [[1024, "no: the key isn't of a requested type"],
   const key = generateKeyPairSync("rsa", { modulusLength: size }).publicKey.export({ type: "spki", format: "der" });
   check(`an RSA key with ${size} bits`, ask("made", here, device("RSA", here).make(challenge, { key })), expected);
 }
-check("an RSA key that takes long to check", ask("made", here, device("RSA", here).make(challenge, {
+check("an RSA key with a slow verification", ask("made", here, device("RSA", here).make(challenge, {
   key: createPublicKey({ key: { kty: "RSA", n: text(Buffer.alloc(2048, 255)), e: "AQAB" }, format: "jwk" }).export({ type: "spki", format: "der" }),
 })), "no: the key isn't of a requested type");
 check("no JSON", ask("made", here, "passkey"), "no: the response isn't JSON");
@@ -130,8 +133,8 @@ for (const chosen of ["Vera Rubin Vera 1", "vera.rubin@lunch.example", "RubinVer
 
 {
   const chosen = "correct horse battery stable", hash = ask("hashed", chosen);
-  check("a hash has its parameters", hash, /^\$argon2id\$v=19\$m=19456,t=2,p=1\$[\w+/]{22}\$[\w+/]{43}$/);
-  check("another hash has another salt", String(ask("hashed", chosen) === hash), "false");
+  check("a hash contains the parameters", hash, /^\$argon2id\$v=19\$m=19456,t=2,p=1\$[\w+/]{22}\$[\w+/]{43}$/);
+  check("each hash has a different salt", String(ask("hashed", chosen) === hash), "false");
   check("the password", ask("fits", hash, chosen), "yes");
   for (const other of ["", "correct horse battery stabl", "correct horse battery stable ", "Correct horse battery stable"])
     check(`another password: ${other}`, ask("fits", hash, other), "no");

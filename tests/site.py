@@ -2,12 +2,12 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Use the command like somebody who has just installed it, in an empty folder.
+"""Test the command in an empty folder, as after a new installation.
 
     tests/site.py COMMAND [plain|code]
 
-`plain` is a folder of Markdown, also one with slides, and `code` a site with a program of its
-own, which takes longer because of the compiler."""
+`plain` is for folders with Markdown, including one with slides. `code` is for a site with a
+program, which takes longer because of the compiler."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def names(folder: Path) -> set[str]:
 
 
 class Server:
-    """A command that serves, and the news that a page would get from it."""
+    """A command with a server, and the messages that are sent to a page."""
 
     def __init__(self, folder: Path, *words: str) -> None:
         self.process = subprocess.Popen(
@@ -100,7 +100,7 @@ class Server:
         threading.Thread(target=follow, daemon=True).start()
 
     def next(self, kind: str, since: float, within: float = 8) -> tuple[object, float] | None:
-        """What it said about this after a change, and how many seconds that took."""
+        """The next message of this kind after a change, and the time in seconds."""
         while time.monotonic() < since + within:
             for name, value, at in self.news:
                 if name == kind and at > since:
@@ -116,14 +116,14 @@ class Server:
 def plain(home: Path) -> None:
     code, said = run(home, "new", "garden")
     check("new", code == 0 and "maratus dev" in said, said)
-    check("new doesn't replace a project", run(home, "new", "garden")[0] == 1)
-    # The clocks of these two places never show the same date
+    check("an existing project isn't replaced by new", run(home, "new", "garden")[0] == 1)
+    # At any time, the dates in these two time zones are different
     for zone, ahead in (("EAST-14", 14), ("WEST12", -12)):
         dates = [f"{datetime.now(UTC) + timedelta(hours=ahead):%Y-%m-%d}"]
         run(home, "new", f"garden{zone}", TZ=zone)
         dates.append(f"{datetime.now(UTC) + timedelta(hours=ahead):%Y-%m-%d}")
         said = (home / f"garden{zone}/content/posts/hello.md").read_text()
-        check(f"the first post has the date there, {zone}", any(f"date: {date}" in said for date in dates), (dates, said[:60]))
+        check(f"the first post has the local date, {zone}", any(f"date: {date}" in said for date in dates), (dates, said[:60]))
     site = home / "garden"
     posts = site / "content/posts"
     check("a build", run(site, "build")[0] == 0)
@@ -207,17 +207,17 @@ tags: [first]
     check("links between files", page.count('href="/posts/hello/"') == 1 and page.count('href="/posts/f%C3%BCr%20dich/"') == 2 and 'href="/posts/hello/#code"' in page, page)
     check("pictures beside a page", page.count('src="/posts/my%20picture.svg"') == 2 and "posts/my picture.svg" in made, page)
     check("ids of headings", all(page.count(f'id="{one}"') == 1 for one in ("a-part", "a-part-1", "content", "Content")) and "<h2>🏰</h2>" in page, page)
-    check("an id of the author's own", '<h2 id="same">Words that <em>change</em>' in page and "{#" not in page, page)
+    check("an ID from the source", '<h2 id="same">Words that <em>change</em>' in page and "{#" not in page, page)
     check("colours in code", '<span class="hl-keyword">def</span>' in page and "&lt;b&gt;" in page, page)
     check("titles are text", "<h1>Links &lt;here&gt;</h1>" in page and "<title>Links &lt;here&gt; · A &amp; B</title>" in page, page)
-    check("what a page says of itself", all(one in page for one in ('lang="en-AU"', '<link rel="canonical" href="https://example.org/posts/links/">', '<meta name="description" content="All kinds of links">')), page)
+    check("the metadata of a page", all(one in page for one in ('lang="en-AU"', '<link rel="canonical" href="https://example.org/posts/links/">', '<meta name="description" content="All kinds of links">')), page)
     check("tags", "tags/c-more/index.html" in made or "tags/c--more/index.html" in made, made)
     check("public files", (dist / "robots.txt").exists() and (dist / ".well-known/thing").exists())
     page = (dist / "posts/own/index.html").read_text()
     order = ['<h1 id="its-own-heading">Its <em>own</em> heading', '<div class="about"><p><time datetime="2025-12-04">', 'changed <time datetime="2025-12-05">', 'rel="tag">first</a>', '<div class="text">', ">Words</a>", "A note", "</article>"]
     at = [page.find(one) for one in order]
-    check("a heading of its own, then what's about the page, then its text", -1 not in at and at == sorted(at) and page.count("<h1") == 1, page)
-    check("a style sheet of the site's own", 0 < page.find('href="/theme.css"') < page.find('href="/site.css"'), page)
+    check("the heading, the information about the page, and the text", -1 not in at and at == sorted(at) and page.count("<h1") == 1, page)
+    check("the style sheet of the site", 0 < page.find('href="/theme.css"') < page.find('href="/site.css"'), page)
     everything = "\n".join(one.read_text() for one in dist.rglob("*") if one.is_file() and one.suffix != ".css")
     check("nothing of a draft or a hidden file", "idden" not in everything and "SECRET" not in everything and not any("hidden" in name or ".env" in name for name in made), made)
 
@@ -227,7 +227,7 @@ tags: [first]
     check("the feed, newest first", titles[:2] == ["Hello", "Für & dich"] or titles[:3] == ["Hello", "Für & dich", "Links <here>"], titles)
     check("dates in the feed", any((one.findtext(ATOM + "published") or "").endswith("+11:00") for one in entries), [one.findtext(ATOM + "published") for one in entries])
     inside = "".join(one.findtext(ATOM + "content") or "" for one in entries)
-    check("whole links in the feed", 'href="https://example.org/posts/hello/"' in inside and not re.search(r'(?:href|src)="(?!https?://)', inside), inside)
+    check("complete addresses in the feed", 'href="https://example.org/posts/hello/"' in inside and not re.search(r'(?:href|src)="(?!https?://)', inside), inside)
     rss = xml.parse(dist / "rss.xml").getroot()
     check("the other feed", len(rss.findall("channel/item")) == len(entries) and rss.findtext("channel/title") == "A & B")
     places = [one.text for one in xml.parse(dist / "sitemap.xml").getroot().iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
@@ -235,17 +235,17 @@ tags: [first]
 
     before = {name: (dist / name).stat().st_mtime_ns for name in made}
     code, said = run(site, "build")
-    check("a build with no changes writes nothing", " 0 changed" in said and all((dist / name).stat().st_mtime_ns == at for name, at in before.items() if name != ".maratus"), said)
+    check("no files are written in a build without changes", " 0 changed" in said and all((dist / name).stat().st_mtime_ns == at for name, at in before.items() if name != ".maratus"), said)
     code, said = run(site, "build", "--drafts", "--out", "with-drafts")
     check("drafts on request", (site / "with-drafts/posts/draft/index.html").exists() and (site / "with-drafts/posts/hidden.svg").exists(), said)
     (posts / "für dich.md").rename(posts / "for you.md")
     text = (posts / "links.md").read_text()
     code, said = run(site, "build")
     check("a link to a renamed file", code == 1 and "content/posts/links.md:8: " in said and "für dich.md" in said, said)
-    check("a failed build changes nothing", names(dist) == made)
+    check("nothing is changed by a failed build", names(dist) == made)
     write(posts / "links.md", text.replace("für%20dich.md", "for%20you.md").replace("<für dich.md>", "for%20you.md"))
     code, said = run(site, "build")
-    check("old pages go away", code == 0 and not (dist / "posts/für dich").exists() and (dist / "posts/for you/index.html").exists(), said)
+    check("old pages are deleted", code == 0 and not (dist / "posts/für dich").exists() and (dist / "posts/for you/index.html").exists(), said)
 
     page = (site / "dist/posts/parts/index.html").read_text()
     check("a callout", '<aside class="callout warning" role="note"><p class="callout-title">Mind the <em>gap</em></p>' in page and '<a href="/posts/hello/#code">the code</a>' in page and '<div class="wide"' in page, page)
@@ -257,13 +257,13 @@ tags: [first]
         "no colon": ("---\ntitle: a\ndate 2026-12-01\ntags: [a]\n---\n", r"bad\.md:3: this line has to consist of a name, a colon and a value"),
         "a list without an end": ("---\ntags: [a, b\ntitle: a\n---\n", r"bad\.md:2: the \] at the end of this list is missing"),
         "a quote without an end": ("---\ntitle: \"a\ndate: 2026-12-01\n---\n", r"bad\.md:2: this quote isn't closed"),
-        "a space before the front matter": (" ---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
+        "a space before the frontmatter": (" ---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
         "an empty line before it": ("\n---\ntitle: a\n---\n", r"bad\.md:1: `---` has to be the very first line"),
-        "nothing closes the front matter": ("---\ntitle: a\n", r"bad\.md:1: "),
+        "frontmatter without an end": ("---\ntitle: a\n", r"bad\.md:1: "),
         "a link to a draft": ("[a](draft.md)\n", r"bad\.md:1: this is a link to a draft"),
         "a missing picture": ("a\n\n![a](no.png)\n", r"bad\.md:3: there's no file content/posts/no\.png"),
         "a missing part": ("a\n\n[a](hello.md#nope)\n", r"bad\.md:3: broken link to a part of a page"),
-        "an address that isn't there": ("[a](/nowhere/)\n", r"bad\.md:1: broken link: /nowhere/"),
+        "an address that doesn't exist": ("[a](/nowhere/)\n", r"bad\.md:1: broken link: /nowhere/"),
         "a file outside": ("![a](../../../secret.txt)\n", r"bad\.md:1: "),
     }
     write(home / "secret.txt", "secret")
@@ -286,15 +286,15 @@ tags: [first]
     (posts / "bad.md").unlink()
     write(site / "elsewhere/mine.txt", "keep this")
     code, said = run(site, "build", "--out", "elsewhere")
-    check("a folder with other files is left alone", code == 1 and names(site / "elsewhere") == {"mine.txt"}, said)
+    check("a folder with other files isn't changed", code == 1 and names(site / "elsewhere") == {"mine.txt"}, said)
     check("check", run(site, "check")[0] == 0)
     own_layout(site)
     settings = {
         "a misspelt name": ('author = "A"\n\ntitel = "B"\n', 'site.toml:3: there\'s no field "titel" here. The fields are title, description, address, author, language, zone\n'),
         "no words": ("title = [1, 2]\n", 'site.toml:1: "title" should be text, and it\'s a list\n'),
-        "half an address": ('title = "A"\naddress = "example.org"\n', 'site.toml:2: "address" should be an address such as https://example.org, and it\'s "example.org"\n'),
+        "an incomplete address": ('title = "A"\naddress = "example.org"\n', 'site.toml:2: "address" should be an address such as https://example.org, and it\'s "example.org"\n'),
         "no quotes": ("title = A & B\n", "site.toml:1: "),
-        "one name twice": ('title = "A"\ntitle = "B"\n', "site.toml:1: title is defined twice\n"),
+        "a duplicate name": ('title = "A"\ntitle = "B"\n', "site.toml:1: title is defined twice\n"),
     }
     for name, (words, expected) in settings.items():
         write(site / "site.toml", words)
@@ -310,7 +310,7 @@ tags: [first]
     check("dev: drafts", server.get("/posts/draft/")[0] == 200 and "Hidden words" in server.get("/")[2])
     check("dev: names with accents and spaces", server.get("/posts/for%20you/")[0] == 200)
     names_of = {host: server.get("/", Host=host)[0] for host in ("localhost:1", "127.0.0.1", "[::1]:80", "a.localhost", "evil.example", "localhost.evil.example", "[::1].evil.example", "")}
-    check("dev: only names of this computer", list(names_of.values()) == [200, 200, 200, 200, 403, 403, 403, 403], names_of)
+    check("dev: only names of this computer are accepted", list(names_of.values()) == [200, 200, 200, 200, 403, 403, 403, 403], names_of)
     check("dev: a missing page", server.get("/nothing/")[0] == 404 and "Not found" in server.get("/nothing/")[2])
     time.sleep(0.3)
     slowest = 0.0
@@ -326,7 +326,7 @@ tags: [first]
     hello = (posts / "hello.md").read_text()
     change("an edit", lambda: write(posts / "hello.md", hello + "\nMore words.\n"), {"/posts/hello/", "/feed.xml"})
     check("dev: the new text", "More words." in server.get("/posts/hello/")[2])
-    change("a new title, everywhere that shows it", lambda: write(posts / "hello.md", hello.replace("title: Hello", "title: Greetings")), {"/", "/posts/hello/", "/posts/", "/tags/first/", "/feed.xml", "/rss.xml"})
+    change("a new title, on all pages where it's displayed", lambda: write(posts / "hello.md", hello.replace("title: Hello", "title: Greetings")), {"/", "/posts/hello/", "/posts/", "/tags/first/", "/feed.xml", "/rss.xml"})
     change("a new page", lambda: write(posts / "new.md", "---\ntitle: New\ndate: 2026-12-27\n---\n\nNew.\n"), {"/posts/new/", "/posts/", "/", "/sitemap.xml"})
     change("a renamed page", lambda: (posts / "new.md").rename(posts / "newer.md"), {"/posts/new/", "/posts/newer/", "/posts/"})
     check("dev: its old address", server.get("/posts/new/")[0] == 404 and server.get("/posts/newer/")[0] == 200)
@@ -338,17 +338,17 @@ tags: [first]
     write(posts / "hello.md", "---\ntitle: a\ndate: never\n---\n")
     found = server.next("problems", at)
     check("dev: a mistake", found and "content/posts/hello.md:3: " in str(found[0]), found)
-    check("dev: the last good page stays", "Code" in server.get("/posts/hello/")[2])
+    check("dev: the last valid page is still served", "Code" in server.get("/posts/hello/")[2])
     at = time.monotonic()
     write(posts / "hello.md", hello)
     found = server.next("problems", at)
-    check("dev: the mistake is gone", found and not found[0], found)
+    check("dev: the error is corrected", found and not found[0], found)
     for words in ("---\ntitle: [a\n---\n", hello):
         at = time.monotonic()
         write(posts / "hello.md", words)
         found = server.next("problems", at)
-    check("dev: it says so if that changes no page", found and not found[0] and server.said[-1] == "all errors are fixed\n", server.said[-2:])
-    check(f"dev: changes show within a second and a half ({slowest:.2f} s)", slowest < 1.5)
+    check("dev: a message after a correction without changes to a page", found and not found[0] and server.said[-1] == "all errors are fixed\n", server.said[-2:])
+    check(f"dev: changes are displayed within a second and a half ({slowest:.2f} s)", slowest < 1.5)
     server.stop()
 
     write(posts / "hello.md", "---\ntitle: a\ndate: never\n---\n")
@@ -356,12 +356,12 @@ tags: [first]
     server.listen()
     time.sleep(0.5)
     page = server.get("/")
-    check("dev: a mistake that's there from the start", page[0] == 404 and "hasn't been built yet" in page[2] and "/_maratus/dev.js" in page[2] and "content/posts/hello.md:3: " in json.loads(server.get("/_maratus/now")[2])["problems"], page)
+    check("dev: an error from the start", page[0] == 404 and "hasn't been built yet" in page[2] and "/_maratus/dev.js" in page[2] and "content/posts/hello.md:3: " in json.loads(server.get("/_maratus/now")[2])["problems"], page)
     at = time.monotonic()
     write(posts / "hello.md", hello)
     found = server.next("changed", at)
     page = server.get("/")
-    check("dev: the site comes once it's gone", found and "/" in found[0] and page[0] == 200 and 'data-changes="1"' in page[2] and json.loads(server.get("/_maratus/now")[2]) == {"changes": "1", "problems": ""}, found)
+    check("dev: the site is served after the correction", found and "/" in found[0] and page[0] == 200 and 'data-changes="1"' in page[2] and json.loads(server.get("/_maratus/now")[2]) == {"changes": "1", "problems": ""}, found)
     server.stop()
 
     shutil.copytree(site, home / "beside", ignore=shutil.ignore_patterns("dist"))
@@ -371,7 +371,7 @@ tags: [first]
     at = time.monotonic()
     status, said = run(home / "beside", "new", "--code")
     found = server.next("problems", at)
-    check("dev: the site has got a program", status == 0 and found and "there is a program for this site now" in str(found[0]) and server.get("/")[0] == 200, (said, found))
+    check("dev: a program was added to the site", status == 0 and found and "there is a program for this site now" in str(found[0]) and server.get("/")[0] == 200, (said, found))
     server.stop()
 
     check("the last build", run(site, "build")[0] == 0)
@@ -386,21 +386,21 @@ tags: [first]
         "bytes=2-999": (206, "bytes 2-13/14", robots[2:]), "bytes=-99": (206, "bytes 0-13/14", robots),
         "bytes=14-": (416, "bytes */14", asked["bytes=14-"][2]), "bytes=-0": (416, "bytes */14", asked["bytes=-0"][2]),
         "bytes=3-2": whole, "bytes=0-1,3-4": whole, "lines=1-2": whole, "bytes=a-b": whole}, asked)
-    check("serve: a file that has changed since", server.get("/robots.txt", **{"Range": "bytes=0-3", "If-Range": '"x"'})[0] == 200)
+    check("serve: a file that was changed since", server.get("/robots.txt", **{"Range": "bytes=0-3", "If-Range": '"x"'})[0] == 200)
     version = server.get("/robots.txt")[1]["etag"]
     status, headers, body = server.get("/robots.txt", **{"If-None-Match": version})
-    check("serve: a file that the browser has", (status, body, headers.get("etag"), headers.get("cache-control")) == (304, "", version, "no-cache"), headers)
+    check("serve: a file in the cache of the browser", (status, body, headers.get("etag"), headers.get("cache-control")) == (304, "", version, "no-cache"), headers)
     write(dist / "robots.txt", robots + "more")
     status, headers, body = server.get("/robots.txt", **{"If-None-Match": version})
     check("serve: a newer one", status == 200 and body == robots + "more" and headers["etag"] != version, headers)
     write(dist / "robots.txt", robots)
-    check("serve: a folder without its slash", server.get("/posts/hello")[1].get("location") == "/posts/hello/", server.get("/posts/hello"))
+    check("serve: a folder without the slash", server.get("/posts/hello")[1].get("location") == "/posts/hello/", server.get("/posts/hello"))
     check("serve: kinds of files", server.get("/theme.css")[1]["content-type"].startswith("text/css") and server.get("/posts/my%20picture.svg")[1]["content-type"].startswith("image/svg+xml"))
     check("serve: HEAD", server.get("/", "HEAD")[0] == 200 and server.get("/", "HEAD")[2] == "")
     check("serve: other methods", server.get("/", "POST")[0] == 405, server.get("/", "POST"))
     outside = ["/../site.toml", "/%2e%2e/site.toml", "/..%2fsite.toml", "/posts/../../site.toml", "//etc/passwd", "/%2fetc/passwd", "/.maratus", "/posts/hello/%00", "/\\..\\site.toml", "/%ff"]
     answers = {one: server.get(one)[0] for one in outside}
-    check("serve: nothing from outside", all(status in (400, 404) for status in answers.values()), answers)
+    check("serve: no files outside of the folder", all(status in (400, 404) for status in answers.values()), answers)
     write(dist / ".well-known/thing", "yes\n")
     check("serve: .well-known", server.get("/.well-known/thing")[2] == "yes\n")
     status, headers, _ = server.get("/posts/for%20you")
@@ -428,7 +428,7 @@ tags: [first]
         ("nothing",): "There's no command called nothing",
     }
     found = {words: run(site, *words) for words in wrong}
-    check("words that make no sense", all(found[words][0] == 64 and found[words][1].startswith(said) for words, said in wrong.items()), found)
+    check("invalid arguments", all(found[words][0] == 64 and found[words][1].startswith(said) for words, said in wrong.items()), found)
 
 
 LAYOUT = """<!doctype html>
@@ -442,23 +442,23 @@ LAYOUT = """<!doctype html>
 
 
 def own_layout(site: Path) -> None:
-    """A layout that somebody has written, without a program."""
+    """A site with a layout in layout.html, without a program."""
     write(site / "layout.html", LAYOUT)
     code, said = run(site, "build")
     page = (site / "dist/posts/index.html").read_text()
     check("a layout: its pages", code == 0 and page.startswith('<!doctype html>\n<html lang="en-AU">\n<title>Posts at A &amp; B</title>'), said + page)
     check("a layout: the menu", '\n<a href="/posts/" aria-current="page">Posts</a>\n<main><h1>Posts</h1>' in page, page)
     check("a layout: the head", '<link rel="canonical" href="https://example.org/posts/">' in page and 'href="/feed.xml"' in page, page)
-    check("a layout: the start", "<title>A &amp; B</title>" in (site / "dist/index.html").read_text())
+    check("a layout: the front page", "<title>A &amp; B</title>" in (site / "dist/index.html").read_text())
     mistakes = {
         "a misspelt name": ("{{.titel}}{{.content}}", "layout.html:1: there's no {{.titel}} here. There are site, title, "),
         "no content": ("<p>\n{{.title}}", "layout.html: there's no {{.content}}, the place for the text of a page\n"),
         "no end of a brace": ("\n{{.title}\n{{.content}}", "layout.html:2: there's no }} for this {{\n"),
         "no end of a part": ("{{if .title}}{{.content}}", "layout.html: there's no {{end}} for an {{if …}}, {{range …}} or {{with …}}\n"),
-        "a function that isn't there": ("\n\n{{shout .title}}{{.content}}", 'layout.html:3: function "shout" not defined\n'),
+        "a function that doesn't exist": ("\n\n{{shout .title}}{{.content}}", 'layout.html:3: function "shout" not defined\n'),
         "a name in the wrong place": ("{{range .menu}}{{.title}}{{end}}{{.content}}", "layout.html: inside {{range .menu}}, there are only .name and .address"),
         "HTML without an end": ('{{.content}}<a href="', "layout.html: the HTML ends inside of a tag"),
-        "a dead link": ('{{.content}}<a href="/gone/">Gone</a>', ": broken link: /gone/, and on "),
+        "a broken link": ('{{.content}}<a href="/gone/">Gone</a>', ": broken link: /gone/, and on "),
     }
     for name, (words, expected) in mistakes.items():
         write(site / "layout.html", words)
@@ -476,7 +476,7 @@ def slides(home: Path) -> None:
     write(site / "public/favicon.svg", picture)
     code, said = run(site, "build")
     dist = site / "dist"
-    check("slides: nothing for them if there are none", code == 0 and not any(name.startswith("player/") for name in names(dist)), names(dist))
+    check("slides: no files for slides if there are none", code == 0 and not any(name.startswith("player/") for name in names(dist)), names(dist))
     write(talks / "bread.deck.mdx", """---
 date: 2026-03-14
 description: How it rises
@@ -505,26 +505,26 @@ tags: [first]
     loaded = set(re.findall(r'(?:href|src)="/(player/[^"]+)"', page))
     look = next(name for name in loaded if name.endswith("/look.css"))
     fonts = {str(Path(look).parent / name) for name in re.findall(r'url\("\./([^"]+)"\)', (dist / look).read_text())}
-    check("slides: what shows them", len(loaded) == 13 and len(fonts) == 6 and loaded | fonts <= made, (loaded, fonts, made))
-    check("slides: no page for a part, and no sources", not any(name.endswith(".mdx") or "end" in name for name in made) and "talks/_parts/index.html" not in made, made)
+    check("slides: the scripts and styles", len(loaded) == 13 and len(fonts) == 6 and loaded | fonts <= made, (loaded, fonts, made))
+    check("slides: no page for an included file, and no sources", not any(name.endswith(".mdx") or "end" in name for name in made) and "talks/_parts/index.html" not in made, made)
     check("slides: in lists", all("/talks/bread/" in (dist / name).read_text() for name in ("index.html", "talks/index.html", "tags/first/index.html", "sitemap.xml")))
     check("slides: a link to one", 'href="/talks/bread/#/2"' in (dist / "posts/about/index.html").read_text())
     entry = next((one for one in xml.parse(dist / "feed.xml").getroot().findall(ATOM + "entry") if one.findtext(ATOM + "title") == "Bread & butter"), None)
-    check("slides: a feed only has their description", entry is not None and entry.findtext(ATOM + "summary") == "How it rises" and entry.find(ATOM + "content") is None)
-    check("slides: the usual look alone", "/deck.css" not in re.findall(r'href="([^"]+)"', page))
+    check("slides: only the description is in the feed", entry is not None and entry.findtext(ATOM + "summary") == "How it rises" and entry.find(ATOM + "content") is None)
+    check("slides: only the default theme", "/deck.css" not in re.findall(r'href="([^"]+)"', page))
     write(site / "public/deck.css", ":root { --accent: teal; }\n")
-    # In a folder of their own, with a title and a tag that nothing else has
+    # In separate folders, with a title and a tag that are only used there
     for name, words in (("plan.md", "Text.\n"), ("slides.deck.mdx", "# Slides\n")):
         write(site / "content/quiet" / name, f"---\ntitle: Unseen\ndate: 2026-12-01\ntags: [unseen]\nunlisted: true\n---\n\n{words}")
     write(site / "content/posts/about.md", "[slides](../talks/bread.deck.mdx#/2) and [a plan](../quiet/plan.md)\n")
     code, said = run(site, "build")
     quiet = {"quiet/plan/index.html", "quiet/index.html"}
-    check("unlisted: the pages are there, and ask search engines to leave them out", code == 0 and all('<meta name="robots" content="noindex">' in (dist / name).read_text() for name in quiet), said)
+    check("unlisted: the pages exist, and are excluded from search engines", code == 0 and all('<meta name="robots" content="noindex">' in (dist / name).read_text() for name in quiet), said)
     others = {name: (dist / name).read_text() for name in names(dist) - quiet - {"posts/about/index.html"} if name.endswith((".html", ".xml"))}
-    check("unlisted: no menu, list, tag, feed or sitemap has them", len(others) > 8 and not any("nseen" in name + text or "/quiet/" in text for name, text in others.items()), sorted(others))
-    check("unlisted: only they say so", [name for name, text in others.items() if "noindex" in text] == ["404.html"])
+    check("unlisted: they aren't in the menu, lists, tags, feeds or the sitemap", len(others) > 8 and not any("nseen" in name + text or "/quiet/" in text for name, text in others.items()), sorted(others))
+    check("unlisted: the other pages aren't excluded", [name for name, text in others.items() if "noindex" in text] == ["404.html"])
     styles = re.findall(r'rel="stylesheet" href="([^"]+)"', (dist / "talks/bread/index.html").read_text())
-    check("slides: the site's own look comes last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
+    check("slides: the style sheet of the site is last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
     mistakes = {
         "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.md: the address /talks/bread/ is the same as that of content/talks/bread\.deck\.mdx"),
         "a mistake on a slide": ("bad.deck.mdx", "# A\n\n---\n\n{/* _klass: b */}\n", r"content/talks/bad\.deck\.mdx:5: there's no directive _klass"),
@@ -541,7 +541,7 @@ tags: [first]
     (site / "content/index.md").unlink()
     code, said = run(site, "build")
     start = (dist / "index.html").read_text() if code == 0 else said
-    check("slides: without an index.md, the start lists all pages", all(one in start for one in ("<h1>Lectures</h1>", 'href="/talks/bread/"', 'href="/posts/about/"')) and start.count("<title>Lectures</title>") == 1, start)
+    check("slides: without an index.md, all pages are listed on the front page", all(one in start for one in ("<h1>Lectures</h1>", 'href="/talks/bread/"', 'href="/posts/about/"')) and start.count("<title>Lectures</title>") == 1, start)
 
     server = Server(site, "dev")
     server.listen()
@@ -606,7 +606,7 @@ def edit(file: Path, *changes: tuple[str, str]) -> None:
 
 
 def club(home: Path) -> None:
-    """The program of a site whose files say more, and that has other pages too."""
+    """A site with a program, additional fields in the frontmatter, and additional pages."""
     run(home, "new", "club", "--code")
     site = home / "club"
     write(site / "src/more.cinch", MORE)
@@ -645,12 +645,12 @@ def club(home: Path) -> None:
     page = lambda name: (site / "dist" / name / "index.html").read_text()  # noqa: E731
     found = page("walks")
     places = [found.find(one) for one in ("start at nine", ">Creek</a>", "<b>9.3 km</b>", ">Coast &amp; cliffs</a>", "<b>6.5 km</b>", ">Ridge</a>", "<b>12 km</b>")]
-    check("types: what files say is in the list below the folder's text", -1 not in places and places == sorted(places), found)
+    check("types: the additional fields are in the list below the text of the folder", -1 not in places and places == sorted(places), found)
     found = page("walks/coast")
-    check("types: and on their pages", 0 < found.find("<b>6.5 km</b>") < found.find("Words."), found)
+    check("types: and on the pages", 0 < found.find("<b>6.5 km</b>") < found.find("Words."), found)
     check("types: another kind", "<b>Hall</b>" in page("talks") and "<p>Green</p>" in page("talks"), page("talks"))
-    check("types: a component of its own", '<strong><p>Hello <a href="/walks/ridge/">ridge</a></p>' in page("talks/moss"), page("talks/moss"))
-    check("types: tags and feeds as usual", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
+    check("types: a component of the site", '<strong><p>Hello <a href="/walks/ridge/">ridge</a></p>' in page("talks/moss"), page("talks/moss"))
+    check("types: tags and feeds", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
     places = (site / "dist/sitemap.xml").read_text()
     check("types: another page, in the menu and the sitemap", "<h1>Extra</h1><p>No file" in page("extra") and '<li><a href="/extra/" aria-current="page">First</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
     status, said = run(site, "build", "--drafts", "--out", "with-drafts")
@@ -668,7 +668,7 @@ def club(home: Path) -> None:
 
 
 def everything(site: Path) -> None:
-    """What a site can have without a program."""
+    """All features of a site without a program."""
     write(site / "site.toml", 'title = "A & B"\ndescription = "All of it"\naddress = "https://example.org/"\nauthor = "Some One"\nlanguage = "en-AU"\nzone = "+11:00"\n')
     files = {
         "notes/index.md": "---\nmenu: false\n---\n\n# Notes\n\n[A note](deep/er/one.md)\n",
@@ -686,9 +686,9 @@ def everything(site: Path) -> None:
     write(site / "public/deck.css", ":root { --accent: teal; }\n")
 
 
-# Markup with everything that the grammar allows, and an error at its end. The compiler expands it
-# into a single line, so the position of the error is only right if `maratus/markup` parses all of
-# it as the compiler does.
+# Markup with all elements of the syntax, and an error at the end. It's expanded into a single line
+# by the compiler, so the position of the error is only correct if everything before it is parsed in
+# the same way by `maratus/markup`.
 WRONG = """
 everything: Html
 everything = html!{
@@ -709,27 +709,27 @@ everything = html!{
 def lunch(project: Path) -> None:
     server = Server(project, "serve")
     page = server.get("/")[2]
-    check("a live application: its page", '<div id="live"' in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
+    check("a live application: the page", '<div id="live"' in page and ">Salad</button>" in page and "_maratus/dev.js" not in page, page)
     style = project / "public/app.css"
-    check("a live application: its own files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
+    check("a live application: the files", server.get("/app.css")[2] == style.read_text() and server.get("/nothing.css")[0] == 404 and server.get("/../package.toml")[0] in (400, 404))
     server.stop()
     server = Server(project, "dev")
     server.listen()
     time.sleep(0.5)
-    check("a live application: no news at the start", not [one for one in server.news if one[0] == "changed"], server.news)
+    check("a live application: no messages at the start", not [one for one in server.news if one[0] == "changed"], server.news)
     at = time.monotonic()
     write(style, style.read_text() + "li { color: teal; }\n")
     found = server.next("changed", at)
-    check("a live application: a change in its style sheet", found and found[0] == ["/app.css"] and found[1] < 1 and "teal" in server.get("/app.css")[2], found)
+    check("a live application: a change to the style sheet", found and found[0] == ["/app.css"] and found[1] < 1 and "teal" in server.get("/app.css")[2], found)
 
     def shows(words: str) -> bool:
-        # There's no answer while one program takes over from another.
+        # There is no response while one program is being replaced by the next.
         try:
             return words in server.get("/")[2]
         except OSError:
             return False
 
-    # Two commands build the same program. It doesn't matter which of them is first.
+    # The same program is built by two commands at the same time. Either of them can finish first.
     poll = project / "src/poll.cinch"
     main = project / "src/main.cinch"
     before = poll.read_text()
@@ -739,14 +739,14 @@ def lunch(project: Path) -> None:
     until = time.monotonic() + 60
     while not shows("dinner") and time.monotonic() < until:
         time.sleep(0.2)
-    check("a live application: a check beside dev", status == 0 and shows("dinner") and not (project / "build/data.db").exists(), (said, server.said))
-    # Another program answers now, so listen to that one.
+    check("a live application: check while dev is running", status == 0 and shows("dinner") and not (project / "build/data.db").exists(), (said, server.said))
+    # Another program is running now, so read the output of that one.
     server.listen()
     at = time.monotonic()
     write(main, main.read_text().replace("main = do\n", "main = do\n  report [\"nobody can vote\"]\n").replace("(asked, start)", "(asked, report, start)"))
     found = server.next("problems", at, 60)
     status, said = run(project, "check")
-    check("a live application: a mistake that only it knows", found and found[0] == "nobody can vote" and shows("dinner") and status == 1 and "nobody can vote" in said, (found, status, said))
+    check("a live application: an error that is found by the program", found and found[0] == "nobody can vote" and shows("dinner") and status == 1 and "nobody can vote" in said, (found, status, said))
     server.stop()
 
 
@@ -754,11 +754,11 @@ def code(home: Path) -> None:
     run(home, "new", "same")
     everything(home / "same")
     status, said = run(home / "same", "build", "--drafts", "--out", "before")
-    check("a site before it has a program", status == 0, said)
+    check("a site before a program is added", status == 0, said)
     status, said = run(home / "same", "new", "--code")
-    check("a program for it", status == 0 and "the same as before" in said, said)
+    check("adding a program", status == 0 and "the same as before" in said, said)
     status, said = run(home / "same", "new", "--code")
-    check("a program doesn't replace one", status == 1 and said == "package.toml already exists\n", said)
+    check("an existing program isn't replaced", status == 1 and said == "package.toml already exists\n", said)
     run(home, "new", "shelf", "--code")
     site = home / "shelf"
     status, said = run(site, "check", CINCH_HOME="", PATH="/usr/bin:/bin")
@@ -783,8 +783,8 @@ def code(home: Path) -> None:
     }
     assert all(text != source for text, _, _ in mistakes.values())
     mistakes["a mistake in the syntax"] = (source + "\nx = (1 +\n", "", source.count("\n") + 3)
-    # Compiling is slow, so everything that can happens at the same time, but no more than JOBS
-    # programs, with the one that's built here.
+    # Compiling is slow, so all independent builds are run in parallel, but not more than JOBS
+    # programs, including the one that is built here.
     jobs = int(os.environ.get("JOBS") or min(32, os.cpu_count() or 1))
     with ThreadPoolExecutor(max(1, jobs - 1)) as pool:
         shutil.copytree(site, home / "tested")
@@ -795,7 +795,7 @@ def code(home: Path) -> None:
         changed = pool.submit(club, home)
         same = pool.submit(run, home / "same", "build", "--drafts")
         run(home, "new", "lunch", "--live")
-        # It can have a package that comes with the compiler, also Cinch's own one for the web.
+        # Packages that are part of the compiler can be added, including Cinch's own web package.
         manifest = home / "lunch/package.toml"
         ours = '"benswift/maratus" = "0.1.0"\n'
         write(manifest, manifest.read_text().replace(ours, ours + '"cinch/web" = "0.1.0"\n'))
@@ -838,7 +838,7 @@ def code(home: Path) -> None:
         for name in ("lost", "lost-too"):
             write(site / f"content/posts/{name}.md", "---\ntitle: Lost\ndate: 2026-12-27\n---\n\n[Gone](/gone/)\n")
         status, said = run(site, "build")
-        check("the same dead link on two pages", status == 1 and all(f"content/posts/{name}.md:6: broken link: /gone/" in said for name in ("lost", "lost-too")), said)
+        check("the same broken link on two pages", status == 1 and all(f"content/posts/{name}.md:6: broken link: /gone/" in said for name in ("lost", "lost-too")), said)
         for name in ("lost", "lost-too"):
             (site / f"content/posts/{name}.md").unlink()
         status, said = tested.result()
@@ -859,9 +859,9 @@ def code(home: Path) -> None:
             found = re.search(r"^src/pages\.cinch:(\d+)", said, re.M)
             check(name, status == 1 and found and int(found[1]) == line and words in said, said)
         status, said = wrong_markup.result()
-        check("the place of a mistake in markup", status == 1 and place in said, (place, said))
+        check("the position of an error in markup", status == 1 and place in said, (place, said))
 
-    # Its program can't be compiled, and that never worked before.
+    # The program of this project has never been compiled successfully.
     at = time.monotonic()
     server = Server(home / "a-missing-module", "dev")
     server.listen()
@@ -871,7 +871,7 @@ def code(home: Path) -> None:
     server.stop()
     write(site / "src/pages.cinch", mistakes["a mistake in the syntax"][0])
     server = Server(site, "serve")
-    check("serve: the finished site, whatever its program is like", server.get("/posts/hello/")[0] == 200 and "compiling" not in "".join(server.said), server.said)
+    check("serve: the finished site, regardless of errors in the program", server.get("/posts/hello/")[0] == 200 and "compiling" not in "".join(server.said), server.said)
     server.stop()
     write(site / "src/pages.cinch", source)
 
@@ -880,9 +880,10 @@ def code(home: Path) -> None:
     server = Server(site, "dev")
     server.listen()
     time.sleep(0.3)
-    # The command itself is built again meanwhile. What runs has no name any more then, and still
-    # has to find its framework for all that follows. If this process made the copy, what another
-    # test starts at the same time could still have it open, and then Linux doesn't run it.
+    # The command itself is built again in the meantime. After that, the file of the running command
+    # doesn't exist any more, but the framework still has to be found. The copy is made by a
+    # separate process. Otherwise, the file could still be open for writing in a child process that
+    # is started here at the same time, and then it can't be executed on Linux.
     again = Path(COMMAND + ".again")
     subprocess.run(["cp", "-p", COMMAND, again], check=True)
     again.replace(COMMAND)
@@ -895,8 +896,8 @@ def code(home: Path) -> None:
     at = time.monotonic()
     write(file, around.replace("<main ", "<main nope={gone} "))
     found = server.next("problems", at, 60)
-    check("dev: a mistake in the program shows in the page", found and "src/layout.cinch:" in str(found[0]), found)
-    check("dev: the last program that worked goes on", server.get("/")[2] == last)
+    check("dev: an error in the program is displayed on the page", found and "src/layout.cinch:" in str(found[0]), found)
+    check("dev: the last valid program is still running", server.get("/")[2] == last)
     said = len(server.said)
     write(file, around.replace("<main ", '<main class="old" '))
     time.sleep(3)
@@ -908,7 +909,7 @@ def code(home: Path) -> None:
     at = time.monotonic()
     write(file, around.replace("<main ", '<main class="new" '))
     found = server.next("changed", at, 90)
-    check(f"dev: a new program takes over ({found[1] if found else 99:.0f} s), and pages hear what's different", found and set(found[0]) == {"/", "/404.html", "/posts/", "/posts/hello/"} and 'class="new"' in server.get("/")[2], found)
+    check(f"dev: the new program is running ({found[1] if found else 99:.0f} s), and pages receive the changes", found and set(found[0]) == {"/", "/404.html", "/posts/", "/posts/hello/"} and 'class="new"' in server.get("/")[2], found)
     more = [line.split(" in ")[0].strip() for line in server.said[said:] if line.startswith("compil")]
     check("dev: a second change doesn't wait for the first", more[:3] == ["compiling", "compiling", "compiled"], more)
     server.stop()

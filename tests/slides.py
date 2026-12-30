@@ -3,12 +3,11 @@
 # requires-python = ">=3.12"
 # dependencies = ["pillow", "pypdf", "pypdfium2"]
 # ///
-"""Look for slides that are too full, print slides and get their text, as somebody does with
-`maratus slides`.
+"""Test `maratus slides`: check slides for content that doesn't fit, print them, and extract the text.
 
     tests/slides.py COMMAND
 
-COMMAND is maratus, with maratus-slides beside it. Ends with 77 if there's no Chrome."""
+COMMAND is maratus, with maratus-slides in the same folder. Without Chrome, the exit status is 77."""
 
 from __future__ import annotations
 
@@ -44,7 +43,7 @@ def write(file: Path, text: str) -> None:
 
 
 class Site:
-    """A folder of Markdown, and what Chrome leaves in its own place for temporary files."""
+    """A folder of Markdown, and the files that are left by Chrome in a separate temporary folder."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
@@ -256,7 +255,7 @@ def make_site(home: Path) -> Site:
         content / "2026/new.deck.mdx",
         "---\ntitle: New\ndraft: true\n---\n\n# Not finished\n",
     )
-    # As large as a photo from a phone, and as hard to compress without losing anything
+    # As large as a photo from a phone, and as difficult to compress without a loss of quality
     size = (3200, 2400)
     noise = Image.merge("RGB", [Image.effect_noise(size, 12) for _ in range(3)])
     ImageChops.overlay(
@@ -269,7 +268,7 @@ def make_site(home: Path) -> Site:
 
 
 def writing(site: Site) -> None:
-    """The text of a deck needs neither Chrome nor the finished site."""
+    """For the text of a deck, neither Chrome nor the finished site is required."""
     copytree(Path(__file__).parent / "decks", site.folder / "decks")
 
     def text(name: str, *options: str) -> tuple[int, str]:
@@ -319,7 +318,7 @@ def writing(site: Site) -> None:
     ):
         got = text(name)
         check(
-            f"text: {name} has mistakes, and it says where",
+            f"text: the errors in {name}, with their positions",
             got[0] == 1 and got[1].startswith(said),
             got,
         )
@@ -329,7 +328,7 @@ def looking(site: Site) -> None:
     code, said = site.run("slides", "check")
     alike = re.sub(r"\d+ px", "N px", said)
     check(
-        "check: everything that's too full is there, and nothing else",
+        "check: all content that doesn't fit, and nothing else",
         code == 1 and FOUND in alike and alike.count("N px") == FOUND.count("N px"),
         said,
     )
@@ -341,7 +340,7 @@ def looking(site: Site) -> None:
     for words in ("bread", "2026/bread", "/2026/bread/", "/2026/bread/#/3"):
         code, said = site.run("slides", "check", words)
         check(
-            f"check: `{words}` is a deck that's fine",
+            f"check: `{words}` is a deck without problems",
             (code, said) == (0, "/2026/bread/: 6 slides, and everything fits\n"),
             said,
         )
@@ -355,7 +354,7 @@ def text_of(file: Path) -> tuple[PdfReader, list[str]]:
 
 
 def pictures(reader: PdfReader) -> list[tuple[str, bool, int, int]]:
-    """How each picture is stored, whether one can see through it, and its size."""
+    """The encoding of each picture, whether it's transparent, and the size."""
     found = {}
     for page in reader.pages:
         waiting = [page["/Resources"]]
@@ -382,7 +381,7 @@ def titles(outline: list) -> list[str]:
 
 
 def structure(node: object) -> list[str]:
-    """What a screen reader gets from a PDF: the kind of everything, and what pictures show."""
+    """The structure of a PDF for screen readers: the type of each element, and the alternative texts."""
     node = node.get_object() if hasattr(node, "get_object") else node
     if isinstance(node, list):
         return [kind for one in node for kind in structure(one)]
@@ -394,7 +393,7 @@ def structure(node: object) -> list[str]:
 
 
 def links(reader: PdfReader) -> list[str | int]:
-    """Where all links lead: an address, or the number of a page."""
+    """The targets of all links: an address, or the number of a page."""
     numbers = {
         page.indirect_reference.idnum: i for i, page in enumerate(reader.pages, 1)
     }
@@ -415,11 +414,11 @@ def printing(site: Site) -> None:
     reader, pages = text_of(file)
     size = file.stat().st_size
     check(
-        "print: it says what it made",
+        "print: the output, with the name of the file",
         code == 0 and re.fullmatch(r"bread\.pdf: 8 pages, \d+(\.\d)? [kM]B\n", said),
         said,
     )
-    # The photo alone has more than 15 MB as it is.
+    # The original file of the photo is larger than 15 MB.
     check("print: photos are small", size < 3_000_000, f"{size} bytes")
     check(
         "print: a page for each step, in the size of a slide",
@@ -435,13 +434,13 @@ def printing(site: Site) -> None:
     )
     found = pictures(reader)
     check(
-        "print: a photo is a JPEG with two pixels for each one of the slide",
+        "print: a photo is a JPEG with twice the resolution of the slide",
         [one for one in found if one[0] == "/DCTDecode"]
         == [("/DCTDecode", False, 1920, 1440)],
         found,
     )
     check(
-        "print: a picture that one can see through stays one",
+        "print: a transparent picture is still transparent",
         [one[1:] for one in found if one[1]] == [(True, 600, 600)],
         found,
     )
@@ -455,14 +454,14 @@ def printing(site: Site) -> None:
     kinds = structure(reader.trailer["/Root"]["/StructTreeRoot"])
     heard = [kind for kind in kinds if kind.startswith(("/H", "/Figure"))]
     check(
-        "print: a screen reader gets every slide, with what its pictures show",
+        "print: all slides are available to screen readers, with the alternative texts of pictures",
         heard
         == ["/H1", "/H2", "/Figure: A field in summer", "/H2"]
         + ["/Figure: A jar that one can see through", "/H2"],
         kinds,
     )
     check(
-        "print: links lead to pages, or to the site's address on the web",
+        "print: the target of a link is a page, or the public address of the site",
         links(reader) == ["https://bread.example.org/"] * 3 + [1, 5],
         links(reader),
     )
@@ -476,7 +475,7 @@ def as_on_the_screen(site: Site) -> None:
     ]
     size = {page.size for page in pages}
     check(
-        "print: slides stand on the site's own paper",
+        "print: slides have the background of the site",
         pages[0].getpixel((1900, 20)) == PAPER,
         pages[0].getpixel((1900, 20)),
     )
@@ -484,13 +483,13 @@ def as_on_the_screen(site: Site) -> None:
         pages[-1].getpixel((x, y)) for x in (0, 900, 1919) for y in (0, 500, 1079)
     }
     check(
-        "print: a dark slide is dark up to its edges",
+        "print: a dark slide is dark up to the edges",
         ground == {(11, 93, 122)},
         [size, ground],
     )
     photo = [pages[4].getpixel((960, y)) for y in (2, 1077)]
     check(
-        "print: a picture that's alone has the whole height",
+        "print: a picture without other content has the full height",
         sum(photo[0]) < 200 and sum(photo[1]) > 560,
         photo,
     )
@@ -500,14 +499,14 @@ def printing_notes(site: Site) -> None:
     code, said = site.run("slides", "print", "/2026/bread/", "--notes")
     _, pages = text_of(site.folder / "bread-notes.pdf")
     check(
-        "print --notes: the notes come after their slide",
+        "print --notes: the notes are after each slide",
         code == 0
         and pages[0].startswith("How bread works")
         and pages[1] == "Pass the jar around.",
         [said, pages[:3]],
     )
     check(
-        "print --notes: all of long notes are there",
+        "print --notes: long notes are complete",
         "Step 120 of the long explanation, which has to be read to its end."
         in " ".join(pages),
         pages[-3:],
@@ -520,25 +519,25 @@ def printing_handout(site: Site) -> None:
     )
     reader, pages = text_of(site.folder / "papers/for the lectern.pdf")
     check(
-        "print --handout: it has the name that somebody gives it",
+        "print --handout: the file name can be chosen",
         code == 0
         and re.fullmatch(r"papers/for the lectern\.pdf: 6 slides, \d+ kB\n", said),
         said,
     )
     check(
-        "print --handout: three slides on a sheet, with their notes",
+        "print --handout: three slides on a page, with the notes",
         pages[0].count("Three things") == 1
         and "Pass the jar around." in pages[0]
         and "A jar" not in pages[0],
         pages,
     )
     check(
-        "print --handout: a slide has all of its steps at once",
+        "print --handout: a slide is printed with all steps",
         "flour and water and salt" in pages[0],
         pages[0],
     )
     check(
-        "print --handout: on A4 paper across",
+        "print --handout: on A4 in landscape format",
         {
             tuple(round(float(side) / 72 * 25.4) for side in page.mediabox[2:])
             for page in reader.pages
@@ -548,7 +547,7 @@ def printing_handout(site: Site) -> None:
     )
     words = " ".join(pages)
     check(
-        "print --handout: nothing of long notes is cut off, and the slides go on after them",
+        "print --handout: long notes are complete, and the next slides are after them",
         all(f"Step {i} of the" in words for i in range(1, 121))
         and "The end" in pages[-1],
         pages,
@@ -556,7 +555,7 @@ def printing_handout(site: Site) -> None:
 
 
 def from_elsewhere(site: Site) -> None:
-    """A page that forbids the pictures that `print` makes, on a site without an address."""
+    """A page with a policy that excludes the pictures generated by `print`, on a site without an address."""
     copytree(site.folder / "dist", site.folder / "strict")
     file = site.folder / "strict/2026/bread/index.html"
     policy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'"
@@ -572,7 +571,7 @@ def from_elsewhere(site: Site) -> None:
         [said, found],
     )
     check(
-        "print: without an address, there's no link to a page that's only here",
+        "print: without an address, there are no links to local pages",
         links(reader) == [1, 5],
         links(reader),
     )
@@ -647,7 +646,7 @@ def mistakes(site: Site, home: Path) -> None:
     ):
         got = where.run("slides", *words)
         check(
-            f"slides {' '.join(words)}: it says what's wrong",
+            f"slides {' '.join(words)}: the error message",
             got[0] == code and got[1].startswith(said),
             got,
         )
@@ -655,25 +654,25 @@ def mistakes(site: Site, home: Path) -> None:
     far.mkdir(parents=True)
     got = site.run("slides", "check", "bread", TMPDIR=str(far))
     check(
-        "a long path for temporary files: it works",
+        "a long path for temporary files",
         got[0] == 0 and not any(far.iterdir()),
         got,
     )
     got = site.run("slides", "check", "full", CHROME="/nowhere/chrome")
     check(
-        "no Chrome: it says so",
+        "without Chrome: the error message",
         got == (1, "Chrome wasn't found. Install Chrome or Chromium, or set CHROME to its path\n"),
         got,
     )
     got = site.run("slides", "check", "full", CHROME=shutil.which("false"))
     check(
-        "something that isn't Chrome: it says so",
+        "another program in place of Chrome: the error message",
         got == (1, "Chrome can't be started, and its exit status is 1\n"),
         got,
     )
     code, said = site.run("slides", "--help")
     check(
-        "--help: it explains all three",
+        "--help: all three commands",
         code == 0
         and all(
             f"maratus slides {word}" in said for word in ("check", "print", "text")
@@ -698,7 +697,7 @@ def while_developing(site: Site) -> None:
         )
         got = site.run("slides", "check", f"{address}/2026/new/")
         check(
-            "check: a draft, where `maratus dev` shows it",
+            "check: a draft that is served by `maratus dev`",
             got == (0, f"{address}/2026/new/: 1 slide, and everything fits\n"),
             got,
         )
@@ -740,7 +739,7 @@ def is_there(process: int) -> bool:
 
 
 def interrupted(site: Site) -> None:
-    """Whoever stops it early has no browser left, and no files of one."""
+    """If the command is cancelled, neither a browser nor any files of it are left."""
     slow = Site(site.folder.parent / "slow")
     (slow.folder / "dist").symlink_to(site.folder / "dist")
     for name, stop in (
@@ -758,7 +757,8 @@ def interrupted(site: Site) -> None:
         end = time.monotonic() + 20
         while len(below := children(running.pid)) < 6 and time.monotonic() < end:
             time.sleep(0.02)
-        # On a system that lets Chrome have its sandbox, this is the first one, and else the second.
+        # On a system where the sandbox of Chrome is available, this is the first process, and
+        # otherwise the second.
         time.sleep(0.3)
         below = children(running.pid)
         had = [one.name for one in slow.left.iterdir()]
@@ -774,7 +774,7 @@ def interrupted(site: Site) -> None:
             [one.name for one in slow.left.iterdir()],
         ]
         check(
-            f"{name}: nothing stays behind",
+            f"{name}: no files are left",
             len(below) >= 6 and had and left == [[], []],
             [below, had, left],
         )
@@ -808,7 +808,7 @@ def main() -> None:
             ]:
                 done.result()
         check(
-            "nothing of Chrome's stays behind",
+            "no files of Chrome are left",
             not any(site.left.iterdir()),
             list(site.left.iterdir()),
         )

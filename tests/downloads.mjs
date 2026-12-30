@@ -1,8 +1,8 @@
-// Downloads files that are bigger than what a server keeps for one browser, quickly, slowly and
-// halfway: node downloads.mjs PROGRAM
+// Download files that are larger than the server's buffer for a connection: quickly, slowly and
+// partially. Usage: node downloads.mjs PROGRAM
 //
-// PROGRAM is tests/programs/downloads.cinch. It drops whoever takes nothing for two seconds, unless
-// it's told to be patient.
+// PROGRAM is the compiled tests/programs/downloads.cinch. Without the argument `patient`, a
+// connection is closed if nothing is read for two seconds.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -21,11 +21,11 @@ fs.writeFileSync(path.join(folder, "big.bin"), big);
 fs.writeFileSync(path.join(folder, "small.bin"), small);
 fs.writeFileSync(path.join(folder, "empty.txt"), "");
 fs.writeFileSync(path.join(folder, "shorter.bin"), big);
-// This takes no room on the disk.
+// This is a sparse file, for which no space is used on the disk.
 fs.closeSync(fs.openSync(path.join(folder, "huge.bin"), "w"));
 fs.truncateSync(path.join(folder, "huge.bin"), 2_000_000_000);
 
-/** Starts the program, and says where it is. */
+/** Start the program, and return its address. */
 async function start(...options) {
   const server = spawn(process.argv[2], [folder, ...options], { stdio: ["ignore", "pipe", "inherit"] });
   process.once("exit", () => server.kill());
@@ -43,7 +43,10 @@ function check(name, fine, text = "") {
   console.log(fine ? "ok  " : "FAIL", name, text);
 }
 
-/** Asks over a connection of its own. `take` gets the socket, and decides when it reads. */
+/**
+ * Send a request on a separate connection. `take` is called with the socket, and controls when it's
+ * read.
+ */
 const ask = (name, take = (socket) => socket.resume(), head = "") => new Promise((done) => {
   const parts = [], socket = net.connect(port, "127.0.0.1");
   socket.pause();
@@ -56,7 +59,7 @@ const ask = (name, take = (socket) => socket.resume(), head = "") => new Promise
   socket.write(`GET ${name} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${head}\r\n`);
   take(socket);
 });
-/** Reads for a moment, and then waits for a moment. */
+/** Read for a short time, then pause for a short time. */
 const inSteps = (time) => async (socket) => {
   while (!socket.destroyed) {
     socket.resume();
@@ -80,8 +83,8 @@ for (const name of ["empty.txt", "nothing"]) {
   const answer = await fetch(`${address}/${name}`);
   check(`an empty file, /${name}`, answer.status === 200 && (await answer.text()) === "");
 }
-check("a file that's gone", (await fetch(`${address}/gone`)).status === 404);
-check("a big answer that isn't a file", (await (await fetch(`${address}/made`)).arrayBuffer()).byteLength === 20_000_000);
+check("a file that was deleted", (await fetch(`${address}/gone`)).status === 404);
+check("a large response that isn't a file", (await (await fetch(`${address}/made`)).arrayBuffer()).byteLength === 20_000_000);
 
 for (const [range, from, to] of [["1000-1999", 1000, 2000], ["-5", 29_999_995, 30_000_000], ["29000000-", 29_000_000, 30_000_000], ["5000000-14999999", 5_000_000, 15_000_000], ["0-99999999", 0, 30_000_000]]) {
   const answer = await fetch(`${address}/big.bin`, { headers: { Range: `bytes=${range}` } });
@@ -96,7 +99,7 @@ for (const [range, from, to] of [["1000-1999", 1000, 2000], ["-5", 29_999_995, 3
 }
 
 {
-  // On a busy computer, this program doesn't take something from each of them every two seconds.
+  // On a busy computer, the test can't read from each of these connections every two seconds.
   const patient = await start("patient"), whole = digest(big);
   const all = await Promise.all(repeat(50, async () => {
     const hash = crypto.createHash("sha256");
@@ -108,14 +111,14 @@ for (const [range, from, to] of [["1000-1999", 1000, 2000], ["-5", 29_999_995, 3
 }
 {
   const slow = await ask("/big.bin", inSteps(100));
-  check("somebody who reads slowly", digest(slow.body) === digest(big), `${slow.body.length} bytes`);
+  check("a client that reads slowly", digest(slow.body) === digest(big), `${slow.body.length} bytes`);
 }
 {
   const from = performance.now(), slow = await ask("/big.bin", inSteps(1000));
-  check("somebody who pauses for a second again and again", digest(slow.body) === digest(big), `${Math.round((performance.now() - from) / 1000)} s`);
+  check("a client that repeatedly pauses for a second", digest(slow.body) === digest(big), `${Math.round((performance.now() - from) / 1000)} s`);
 }
 for (const name of ["/big.bin", "/made"]) {
-  // Whoever takes nothing keeps neither memory nor a file open for long.
+  // If nothing is read on a connection, the memory and the open file are soon released.
   const count = name === "/made" ? 3 : 200, from = performance.now();
   let most = 0;
   const stuck = [];
@@ -125,12 +128,12 @@ for (const name of ["/big.bin", "/made"]) {
   const meanwhile = open();
   await pause(4000);
   clearInterval(watch);
-  check(`${count} who stop reading ${name}`, open() === before && most < (name === "/made" ? 120 : 60), `${most} MB and ${meanwhile} files meanwhile, ${open()} files after ${Math.round((performance.now() - from) / 1000)} s`);
-  // What they haven't read is in the system's memory for the network, and macOS has little of it.
+  check(`${count} clients that stop reading ${name}`, open() === before && most < (name === "/made" ? 120 : 60), `${most} MB and ${meanwhile} files meanwhile, ${open()} files after ${Math.round((performance.now() - from) / 1000)} s`);
+  // Unread data is stored in the network buffers of the system, which are small on macOS.
   for (const socket of stuck) socket.destroy();
 }
 {
-  // Somebody who's fast doesn't delay the others.
+  // Other downloads aren't delayed by a fast one.
   let on = true, longest = 0;
   const fast = repeat(4, () => fetch(`${address}/huge.bin`).then(async (answer) => { for await (const part of answer.body) if (!on) break; }));
   await pause(100);
@@ -142,14 +145,14 @@ for (const name of ["/big.bin", "/made"]) {
   }
   on = false;
   await Promise.all(fast);
-  check("four who read 2 GB don't delay others", longest < 200, `${Math.round(longest)} ms at most`);
+  check("other requests aren't delayed by four downloads of 2 GB", longest < 200, `${Math.round(longest)} ms at most`);
 }
 {
   const cut = ask("/shorter.bin", async (socket) => { await pause(300); fs.truncateSync(path.join(folder, "shorter.bin"), 1_000_000); socket.resume(); });
   const { head, body } = await cut;
-  check("a file that gets shorter ends the connection", /Content-Length: 30000000/i.test(head) && body.length < 30_000_000, `${body.length} bytes`);
+  check("the connection is closed if the file is truncated", /Content-Length: 30000000/i.test(head) && body.length < 30_000_000, `${body.length} bytes`);
 }
-// The connections of `fetch` stay open for a while.
+// The connections of `fetch` remain open for some time.
 for (let i = 0; i < 100 && open() !== before; i++) await pause(100);
 check("no file stays open", open() === before, `${open()} and ${before}`);
 check("still serving", (await fetch(`${address}/small.bin`)).status === 200, `${memory(server)} MB`);

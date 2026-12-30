@@ -2,12 +2,12 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Check the syntax highlighter.
+"""Test the syntax highlighter.
 
     tests/highlight.py PROGRAM [CONTENT]
 
-PROGRAM is tests/programs/highlight.cinch, built. CONTENT is a folder of Markdown files whose
-fenced code blocks are highlighted too, the guides unless it's given."""
+PROGRAM is the compiled tests/programs/highlight.cinch. CONTENT is a folder of Markdown files with
+code blocks that are also highlighted, by default the guides."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ ALIASES = (
     "js jsx mjs ts tsx jsonc ex exs heex md mdx bash zsh shell console tex JS Rust"
 ).split()
 
-# The spans that each piece of code has to have, as "kind text", in order.
+# The spans that are expected for each piece of code, as "kind text", in order.
 CASES: dict[str, list[tuple[str, list[str]]]] = {
     "cinch": [
         ("-- note\nf: Int -> Int", ["comment -- note", "function f", "type Int", "type Int"]),
@@ -119,7 +119,7 @@ CASES: dict[str, list[tuple[str, list[str]]]] = {
         "meta #include <a.h> ", "comment // x", "type int", "function main", "type void", "keyword return", "string '\\0'"])],
 }
 
-# Text that is awkward in some language. Each is run through every language.
+# Input that is difficult in some language. Each of these is tested with every language.
 HOSTILE = [
     "", '"', "'", "`", "\\", '"abc', "'abc", "/*", "{-", "#|", "<!--", "<a b='", "<", "<script>", "---\n", "```\n", "<<EOF\n",
     "r#\"", "#[", "@", ":[", "#\\", "?", "$ ", "a:", "- ", "{a:", "=begin", "--[[", "''", '"""', "@@ x",
@@ -132,7 +132,7 @@ FRAGMENTS = [
     "```", "---", "<<", "EOF", "<!--", "-->", "/*", "*/", '"""', "r#", "i64",
 ]
 
-# Each is repeated to fill the size, on one line unless it has a newline.
+# Each of these is repeated up to the given size, on one line unless it contains a line break.
 STRESS = {
     "cinch": ['x "a\\"b" {- -} ', "{-", "'"],
     "c": ['"\\', "/*", "#define a \\\n"],
@@ -164,7 +164,7 @@ def spans(shown: str) -> list[str]:
 
 
 def fault(program: str, language: str, code: str) -> str | None:
-    """Why the output for this code isn't the code with spans around parts of it."""
+    """The difference between this code and the output without the spans."""
     got = run(program, language, code=code)
     if got.returncode != 0:
         return f"status {got.returncode}: {got.stderr.decode(errors='replace')[:300]}"
@@ -214,7 +214,7 @@ def main() -> int:
     print(f"round trips: {len(texts)} over {len(languages)} languages and {len(ALIASES)} aliases")
 
     def spent() -> float:
-        # The clock would also count what else this machine does.
+        # Elapsed time would also depend on other programs on this computer.
         used = resource.getrusage(resource.RUSAGE_CHILDREN)
         return used.ru_utime + used.ru_stime
 
@@ -233,10 +233,11 @@ def main() -> int:
         for unit in units:
             small, large = timed(language, unit, 250_000), timed(language, unit, 1_000_000)
             slowest = max(slowest, (large, language, unit))
-            # Four times the size. A quadratic time would be sixteen times as long.
+            # The input is four times as large. With quadratic complexity, the time would be sixteen
+            # times as long.
             if large > 8 * max(small, 0.05):
                 failed.append(f"{language} {unit!r}: {small:.2f} s for 250 kB, {large:.2f} s for 1 MB")
-    print(f"1 MB of awkward text: slowest {slowest[0]:.2f} s ({slowest[1]}, {slowest[2]!r})")
+    print(f"1 MB of difficult text: slowest {slowest[0]:.2f} s ({slowest[1]}, {slowest[2]!r})")
     for language, unit in [("rust", "let x = f(1, \"a\"); // c "), ("json", '{"a":1,"b":"c"},'), ("html", "<p class=a>é &amp; </p>")]:
         print(f"1 MB on one line of {language}: {timed(language, unit, 1_000_000):.2f} s")
     source = Path(__file__).resolve().parents[1] / "src/maratus/highlight.cinch"

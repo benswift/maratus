@@ -1,5 +1,5 @@
-// Drives a Chrome without a window, for tests of pages on this machine. Each page that it
-// opens is like the browser of another person, unless it's told to share one.
+// Control a headless Chrome, for tests of pages on this computer. Each page is opened in a separate
+// browser context, like the browser of another person, unless `beside` is set.
 //
 //     const browser = await chrome();
 //     const page = await browser.open("http://127.0.0.1:4000/");
@@ -11,7 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { tap, withMore } from "./page.mjs";
 
-/** The Chrome in CHROME, one that a tool installed, or the system's. */
+/** The Chrome in the variable CHROME, one that was installed by a tool, or that of the system. */
 export function whichChrome() {
   const installed = [
     ...globSync(join(homedir(), ".agent-browser/browsers/chrome-*/chrome")),
@@ -27,20 +27,21 @@ export function whichChrome() {
   ].find((file) => file && existsSync(file));
 }
 
-/** The numbers of the keys that aren't a letter or a digit. */
+/** The key codes of keys that are neither letters nor digits. */
 const numbers = { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, "?": 191 };
 
-/** Starts one, with more of its own options in `flags`. */
+/** Start Chrome. `flags` are additional options. */
 export async function chrome({ flags = [] } = {}) {
   const program = whichChrome();
   if (!program) throw new Error("there's no Chrome here. Set CHROME to one");
   const profile = mkdtempSync(join(tmpdir(), "chrome-"));
   const clear = () => rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  // Commands go through a pipe, so that nobody else on this machine can send any. Ubuntu
-  // doesn't let Chrome make its sandbox, and these pages are our own. What Chrome puts into the
-  // folder for temporary files stays there when it's ended from outside, so that's in its profile.
-  // Chrome draws no window that macOS says is behind others, unless it's told to. The last option
-  // keeps the key for its cookies out of the keychain of macOS, which can ask a person first.
+  // Commands are sent through a pipe, so that no other program on this computer can send any. The
+  // sandbox of Chrome isn't available on Ubuntu, and only our own pages are opened. Temporary files
+  // of Chrome remain on the disk when it's killed, so they're stored in the profile. On macOS,
+  // Chrome doesn't update a window that is behind others, unless this is turned off. With the last
+  // option, the key for the cookies isn't stored in the keychain of macOS, for which a confirmation
+  // can be required.
   const child = spawn(program, [
     "--headless=new", "--no-sandbox", "--remote-debugging-pipe", "--no-first-run",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
@@ -56,7 +57,7 @@ export async function chrome({ flags = [] } = {}) {
 
   const answers = new Map(), pages = new Map();
   let last = 0, held = "";
-  // These break when Chrome ends. Whatever waits for an answer then fails by itself.
+  // These pipes are closed when Chrome ends. All waiting commands then fail.
   for (const end of [3, 4]) child.stdio[end].on("error", () => {});
   child.stdio[4].setEncoding("utf8");
   child.stdio[4].on("data", (data) => {
@@ -78,14 +79,14 @@ export async function chrome({ flags = [] } = {}) {
     const id = ++last;
     const late = setTimeout(() => {
       answers.delete(id);
-      failed(new Error(`${method}: no answer from Chrome in 30 s ${JSON.stringify(params).slice(0, 200)}`));
+      failed(new Error(`${method}: no response from Chrome in 30 s ${JSON.stringify(params).slice(0, 200)}`));
     }, 30_000).unref();
     answers.set(id, { done, failed, method, late });
     child.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
   });
 
   return {
-    /** Opens a page, in the same browser as `beside` or in a new one. */
+    /** Open a page, in the same browser context as `beside`, or in a new one. */
     async open(url, { beside, width = 900, height = 700 } = {}) {
       const browserContextId = beside?.context ?? (await call("Target.createBrowserContext")).browserContextId;
       const { targetId } = await call("Target.createTarget", { url: "about:blank", browserContextId, width, height, newWindow: true });
@@ -108,12 +109,14 @@ export async function chrome({ flags = [] } = {}) {
 
       const page = withMore({
         context: browserContextId,
-        /** What the page itself complained about. */
+        /** The errors in the console of the page. */
         problems,
-        /** The dialogs that the page has opened, such as "beforeunload". They're all accepted. */
+        /**
+         * The dialogs that were opened by the page, such as "beforeunload". They're all accepted.
+         */
         questions,
         send,
-        /** Runs a function in the page, with arguments that JSON can hold. */
+        /** Run a function in the page. The arguments have to be valid JSON values. */
         async run(what, ...given) {
           const { result, exceptionDetails } = await send("Runtime.evaluate", {
             expression: `(${what})(...${JSON.stringify(given)})`, awaitPromise: true, returnByValue: true, userGesture: true,
@@ -121,10 +124,10 @@ export async function chrome({ flags = [] } = {}) {
           if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
           return result.value;
         },
-        /** Runs a function in every page from now on, before the page's own scripts. */
+        /** Run a function in every page from now on, before the scripts of the page. */
         before: (what, ...given) => send("Page.addScriptToEvaluateOnNewDocument", { source: `(${what})(...${JSON.stringify(given)})` }),
         navigate: (address) => send("Page.navigate", { url: address }),
-        /** What the mouse does at a place: "down", "up" or "move". */
+        /** Send a mouse event at a position: "down", "up" or "move". */
         mouse(kind, x, y) {
           if (kind !== "move") isDown = kind === "down";
           return send("Input.dispatchMouseEvent", {
@@ -132,15 +135,17 @@ export async function chrome({ flags = [] } = {}) {
             button: isDown || kind === "up" ? "left" : "none", buttons: isDown ? 1 : 0, clickCount: kind === "move" ? 0 : 1,
           });
         },
-        /** What the window shows, as a PNG in base64. */
+        /** A picture of the window, as a PNG in Base64. */
         picture: async () => (await send("Page.captureScreenshot", { format: "png" })).data,
         type: (text) => send("Input.insertText", { text }),
-        /** Chooses a file, by its path on this computer. */
+        /** Choose a file, by its path on this computer. */
         async attach(selector, file) {
           const { result } = await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
           await send("DOM.setFileInputFiles", { files: [file], objectId: result.objectId });
         },
-        /** Presses a key as it's called in `event.key`, so "W" goes with `shift`. */
+        /**
+         * Press a key. The name is the value of `event.key`, so "W" is used together with `shift`.
+         */
         async press(key, { shift = false } = {}) {
           const text = key === "Enter" ? "\r" : key.length === 1 ? key : undefined;
           const code = /^\d$/.test(key) ? `Digit${key}` : /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key === "?" ? "Slash" : key;

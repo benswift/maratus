@@ -1,5 +1,5 @@
--- What `maratus/data` and `maratus/data/sql` promise, checked on a real database: the same checks
--- for both, and then what can only go wrong with one of them.
+-- Test `maratus/data` and `maratus/data/sql` with real databases: the same checks for both, and
+-- then the errors that are only possible on one of them.
 --
 --     data-tests sqlite FOLDER
 --     data-tests postgres SOCKET DATA
@@ -38,7 +38,7 @@ main = do
   case words of
     ["sqlite", folder] -> finish (on-sqlite folder)
     ["postgres", socket, data-folder] -> finish (on-postgres socket data-folder)
-    -- `maratus build` calls it like this.
+    -- This is how it's called by `maratus build`.
     ["build"] -> 0
     _ -> 64
 
@@ -81,7 +81,7 @@ values db = do
       ]
     kinds = map kind-of given
   back <- rows db kinds (Say "SELECT " : drop 1 (concat-map (\one -> [Say ", ", Put one]) given))
-  append (gives "values come back as they were" (Ok [given]) back) (expect "all days are real" (length given == 20))
+  append (gives "values are unchanged after reading them again" (Ok [given]) back) (expect "all days are real" (length given == 20))
 
 length: List a -> Nat
 length list = foldl (\count _ -> count + 1) 0 list
@@ -102,9 +102,9 @@ columns db = do
   other <- rows db [Days] [Say "SELECT 'yesterday'"]
   none <- rows db [Wholes] [Say "SELECT id FROM thing WHERE id = ", Put (Whole (-5))]
   concat-map identity
-    [expect "a missing column is a fault" (is-fault fewer)
-    , expect "a column too many is a fault" (is-fault more)
-    , expect "another kind of value is a fault" (is-fault other)
+    [expect "a missing column is an error" (is-fault fewer)
+    , expect "an additional column is an error" (is-fault more)
+    , expect "another type of value is an error" (is-fault other)
     , gives "no rows" (Ok []) none
     ]
 
@@ -144,7 +144,7 @@ transactions db = do
     given <- rows db [Texts] [Say "UPDATE thing SET name = 'seen outside' WHERE name = 'seen inside' RETURNING name"]
     case (first, found, given) of
       (Ok 1, Ok [[Words "seen inside"]], Ok [[Words "seen outside"]]) -> Ok ()
-      _ -> Err (Fault "it doesn't see its own changes"))
+      _ -> Err (Fault "changes in the same transaction aren't visible"))
   undone <- change-of-mind db
   undone-count <- count-of db "undone"
   ignored <- transaction db (\_ -> do
@@ -161,20 +161,20 @@ transactions db = do
   outside-count <- count-of db "outside"
   nothing <- change db [Say "UPDATE thing SET name = 'x' WHERE id = -1"]
   concat-map identity
-    [gives "a transaction changes one row" (Ok 1) kept
-    , gives "and keeps it" (Ok [[Whole 1]]) kept-count
-    , gives "it sees its own changes" (Ok ()) inside
-    , expect "it can give up for a reason of its own" (undone == "no, thank you")
+    [gives "one row is changed in a transaction" (Ok 1) kept
+    , gives "the change is stored" (Ok [[Whole 1]]) kept-count
+    , gives "changes in the same transaction are visible" (Ok ()) inside
+    , expect "it can be ended by the program with a reason" (undone == "no, thank you")
     , gives "and then nothing has changed" (Ok [[Whole 0]]) undone-count
-    , gives "a failure that the body ignores counts" (Err (Taken "thing_email_key")) ignored
-    , gives "nothing before it is kept" (Ok [[Whole 0]]) ignored-count
-    , gives "and nothing after it" (Ok [[Whole 0]]) after-count
-    , expect "a read can't change anything" (is-fault outside)
+    , gives "a failure that is ignored in the function is still a failure" (Err (Taken "thing_email_key")) ignored
+    , gives "changes before it are undone" (Ok [[Whole 0]]) ignored-count
+    , gives "changes after it are undone" (Ok [[Whole 0]]) after-count
+    , expect "nothing can be changed in a read" (is-fault outside)
     , gives "and hasn't" (Ok [[Whole 0]]) outside-count
     , gives "no row to change" (Ok 0) nothing
     ]
 
--- | A transaction that ends for a reason of its own, which it gives.
+-- | A transaction that is ended by the program, with the reason as the result.
 change-of-mind: Db r -> [IO, STM] String
 change-of-mind db = do
   outcome <- transaction-or explain db (\_ -> give-up db)
@@ -189,7 +189,7 @@ give-up db = do
     Ok 1 -> Err "no, thank you"
     _ -> Err "it wasn't added"
 
--- | A transaction in another one is a part of it.
+-- | A transaction inside another one is part of the outer one.
 nested: Db r -> [IO, STM] List String
 nested db = do
   whole <- transaction db (\_ -> do
@@ -208,11 +208,11 @@ nested db = do
   failed-count <- count-of db "in a part"
   concat-map identity
     [gives "a transaction in another" (Ok 1) whole
-    , gives "stays with it" (Ok [[Whole 1]]) whole-count
-    , gives "if it gives up, that counts for the whole" (Err (Fault "a nested transaction failed")) given-up
-    , gives "and nothing before it is kept" (Ok [[Whole 0]]) given-up-count
+    , gives "is part of it" (Ok [[Whole 1]]) whole-count
+    , gives "if it fails, the outer transaction fails as well" (Err (Fault "a nested transaction failed")) given-up
+    , gives "and changes before it are undone" (Ok [[Whole 0]]) given-up-count
     , gives "a failure after it" (Err (Taken "thing_email_key")) failed
-    , gives "undoes it as well" (Ok [[Whole 0]]) failed-count
+    , gives "the inner transaction is undone as well" (Ok [[Whole 0]]) failed-count
     ]
 
 failures: Db r -> [IO, STM] List String
@@ -236,16 +236,16 @@ failures db = do
     , gives "a primary key" (Err (Taken "pair_pkey")) taken
     , gives "a unique index on an expression" (Err (Taken "thing_email_key")) other-case
     , gives "a unique column" (Err (Taken "thing_code_key")) unnamed
-    , expect "a reference to nothing" (case dangling of { Err (Dangling _) -> True; _ -> False })
+    , expect "a reference to a row that doesn't exist" (case dangling of { Err (Dangling _) -> True; _ -> False })
     , gives "a check" (Err (Unfit "thing_name_check")) empty
     , gives "a missing value" (Err (Unfit "thing.name")) missing
-    , gives "a row that keeps a rule between rows" (Ok 1) booked
-    , gives "one that breaks it" (Err (Unfit "booking_overlap")) overlapping
-    , gives "a change that a trigger stops" (Err (Unfit "booking_is_kept")) kept
+    , gives "a row that satisfies a rule across several rows" (Ok 1) booked
+    , gives "one that violates it" (Err (Unfit "booking_overlap")) overlapping
+    , gives "a change that is prevented by a trigger" (Err (Unfit "booking_is_kept")) kept
     , gives "a text with U+0000" (Err (Unfit "a string with the character U+0000")) null-written
     , gives "the same in a condition" (Err (Unfit "a string with the character U+0000")) null-read
-    , expect "a wrong statement is a fault" (is-fault wrong-day)
-    , gives "the database works after all that" (Ok [[Whole 1]]) after
+    , expect "an invalid statement is an error" (is-fault wrong-day)
+    , gives "the database is still available after all of this" (Ok [[Whole 1]]) after
     ]
 
 endless: Sql
@@ -262,13 +262,13 @@ slow db = do
     Ok ()))
   left <- count-of db "slow"
   concat-map identity
-    [expect "a slow statement ends" (is-busy outcome)
+    [expect "a slow statement is cancelled" (is-busy outcome)
     , expect ("in two seconds, and not " <> string/from-u64 took <> " ms") (ge-u64 took 1500 && le-u64 took 2600)
     , expect "also in a transaction" (is-busy in-one)
-    , gives "which is undone" (Ok [[Whole 0]]) left
+    , gives "and the changes are undone" (Ok [[Whole 0]]) left
     ]
 
--- | Two connections that want to change the same row.
+-- | Two connections with a change to the same row.
 locks: Db r -> Db s -> [IO, STM] List String
 locks db other = do
   let rename = \name -> [Say "UPDATE thing SET name = ", Put (Words name), Say " WHERE code = 'locked'"]
@@ -285,17 +285,18 @@ locks db other = do
     [gives "a row to lock" (Ok 1) added
     , case outcome of
         Ok (theirs, took, seen) -> concat-map identity
-          [expect "a locked row makes others wait" (is-busy theirs)
-          -- SQLite adds up many short pauses, and each can take longer than it should.
+          [expect "a change to a locked row has to wait" (is-busy theirs)
+          -- On SQLite, this is the sum of many short pauses, each of which can take longer than
+          -- requested.
           , expect ("for a second, and not " <> string/from-u64 took <> " ms") (ge-u64 took 800 && le-u64 took 4000)
-          , gives "others can read what was there before" (Ok [[Words "locked"]]) seen
+          , gives "the previous values can still be read" (Ok [[Words "locked"]]) seen
           ]
         Err why -> ["the first transaction: " <> explain why]
-    , gives "the row has the name from the first transaction" (Ok [[Words "mine"]]) after
+    , gives "the name of the row is that from the first transaction" (Ok [[Words "mine"]]) after
     , gives "and a second one can change it afterwards" (Ok 1) again
     ]
 
--- | Memory shouldn't grow with the number of statements.
+-- | The memory shouldn't increase with the number of statements.
 soak: Db r -> [IO, STM] List String
 soak db = do
   repeat 500 (\_ -> one-round db)
@@ -318,7 +319,7 @@ repeat count act = if count == 0 then () else do
   act ()
   repeat (count - 1) act
 
--- | The memory that this program has now, in kB.
+-- | The current size of this program in memory, in kB.
 resident: [IO] I64
 resident = do
   status <- files/read-text "/proc/self/status"
@@ -330,7 +331,7 @@ following name words = case words of
   first : second : rest -> if first == name then Some second else following name (second : rest)
   _ -> None
 
--- | The program after somebody has changed its first migration, which the database ran before.
+-- | The program after a change to the first migration, which was already applied to the database.
 rewritten: Migrations
 rewritten =
   let changed = \steps -> map (\step -> if step.number == 1 then Migration { ..step, sql = step.sql <> "CREATE TABLE more (id bigint);", checksum = "changed", fingerprint = "changed" } else step) steps
@@ -342,7 +343,7 @@ older =
   let fewer = \steps -> maybe [] identity (list/init steps)
   in Migrations { ..migrations, sqlite = fewer migrations.sqlite, postgres = fewer migrations.postgres }
 
--- | The name of a check whose outcome isn't a failure with this in its text.
+-- | The name of a check, if the result isn't a failure with this text.
 says: (name: String) -> (wanted: String) -> Result Failure a -> List String
 says name wanted outcome = case outcome of
   Ok _ -> [name <> ": it worked"]
@@ -374,11 +375,11 @@ on-sqlite folder = do
   concat-map identity
     [either (\why -> ["the file: " <> explain why]) identity outcome
     , either (\why -> ["the full disk: " <> explain why]) identity full
-    , gives "migrations that have run before" (Ok ()) again
-    , says "a migration that has changed" "the migration 0001-things was changed after it was run in this database. Undo the change in the file, and put it in a new migration. If nobody needs the data, you can also start with an empty database" after-change
+    , gives "migrations that were already applied" (Ok ()) again
+    , says "a migration that was changed" "the migration 0001-things was changed after it was run in this database. Undo the change in the file, and put it in a new migration. If nobody needs the data, you can also start with an empty database" after-change
     , says "a program that's older than the database" "the database was used with a newer version of this program, which contains the migration 0004-bookings" after-newer
-    , expect "a folder that isn't there" (is-away folder-missing)
-    , expect "a file that's no database" (is-away not-one)
+    , expect "a folder that doesn't exist" (is-away folder-missing)
+    , expect "a file that isn't a database" (is-away not-one)
     ]
 
 full-disk: Db r -> [IO, STM] List String
@@ -393,10 +394,10 @@ full-disk db = do
   left <- count-of db "before"
   after <- change db (add "smaller")
   concat-map identity
-    [gives "there's room at first" (Ok 1) first
+    [gives "there's enough space at first" (Ok 1) first
     , expect "a full disk" (is-away outcome)
     , gives "undoes the transaction" (Ok [[Whole 0]]) left
-    , gives "and the next one can work" (Ok 1) after
+    , gives "and the next one succeeds" (Ok 1) after
     ]
 
 -- PostgreSQL
@@ -418,11 +419,11 @@ on-postgres socket data-folder = do
   stranger <- with-server (Server { ..server, user = "nobody" }) (\_ -> Ok ()) (\_ -> ())
   concat-map identity
     [either (\why -> ["the server: " <> explain why]) identity outcome
-    , gives "migrations that have run before" (Ok ()) again
-    , says "a migration that has changed" "the migration 0001-things was changed after it was run in this database. Undo the change in the file, and put it in a new migration. If nobody needs the data, you can also start with an empty database" after-change
+    , gives "migrations that were already applied" (Ok ()) again
+    , says "a migration that was changed" "the migration 0001-things was changed after it was run in this database. Undo the change in the file, and put it in a new migration. If nobody needs the data, you can also start with an empty database" after-change
     , says "a program that's older than the database" "the database was used with a newer version of this program, which contains the migration 0004-bookings" after-newer
-    , expect "a server that isn't there" (is-away nowhere)
-    , expect "a user that isn't there" (is-fault stranger)
+    , expect "a server that isn't running" (is-away nowhere)
+    , expect "a user that doesn't exist" (is-fault stranger)
     ]
 
 one: Sql
@@ -450,7 +451,7 @@ breaks data-folder db = do
   after-restart <- rows db [Wholes] one
   shell (control "restart -m immediate")
   write-after-restart <- change db (add "after a restart")
-  -- One during a transaction
+  -- A restart during a transaction
   during <- transaction db (\_ -> do
     added <- change db (add "during a restart")
     shell (control "restart -m immediate")
@@ -459,7 +460,7 @@ breaks data-folder db = do
     ignore found
     Ok ())
   during-count <- count-of db "during a restart"
-  -- A connection that ends between the last statement and the commit
+  -- A connection that is lost between the last statement and the commit
   commit-lost <- transaction db (\_ -> do
     added <- change db (add "lost")
     number <- rows db [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
@@ -470,13 +471,13 @@ breaks data-folder db = do
         Ok ()
       _ -> Err (Fault "no process"))
   lost-count <- count-of db "lost"
-  -- A process of the server that hangs
+  -- A server process that doesn't respond
   hanging <- process-of db
   shell ("kill -STOP " <> hanging)
   (hung, took) <- timed (\_ -> rows db [Wholes] one)
   shell ("kill -CONT " <> hanging)
   after-hanging <- rows db [Wholes] one
-  -- A commit without an answer, which happens all the same
+  -- A commit without a response, which is executed all the same
   silent <- transaction db (\_ -> do
     added <- change db (add "silent")
     number <- rows db [Wholes] [Say "SELECT CAST(pg_backend_pid() AS bigint)"]
@@ -488,7 +489,7 @@ breaks data-folder db = do
       _ -> Err (Fault "no process"))
   shell "sleep 1"
   silent-count <- count-of db "silent"
-  -- No server at all, and then one
+  -- A server that is stopped, and then started again
   shell (control "stop -m immediate")
   (gone, _) <- timed (\_ -> rows db [Wholes] one)
   (still-gone, quickly) <- timed (\_ -> rows db [Wholes] one)
@@ -500,14 +501,14 @@ breaks data-folder db = do
     , gives "a transaction after a restart" (Ok 1) write-after-restart
     , expect "a restart during a transaction" (is-away during)
     , gives "undoes it" (Ok [[Whole 0]]) during-count
-    , expect "a commit that doesn't arrive is unsure" (is-unsure commit-lost)
-    , gives "and this one didn't happen" (Ok [[Whole 0]]) lost-count
-    , expect "a server that hangs" (is-away hung)
+    , expect "the result of a commit that doesn't arrive is unknown" (is-unsure commit-lost)
+    , gives "and this one wasn't executed" (Ok [[Whole 0]]) lost-count
+    , expect "a server that doesn't respond" (is-away hung)
     , expect ("is left after three seconds, and not " <> string/from-u64 took <> " ms") (ge-u64 took 2500 && le-u64 took 3600)
     , gives "for a new connection" (Ok [[Whole 1]]) after-hanging
-    , expect "a commit without an answer is unsure" (is-unsure silent)
-    , gives "and this one happened" (Ok [[Whole 1]]) silent-count
+    , expect "the result of a commit without a response is unknown" (is-unsure silent)
+    , gives "and this one was executed" (Ok [[Whole 1]]) silent-count
     , expect "no server" (is-away gone && is-away still-gone)
-    , expect "nobody waits for it" (le-u64 quickly 5)
-    , gives "until it's back" (Ok [[Whole 1]]) back
+    , expect "the next request fails immediately" (le-u64 quickly 5)
+    , gives "until it's available again" (Ok [[Whole 1]]) back
     ]

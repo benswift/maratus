@@ -1,6 +1,6 @@
-// People sign in to a new project in a real browser: with a link, a passkey and a password. The
-// passkeys are on a device that Chrome simulates. Firefox can't do that here, so people only have
-// a link and a password there.
+// Sign in to a new project in a real browser: with a link, a passkey and a password. The passkeys
+// are on an authenticator that is simulated by Chrome. This isn't possible in Firefox, so only
+// links and passwords are tested there.
 //
 //     node tests/passkeys.mjs COMMAND
 //
@@ -27,9 +27,9 @@ function check(name, found, expected = true) {
 }
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
-/** A person's page, with what these tests do on it. */
+/** The page of a person, with the functions for these tests. */
 const handy = (page, address, { click } = page) => Object.assign(page, {
-  /** Waits for a button first that only the page's script shows. */
+  /** Click a button. If it's only displayed by the script of the page, wait for it first. */
   async click(selector) {
     await page.until((selector) => document.querySelector(selector)?.checkVisibility({ visibilityProperty: true }), { given: [selector] });
     await click(selector);
@@ -46,21 +46,26 @@ const handy = (page, address, { click } = page) => Object.assign(page, {
     await page.click('form[action="/sign-out"] button');
     await page.arrives("/sign-in");
   },
-  /** Signs in with a device that somebody touches from now on. It can still answer what the page
-   *  has just asked before, and then there's nothing left to click. */
+  /**
+   * Sign in with an authenticator that confirms all requests from now on. An earlier request of the
+   * page can also be confirmed by this, and then there's no button left to click.
+   */
   signInWithPasskey: () => page.click(withPasskey).catch(() => {}),
   async signIn(password) {
     await page.fill("#email", "admin@example.org");
     await page.fill("#password", password);
     await page.click(".edit button");
   },
-  /** What the page has complained about, apart from answers with these numbers. */
+  /** The errors in the console of the page, apart from responses with these statuses. */
   complaints: (...expected) => page.problems.filter((one) => !expected.some((status) => one.includes(`status of ${status} `))),
 });
 const addPasskey = 'form[action="/account/passkeys"] button', withPasskey = 'form[data-passkey="/sign-in/options"] button';
 const savePassword = 'form[action="/account/password"] button', words = "four words and a comma";
 
-/** Gives a page a device with passkeys. Somebody touches it whenever it asks, or nobody does. */
+/**
+ * Add an authenticator for passkeys to a page. Requests are either confirmed automatically or not
+ * at all.
+ */
 async function device(page) {
   await page.before(() => {
     const { credentials } = navigator, { get } = credentials;
@@ -79,17 +84,20 @@ async function device(page) {
   const all = async () => (await page.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
   return {
     all,
-    /** Waits until the page has asked so many times for a passkey. It asks once by itself. */
+    /**
+     * Wait until the page has requested a passkey this many times. The first request is made
+     * automatically.
+     */
     asked: (times) => page.until((times) => window.asked >= times, { given: [times] }),
-    /** Counts for what the page asks from now on. */
+    /** This applies to all requests of the page from now on. */
     touched: (enabled) => page.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled }),
     recognises: (isUserVerified) => page.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified }),
-    /** Adds a passkey that no site knows. */
+    /** Add a passkey that isn't known to any site. */
     add: () => page.send("WebAuthn.addCredential", { authenticatorId, credential: {
       credentialId: randomBytes(16).toString("base64"), isResidentCredential: true, rpId: "localhost", signCount: 0, userHandle: randomBytes(32).toString("base64"),
       privateKey: generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
     } }),
-    /** Waits for ten seconds until the passkeys are so. */
+    /** Wait for up to ten seconds until this is true for the passkeys. */
     async until(is) {
       for (let time = 0; time < 200; time++) {
         if (is(await all())) return true;
@@ -100,7 +108,7 @@ async function device(page) {
   };
 }
 
-/** The page for signing in while its script is still on the way, and in a browser without scripts. */
+/** The sign-in page before the script is loaded, and in a browser without scripts. */
 async function withoutScript(browser, address) {
   const page = handy(await browser.open(address + "/sign-in"), address);
   const seen = () => page.run(() => [
@@ -111,7 +119,7 @@ async function withoutScript(browser, address) {
   await page.send("Network.enable");
   await page.send("Network.setBlockedURLs", { urls: ["*accounts.js*"] });
   await page.visit("/sign-in");
-  check("nothing jumps when the script comes", [usual, await seen()], [`${at},true,true`, `${at},false,false`]);
+  check("the layout doesn't shift when the script is loaded", [usual, await seen()], [`${at},true,true`, `${at},false,false`]);
   await page.send("Emulation.setScriptExecutionDisabled", { value: true });
   await page.navigate(address + "/sign-in");
   await page.until(() => matchMedia("(scripting: none)").matches && document.querySelector("#password"));
@@ -123,8 +131,8 @@ async function withoutScript(browser, address) {
 async function withPasskeys(browser, address, link) {
   const page = handy(await browser.open(address + "/sign-in"), address), phone = await device(page);
   await page.go(link);
-  check("a link says whose it is", await page.run(() => document.querySelector("h1").textContent), "Sign in as Admin");
-  // A double click, with the answer to the first one still on its way
+  check("the name of the person is on the page of a link", await page.run(() => document.querySelector("h1").textContent), "Sign in as Admin");
+  // A double click, before the response to the first click arrives
   const slow = (latency) => page.send("Network.emulateNetworkConditions", { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
   const [x, y] = await page.run(() => {
     const { x, y, width, height } = document.querySelector("main button").getBoundingClientRect();
@@ -138,22 +146,23 @@ async function withPasskeys(browser, address, link) {
   }
   await slow(0);
   await page.arrives("/account");
-  check("the page asks for another way to sign in", await page.run(() => document.querySelector(".notice").textContent), /add a passkey or a password/);
-  check("a reload doesn't say it again", await page.run(() => location.search), "");
+  check("the page contains a suggestion to add a sign-in method", await page.run(() => document.querySelector(".notice").textContent), /add a passkey or a password/);
+  check("the message isn't displayed again after a reload", await page.run(() => location.search), "");
 
   await page.click(addPasskey);
   await page.says(".notice", "You can sign in with the new passkey");
   const [made] = await phone.all();
   check("a passkey", [made.rpId, made.isResidentCredential, made.userName, made.userDisplayName], ["localhost", true, "admin@example.org", "Admin"]);
-  check("the page has it", await page.count("main li button[formaction]"), 1);
+  check("it's listed on the page", await page.count("main li button[formaction]"), 1);
   await page.click(addPasskey);
   await page.says(".problem", "There's already a passkey for your account on this device.");
-  check("a device makes only one", (await phone.all()).length, 1);
+  check("only one is created on a device", (await phone.all()).length, 1);
 
-  // The browser offers passkeys in the field for the address, and the device agrees at once.
+  // The passkeys are suggested in the field for the address, and the request is confirmed
+  // immediately.
   await page.click('form[action="/sign-out"] button');
   await page.arrives("/");
-  check("signing in where the browser fills in the address", await page.run(() => document.querySelector("h1").textContent), "What's for lunch?");
+  check("signing in with the suggestion in the field for the address", await page.run(() => document.querySelector("h1").textContent), "What's for lunch?");
 
   await phone.touched(false);
   await page.signOut();
@@ -162,8 +171,8 @@ async function withPasskeys(browser, address, link) {
   await phone.touched(true);
   await page.click(withPasskey);
   await page.says(".problem", "Nothing has happened");
-  check("somebody whom the device doesn't recognise", await page.run(() => location.pathname), "/sign-in");
-  // In this order, because the page is asking again by now.
+  check("somebody who isn't recognised by the device", await page.run(() => location.pathname), "/sign-in");
+  // This order is necessary, because the page has already requested a passkey again.
   await phone.touched(false);
   await phone.recognises(true);
   await page.visit("/sign-in?to=%2Faccounts");
@@ -181,9 +190,10 @@ async function withPasskeys(browser, address, link) {
   await page.click('main button[type="submit"], main .main');
   await page.arrives("/accounts/1");
   await page.visit("/account");
-  check("another name reaches the device", await phone.until((all) => all[0]?.userDisplayName === "Ada"));
+  check("a new name is updated on the device", await phone.until((all) => all[0]?.userDisplayName === "Ada"));
 
-  // Twenty minutes later, this window asks who it is, while another one is still open.
+  // After twenty minutes, a new sign-in is required for this page, while another window is still
+  // open.
   const other = handy(await browser.open(address + "/", { beside: page }), address);
   const connected = () => other.until(() => document.documentElement.dataset.live === "connected");
   await connected();
@@ -193,32 +203,32 @@ async function withPasskeys(browser, address, link) {
   await page.visit("/accounts");
   await page.run(() => (location.href = "/account"));
   await page.arrives("/sign-in");
-  check("the page for signing in says why", await page.run(() => document.querySelector("main p").textContent), "Sign in again to see or change how you do that.");
+  check("the reason is on the sign-in page", await page.run(() => document.querySelector("main p").textContent), "Sign in again to see or change how you do that.");
   await phone.asked(1);
   await phone.touched(true);
   await page.signInWithPasskey();
   await page.arrives("/account");
   await other.click(".dishes button");
   await other.until(() => document.querySelector(".dishes button").ariaPressed === "true");
-  check("the other window goes on", await other.run(() => window.isSame));
+  check("the other window isn't reloaded", await other.run(() => window.isSame));
 
   await page.fill("#password", words);
   await page.click(savePassword);
   await page.says(".notice", "The new password is saved");
   await other.until(() => !window.isSame && location.pathname === "/");
   await connected();
-  check("with another password, the other window starts again, and is still signed in", await other.count('.dishes [aria-pressed="true"]'), 1);
+  check("after a new password, the other window is reloaded, and is still signed in", await other.count('.dishes [aria-pressed="true"]'), 1);
   await page.click("main li button[formaction]");
   await page.says(".notice", "The passkey is removed");
-  check("a passkey that's removed here goes from the device too", await phone.until((all) => all.length === 0));
+  check("a passkey that is removed here is also removed from the device", await phone.until((all) => all.length === 0));
 
   await page.signOut();
   await phone.asked(1);
   await phone.add();
   await page.run(() => (location.href = "/account"));
   await page.says(".notice", "This passkey isn't in your account any more.");
-  check("so does one that the site doesn't know", await phone.until((all) => all.length === 0));
-  check("no complaints", [...page.complaints(404), ...other.complaints()], []);
+  check("one that isn't known to the site is also removed", await phone.until((all) => all.length === 0));
+  check("no errors in the console", [...page.complaints(404), ...other.complaints()], []);
 }
 
 async function withPassword(browser, address, link) {
@@ -226,35 +236,35 @@ async function withPassword(browser, address, link) {
   await page.click("main button");
   await page.until(() => !location.pathname.startsWith("/sign-in"));
   await page.visit("/account");
-  check("the box for a password that others can see", await page.run(() => document.querySelector("#password").type), "password");
+  check("the field for a password", await page.run(() => document.querySelector("#password").type), "password");
   await page.fill("#password", words);
   await page.click("[data-shows]");
-  check("its button", await page.run(() => document.querySelector("#password").type), "text");
+  check("the button for displaying it", await page.run(() => document.querySelector("#password").type), "text");
   const other = handy(await browser.open(address + "/", { beside: page }), address);
   await other.until(() => document.documentElement.dataset.live === "connected");
-  // The other window has to load twice within a few seconds.
+  // The other window has to be reloaded twice within a few seconds.
   await page.click(savePassword);
   await page.says(".notice", "The new password is saved");
   await page.signOut();
   await other.arrives("/sign-in");
-  check("signing out reaches the other window", true);
+  check("the other window is also signed out", true);
 
   check("the button for passkeys", await page.run(() => document.querySelector("form[data-passkey]").checkVisibility({ visibilityProperty: true })));
   await page.signIn("five other words, and a comma");
   await page.says(".notice", "The email address or the password isn't right.");
-  check("the address stays there", await page.run(() => document.querySelector("#email").value), "admin@example.org");
+  check("the address is still in the field", await page.run(() => document.querySelector("#email").value), "admin@example.org");
   await page.signIn(words);
   await page.arrives("/");
   check("a password", await page.count(".dishes button"), 3);
 
   await page.visit("/account/links/1");
   await page.click("main button");
-  // The script shows the button once it works.
+  // The button is displayed by the script once it can be used.
   await page.until(() => document.querySelector("[data-copies]")?.checkVisibility({ visibilityProperty: true }));
   await page.click("[data-copies]");
   await page.says("[data-copies]", "Copied");
   check("a link to copy", await page.run(() => document.querySelector("#link").value), new RegExp(`^${address}/sign-in/[0-9a-f]{64}$`));
-  check("no complaints", [...page.complaints(422), ...other.complaints()], []);
+  check("no errors in the console", [...page.complaints(422), ...other.complaints()], []);
 }
 
 mkdirSync(process.env.MARATUS_CACHE || tmpdir(), { recursive: true });

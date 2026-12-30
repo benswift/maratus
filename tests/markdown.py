@@ -2,13 +2,13 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Run the examples of cmark-gfm's own test files, and ours, through our reader and our HTML. Then
-write them as Markdown again, which has to give the same HTML.
+"""Convert the examples in the test files of cmark-gfm and our own ones to HTML. Then write them as
+Markdown again, which has to result in the same HTML.
 
     tests/markdown.py PROGRAM
 
-PROGRAM is tests/programs/markdown.cinch, built. An example that differs on purpose has its
-reason in EXPECTED."""
+PROGRAM is the compiled tests/programs/markdown.cinch. The reasons for examples that are different
+on purpose are in EXPECTED."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ SUITES = Path(__file__).parent.parent / "vendor/cmark-gfm/test"
 FENCE = "`" * 32
 
 STRONG = "CommonMark nests strong text in strong text. cmark-gfm's HTML leaves the inner one out"
-LINKS = "the plain specification has no bare links"
+LINKS = "bare links aren't part of the original specification"
 EXPECTED = {
     ("spec.txt", number): reason
     for reason, numbers in {STRONG: [398, 426, 434, 435, 436, 473, 474, 475, 477], LINKS: [610, 614, 616, 619, 620]}.items()
@@ -46,7 +46,7 @@ def examples(path: Path) -> list[tuple[int, str, str, str]]:
 
 
 def plain(html: str) -> str:
-    """The same HTML, whichever way its tags, quotes and notes are written."""
+    """The HTML in a normal form for tags, quotes and footnotes."""
     html = re.sub(r"\s*/>", ">", html)
     html = html.replace("&quot;", '"').replace("&#34;", '"').replace("&#39;", "'").replace("&#x27;", "'")
     html = re.sub(r'<sup class="footnote-ref"><a href="#fn-([^"]*)" id="fnref-([^"]*)" data-footnote-ref>', r'<sup><a href="#fn-\1" id="fnref-\2">', html)
@@ -59,9 +59,9 @@ def plain(html: str) -> str:
     return re.sub(r">\n<", "><", html).strip()
 
 
-# Our own syntax: options, a source, and its HTML or what's wrong with it. `usual` has the
-# directives of every site, and `components` shows the name, the line and the attributes of
-# each component.
+# Our own syntax: options, a source, and the HTML or the error message. With `usual`, the directives
+# of all sites are available, and with `components`, the name, the line and the attributes of each
+# component are printed.
 OWN = [
     ("usual", ":::tip\nSome *text*\n:::\nafter", '<aside class="callout tip" role="note"><p class="callout-title">Tip</p>\n      <p>Some <em>text</em></p>\n</aside><p>after</p>\n'),
     ("usual", "before\n:::info[A `label`]\n- a\n\n```\n:: x\n```\n:::", '<p>before</p>\n<aside class="callout info" role="note"><p class="callout-title">A <code>label</code></p>\n      <ul>\n<li>a</li>\n</ul>\n<pre><code>:: x\n</code></pre>\n</aside>'),
@@ -94,7 +94,7 @@ OWN = [
 ]
 
 
-# A text that's written as it is.
+# Text that is unchanged when it's written as Markdown again.
 SAME = """\
 # A _title_ with `code`
 
@@ -151,7 +151,7 @@ as it is
 [^why]: Because.
 """
 
-# Markdown, and how it's written.
+# Markdown, and how it's written again.
 WRITTEN = [
     ("a\nb\n===\n\nc `d`\n---\n### e #\n", "# a b\n\n## c `d`\n\n### e\n"),
     ("* a\n\n+ b\n\n1. c\n\n\n1) d\n", "- a\n\n* b\n\n1. c\n\n1) d\n"),
@@ -172,7 +172,7 @@ WRITTEN = [
 
 
 def converted(program: str, options: str, sources: list[str]) -> list[str]:
-    """The HTML of each source. One process does them all."""
+    """The HTML of each source, with a single process for all of them."""
     got = subprocess.run([program, "many", *options.split()], input="\0".join(sources).encode(), capture_output=True, timeout=60)
     if got.returncode:
         raise SystemExit(f"{program} {options} ended with {got.returncode}: {got.stderr.decode()}")
@@ -187,7 +187,7 @@ def different(what: str, source: str, expected: str, got: str) -> bool:
 
 
 def visible(html: str) -> str:
-    """The same HTML without the spaces, line breaks and empty paragraphs that nobody sees."""
+    """The HTML without spaces, line breaks and empty paragraphs that aren't visible."""
     html = plain(re.sub(r"\s+", " ", html))
     ends = "p|h[1-6]|li|td|th"
     html = re.sub(rf" ?(</?(?:{ends}|ul|ol|blockquote|table|thead|tbody|tr|pre|hr|section|br)\b[^>]*>) ?", r"\1", html)
@@ -196,11 +196,11 @@ def visible(html: str) -> str:
 
 
 def without_looseness(html: str) -> str:
-    """The same if it doesn't matter whether there's room between the items of a list."""
+    """The same without the distinction between tight and loose lists."""
     return re.sub(r"</?p>", "", re.sub(r"</p>\s*<p>", "¶", visible(html)))
 
 
-# What random texts are made of. Letters and spaces come more often than all else.
+# The parts of random texts. Letters and spaces are more frequent than all others.
 PARTS = [
     ["a", "b", "foo", "1", "12", "x y"],
     [" ", " ", " ", "\n", "\n", "\n\n", "\n> ", "\n- ", "\n  ", "\n    ", "\n1. ", "\n# ", "  \n", ""],
@@ -217,7 +217,7 @@ def random_texts(count: int) -> list[str]:
 
 
 def written_again(program: str, what: str, options: str, sources: list[str], seen: Callable[[str], str]) -> int:
-    """How many of these have another HTML once they're read, written and read again."""
+    """The number of sources with a different HTML after they're parsed, written and parsed again."""
     written = converted(program, f"{options} source", sources)
     pairs = zip(converted(program, options, sources), converted(program, options, written), strict=True)
     wrong = [(source, text, *map(seen, pair)) for source, text, pair in zip(sources, written, pairs, strict=True) if len({*map(seen, pair)}) > 1]
@@ -231,20 +231,21 @@ def main() -> int:
     program = sys.argv[1]
     failed = 0
     for suite, options in [("spec.txt", "commonmark"), ("spec.txt", "plain"), ("extensions.txt", "plain"), ("smart_punct.txt", "smart"), ("regression.txt", "plain")]:
-        # The specification has GitHub's additions too, each in a section that names it.
+        # The specification also contains GitHub's extensions, each in a section with the name of
+        # the extension.
         cases = [case for case in examples(SUITES / suite) if options != "commonmark" or not case[1]]
         expected = {number for (one, number), reason in EXPECTED.items() if one == suite and not (options == "commonmark" and reason == LINKS)}
         same = [case for case in cases if case[0] not in expected]
         results = converted(program, options, [source for _, _, source, _ in same])
         wrong = sum(different(f"{suite} {number} ({extensions})", source, expected, got) for (number, extensions, source, expected), got in zip(same, results, strict=True))
-        print(f"{suite} ({options}): {len(same) - wrong} passed, {wrong} failed, {len(cases) - len(same)} differ on purpose")
+        print(f"{suite} ({options}): {len(same) - wrong} passed, {wrong} failed, {len(cases) - len(same)} are different on purpose")
         failed += wrong
     wrong = 0
     for options in sorted({options for options, _, _ in OWN}):
         cases = [(source, expected) for one, source, expected in OWN if one == options]
         results = converted(program, options, [source for source, _ in cases])
         wrong += sum(different(options, source, expected, got) for (source, expected), got in zip(cases, results, strict=True))
-    print(f"our own additions: {len(OWN) - wrong} passed, {wrong} failed")
+    print(f"our own syntax: {len(OWN) - wrong} passed, {wrong} failed")
     failed += wrong
     for options in ["plain", "commonmark"]:
         for suite in ["spec.txt", "extensions.txt", "regression.txt", "smart_punct.txt"]:
