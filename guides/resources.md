@@ -36,10 +36,11 @@ maratus schema
 ```
 
 A resource needs an `id`, a `version`, and a string column that serves as the
-title of a row. Every change increments the version. A change also contains the
-version that the person has seen, which is how Maratus detects that two people
-are editing the same row. `AUTOINCREMENT` prevents SQLite from reusing the ID of
-a deleted row.
+title of a row. Every action that changes a row increments its version, and
+contains the version that the person has seen. This is how Maratus detects that
+two people are editing the same row. If a statement of yours changes such a row,
+it has to increment the version as well. `AUTOINCREMENT` prevents SQLite from
+reusing the ID of a deleted row.
 
 ## The declaration
 
@@ -84,7 +85,7 @@ configure an input:
 
 | Function | Effect |
 | --- | --- |
-| `needed`, `up-to`, `email`, `that` | validate the input. Without `up-to`, a string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field |
+| `needed`, `up-to`, `email`, `that` | validate the input. A string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field, and `up-to` sets a lower limit |
 | `explained` | sets the message for a violated constraint of the table, or for a [trigger](databases.md#database-failures) |
 | `shaped` | selects a field for Markdown, for several lines or for a picture |
 | `labelled`, `with-help`, `starting` | set the labels of the options, a help text below the label, and the initial value in the form for a new row |
@@ -92,7 +93,7 @@ configure an input:
 | `searched` | includes the column in the search, as well as the title |
 | `filtered`, `tallied` | let people filter the list by a value of the column. `tallied` also displays the number of rows for each value above the list |
 | `rising`, `falling` | sort the list by this column by default. Without them, it's sorted by title |
-| `only-in ["lend"]`, `only-shown` | determine which actions ask for the input in their form. By default, these are `add` and `edit` |
+| `only-in ["lend"]`, `only-shown` | determine which actions ask for the input in their form. By default, these are `edit` and `new`, the action that `add` creates |
 
 `stamped "Changed" book.changed-at` would declare a timestamp that every action
 updates when it adds or changes a row. Forms have a field for dates, but none
@@ -296,16 +297,16 @@ list can be filtered by a person, as in `/publications?authors=12`.
 
 People choose the authors in the form of a publication. The page of a person
 only displays their publications. `found-by` names the input on the other side
-of the relationship. If a person has more publications than the page displays,
-it links to the filtered list:
+of the relationship. That input has to be `filtered`, because the page links to
+the filtered list if a person has more publications than it displays:
 
 ```cinch
   , linked "publications" "Publications" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors"
 ```
 
 The foreign key determines what happens to other rows when a row is deleted.
-With `ON DELETE CASCADE` they're deleted as well. Without it, the deletion
-fails, and the page says that other rows still refer to this one.
+With `ON DELETE CASCADE` they're deleted as well. Without an `ON DELETE` clause,
+the deletion fails, and the page says that other rows still refer to this one.
 
 The titles of rows that somebody can't see are hidden from them in lists and in
 select fields. If an author is hidden, the form of the publication doesn't
@@ -376,9 +377,10 @@ into a page for the current user:
 ```
 
 The name of a resource is also the topic of its messages. A page of yours with
-`topics = \_ -> ["books"]` receives a message after every change to a book,
-whoever makes it and on whichever page. `topic-of "books" id` is the topic of a
-single book, which that book's own page subscribes to.
+`topics = \_ -> ["books"]` receives a message after every action that changes a
+book, whoever performs it and on whichever page. Statements of yours don't send
+messages. `topic-of "books" id` is the topic of a single book, which that book's
+own page subscribes to.
 
 [maratus/resource/pages](../src/maratus/resource/pages.cinch) exports `visited`
 and other functions for custom pages. `notice-part` displays the result of an

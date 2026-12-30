@@ -15,7 +15,9 @@ maratus new --code
 
 The first command creates a site from Markdown. `maratus new --code` adds a
 program that builds the same site and leaves the content unchanged. It works in
-the folder of any such site. `maratus new NAME --code` does both in one step.
+the folder of any such site. The program doesn't use `layout.html`, so if your
+site has one, move your changes to `src/layout.cinch`. `maratus new NAME --code`
+does both in one step.
 
 | File | Contents |
 | --- | --- |
@@ -167,7 +169,8 @@ contains the other decoders. `shown-date` and `shown-number` from
 
 ## Validation errors
 
-A build reports all problems at once, with their files and lines:
+A build reports all errors in the frontmatter at once, with their files and
+lines:
 
 ```markdown title="content/recipes/roast.md"
 ---
@@ -193,8 +196,8 @@ rm content/recipes/roast.md
 
 ## Changing the layout
 
-`layout` in `src/layout.cinch` returns the HTML document around an article. This
-change replaces the footer:
+In `src/layout.cinch`, `layout` returns the HTML document around each page, and
+`slides` the one around a slide deck. This change replaces the footer:
 
 ```diff title="src/layout.cinch"
 -      <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
@@ -275,10 +278,11 @@ database. `setting.drafts` is true if the build includes drafts, and
 `as-they-are "public"` copies the files of a folder under their own names.
 `folder` from [maratus/assets](../src/maratus/assets.cinch) adds a hash of the
 content to each file name, as in `/assets/site.8f4ce896.css`, so that browsers
-can cache the files indefinitely. `address` returns the address of a file by its
-original name, and reports a problem if there's no such file. For scripts that
-Vite bundles, use [maratus/vite](../src/maratus/vite.cinch), which [JavaScript
-and WebAssembly](javascript.md) describes.
+can cache the files indefinitely. In `maratus dev`, the files keep their own
+names. `address` returns the address of a file by its original name, and reports
+a problem if there's no such file. For scripts that Vite bundles, use
+[maratus/vite](../src/maratus/vite.cinch), which [JavaScript and
+WebAssembly](javascript.md) describes.
 
 ## Outputs
 
@@ -293,7 +297,7 @@ percent-encoded as in a link: the address of `/für dich/` is
 | `File ADDRESS BYTES` | a file with this content |
 | `Copy ADDRESS FILE` | a copy of a file |
 | `Moved ADDRESS OTHER` | a page that redirects from an old address to a new one |
-| `From ADDRESS FILE LINKS` | no output. It records the source file of a page, and the line of each link in it |
+| `From ADDRESS FILE LINKS` | no file. It records the source file of a page, and the line of each link in it |
 
 A broken link on any page fails the build. `found.files` contains the images
 that the articles use and a `From` for each article, so the error names the
@@ -333,8 +337,8 @@ watches = ["../recipes"]
 ## Running a step after the build
 
 `site` returns a record whose field `finish` is a function. `maratus build`
-calls it with the output folder once all files are written. This example runs a
-search indexer:
+calls it with the output folder once all files are written. In this example,
+`index` is a function of yours that runs a search indexer:
 
 ```cinch skip
 main = program ({ ..site make, finish = \folder -> index folder })
@@ -344,7 +348,7 @@ main = program ({ ..site make, finish = \folder -> index folder })
 
 `maratus test` compiles and runs the [programs in `tests`](testing.md). The one
 in this project reads the site's own content and checks that the front page
-links to it. It needs the new decoder too:
+links to the latest articles. It needs the new decoder too:
 
 ```diff title="tests/pages.cinch"
 -import maratus/articles (articles)

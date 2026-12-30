@@ -9,8 +9,9 @@ cd garden
 maratus dev
 ```
 
-`maratus new` creates three starter files. The development server runs at
-`http://localhost:4000` and reloads the page when you save a file.
+`maratus new` creates two pages, and `site.toml` with the settings of the site.
+The development server runs at `http://localhost:4000` and reloads the page when
+you save a file.
 
 ## Pages
 
@@ -47,17 +48,17 @@ The frontmatter is YAML, and every field is optional:
 
 | Field | Description |
 | --- | --- |
-| `title` | the page title. Defaults to the first heading, then to the file name |
+| `title` | the page title. Defaults to a `#` heading at the start of the text, then to the file name |
 | `description` | a summary for lists, feeds and search engines |
-| `date`, `updated` | the publication date and the date of the last change. Pages with a `date` appear on the front page and in the feeds, newest first |
+| `date`, `updated` | the publication date and the date of the last change. The front page lists the ten newest pages with a `date` below the content of `index.md`, and the feeds contain the twenty newest |
 | `tags` | a list of tags. Each tag has an index page, such as `/tags/soil/` |
-| `draft: true` | publishes the page in `maratus dev` only |
+| `draft: true` | omits the page from `maratus build`, unless you add `--drafts`. `maratus dev` displays it |
 | `menu: false` | omits the page from the navigation menu |
 | `unlisted: true` | omits the page from the menu, lists, feeds and sitemap, and tells search engines not to index it. Anybody with the URL can open it |
 
 The navigation menu links to the top-level pages and folders of `content`. A
-folder without an `index.md` gets a generated index page. For the supported
-syntax, see [Markdown features](markdown.md).
+folder without an `index.md`, including `content` itself, gets a generated index
+page. For the supported syntax, see [Markdown features](markdown.md).
 
 ## Links and images
 
@@ -130,8 +131,8 @@ dist: … pages and … other files, … changed, … removed, in … ms
 Configure the server to return `404.html` for missing pages. Links start with
 `/`, so the site has to be at the root of its host, not below a path.
 
-A build only writes the files that have changed, and deletes files that no
-longer belong to the site. `maratus serve` serves `dist` as it is.
+A build only writes the files that have changed, and deletes files of an earlier
+build that no longer belong to the site. `maratus serve` serves `dist` as it is.
 
 ## Styles
 
@@ -197,7 +198,7 @@ The template language is that of [Go](https://pkg.go.dev/text/template),
 including conditions: `{{if eq .address $.here}}aria-current="page"{{end}}`
 marks the menu entry of the current page. Inside `{{range …}}`, the page's own
 values need a `$` prefix, as in `{{$.title}}`. Slides don't use `layout.html`.
-To style them, add a [deck.css](decks.md#custom-styles).
+To style them, add [`public/deck.css`](decks.md#custom-styles).
 
 ```sh
 maratus build

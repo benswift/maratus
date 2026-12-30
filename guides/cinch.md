@@ -130,8 +130,9 @@ A function that performs effects lists them in its type, as in `[IO, STM] Int`.
 pages of an application share. `price` lists no effects, so it always returns
 the same result for the same order, and you can test it without a server.
 
-The prelude's `map` and `filter` only accept functions without effects. For the
-others, use `each` from [maratus/each](../src/maratus/each.cinch):
+The prelude's `map` and `filter` only accept functions without effects. To call
+a function with effects for each item of a list, use `each` from
+[maratus/each](../src/maratus/each.cinch):
 
 ```cinch
 marks: List String -> [IO] List I64
@@ -204,8 +205,9 @@ ok      no soups
 3 passed
 ```
 
-The compiler stops at the first error, and reports the type that it found and
-the type that it needs. In this example, the `?` of `count <-?` is missing:
+The compiler stops at the first error. For a type error, it reports the type
+that it found and the type that it needs. In this example, the `?` of
+`count <-?` is missing:
 
 ```sh fails
 perl -pi -e 's/count <-\?/count <-/' src/orders.cinch

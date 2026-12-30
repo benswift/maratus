@@ -45,8 +45,8 @@ frontmatter](static-site.md#pages). `title` defaults to the first heading. Feeds
 contain the description of a deck and omit its slides.
 
 A line with `---` starts a new slide. The URL contains the number of the current
-slide, so `/sourdough/#/3` links to the third one. Links and images work as in
-any other Markdown file.
+slide, or its ID if it has one, so `/sourdough/#/3` links to the third slide.
+Links and images work as in any other Markdown file.
 
 ## Slide layout
 
@@ -166,7 +166,8 @@ One sentence to take home
 
 ### Directives
 
-A comment on a line of its own sets an option of the slide that contains it:
+A comment with a blank line before and after it sets an option of the slide that
+contains it:
 
 | Directive | Effect |
 | --- | --- |
@@ -241,7 +242,7 @@ edda@example.org
 | <kbd>G</kbd> | opens a field for a slide number |
 | <kbd>B</kbd> | turns the screen black, and back |
 | <kbd>W</kbd> | opens a whiteboard. It keeps its drawing until you clear it with <kbd>C</kbd> |
-| <kbd>Shift</kbd> <kbd>W</kbd> | lets you draw on the slide. Closing it discards the drawing |
+| <kbd>Shift</kbd> <kbd>W</kbd> | lets you draw on the slide. Pressing it again ends this, and discards the drawing |
 | <kbd>T</kbd> | displays the time in a corner |
 | <kbd>?</kbd> | lists all shortcuts |
 
@@ -299,9 +300,10 @@ everything-handout.pdf: 10 slides, … kB
 has working links and an outline of the headings, and large photos are scaled
 down.
 
-These commands need Chrome or Chromium. Set `CHROME` to its path if they don't
-find it. On systems that don't allow Chrome's sandbox, such as Ubuntu, they run
-it without one, so only open slides that you trust.
+`maratus slides check` and `maratus slides print` need Chrome or Chromium. Set
+`CHROME` to its path if they don't find it. On systems that don't allow Chrome's
+sandbox, such as Ubuntu, they run it without one, so only open slides that you
+trust.
 
 ## Exporting to Markdown
 
@@ -351,9 +353,10 @@ image.
 
 The default theme is in [cascade
 layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), so your rules
-take precedence regardless of specificity. It has the same colours as the
-default theme for pages. Its custom properties are at the top of
-[look.css](../client/decks/look.css), and those of the whiteboard are in
+take precedence regardless of specificity. The exceptions are Reveal's own
+elements, such as the progress bar and the list of shortcuts. The theme has the
+same colours as the default theme for pages. Its custom properties are at the
+top of [look.css](../client/decks/look.css), and those of the whiteboard are in
 [board.js](../client/decks/board.js).
 
 Slides follow the colour scheme of the system that displays them.

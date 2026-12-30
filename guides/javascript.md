@@ -13,10 +13,11 @@ A file in `public` keeps its name, so `public/clock.js` is served at
 <script type="module" src="/clock.js"></script>
 ```
 
-In a site with a program, [maratus/assets](../src/maratus/assets.cinch) can add
-a content hash to the name of the file, as long as the script doesn't import
-others. On a live page, use a [hook](live-application.md#javascript-hooks) to
-run code when an element is added, updated or removed.
+In a site with a program, [maratus/assets](../src/maratus/assets.cinch) can
+publish the files of another folder with a content hash in their names,
+including scripts that don't import others. On a live page, use a
+[hook](live-application.md#javascript-hooks) to run code when an element is
+added, updated or removed.
 
 ## Using Vite
 
@@ -185,8 +186,8 @@ including types for TypeScript and native tests of a module.
 
 ## Rebuilding after a change
 
-Vite can rebuild its output after each change. `maratus dev` in another terminal
-then reloads the page:
+In the folder `client`, this command rebuilds the output after each change.
+`maratus dev` in another terminal then reloads the page:
 
 ```sh skip
 pnpm exec vite build --watch

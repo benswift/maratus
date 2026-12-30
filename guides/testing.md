@@ -86,12 +86,12 @@ clicked at the same moment.
 | `click "Add"` | clicks a link or a button |
 | `click-nth "Edit" 2` | clicks the second one with this label |
 | `fill "Name" "Ada"`, `choose "Role" "Editor"`, `tick "Draft"`, `untick "Draft"` | changes the field with this label |
-| `enter` | presses Enter in the last field |
+| `enter` | presses Enter in the field that was filled in last |
 | `reload` | reloads the page |
 | `disconnect`, `reconnect` | closes the connection of a live page, or opens a new one |
 | `meanwhile "Edda votes" (\_ -> …)` | runs a function, and sends the messages that it returns |
 | `sees "words"`, `sees-no "words"` | checks that the page contains this text, or that it doesn't |
-| `reads "li" ["Soup", "Salad"]` | checks the text of all elements that match a CSS selector, or the value if they are fields |
+| `reads "li" ["Soup", "Salad"]` | checks that the elements that match a CSS selector have exactly these texts, in this order. For fields, it checks their values |
 | `at "/people/"`, `titled "People"`, `answers 404` | checks the address, the title or the status |
 | `within "nav" [STEPS]`, `beside "Ada" [STEPS]` | performs the steps in one part of the page, or in the row that contains this text |
 
@@ -105,9 +105,9 @@ the possible steps in every order, up to a number of steps, and checks the pages
 after each one. With the settings in `usual`, two people open the page at `/`,
 click everything on it, lose their connection and reconnect.
 
-The check `up-to-date` compares an open page with the page that a new visitor
-gets. For this poll it only compares the list, because the input in the form
-belongs to each page.
+The check `up-to-date` compares an open page with the one that the same person
+would get by reloading it. In this test it only compares the list, because the
+input in the form belongs to each page.
 
 To see it detect an error, change the page so that it reads the votes itself
 after a vote and sends no message:
@@ -138,11 +138,14 @@ An `Exploration` has these fields, and `usual` contains a default for each:
 | Field | Meaning |
 | --- | --- |
 | `people` | the people, and the first steps of each one |
-| `steps` | the steps that any of them can perform next, besides clicking. A step that is never possible fails the test |
+| `steps` | the steps that any of them can perform next, besides clicking |
 | `clicks` | whether they click every link and button |
 | `always` | the checks after each step |
 | `longest` | the maximum length of a sequence |
 | `most` | the maximum number of states. If there are more, the result says so, as in `the first 1000 states up to 4 steps` |
+
+A step or a check that is never possible fails the test, unless the search has
+stopped at `most`.
 
 Two sequences lead to the same state if everybody's page has the same HTML
 afterwards, and would also have the same HTML after a reload.

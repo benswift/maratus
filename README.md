@@ -21,8 +21,8 @@ several seconds. The [roadmap](ROADMAP.md) has the planned work.
 
 ## Setup
 
-You need Git, [mise](https://mise.jdx.dev/), and a C library and linker (`lld`
-is only needed for WebAssembly):
+You need Git, curl, [mise](https://mise.jdx.dev/), and a C library and linker
+(`lld` is only needed for WebAssembly):
 
 ```sh
 sudo apt install build-essential lld   # Ubuntu 26.04
@@ -41,8 +41,8 @@ mise run setup
 The first `mise run setup` takes several minutes. It builds the Cinch compiler
 in `~/.cache/cinch-toolchains`, compiles Maratus as a library so your programs
 compile faster, and builds `maratus` and its companion commands. Sourcing
-`env.sh` adds the compiler and commands to `PATH` for the current shell, so run
-it in each new terminal.
+`env.sh` adds the compiler and commands to `PATH` for the current shell, so
+source it in this folder in each new terminal.
 
 ## A first site
 

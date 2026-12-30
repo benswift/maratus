@@ -156,11 +156,11 @@ show-poll now = html!{
 statements in `statements.sql`. A statement with one parameter takes it as an
 argument, and a statement with several takes a record. A nullable column is an
 `Option`. An `Id Choice` can't be passed where the ID of another table is
-expected. If a statement changes and the code that uses it doesn't, the program
-no longer compiles. The module also contains the SQL comments above tables,
-columns and statements. Statements that select the same columns can share a row
-type: with the line `-- row: listed` below its name, a statement returns rows of
-the type `ListedRow`.
+expected. If the parameters or columns of a statement change, code that still
+uses the old ones no longer compiles. The module also contains the SQL comments
+above tables, columns and statements. Statements that select the same columns
+can share a row type: with the line `-- row: listed` below its name, a statement
+returns rows of the type `ListedRow`.
 
 `query` returns a list of rows. `query-one` returns the first row, or
 `Err NotFound` if there is none, which suits the row that an address refers to.
@@ -209,9 +209,9 @@ constraint with this name has the same result, and so does a trigger with
 `RAISE EXCEPTION 'booking_overlap'`.
 
 The page of the poll [displays a message](live-application.md#failures) for each
-of these failures. The code only handles `Taken` itself, to display a message
-beside the field. If somebody opens the page while the database is `Away` or
-`Busy`, the status is 503.
+of these failures. The poll's own code only handles `Taken`, to display the
+message beside the field. If somebody opens the page while the database is
+`Away` or `Busy`, the status is 503.
 
 In your own code, `what-to-say` returns a message for people, and `explain`
 returns one for the log. The second one can contain values from the statement,
@@ -255,11 +255,11 @@ LEFT JOIN person ON person.id = speaker.person_id AND may_see(person.id)
 WHERE talk.event_id = :event AND may_see(talk.id)
 ```
 
-`may_see` has to filter every row of its table. Put it in the `WHERE` clause, or
-in the `ON` clause of the join that adds the table, and combine it with other
-conditions by `AND`. A table with neither `may_see` nor an `-- open:` line is an
-error. This includes the tables in subqueries, and each occurrence of a table
-that's used twice. A view only supports the `-- open:` line.
+Every row of the table has to pass `may_see`. Put the condition in the `WHERE`
+clause, or in the `ON` clause of the join that adds the table, and combine it
+with other conditions by `AND`. A table with neither `may_see` nor an `-- open:`
+line is an error. This includes the tables in subqueries, and each occurrence of
+a table that's used twice. A view only supports the `-- open:` line.
 
 The program passes a function that returns the condition for each table, as in
 `query db (programme sees event)`. With [resources](resources.md), `policies`
@@ -368,8 +368,8 @@ ok      every list is up to date (all … states up to 3 steps)
 ## PostgreSQL
 
 The folder that contains the migrations determines which database a project
-uses. To run the poll on PostgreSQL, write its migration with PostgreSQL's
-types. The statements stay the same:
+uses. To run the poll on PostgreSQL, replace its two migrations with this one,
+which uses PostgreSQL's types. The statements stay the same:
 
 ```sh
 rm -r migrations/sqlite

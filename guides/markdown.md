@@ -105,12 +105,12 @@ video one = html!{<iframe src={"https://www.youtube-nocookie.com/embed/" <> one.
 
 `use.given` contains the attributes, which the decoders for frontmatter can
 read. `content` is the rendered HTML between the opening and closing tags.
-`usual use content` renders the callouts, and reports a problem for any other
-name. A site without a program supports only the callouts.
+`usual use content` renders the callouts and the collapsed sections, and reports
+a problem for any other name. A site without a program supports only these.
 
 ## Transforming documents
 
-`maratus/markdown` parses a file into a tree.
+`maratus/markdown` parses Markdown into a tree.
 [maratus/markdown/tree](../src/maratus/markdown/tree.cinch) defines the types of
 that tree, and functions that traverse it. `each-block` replaces every block
 with a list of blocks, and `each-inline` does the same for inline content. This

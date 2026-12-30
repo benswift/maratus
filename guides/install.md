@@ -3,7 +3,7 @@
 Maratus runs on Linux (x86-64 and ARM) and on macOS (Apple silicon). Continuous
 integration tests it on Ubuntu 26.04 and macOS 26.
 
-You need Git, [mise](https://mise.jdx.dev/), and a C library and linker:
+You need Git, curl, [mise](https://mise.jdx.dev/), and a C library and linker:
 
 ```sh skip
 sudo apt install build-essential   # Ubuntu 26.04
@@ -23,8 +23,8 @@ mise run setup
 
 `mise run setup` builds the Cinch compiler, compiles Maratus as a library, and
 builds the `maratus` command. The first run takes several minutes. Sourcing
-`env.sh` adds `maratus` and the compiler to `PATH` for the current shell, so
-source it in each new terminal.
+`env.sh` adds `maratus` and the compiler to `PATH` for the current shell. In
+each new terminal, source it in this folder before you change to your project.
 
 ## Creating a project
 
@@ -45,12 +45,16 @@ All of them use the same commands:
 | `maratus dev` | runs a development server, which rebuilds the project and reloads the page after a change |
 | `maratus build` | builds a site into `dist`, or an application into `build/dev` |
 | `maratus serve` | serves the built site, or runs the application |
-| `maratus check` | compiles the project and reports errors, without writing the site |
+| `maratus check` | reports errors in the program, the content and the links, without writing the site |
 | `maratus test` | compiles and runs the programs in `tests` |
 
-You can leave `maratus dev` running while you use the others.
-`maratus COMMAND --help` lists the options. With `--release`, `build`, `serve`
-and `test` compile an optimised program, which takes a minute or two.
+You can leave `maratus dev` running while you use the others. `maratus serve`
+uses the same port, 4000, unless you choose another one with `--port`.
+`maratus COMMAND --help` lists all options.
+
+With `--release`, `maratus build` and `maratus test` compile an optimised
+program, which takes a minute or two. For an application,
+`maratus serve --release` runs it, and `build/release` contains it.
 
 `maratus slides` checks, prints and exports [slides](decks.md), `maratus schema`
 and `maratus postgres` work with [databases](databases.md), and `maratus docs`

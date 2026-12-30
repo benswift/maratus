@@ -59,8 +59,9 @@ SELECT id, name, role FROM account WHERE id = :id AND active;
 
 A page that's wrapped in `visited` runs this statement again for each event and
 each message. If the session has ended or the account isn't active any more, the
-browser is redirected to `/sign-in`. A new role applies at once, even to pages
-that are already open.
+browser is redirected to `/sign-in`. A new role applies from the next event. If
+an admin changes it at `/accounts`, the open pages of that person update at
+once.
 
 `members` connects the statement to the framework:
 
@@ -171,8 +172,8 @@ Send the link to `one.email`. The address that somebody enters can differ from
 it in case, and some mail servers treat that as another mailbox.
 
 The response is the same whether or not the address has an account, so nobody
-can use this page to find out who has one. Limit how many emails it sends before
-you publish it.
+can use this page to find out who has one. Before you publish this page, limit
+how many emails it can send.
 
 Match a public page before the call of `signed-in`:
 
@@ -232,16 +233,18 @@ ok      and vote after opening it
 ```
 
 `tests/lunch.cinch` uses a shortcut for tests with many people. It adds a route
-such as `/as/2`, which calls `begin` to sign somebody in without any check.
+such as `/as/2`, which calls `begin` to sign somebody in without a password or a
+link.
 
 ## Custom authentication
 
 `begin` also connects an application to another way of signing in, such as a
 university's identity provider. It creates a session for the account that you
-pass to it, and redirects the browser. `begin` checks that the account is active
-and nothing else, so your code has to authenticate the person first. An ID or an
-email address in a form or a header proves nothing, because anybody can send
-one. The signed token of an identity provider does:
+pass to it, if that account is active, and redirects the browser. It doesn't
+check who the person is, so your code has to authenticate them first. An ID or
+an email address in a form or a header proves nothing, because anybody can send
+one. The signed token of an identity provider does, once your code has verified
+its signature, audience and expiry:
 
 ```cinch skip
 -- | The identity provider redirects the browser to this route with a token.
@@ -252,8 +255,8 @@ returning db request = do
   begin members db request person.id "/"
 ```
 
-To replace the framework's page with your own, match `/sign-in` in `answer`
-before the call of `signed-in`. The [admin
+To replace the framework's sign-in page with your own, match `/sign-in` in
+`answer` before the call of `signed-in`. The [admin
 example](../examples/admin/README.md#accounts) does this for its demonstration,
 in which everybody can choose who they are.
 
@@ -265,14 +268,17 @@ in which everybody can choose who they are.
    [packages/accounts](../packages/accounts/migrations/postgres/0001-accounts.sql),
    and give it the next number. You can change the roles in the table `account`
    and add columns. Maratus needs its columns `id`, `name`, `email` and
-   `active`, and the other tables unchanged.
-2. Add the statement `member`, and call `signed-in` in `answer`. The statement
+   `active`, its index and its trigger, and the other tables unchanged.
+2. Insert the first account in a migration, as [the
+   template](../templates/accounts/migrations/sqlite/0002-lunch.sql) does.
+3. Add the statement `member`, and call `signed-in` in `answer`. The statement
    needs another name if the database has a table called `member`.
-3. In `src/main.cinch`, import `start` from `maratus/accounts` instead of
-   `maratus/program`, and pass it the database. This version of `start` prints
-   the first link and supports the command `link`.
-4. Call the resource for the accounts `accounts`. Its messages then reach the
-   open pages of the person whose account has changed.
+4. In `src/main.cinch`, import `start` from `maratus/accounts` instead of
+   `maratus/program`, and pass it the database. This version of `start` prints a
+   link for the first account, and supports the command `link`.
+5. If you add a resource for the accounts, call it `accounts`, and keep the
+   column `version`. Its messages then reach the open pages of the person whose
+   account has changed.
 
 ## Deployment
 
@@ -290,10 +296,10 @@ canteen.example.org {
 }
 ```
 
-The header
+Browsers that have received the header
 [`Strict-Transport-Security`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security)
-tells browsers to use only HTTPS for this host, here for a year. Without it,
-somebody who controls a person's network can impersonate the site at `http://`.
+use only HTTPS for this host, here for a year. Without it, somebody who controls
+a person's network can impersonate the site at `http://`.
 
 A phone needs HTTPS too. To try a passkey on one during development, use a
 tunnel or a proxy with a certificate.
@@ -306,8 +312,8 @@ domain, people need a new link.
 - **Sessions** last for 14 days, which the field `days` of `Accounts` changes.
   The cookies are `HttpOnly` and `SameSite=Lax`. Over HTTPS they're also
   `Secure` and have the prefix `__Host-`, so that other hosts of the same domain
-  can't set them. The database only contains SHA-256 digests of sessions and
-  links, so nobody can sign in with a copy of it.
+  can't set them. The database stores sessions and links as SHA-256 digests, so
+  a copy of it contains none that work.
 - **`/account`** asks people to sign in again if they last did so more than 20
   minutes ago. "Sign out everywhere else", a new password, and removing a
   password or a passkey end all sessions and links of the account. The current
@@ -320,10 +326,10 @@ domain, people need a new link.
   with the parameters that OWASP recommends.
 - **Guessing** is limited per account. After five wrong passwords, Maratus
   accepts no password for the account for 30 seconds, and after each further one
-  for twice as long, up to an hour. After a hundred, the password no longer
-  works, and the person has to sign in another way and choose a new one. The
-  server also hashes at most 50 passwords in ten seconds, because hashing blocks
-  all other requests. Somebody who guesses can therefore block passwords for
-  others, but not passkeys or links.
+  for twice as long, up to an hour. After a hundred wrong passwords in a row,
+  the password no longer works, and the person has to sign in another way and
+  choose a new one. The server also hashes at most 50 passwords in ten seconds,
+  because hashing blocks all other requests. Somebody who guesses can therefore
+  block passwords for others, but not passkeys or links.
 - **Unknown email addresses** get the same response as wrong passwords, after
   the same time.

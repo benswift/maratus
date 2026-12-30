@@ -185,17 +185,17 @@ LiveView](https://phoenix-live-view.hexdocs.pm/bindings.html):
 | `phx-keydown`, `phx-window-keydown` | when a key is pressed in the element, or anywhere in the window |
 
 `event.name` is the value of the attribute. `field "name" event` returns the
-form field with this name, or the value of the attribute `phx-value-name`, and
-`event.fields` contains all of them. `_target` is the name of the field that has
-changed, received or lost focus, and `key` is the key of a keyboard event. A
-browser can send any event, whether or not the page has a button for it, so
-`event` has to check what the person is allowed to do.
+value of the form field with this name, or of the attribute `phx-value-name`.
+`event.fields` contains all names and values. `_target` is the name of the field
+that has changed, received or lost focus, and `key` is the key of a keyboard
+event. A browser can send any event, whether or not the page has a button for
+it, so `event` has to check what the person is allowed to do.
 
 A button with `phx-disable-with="Adding…"` displays this text and ignores
 further clicks until the server has responded.
 
 Event names are strings, so the compiler doesn't detect a misspelt one. A
-[story](testing.md#stories) that clicks the button does.
+[story](testing.md#stories) that clicks the button and checks the result does.
 
 ## Forms
 
@@ -210,7 +210,7 @@ same text without surrounding spaces. While somebody is typing, that update
 waits until they leave the field or submit the form. In a form without
 `phx-change`, the fields keep their input until the form is submitted, or until
 the server sends a different `value` than before. An `<input>` without a `value`
-attribute always keeps its input.
+attribute always keeps its input, unless it's a checkbox or a radio button.
 
 An event from a form contains the values of all its fields. If others can change
 the same data, some of these values can be older than the server's. The event
@@ -222,8 +222,8 @@ its fields. With `phx-unsaved="yes"` on the form, the browser asks for
 confirmation before somebody leaves the page. Render `"no"` once everything in
 it is saved.
 
-After the response to `phx-submit`, the focus moves to the field with
-`autofocus`, such as the first one with an error.
+After the response to `phx-submit`, the focus moves to the field of this form
+that has `autofocus`, such as the first one with an error.
 
 A hidden field can hold data about the field beside it, such as the version of
 the text that somebody has edited. It keeps its value until the server has
@@ -257,8 +257,9 @@ doesn't respond. `<-?` returns early with the first one:
 ```
 
 After a failed event, the page keeps its state and the input in its fields, and
-displays an error message until the next event. The log contains the details.
-You only need to handle a failure yourself if you have a more helpful message.
+displays an error message until the next event. If the database or the program
+is at fault, the log contains the details. You only need to handle a failure
+yourself if you have a more helpful message.
 
 Your own checks can return one of these failures:
 
@@ -273,9 +274,10 @@ If `news` returns one of these, the browser reloads the page. After any other
 failure of `news`, the page says that it may be out of date, and the server
 tries again every few seconds.
 
-The messages are in a `<p class="alert" role="alert">` after the rest of the
-page. `theme.css` positions it at the bottom of the window. A page that has been
-disconnected for two seconds displays a message there as well.
+The page displays these error messages in a `<p class="alert" role="alert">`
+after its other content. `theme.css` positions it at the bottom of the window. A
+page that has been disconnected for two seconds displays a message there as
+well.
 
 ## Routes and the layout
 
@@ -369,11 +371,11 @@ is removed. `disconnected` and `reconnected` run when the connection changes. In
 all of them, `this.el` is the element, and
 `this.pushEvent("vote", { name: "Soup" })` sends an event.
 
-An attribute that a script has set stays until the server changes the same
-attribute. A `<details>` that somebody has opened therefore stays open. Elements
-that a script adds, such as those of a map, an editor or a player, are removed
-by the next update unless their container has `phx-update="ignore"`, which
-excludes it from updates:
+An attribute that the browser or a script has set stays until the server changes
+the same attribute. A `<details>` that somebody has opened therefore stays open.
+Elements that a script adds, such as those of a map, an editor or a player, are
+removed by the next update unless their container has `phx-update="ignore"`,
+which excludes it from updates:
 
 ```html
     <div id="own" phx-update="ignore"><input id="mine"></div>
