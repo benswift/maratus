@@ -1,7 +1,8 @@
 // Downloads files that are bigger than what a server keeps for one browser, quickly, slowly and
 // halfway: node downloads.mjs PROGRAM
 //
-// PROGRAM is tests/programs/downloads.cinch. It drops whoever takes nothing for two seconds.
+// PROGRAM is tests/programs/downloads.cinch. It drops whoever takes nothing for two seconds, unless
+// it's told to be patient.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -24,11 +25,16 @@ fs.writeFileSync(path.join(folder, "shorter.bin"), big);
 fs.closeSync(fs.openSync(path.join(folder, "huge.bin"), "w"));
 fs.truncateSync(path.join(folder, "huge.bin"), 2_000_000_000);
 
-const server = spawn(process.argv[2], [folder], { stdio: ["ignore", "pipe", "inherit"] });
-process.once("exit", () => { server.kill(); fs.rmSync(folder, { recursive: true, force: true }); });
-const address = String(await new Promise((done) => server.stdout.once("data", done))).trim();
+/** Starts the program, and says where it is. */
+async function start(...options) {
+  const server = spawn(process.argv[2], [folder, ...options], { stdio: ["ignore", "pipe", "inherit"] });
+  process.once("exit", () => server.kill());
+  return { server, address: String(await new Promise((done) => server.stdout.once("data", done))).trim() };
+}
+process.once("exit", () => fs.rmSync(folder, { recursive: true, force: true }));
+const { server, address } = await start();
 const port = Number(new URL(address).port);
-const memory = () => Math.round(Number(execFileSync("ps", ["-o", "rss=", "-p", server.pid])) / 1024);
+const memory = (server) => Math.round(Number(execFileSync("ps", ["-o", "rss=", "-p", server.pid])) / 1024);
 const open = () => (fs.existsSync("/proc/self/fd") ? fs.readdirSync(`/proc/${server.pid}/fd`).length : 0);
 
 let failed = 0;
@@ -90,10 +96,15 @@ for (const [range, from, to] of [["1000-1999", 1000, 2000], ["-5", 29_999_995, 3
 }
 
 {
-  // With few processors, this program can't take something from each of 50 every two seconds.
-  const count = os.availableParallelism() < 12 ? 10 : 50;
-  const all = await Promise.all(repeat(count, () => fetch(`${address}/big.bin`).then((answer) => answer.arrayBuffer())));
-  check(`${count} at once`, all.every((body) => digest(Buffer.from(body)) === digest(big)), `${memory()} MB in the server`);
+  // On a busy computer, this program doesn't take something from each of them every two seconds.
+  const patient = await start("patient"), whole = digest(big);
+  const all = await Promise.all(repeat(50, async () => {
+    const hash = crypto.createHash("sha256");
+    for await (const part of (await fetch(`${patient.address}/big.bin`)).body) hash.update(part);
+    return hash.digest("hex");
+  }));
+  check("50 at once", all.every((one) => one === whole), `${memory(patient.server)} MB in the server`);
+  patient.server.kill();
 }
 {
   const slow = await ask("/big.bin", inSteps(100));
@@ -109,7 +120,7 @@ for (const name of ["/big.bin", "/made"]) {
   let most = 0;
   const stuck = [];
   repeat(count, () => ask(name, (socket) => stuck.push(socket)));
-  const watch = setInterval(() => { most = Math.max(most, memory()); }, 50);
+  const watch = setInterval(() => { most = Math.max(most, memory(server)); }, 50);
   await pause(1000);
   const meanwhile = open();
   await pause(4000);
@@ -141,7 +152,7 @@ for (const name of ["/big.bin", "/made"]) {
 // The connections of `fetch` stay open for a while.
 for (let i = 0; i < 100 && open() !== before; i++) await pause(100);
 check("no file stays open", open() === before, `${open()} and ${before}`);
-check("still serving", (await fetch(`${address}/small.bin`)).status === 200, `${memory()} MB`);
+check("still serving", (await fetch(`${address}/small.bin`)).status === 200, `${memory(server)} MB`);
 
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);
