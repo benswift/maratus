@@ -311,7 +311,7 @@ answer votes request = case http/req-path request of
   "/" -> Live (poll votes) layout
   _ -> from-folder "public" request
 
--- | The first script connects the page. Other scripts go after it.
+-- | The first script is for the connection to the server. Put other scripts after it.
 layout: (title: String) -> Html -> Html
 layout title content = html!{
   <!doctype html>

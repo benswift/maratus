@@ -1,4 +1,4 @@
--- The generated module src/schema.cinch has the types of these statements.
+-- The types of these statements are in the generated module src/schema.cinch.
 
 -- The person with this account, if it's active.
 -- name: member

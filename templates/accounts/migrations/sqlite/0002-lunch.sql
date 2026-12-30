@@ -3,7 +3,7 @@ CREATE TABLE dish (
     name TEXT NOT NULL UNIQUE
 ) STRICT;
 
--- The one vote that each account has
+-- One vote per account
 CREATE TABLE vote (
     account_id INTEGER PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
     dish_id INTEGER NOT NULL REFERENCES dish (id) ON DELETE CASCADE

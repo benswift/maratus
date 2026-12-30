@@ -1,14 +1,15 @@
 -- The tables for accounts and for signing in.
 --
--- Maratus needs the columns id, name, email and active of account, and the other tables unchanged.
+-- The columns id, name, email and active of account are required. Don't change the other tables.
 
 CREATE TABLE account (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- Every change increments it, which is how concurrent edits are detected.
+    -- Incremented in every change, so that concurrent edits are detected.
     version bigint NOT NULL DEFAULT 1,
     name text NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
-    -- With the collation "C", lower() only changes the letters A to Z. In other collations it can
-    -- turn another letter into one of these, so two different addresses would count as the same.
+    -- With the collation "C", only the letters A to Z are changed by lower(). In other collations,
+    -- another letter can be converted to one of these, so that two different addresses would be
+    -- treated as the same.
     email text COLLATE "C" NOT NULL CONSTRAINT account_email_check CHECK (email LIKE '%_@_%'),
     role text NOT NULL DEFAULT 'member' CONSTRAINT account_role_check CHECK (role IN ('member', 'admin')),
     active boolean NOT NULL DEFAULT true
@@ -17,8 +18,8 @@ CREATE TABLE account (
 CREATE UNIQUE INDEX account_email_key ON account (lower(email));
 
 -- The tokens of sessions, recent sign-ins, links, passkey challenges and password attempts. The
--- browser has the random token, and this table only contains its SHA-256 digest, so a copy of the
--- database contains no token that works.
+-- random token is only stored in the browser, and the SHA-256 digest of it in this table, so a copy
+-- of the database contains no valid token.
 CREATE TABLE account_token (
     digest text PRIMARY KEY,
     kind text NOT NULL CONSTRAINT account_token_kind_check CHECK (kind IN ('session', 'recent', 'link', 'challenge', 'try')),
@@ -31,8 +32,8 @@ CREATE INDEX account_token_account_id_idx ON account_token (account_id);
 CREATE INDEX account_token_ends_at_idx ON account_token (ends_at);
 CREATE INDEX account_token_kind_ends_at_idx ON account_token (kind, ends_at);
 
--- Deactivating an account ends its sessions and links. Changing its email address ends its links,
--- because the old address could belong to somebody else.
+-- The sessions and links of an account are deleted when it's deactivated. When the email address is
+-- changed, only the links are deleted, because the old address could belong to somebody else.
 CREATE FUNCTION account_token_outdated() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     DELETE FROM account_token
@@ -51,9 +52,9 @@ CREATE TABLE account_passkey (
     -- The ID of the account in the passkey. It's random, and contains no personal data.
     user_handle text NOT NULL,
     public_key text NOT NULL,
-    -- The signature counter when the passkey was last used, or 0 if it doesn't count
+    -- The signature counter at the last use of the passkey, or 0 if there is no counter
     signatures bigint NOT NULL,
-    -- The AAGUID of the device or password manager that stores the passkey
+    -- The AAGUID of the device or password manager with the passkey
     provider text NOT NULL,
     added_at timestamptz NOT NULL,
     used_at timestamptz
@@ -63,7 +64,7 @@ CREATE INDEX account_passkey_account_id_idx ON account_passkey (account_id);
 
 CREATE TABLE account_password (
     account_id bigint PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
-    -- The Argon2id hash with its salt and parameters
+    -- The Argon2id hash, including the salt and the parameters
     hash text NOT NULL,
     -- The number of wrong attempts since the last right one, and the earliest time for the next
     failures bigint NOT NULL DEFAULT 0,

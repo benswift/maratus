@@ -1,5 +1,5 @@
 -- The tables and statements of the database, with their types. Maratus writes this file when the
--- migrations or statements.sql change, so edit those. Their checksum is b10d97a48b622a23.
+-- migrations or statements.sql change, so edit those. Their checksum is 41f0bcac9a6d4351.
 import data/time/timestamp (Timestamp)
 
 import maratus/data (Command, Id, Lookup, Migration, Migrations, counting, returning)
@@ -13,7 +13,7 @@ data Account
 
 data AccountFields = {
   id: Field Account (Id Account),
-  -- | Every change increments it, which is how concurrent edits are detected.
+  -- | Incremented in every change, so that concurrent edits are detected.
   version: Field Account I64,
   name: Field Account String,
   email: Field Account String,
@@ -67,9 +67,9 @@ data AccountPasskeyFields = {
   -- | The ID of the account in the passkey. It's random, and contains no personal data.
   user-handle: Field AccountPasskey String,
   public-key: Field AccountPasskey String,
-  -- | The signature counter when the passkey was last used, or 0 if it doesn't count
+  -- | The signature counter at the last use of the passkey, or 0 if there is no counter
   signatures: Field AccountPasskey I64,
-  -- | The AAGUID of the device or password manager that stores the passkey
+  -- | The AAGUID of the device or password manager with the passkey
   provider: Field AccountPasskey String,
   added-at: Field AccountPasskey Timestamp,
   used-at: Field AccountPasskey (Option Timestamp),
@@ -103,7 +103,7 @@ data AccountPassword
 
 data AccountPasswordFields = {
   account-id: Field AccountPassword (Id Account),
-  -- | The Argon2id hash with its salt and parameters
+  -- | The Argon2id hash, including the salt and the parameters
   hash: Field AccountPassword String,
   -- | The number of wrong attempts since the last right one, and the earliest time for the next
   failures: Field AccountPassword I64,
@@ -129,8 +129,8 @@ account-password-table = Table
   }
 
 -- | The tokens of sessions, recent sign-ins, links, passkey challenges and password attempts. The
--- browser has the random token, and this table only contains its SHA-256 digest, so a copy of the
--- database contains no token that works.
+-- random token is only stored in the browser, and the SHA-256 digest of it in this table, so a copy
+-- of the database contains no valid token.
 data AccountToken
 
 data AccountTokenFields = {
@@ -202,7 +202,7 @@ data HolderParams = {
   now: Timestamp,
 }
 
--- | Whose token this is.
+-- | The account that this token belongs to.
 holder: HolderParams -> Lookup (Id Account)
 holder given = Lookup
   { kinds = [Wholes]
@@ -223,7 +223,8 @@ data TakeTokenParams = {
   now: Timestamp,
 }
 
--- | A token can be used once, because this removes it. There's a row if it was still good.
+-- | Delete a token when it's used, so that it can only be used once. There is a row if it was still
+-- valid.
 take-token: TakeTokenParams -> Command (List (Option (Id Account)))
 take-token given = returning (Lookup
   { kinds = [Wholes]
@@ -245,7 +246,7 @@ end-tokens: (account: Id Account) -> Command I64
 end-tokens given = counting (joined
       [[Say "DELETE FROM account_token WHERE account_id = "], put table/id given])
 
--- | Some of those whose time is over. After a flood of requests, all of them would take too long.
+-- | Delete some of the expired tokens. After a flood of requests, it would take too long to delete all.
 forget-tokens: (now: Timestamp) -> Command I64
 forget-tokens given = counting (joined
       [[Say "DELETE FROM account_token WHERE digest IN (SELECT digest FROM account_token WHERE ends_at <= "]
@@ -268,7 +269,7 @@ data PersonRow = {
   email: String,
 }
 
--- | The address has to be in lower case already.
+-- | The address has to be in lower case.
 account-at: (email: String) -> Lookup PersonRow
 account-at given = Lookup
   { kinds = [Wholes, Texts, Texts]
@@ -304,7 +305,7 @@ first-account = Lookup
   , read = \row -> cell-at table/text 0 row
   }
 
--- | How many ways there are to sign in, of anybody
+-- | The number of passkeys, passwords and sessions of all accounts
 count-ways: (now: Timestamp) -> Lookup I64
 count-ways given = Lookup
   { kinds = [Wholes]
@@ -415,7 +416,7 @@ data PasswordAtRow = {
   next-at: Timestamp,
 }
 
--- | The address has to be in lower case already.
+-- | The address has to be in lower case.
 password-at: (email: String) -> Lookup PasswordAtRow
 password-at given = Lookup
   { kinds = [Wholes, Texts, Wholes, Moments]
@@ -458,7 +459,7 @@ data NoteFailureParams = {
   failures: I64,
 }
 
--- | Changes nothing if another try has been counted since `failures` was read.
+-- | Nothing is changed if another attempt has been counted since `failures` was read.
 note-failure: NoteFailureParams -> Command I64
 note-failure given = counting (joined
       [[Say "UPDATE account_password SET failures = failures + 1, next_at = "]
@@ -489,13 +490,13 @@ migrations = Migrations
       [Migration { number = 1, name = "0001-accounts", checksum = "2ad47066d92bc97f", fingerprint = "45814a0b4913e5e5", sql = <<~'SQL' }
         -- The tables for accounts and for signing in.
         --
-        -- Maratus needs the columns id, name, email and active of account, and the other tables unchanged.
-        -- The constraints have the names that PostgreSQL would generate, so that failures contain the same
-        -- names on both databases. Times are in microseconds since 1970.
+        -- The columns id, name, email and active of account are required. Don't change the other tables.
+        -- The names of the constraints are those that would be generated by PostgreSQL, so that they're the
+        -- same in the failures of both databases. Times are in microseconds since 1970.
 
         CREATE TABLE account (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            -- Every change increments it, which is how concurrent edits are detected.
+            -- Incremented in every change, so that concurrent edits are detected.
             version INTEGER NOT NULL DEFAULT 1,
             name TEXT NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
             email TEXT NOT NULL CONSTRAINT account_email_check CHECK (email LIKE '%_@_%'),
@@ -506,8 +507,8 @@ migrations = Migrations
         CREATE UNIQUE INDEX account_email_key ON account (lower(email));
 
         -- The tokens of sessions, recent sign-ins, links, passkey challenges and password attempts. The
-        -- browser has the random token, and this table only contains its SHA-256 digest, so a copy of the
-        -- database contains no token that works.
+        -- random token is only stored in the browser, and the SHA-256 digest of it in this table, so a copy
+        -- of the database contains no valid token.
         CREATE TABLE account_token (
             digest TEXT PRIMARY KEY,
             kind TEXT NOT NULL CONSTRAINT account_token_kind_check CHECK (kind IN ('session', 'recent', 'link', 'challenge', 'try')),
@@ -520,8 +521,8 @@ migrations = Migrations
         CREATE INDEX account_token_ends_at_idx ON account_token (ends_at);
         CREATE INDEX account_token_kind_ends_at_idx ON account_token (kind, ends_at);
 
-        -- Deactivating an account ends its sessions and links. Changing its email address ends its links,
-        -- because the old address could belong to somebody else.
+        -- The sessions and links of an account are deleted when it's deactivated. When the email address is
+        -- changed, only the links are deleted, because the old address could belong to somebody else.
         CREATE TRIGGER account_token_outdated AFTER UPDATE OF active, email ON account
         BEGIN
             DELETE FROM account_token
@@ -535,9 +536,9 @@ migrations = Migrations
             -- The ID of the account in the passkey. It's random, and contains no personal data.
             user_handle TEXT NOT NULL,
             public_key TEXT NOT NULL,
-            -- The signature counter when the passkey was last used, or 0 if it doesn't count
+            -- The signature counter at the last use of the passkey, or 0 if there is no counter
             signatures INTEGER NOT NULL,
-            -- The AAGUID of the device or password manager that stores the passkey
+            -- The AAGUID of the device or password manager with the passkey
             provider TEXT NOT NULL,
             added_at INTEGER NOT NULL,
             used_at INTEGER
@@ -547,7 +548,7 @@ migrations = Migrations
 
         CREATE TABLE account_password (
             account_id INTEGER PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
-            -- The Argon2id hash with its salt and parameters
+            -- The Argon2id hash, including the salt and the parameters
             hash TEXT NOT NULL,
             -- The number of wrong attempts since the last right one, and the earliest time for the next
             failures INTEGER NOT NULL DEFAULT 0,
@@ -596,15 +597,16 @@ migrations = Migrations
       [Migration { number = 1, name = "0001-accounts", checksum = "", fingerprint = "", sql = <<~'SQL' }
         -- The tables for accounts and for signing in.
         --
-        -- Maratus needs the columns id, name, email and active of account, and the other tables unchanged.
+        -- The columns id, name, email and active of account are required. Don't change the other tables.
 
         CREATE TABLE account (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-            -- Every change increments it, which is how concurrent edits are detected.
+            -- Incremented in every change, so that concurrent edits are detected.
             version bigint NOT NULL DEFAULT 1,
             name text NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
-            -- With the collation "C", lower() only changes the letters A to Z. In other collations it can
-            -- turn another letter into one of these, so two different addresses would count as the same.
+            -- With the collation "C", only the letters A to Z are changed by lower(). In other collations,
+            -- another letter can be converted to one of these, so that two different addresses would be
+            -- treated as the same.
             email text COLLATE "C" NOT NULL CONSTRAINT account_email_check CHECK (email LIKE '%_@_%'),
             role text NOT NULL DEFAULT 'member' CONSTRAINT account_role_check CHECK (role IN ('member', 'admin')),
             active boolean NOT NULL DEFAULT true
@@ -613,8 +615,8 @@ migrations = Migrations
         CREATE UNIQUE INDEX account_email_key ON account (lower(email));
 
         -- The tokens of sessions, recent sign-ins, links, passkey challenges and password attempts. The
-        -- browser has the random token, and this table only contains its SHA-256 digest, so a copy of the
-        -- database contains no token that works.
+        -- random token is only stored in the browser, and the SHA-256 digest of it in this table, so a copy
+        -- of the database contains no valid token.
         CREATE TABLE account_token (
             digest text PRIMARY KEY,
             kind text NOT NULL CONSTRAINT account_token_kind_check CHECK (kind IN ('session', 'recent', 'link', 'challenge', 'try')),
@@ -627,8 +629,8 @@ migrations = Migrations
         CREATE INDEX account_token_ends_at_idx ON account_token (ends_at);
         CREATE INDEX account_token_kind_ends_at_idx ON account_token (kind, ends_at);
 
-        -- Deactivating an account ends its sessions and links. Changing its email address ends its links,
-        -- because the old address could belong to somebody else.
+        -- The sessions and links of an account are deleted when it's deactivated. When the email address is
+        -- changed, only the links are deleted, because the old address could belong to somebody else.
         CREATE FUNCTION account_token_outdated() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             DELETE FROM account_token
@@ -647,9 +649,9 @@ migrations = Migrations
             -- The ID of the account in the passkey. It's random, and contains no personal data.
             user_handle text NOT NULL,
             public_key text NOT NULL,
-            -- The signature counter when the passkey was last used, or 0 if it doesn't count
+            -- The signature counter at the last use of the passkey, or 0 if there is no counter
             signatures bigint NOT NULL,
-            -- The AAGUID of the device or password manager that stores the passkey
+            -- The AAGUID of the device or password manager with the passkey
             provider text NOT NULL,
             added_at timestamptz NOT NULL,
             used_at timestamptz
@@ -659,7 +661,7 @@ migrations = Migrations
 
         CREATE TABLE account_password (
             account_id bigint PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
-            -- The Argon2id hash with its salt and parameters
+            -- The Argon2id hash, including the salt and the parameters
             hash text NOT NULL,
             -- The number of wrong attempts since the last right one, and the earliest time for the next
             failures bigint NOT NULL DEFAULT 0,

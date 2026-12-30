@@ -1,5 +1,5 @@
--- The statements of `maratus/accounts`, on the tables in `migrations`. An application has these
--- tables in its own database, so they have the same names there.
+-- The statements of `maratus/accounts`, on the tables in `migrations`. These tables are part of the
+-- database of the application, with the same names.
 
 -- Tokens
 
@@ -7,14 +7,15 @@
 -- open: account_token
 INSERT INTO account_token (digest, kind, account_id, ends_at) VALUES (:digest, :kind, :account, :ends);
 
--- Whose token this is.
+-- The account that this token belongs to.
 -- name: holder
 -- open: account, account_token
 SELECT account.id
 FROM account_token JOIN account ON account.id = account_token.account_id
 WHERE account_token.digest = :digest AND account_token.kind = :kind AND account_token.ends_at > :now AND account.active;
 
--- A token can be used once, because this removes it. There's a row if it was still good.
+-- Delete a token when it's used, so that it can only be used once. There is a row if it was still
+-- valid.
 -- name: take-token
 -- open: account_token
 DELETE FROM account_token WHERE digest = :digest AND kind = :kind AND ends_at > :now RETURNING account_id;
@@ -27,7 +28,7 @@ DELETE FROM account_token WHERE account_id = :account AND kind = 'link';
 -- open: account_token
 DELETE FROM account_token WHERE account_id = :account;
 
--- Some of those whose time is over. After a flood of requests, all of them would take too long.
+-- Delete some of the expired tokens. After a flood of requests, it would take too long to delete all.
 -- name: forget-tokens
 -- open: account_token
 DELETE FROM account_token WHERE digest IN (SELECT digest FROM account_token WHERE ends_at <= :now LIMIT 100);
@@ -38,7 +39,7 @@ SELECT count(*) FROM account_token WHERE kind = 'try' AND ends_at > :now;
 
 -- Accounts
 
--- The address has to be in lower case already.
+-- The address has to be in lower case.
 -- name: account-at
 -- row: person
 -- open: account
@@ -53,7 +54,7 @@ SELECT id, name, email FROM account WHERE id = :account AND active;
 -- open: account
 SELECT email FROM account WHERE active ORDER BY id LIMIT 1;
 
--- How many ways there are to sign in, of anybody
+-- The number of passkeys, passwords and sessions of all accounts
 -- name: count-ways
 -- open: account_token, account_passkey, account_password
 SELECT (SELECT count(*) FROM account_passkey) + (SELECT count(*) FROM account_password)
@@ -86,7 +87,7 @@ DELETE FROM account_passkey WHERE id = :id AND account_id = :account;
 
 -- Passwords
 
--- The address has to be in lower case already.
+-- The address has to be in lower case.
 -- name: password-at
 -- open: account, account_password
 SELECT account.id, account_password.hash, account_password.failures, account_password.next_at
@@ -102,7 +103,7 @@ SELECT count(*) FROM account_password WHERE account_id = :account;
 INSERT INTO account_password (account_id, hash) VALUES (:account, :hash)
 ON CONFLICT (account_id) DO UPDATE SET hash = excluded.hash, failures = 0, next_at = excluded.next_at;
 
--- Changes nothing if another try has been counted since `failures` was read.
+-- Nothing is changed if another attempt has been counted since `failures` was read.
 -- name: note-failure
 -- open: account_password
 UPDATE account_password SET failures = failures + 1, next_at = :next WHERE account_id = :account AND failures = :failures;

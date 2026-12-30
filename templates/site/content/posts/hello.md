@@ -8,8 +8,8 @@ Pages with a date appear on the front page and in the feeds. The frontmatter at 
 is YAML, with fields such as these:
 
 - `title`, `description` and `date`
-- `tags`: each tag has an index page
-- `draft: true`: `maratus build` omits the page, and `maratus dev` displays it
+- `tags`, with an index page for each tag
+- `draft: true`, for a page that's only visible in `maratus dev`
 
 ## Code
 

@@ -76,7 +76,7 @@ modules = [{ name = "main", path = "src/main.cinch" }]
 "benswift/maratus" = "0.1.0"
 
 [maratus]
-# The program that generates the site
+# The program for generating the site
 site = "src/main.cinch"
 ```
 
