@@ -213,9 +213,10 @@ async function commands() {
   let said = ''
   for (const stream of [server.stdout, server.stderr]) stream.setEncoding('utf8').on('data', (more) => { said += more })
   const says = async (wanted) => {
-    const end = Date.now() + 10_000
+    // The first build compiles SQLite too, which is slow while other tests run.
+    const end = Date.now() + 60_000
     while (!wanted.test(said)) {
-      assert(Date.now() < end, `dev hasn't said ${wanted} after 10 s, but ${said}`)
+      assert(Date.now() < end, `dev hasn't said ${wanted} after a minute, but ${said}`)
       await new Promise((done) => setTimeout(done, 20))
     }
     said = ''
