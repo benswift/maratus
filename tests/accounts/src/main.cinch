@@ -1,0 +1,88 @@
+-- An application with accounts and nothing else, for tests/signing-in.mjs:
+--
+--     accounts-tests serve --database sqlite:FILE
+--     accounts-tests serve --database postgres:SOCKET
+--
+-- A test can't wait for two weeks, so `/later/60` makes everything in the database a minute older.
+-- `/active/3/no` and `/email/3/ada@example.org` are what an admin does on another page. `/tokens`
+-- says how many there are.
+import algebra/semigroup
+import data/list (length-nat)
+import data/string as string
+import data/time/timestamp (epoch, from-unix-micros, to-unix-micros)
+import effect/stm (STM)
+import text/http as http
+import text/http (WireRequest)
+
+import maratus/accounts (Accounts, accounts, signed-in, start, visited)
+import maratus/data (Db, Failure, Id, id-from, query, run)
+import maratus/data/open (with-database)
+import maratus/each (each-ok)
+import maratus/html
+import syntax maratus/html as html
+import maratus/live (NotFound, message, refused, view)
+import maratus/program (asked, finished)
+import maratus/serve (Answer, Live, Reply, Telling, answered, app)
+import maratus/terminal (option)
+import maratus/words (split, whole-number)
+
+import schema
+
+main: [IO, STM] Int
+main = do
+  words <- asked [("database", "sqlite:FILE|postgres:SOCKET")]
+  outcome <- with-database (maybe "sqlite:build/accounts.db" identity (option "database" words)) migrations (\db -> start words db (app (answer db)))
+  finished outcome
+
+members: Accounts MemberRow
+members = Accounts { ..accounts member, may-invite = \me -> me.role == account-role.admin }
+
+answer: Db r -> WireRequest -> [IO, STM] Answer
+answer db request = case split "/" (http/req-path request) of
+  ["", "later", seconds] -> do
+    outcome <- older db (maybe 0 identity (whole-number seconds))
+    done [] outcome
+  ["", "tokens"] -> do
+    outcome <- query db all-tokens
+    answered (layout None) (map (\all -> Reply (http/response-text 200 (string/from-nat (length-nat all)))) outcome)
+  ["", "active", id, now] -> do
+    outcome <- run db (set-active (SetActiveParams { id = maybe (Id 0) identity (id-from id), active = now == "yes" }))
+    done ["accounts:" <> id] outcome
+  ["", "email", id, email] -> do
+    outcome <- run db (set-email (SetEmailParams { id = maybe (Id 0) identity (id-from id), email }))
+    done ["accounts:" <> id] outcome
+  _ -> signed-in members db layout request (\visit me -> case http/req-path request of
+    "/" -> Live (visited visit (\one -> view "Hello" (\_ -> Ok one) show-member)) (layout (Some me))
+    _ -> Live (refused NotFound) (layout (Some me)))
+
+done: (topics: List String) -> Result Failure a -> [IO, STM] Answer
+done topics outcome = answered (layout None) (map (\_ -> Telling [message topics] (http/response-text 200 "done")) outcome)
+
+show-member: MemberRow -> Html
+show-member me = html!{<p id="who">You are {me.name}, {if me.role == account-role.admin then "an admin" else "a member"}</p>}
+
+layout: Option MemberRow -> (title: String) -> Html -> Html
+layout person title content = html!{
+  <!doctype html>
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <title>{title}</title>
+      <script defer src="/_maratus/live.js"></script>
+    </head>
+    <body>
+      <header>{map (\me -> html!{<form method="post" action="/sign-out"><button>Sign out {me.name}</button></form>}) person}</header>
+      <main>{content}</main>
+    </body>
+  </html>
+}
+
+-- | Move every time in the tables of accounts into the past.
+older: Db r -> (seconds: I64) -> [IO, STM] Result Failure Unit
+older db seconds = do
+  let before = \time -> maybe epoch identity (from-unix-micros (wrapping-sub-i64 (to-unix-micros time) (wrapping-mul-i64 seconds 1000000)))
+  tokens <-? query db all-tokens
+  _ <-? each-ok (\one -> run db (move-token (MoveTokenParams { ends = before one.ends-at, digest = one.digest }))) tokens
+  passwords <-? query db all-passwords
+  _ <-? each-ok (\one -> run db (move-password (MovePasswordParams { next = before one.next-at, account = one.account-id }))) passwords
+  Ok ()

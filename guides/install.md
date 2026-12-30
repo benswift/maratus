@@ -28,13 +28,14 @@ terminal needs it too.
 
 ## A new project
 
-A project can be in any folder. There are four kinds to start from:
+A project can be in any folder. There are five kinds to start from:
 
 ```sh
-maratus new garden          # a site from a folder of Markdown
-maratus new kitchen --code  # a site that its own program makes
-maratus new lunch --live    # a live application
-maratus new votes --data    # the same with a database
+maratus new garden              # a site from a folder of Markdown
+maratus new kitchen --code      # a site that its own program makes
+maratus new lunch --live        # a live application
+maratus new votes --data        # the same with a database
+maratus new canteen --accounts  # and with people who sign in
 ```
 
 The commands are the same for all of them:

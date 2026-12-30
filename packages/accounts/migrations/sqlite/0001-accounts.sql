@@ -1,0 +1,1 @@
+../../../../templates/accounts/migrations/sqlite/0001-accounts.sql

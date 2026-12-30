@@ -1,0 +1,440 @@
+-- The framework's own pages for accounts: for signing in, for what somebody can sign in with, and
+-- for making links. They're plain HTML, and work without scripts, apart from passkeys, which need
+-- `client/accounts.js`.
+import algebra/semigroup
+import data/bytes as bytes
+import data/json (JStr, Json)
+import data/string as string
+import data/time/timestamp (Timestamp)
+import effect/stm (STM)
+import text/cookie as cookie
+import text/http (WireRequest, WireResponse)
+import text/http as http
+import text/json as json
+import text/scan as scan
+import text/time/iso as iso
+import text/time/strtime (broken-down-from-timestamp-utc, strftime)
+import text/uri (encode)
+
+import maratus/accounts/passkey (domain, id-in)
+import maratus/accounts/password (shortest)
+import maratus/accounts/schema (Account, account-token-kind)
+import maratus/accounts/store (
+  PasskeysRow, PersonRow, Tokens, about, add, choose-password, end, follow, holder-of, link,
+  remove-passkey, remove-password, start-over, tidy, to-add-passkey, to-sign-in, unless-known, ways,
+  with-passkey, with-password
+)
+import maratus/addresses (is-local, is-near)
+import maratus/data (Db, Failure, Id, NotFound, Rejected, id-from, id-text)
+import maratus/html
+import syntax maratus/html as html
+import maratus/json (listed, object)
+import maratus/live (Elsewhere, Message, message)
+import maratus/resource/look (Bad, Good, Notice, Quiet, notice-part, titled)
+import maratus/serve (Answer, Around, Reply, Telling, answered, html-response, redirect, texts-in)
+import maratus/words (all-bytes, before)
+
+export Asked (..), is-own, answer, sign-in-first, wanted-in, tokens-in, origin-of, needs-https, signed-in-as
+
+-- | A request, and what the pages need to know to answer it.
+data Asked (r: Region) = {
+  db: Db r,
+  request: WireRequest,
+  -- | What goes around a page for whoever has asked.
+  around: Around,
+  -- | How long people stay signed in.
+  days: I64,
+  -- | What the browser has from an earlier request.
+  tokens: Tokens,
+  -- | Whose session it is.
+  holder: Option (Id Account),
+  -- | Whether they can make links for others.
+  may-invite: Bool,
+}
+
+-- | Whether these pages answer this address.
+is-own: (path: List String) -> Bool
+is-own path = case path of
+  "sign-in" : _ -> True
+  ["sign-out"] -> True
+  "account" : _ -> True
+  [".well-known", "change-password"] -> True
+  _ -> False
+
+answer: Asked r -> (path: List String) -> [IO, STM] Answer
+answer asked path =
+  -- An authenticator's answer has a few kB. The library's reader for JSON is slow with much more,
+  -- and then runs out of stack.
+  if bytes/len (http/req-body asked.request) > 16384 then Reply (http/response-text 413 (http/status-text 413)) else do
+    if http/req-method asked.request == "POST" then tidy asked.db else ()
+    outcome <- answer-to asked path
+    answered asked.around outcome
+
+answer-to: Asked r -> (path: List String) -> [IO, STM] Result Failure Answer
+answer-to asked path = case (http/req-method asked.request, path) of
+  ("GET", ["sign-in"]) ->
+    let to = wanted-in (asked-for asked "to")
+    in Ok (if is-some asked.holder && not (is-guarded to) then Reply (redirect to) else sign-in-page asked 200 Quiet "")
+  ("POST", ["sign-in"]) -> signing-in asked
+  ("POST", ["sign-in", "options"]) -> with-origin asked (\origin -> options (to-sign-in asked.db origin))
+  ("GET", ["sign-in", token]) -> link-page asked token
+  ("POST", ["sign-in", token]) -> following asked token
+  ("POST", ["sign-out"]) -> signing-out asked
+  ("GET", ["account"]) -> do
+    person <-? recent asked
+    account-page asked person 200 (done-text (asked-for asked "did")) (asked-for asked "gone")
+  ("POST", ["account", "passkeys"]) -> changed asked "passkey" (\person origin -> do
+    _ <-? add asked.db origin person.id (given asked "answer")
+    Ok asked.tokens)
+  ("POST", ["account", "passkeys", "options"]) -> do
+    person <-? recent asked
+    with-origin asked (\origin -> options (to-add-passkey asked.db origin person))
+  ("POST", ["account", "passkeys", id, "remove"]) -> changed asked ("no-passkey&gone=" <> encode id) (\person _ -> remove-passkey asked.db asked.days person.id id)
+  ("POST", ["account", "password"]) -> changed asked "password" (\person origin -> choose-password asked.db (domain origin) asked.days person (given asked "password"))
+  ("POST", ["account", "password", "remove"]) -> changed asked "no-password" (\person _ -> remove-password asked.db asked.days person.id)
+  ("POST", ["account", "others"]) -> changed asked "others" (\person _ -> start-over asked.db asked.days person.id)
+  ("GET", ["account", "links", id]) -> invitation asked id
+  ("POST", ["account", "links", id]) -> inviting asked id
+  ("GET", _) | path == [".well-known", "change-password"] -> Ok (Reply (redirect "/account"))
+  _ -> Err NotFound
+
+-- Requests
+
+-- | A field of a posted form, or nothing.
+given: Asked r -> (name: String) -> String
+given asked name = usable (lookup name (texts-in (http/req-post-form asked.request)))
+
+-- | What the address says after its question mark, or nothing.
+asked-for: Asked r -> (name: String) -> String
+asked-for asked name = usable (http/req-query-param asked.request name)
+
+-- | A text that every database can take. PostgreSQL has none with the character U+0000.
+usable: Option String -> String
+usable text = maybe "" (\one -> if all-bytes (_ > 0) one then one else "") text
+
+-- | The origin of the page that has sent a request, such as `https://example.org`. The browser
+-- says it in posted forms, and it's the one to go by if a proxy asks for us by another name. None
+-- if others could read on the way what somebody sends.
+origin-of: WireRequest -> Option String
+origin-of request =
+  let
+    host = http/req-host request
+    ours = (if is-near host then "http://" else "https://") <> host
+    origin = maybe ours (\one -> if one == "null" then ours else one) (http/req-header request "Origin")
+  in case () of
+    _ | scan/string-starts-with "https://" origin -> Some origin
+    _ | scan/string-starts-with "http://" origin && is-near (string/slice origin 7 (string/length origin)) -> Some origin
+    _ -> None
+
+with-origin: Asked r -> ((origin: String) -> [IO, STM] Result Failure a) -> [IO, STM] Result Failure a
+with-origin asked use = case origin-of asked.request of
+  Some origin -> use origin
+  None -> Err (Rejected needs-https)
+
+needs-https: String
+needs-https = "Signing in needs an address with https://, so that nobody can read on the way what you send. Without that, it only works on localhost."
+
+-- | Whoever has signed in a short while ago. Everybody else has to do that again first.
+recent: Asked r -> [IO, STM] Result Failure PersonRow
+recent asked = do
+  lately <-? holder-of asked.db account-token-kind.recent asked.tokens.recent
+  case asked.holder of
+    Some account | lately == Some account -> about asked.db account
+    _ -> Err (Elsewhere (sign-in-first asked.request))
+
+-- | Whether an address is one of those for which somebody has to sign in again.
+is-guarded: (address: String) -> Bool
+is-guarded address =
+  let path = before "?" address
+  in path == "/account" || scan/string-starts-with "/account/" path
+
+-- | The address for signing in, that then leads back to where somebody wanted to go.
+sign-in-first: WireRequest -> String
+sign-in-first request =
+  let
+    path = http/req-path request
+    wanted = case http/req-method request of
+      -- The path as it's meant, because a browser can write it in other ways, such as `/%61ccount`
+      "GET" -> if is-guarded path then path else http/req-request-uri request
+      _ -> if is-guarded path then "/account" else "/"
+  in if wanted == "/" then "/sign-in" else "/sign-in?to=" <> encode wanted
+
+-- | Where to go after signing in. Only an address of this site counts.
+wanted-in: (to: String) -> String
+wanted-in to = if is-local to then to else "/"
+
+-- | An answer for a script.
+options: Result Failure Json -> Result Failure Answer
+options found = map (\one -> Reply (http/resp-with-header (http/response-bytes 200 "application/json" (json/ordered-bytes one)) "Cache-Control" "no-store")) found
+
+-- The tokens in the browser
+
+-- | The tokens in the cookies of a request. Browsers only take a cookie whose name starts with
+-- `__Host-` over HTTPS and from this very host, so no other site can set it. They don't take it
+-- from `http://localhost`.
+tokens-in: WireRequest -> Tokens
+tokens-in request =
+  let
+    value = \name -> maybe "" cookie/value (http/req-cookie request name)
+    token = \name -> case value ("__Host-" <> name) of
+      "" | is-near (http/req-host request) -> value name
+      found -> found
+  in Tokens { session = token "session", recent = token "session-recent" }
+
+-- | Give a browser these tokens. Nothing in place of one takes its cookie away.
+with-tokens: (days: I64) -> (origin: String) -> Tokens -> WireResponse -> WireResponse
+with-tokens days origin tokens response =
+  let
+    is-safe = scan/string-starts-with "https://" origin
+    line = \name token seconds -> string/concat-all
+      [ if is-safe then "__Host-" else "", name, "=", token, if is-safe then "; Secure" else ""
+      , "; Path=/; HttpOnly; SameSite=Lax; Max-Age=", string/from-i64 (if token == "" then 0 else seconds)
+      ]
+    session = http/resp-with-header response "Set-Cookie" (line "session" tokens.session (wrapping-mul-i64 days 86400))
+  in http/resp-add-header session "Set-Cookie" (line "session-recent" tokens.recent 1200)
+
+-- | Lead somebody on who has just signed in.
+signed-in-as: (days: I64) -> (origin: String) -> Tokens -> (to: String) -> Answer
+signed-in-as days origin tokens to = Reply (with-tokens days origin tokens (redirect to))
+
+-- | News for the open pages of an account, which then look whether its sessions are still there.
+news-for: Id a -> Message
+news-for account = message ["accounts:" <> id-text account]
+
+-- Signing in and out
+
+signing-in: Asked r -> [IO, STM] Result Failure Answer
+signing-in asked = with-origin asked (\origin -> do
+  let answer = given asked "answer"
+  outcome <- (if answer /= "" then with-passkey asked.db asked.days asked.tokens origin answer
+    else with-password asked.db asked.days asked.tokens (given asked "email") (given asked "password"))
+  case outcome of
+    Ok tokens -> Ok (signed-in-as asked.days origin tokens (wanted-in (given asked "to")))
+    Err (Rejected why) -> Ok (sign-in-page asked 422 (Bad why) "")
+    Err NotFound -> Ok (sign-in-page asked 404 (Bad "This passkey isn't in your account any more. Use another one, or a password.") (id-in answer))
+    Err why -> Err why)
+
+-- | `unknown` is a passkey that the browser can forget.
+sign-in-page: Asked r -> (status: Nat) -> Notice -> (unknown: String) -> Answer
+sign-in-page asked status notice unknown =
+  let to = wanted-in (case given asked "to" of
+        "" -> asked-for asked "to"
+        posted -> posted)
+  in with-page asked status "Sign in" notice html!{
+    @if {is-some asked.holder && is-guarded to} {<p>Sign in again to see or change how you do that.</p>}
+    <form method="post" action="/sign-in" data-passkey="/sign-in/options" data-unknown={unknown} hidden>
+      <input type="hidden" name="to" value={to}>
+      <input type="hidden" name="answer">
+      <button class="main">Sign in with a passkey</button>
+      <p class="problem" role="status"></p>
+    </form>
+    <form method="post" action="/sign-in" class="edit">
+      <input type="hidden" name="to" value={to}>
+      <div class="field">
+        <div class="name"><label for="email">Email</label></div>
+        <div class="value"><input type="email" id="email" name="email" value={given asked "email"} autocomplete="username webauthn" spellcheck="false" required autofocus></div>
+      </div>
+      <div class="field">
+        <div class="name"><label for="password">Password</label></div>
+        <div class="value">
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+          <label class="shows" hidden><input type="checkbox" data-shows="password"> Show the password</label>
+        </div>
+      </div>
+      <p class="buttons"><button>Sign in</button></p>
+    </form>
+    <p class="quiet">If you can't sign in, ask for a link. It works once, and then you can add a passkey or a password.</p>
+  }
+
+signing-out: Asked r -> [IO, STM] Result Failure Answer
+signing-out asked = do
+  ended <-? end asked.db asked.tokens
+  let
+    origin = maybe "" identity (origin-of asked.request)
+    nothing = Tokens { session = "", recent = "" }
+  Ok (Telling (maybe [] (\account -> [news-for account]) ended) (with-tokens asked.days origin nothing (redirect "/")))
+
+-- Links
+
+-- | The page that a link leads to. It only signs in with its button, because programs also open
+-- the links in an email, to look for harmful ones.
+link-page: Asked r -> (token: String) -> [IO, STM] Result Failure Answer
+link-page asked token = do
+  held <-? holder-of asked.db account-token-kind.link token
+  case held of
+    None -> Ok (dead-link asked)
+    Some account -> do
+      person <-? about asked.db account
+      Ok (with-page asked 200 ("Sign in as " <> person.name) Quiet html!{
+        <p>This link works once.</p>
+        <form method="post" action={"/sign-in/" <> token}><button class="main">Sign in</button></form>
+      })
+
+following: Asked r -> (token: String) -> [IO, STM] Result Failure Answer
+following asked token = with-origin asked (\origin -> do
+  begun <-? follow asked.db asked.days asked.tokens token
+  case begun of
+    None -> Ok (dead-link asked)
+    Some (tokens, account) -> do
+      has <-? ways asked.db account
+      Ok (signed-in-as asked.days origin tokens (if is-empty has.passkeys && not has.has-password then "/account?did=link" else "/")))
+
+dead-link: Asked r -> Answer
+dead-link asked = with-page asked 404 "This link doesn't work any more" Quiet html!{
+  <p>A link works once, and for three days. Ask for another one, or <a href="/sign-in">sign in</a> with a passkey or a password.</p>
+}
+
+-- | The page on which somebody makes a link for another person.
+invitation: Asked r -> (id: String) -> [IO, STM] Result Failure Answer
+invitation asked id = do
+  person <-? invited asked id
+  Ok (with-page asked 200 ("A link for " <> person.name) Quiet html!{
+    <p>Whoever opens the link can sign in as {person.name}. It works once, and for three days. An older link stops working.</p>
+    <form method="post"><button class="main">Make a link</button></form>
+  })
+
+inviting: Asked r -> (id: String) -> [IO, STM] Result Failure Answer
+inviting asked id = with-origin asked (\origin -> do
+  person <-? invited asked id
+  token <-? link asked.db person.id
+  let
+    address = string/concat-all [origin, "/sign-in/", token]
+    words = string/concat-all ["Open this link to sign in as ", person.email, ". It works once, and for three days.\n\n", address, "\n"]
+  Ok (with-page asked 200 ("A link for " <> person.name) Quiet html!{
+    <p>Send this to {person.name}. It isn't shown again.</p>
+    <p class="buttons">
+      <input id="link" value={address} aria-label="Link" readonly>
+      <button type="button" data-copies="link" hidden>Copy</button>
+      <a class="button" href={string/concat-all ["mailto:", encode person.email, "?subject=", encode ("Sign in to " <> domain origin), "&body=", encode words]}>Write an email</a>
+    </p>
+  }))
+
+-- | The account that a link is for, if whoever asks can make one.
+invited: Asked r -> (id: String) -> [IO, STM] Result Failure PersonRow
+invited asked id = do
+  _ <-? recent asked
+  case id-from id of
+    Some account | asked.may-invite -> about asked.db account
+    _ -> Err NotFound
+
+-- The page of somebody's own account
+
+-- | Do something with the account that leaves the browser with these tokens, and show its page
+-- again. `doing` is what the page then says.
+changed: Asked r -> (doing: String) -> (PersonRow -> (origin: String) -> [IO, STM] Result Failure Tokens) -> [IO, STM] Result Failure Answer
+changed asked doing change = with-origin asked (\origin -> do
+  person <-? recent asked
+  outcome <- change person origin
+  case outcome of
+    Ok tokens -> Ok (Telling [news-for person.id] (with-tokens asked.days origin tokens (redirect ("/account?did=" <> doing))))
+    -- The browser has a passkey by now even if it isn't in the account.
+    Err (Rejected why) -> account-page asked person 422 (Bad why) (id-in (given asked "answer"))
+    Err why -> Err why)
+
+done-text: (did: String) -> Notice
+done-text did = case did of
+  "link" -> Good "You're signed in. A link works only once, so add a passkey or a password for the next time."
+  "passkey" -> Good "You can sign in with the new passkey from now on."
+  "no-passkey" -> Good "The passkey is removed, and you're signed out everywhere else."
+  "password" -> Good "The new password works from now on, and you're signed out everywhere else."
+  "no-password" -> Good "The password is removed, and you're signed out everywhere else."
+  "others" -> Good "You're signed out everywhere else."
+  _ -> Quiet
+
+-- | `gone` is a passkey that the browser can forget, unless it's in somebody's account.
+account-page: Asked r -> PersonRow -> (status: Nat) -> Notice -> (gone: String) -> [IO, STM] Result Failure Answer
+account-page asked person status notice gone = do
+  has <-? ways asked.db person.id
+  unknown <-? unless-known asked.db gone
+  Ok (with-page asked status "Your account" notice html!{
+    <p>{person.name}, {person.email}</p>
+    <section class="linked">
+      <h2>Passkeys</h2>
+      <div class="text">
+        @if {is-empty has.passkeys} {
+          <p>With a passkey you sign in the way you unlock your device, such as with your fingerprint. There's nothing to remember.</p>
+        } @else {
+          <form method="post"><ul role="list">{map passkey-item has.passkeys}</ul></form>
+        }
+        <form method="post" action="/account/passkeys" data-passkey="/account/passkeys/options" data-unknown={unknown} data-known={known-to-us person has.passkeys} hidden>
+          <input type="hidden" name="answer">
+          <button>Add a passkey</button>
+          <p class="problem" role="status"></p>
+        </form>
+      </div>
+    </section>
+    <section class="linked">
+      <h2>Password</h2>
+      <div class="text">
+        <form method="post" action="/account/password">
+          <input name="email" value={person.email} autocomplete="username" hidden>
+          <p class="buttons"><label for="password">New password</label> <input type="password" id="password" name="password" autocomplete="new-password" minlength={string/from-nat shortest} aria-describedby="password-help" required> <button>Save</button></p>
+          <p class="help" id="password-help">At least {string/from-nat shortest} characters, such as four or five words</p>
+          <label class="shows" hidden><input type="checkbox" data-shows="password"> Show the password</label>
+        </form>
+        @if {has.has-password} {<form method="post" action="/account/password/remove"><button>Remove the password</button></form>}
+      </div>
+    </section>
+    <section class="linked">
+      <h2>Other devices</h2>
+      <form method="post" action="/account/others"><button>Sign out everywhere else</button></form>
+    </section>
+  })
+
+passkey-item: PasskeysRow -> Html
+passkey-item one = html!{
+  <li>
+    <span id={"passkey-" <> one.id}>{provider-name one.provider}, added {shown-day one.added-at}{maybe html!{, never used} (\used -> html!{, last used {shown-day used}}) one.used-at}</span>
+    <button formaction={string/concat-all ["/account/passkeys/", one.id, "/remove"]} aria-describedby={"passkey-" <> one.id}>Remove</button>
+  </li>
+}
+
+-- | The browser shows it in its own time zone if it can.
+shown-day: Timestamp -> Html
+shown-day moment = html!{<time datetime={iso/timestamp-to-string moment}>{maybe "" identity (to-option (strftime "%-d %B %Y" (broken-down-from-timestamp-utc moment)))}</time>}
+
+-- | What we know about an account and its passkeys, for the program that keeps them. It then
+-- offers no others, and shows them with the name and address of now.
+known-to-us: PersonRow -> List PasskeysRow -> String
+known-to-us person known = case known of
+  one : _ -> json/print (object
+    [ ("userId", JStr one.user-handle)
+    , ("name", JStr person.email)
+    , ("displayName", JStr person.name)
+    , ("allAcceptedCredentialIds", listed (map (\each -> JStr each.id) known))
+    ])
+  [] -> ""
+
+with-page: Asked r -> (status: Nat) -> (title: String) -> Notice -> Html -> Answer
+with-page asked status title notice content = Reply (html-response status (asked.around (titled notice title) html!{
+  <div class="page">
+    <h1>{title}</h1>
+    {notice-part notice}
+    {content}
+    <link rel="stylesheet" href="/_maratus/resources.css">
+    <script type="module" src="/_maratus/accounts.js"></script>
+  </div>
+}))
+
+-- | Who keeps a passkey, by its AAGUID. From the list of the community:
+-- https://github.com/passkeydeveloper/passkey-authenticator-aaguids
+provider-name: (aaguid: String) -> String
+provider-name aaguid = maybe "A device or security key" identity (lookup aaguid
+  [ ("ea9b8d664d011d213ce4b6b48cb575d4", "Google Password Manager")
+  , ("fbfc3007154e4ecc8c0b6e020557d7bd", "Apple Passwords")
+  , ("dd4ec289e01d41c9bb8970fa845d4bf2", "iCloud Keychain")
+  , ("adce000235bcc60a648b0b25f1f05503", "Chrome on a Mac")
+  , ("08987058cadc4b81b6e130de50dcbe96", "Windows Hello")
+  , ("9ddd1817af5a4672a2b93e3dd95000a9", "Windows Hello")
+  , ("6028b017b1d44c02b4b3afcdafc96bb2", "Windows Hello")
+  , ("d345266801fd4c12926c83a4204853aa", "Microsoft Password Manager")
+  , ("bada5566a7aa401fbd9645619a55120d", "1Password")
+  , ("d548826e79b4db40a3d811116f7e8349", "Bitwarden")
+  , ("531126d6e717415c93203d9aa6981239", "Dashlane")
+  , ("b78a0a556ef8d246a042ba0f6d55050c", "LastPass")
+  , ("b84e404815dc4dd08640f4f60813c8af", "NordPass")
+  , ("0ea242b443c44a1b8b17dd6d0b6baec6", "Keeper")
+  , ("50726f746f6e5061737350726f746f6e", "Proton Pass")
+  , ("fdb141b25d84443e8a354698c205a502", "KeePassXC")
+  , ("53414d53554e47000000000000000000", "Samsung Pass")
+  ])

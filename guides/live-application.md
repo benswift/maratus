@@ -371,15 +371,15 @@ leaves an element with `phx-update="ignore"` as it is:
 
 ## Who somebody is
 
-When a page connects, the server asks `answer` again, with the address and the
-cookies. So `answer` can look up who somebody is and give that to the page. If
-there's nobody, `Live (refused (Elsewhere "/sign-in")) layout` sends the browser
-to the page for signing in.
+When a page connects, the server calls `answer` again, with the address and the
+cookies. So `answer` can look up who somebody is and pass that to the page. If
+somebody else has signed in with the same browser since the page was opened, it
+reloads when it connects.
 
-If somebody else has signed in with the same browser since the page was opened,
-it loads again when it connects. Maratus has no accounts or passwords. The
-example `admin` keeps
-[sessions in a database](../examples/admin/src/admin/session.cinch).
+[Accounts](accounts.md) has passkeys, passwords and sessions, which need a
+database. An application with its own way to sign in answers
+`Live (refused (Elsewhere "/sign-in")) layout` for everybody else, which sends the
+browser there.
 
 ## Put it on a server
 
@@ -396,10 +396,10 @@ build/release/lunch serve --port 4000
 ```
 
 It only answers the computer that it runs on, unless you add `--everywhere`. It
-speaks plain HTTP, so put it behind a proxy that does TLS and passes the name of
-the host on. A mistake in the program that ends it, such as recursion that's too
-deep, ends it for everybody. So let something start it again, such as systemd
-with `Restart=always`.
+speaks plain HTTP, so put it behind a proxy with TLS that passes on the `Host`
+header, such as [Caddy](accounts.md#on-a-server). A mistake in the program that
+ends it, such as recursion that's too deep, ends it for everybody. So let something
+start it again, such as systemd with `Restart=always`.
 
 `app` in `src/main.cinch` makes an `App`, and these fields of it matter on a
 server:

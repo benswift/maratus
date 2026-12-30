@@ -12,6 +12,8 @@
 - **Resources**: lists, forms, links, actions and rights from a declaration that
   names each column once. If two people change the same row at the same time, no
   text is lost.
+- **Accounts** with passkeys, passwords and links that work once, in the
+  application's own database.
 - **Tests without a browser**: stories, and random walks through an application.
 - **Manuals** of Cinch packages, and Cinch as WebAssembly in a Vite project.
 
@@ -26,8 +28,6 @@ in Cinch itself.
 
 ## Later
 
-- **Accounts.** Maratus has none. The example keeps sessions in the database, and
-  a template with signing in and roles should come from that.
 - **A release** that a project can use without a checkout of this repository.
 - A page in the browser that says why the program ended, and a reader for CSV
   files.

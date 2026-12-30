@@ -270,8 +270,8 @@ const shows = (selector, text) =>
 const checks = {
   async install({ home, expect }) {
     expect(
-      "there are four projects",
-      readdirSync(home).join() === "garden,kitchen,lunch,votes",
+      "there are five projects",
+      readdirSync(home).join() === "canteen,garden,kitchen,lunch,votes",
       readdirSync(home),
     );
   },

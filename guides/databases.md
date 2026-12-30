@@ -170,9 +170,8 @@ all of them or none:
 
 ```cinch
   transaction db (\_ -> do
-    ended <-? query db (ended-sessions time)
-    _ <-? (if is-empty ended then Ok 0 else run db (forget-sessions time))
-    Ok ended)
+    _ <-? run db (set-password (SetPasswordParams { account = person.id, hash }))
+    start-over db days person.id)
 ```
 
 Everything that's done with `db` until this function ends belongs to the

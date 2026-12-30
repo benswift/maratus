@@ -1,0 +1,479 @@
+-- The tables and statements of the database, with their types. Maratus writes this file when the
+-- migrations or statements.sql change, so edit those. Their checksum is 1d3569f7d0c7a3f5.
+import data/time/timestamp (Timestamp)
+
+import maratus/data (Command, Id, Lookup, Migration, Migrations, counting)
+import maratus/data/sql (Moments, Say, Texts, Wholes, joined)
+import maratus/data/table (Choice, Field, Table, cell-at, field, one-of, put, with-default)
+import maratus/data/table as table
+
+-- Tables
+
+data Account
+
+data AccountFields = {
+  id: Field Account (Id Account),
+  -- | Goes up with each change. A change names the version that somebody saw.
+  version: Field Account I64,
+  name: Field Account String,
+  email: Field Account String,
+  role: Field Account (Choice AccountRole),
+  active: Field Account Bool,
+}
+
+account: AccountFields
+account = AccountFields
+  { id = field "account" "id" table/id |> with-default
+  , version = field "account" "version" table/whole |> with-default
+  , name = field "account" "name" table/text
+  , email = field "account" "email" table/text
+  , role = field "account" "role" table/choice |> with-default |> one-of ["member", "admin"]
+  , active = field "account" "active" table/flag |> with-default
+  }
+
+account-table: Table Account
+account-table = Table
+  { name = "account"
+  , columns =
+      [account.id.column, account.version.column, account.name.column, account.email.column
+      , account.role.column, account.active.column
+      ]
+  , rules =
+      [("account_email_check", "email"), ("account_email_key", "email")
+      , ("account_name_check", "name"), ("account_pkey", "id"), ("account_role_check", "role")
+      ]
+  }
+
+-- | What `account.role` can be.
+data AccountRole
+
+data AccountRoleOptions = {
+  member: Choice AccountRole,
+  admin: Choice AccountRole,
+}
+
+account-role: AccountRoleOptions
+account-role = AccountRoleOptions
+  { member = Choice "member"
+  , admin = Choice "admin"
+  }
+
+-- | The public halves of passkeys. What's text without a meaning is in Base64url.
+data AccountPasskey
+
+data AccountPasskeyFields = {
+  id: Field AccountPasskey String,
+  account-id: Field AccountPasskey (Id Account),
+  -- | What stands for the account in the passkey. It's random, so it says nothing about them.
+  user-handle: Field AccountPasskey String,
+  public-key: Field AccountPasskey String,
+  -- | How many signatures it had made when it was last used, if it counts them
+  signatures: Field AccountPasskey I64,
+  -- | The kind of device or program that keeps it, by its AAGUID
+  provider: Field AccountPasskey String,
+  added-at: Field AccountPasskey Timestamp,
+  used-at: Field AccountPasskey (Option Timestamp),
+}
+
+account-passkey: AccountPasskeyFields
+account-passkey = AccountPasskeyFields
+  { id = field "account_passkey" "id" table/text
+  , account-id = field "account_passkey" "account_id" table/id
+  , user-handle = field "account_passkey" "user_handle" table/text
+  , public-key = field "account_passkey" "public_key" table/text
+  , signatures = field "account_passkey" "signatures" table/whole
+  , provider = field "account_passkey" "provider" table/text
+  , added-at = field "account_passkey" "added_at" table/moment
+  , used-at = field "account_passkey" "used_at" (table/optional table/moment)
+  }
+
+account-passkey-table: Table AccountPasskey
+account-passkey-table = Table
+  { name = "account_passkey"
+  , columns =
+      [account-passkey.id.column, account-passkey.account-id.column
+      , account-passkey.user-handle.column, account-passkey.public-key.column
+      , account-passkey.signatures.column, account-passkey.provider.column
+      , account-passkey.added-at.column, account-passkey.used-at.column
+      ]
+  , rules = [("account_passkey_pkey", "id")]
+  }
+
+data AccountPassword
+
+data AccountPasswordFields = {
+  account-id: Field AccountPassword (Id Account),
+  -- | With its salt and the parameters of Argon2id
+  hash: Field AccountPassword String,
+  -- | Wrong tries since the last right one, and from when on another counts
+  failures: Field AccountPassword I64,
+  next-at: Field AccountPassword Timestamp,
+}
+
+account-password: AccountPasswordFields
+account-password = AccountPasswordFields
+  { account-id = field "account_password" "account_id" table/id
+  , hash = field "account_password" "hash" table/text
+  , failures = field "account_password" "failures" table/whole |> with-default
+  , next-at = field "account_password" "next_at" table/moment |> with-default
+  }
+
+account-password-table: Table AccountPassword
+account-password-table = Table
+  { name = "account_password"
+  , columns =
+      [account-password.account-id.column, account-password.hash.column
+      , account-password.failures.column, account-password.next-at.column
+      ]
+  , rules = [("account_password_pkey", "account_id")]
+  }
+
+-- | Sessions, proofs that somebody has just signed in, links for signing in, challenges for
+-- passkeys, and tries with a password. The browser has a random token, and this only has its
+-- digest, so nobody can sign in with what's in here.
+data AccountToken
+
+data AccountTokenFields = {
+  digest: Field AccountToken String,
+  kind: Field AccountToken (Choice AccountTokenKind),
+  -- | Challenges and tries have none.
+  account-id: Field AccountToken (Option (Id Account)),
+  ends-at: Field AccountToken Timestamp,
+}
+
+account-token: AccountTokenFields
+account-token = AccountTokenFields
+  { digest = field "account_token" "digest" table/text
+  , kind = field "account_token" "kind" table/choice |> one-of ["session", "recent", "link", "challenge", "try"]
+  , account-id = field "account_token" "account_id" (table/optional table/id)
+  , ends-at = field "account_token" "ends_at" table/moment
+  }
+
+account-token-table: Table AccountToken
+account-token-table = Table
+  { name = "account_token"
+  , columns =
+      [account-token.digest.column, account-token.kind.column, account-token.account-id.column
+      , account-token.ends-at.column
+      ]
+  , rules = [("account_token_kind_check", "kind"), ("account_token_pkey", "digest")]
+  }
+
+-- | What `account_token.kind` can be.
+data AccountTokenKind
+
+data AccountTokenKindOptions = {
+  session: Choice AccountTokenKind,
+  recent: Choice AccountTokenKind,
+  link: Choice AccountTokenKind,
+  challenge: Choice AccountTokenKind,
+  kind-try: Choice AccountTokenKind,
+}
+
+account-token-kind: AccountTokenKindOptions
+account-token-kind = AccountTokenKindOptions
+  { session = Choice "session"
+  , recent = Choice "recent"
+  , link = Choice "link"
+  , challenge = Choice "challenge"
+  , kind-try = Choice "try"
+  }
+
+-- Statements
+
+data MemberRow = {
+  id: Id Account,
+  name: String,
+  role: Choice AccountRole,
+}
+
+member: (id: Id Account) -> Lookup MemberRow
+member given = Lookup
+  { kinds = [Wholes, Texts, Texts]
+  , sql = joined
+      [[Say "SELECT id, name, role FROM account WHERE id = "], put table/id given
+      , [Say " AND active"]
+      ]
+  , read = \row -> MemberRow
+      { id = cell-at table/id 0 row
+      , name = cell-at table/text 1 row
+      , role = cell-at table/choice 2 row
+      }
+  }
+
+data SetActiveParams = {
+  active: Bool,
+  id: Id Account,
+}
+
+set-active: SetActiveParams -> Command I64
+set-active given = counting (joined
+      [[Say "UPDATE account SET active = "], put table/flag given.active, [Say " WHERE id = "]
+      , put table/id given.id
+      ])
+
+data SetEmailParams = {
+  email: String,
+  id: Id Account,
+}
+
+set-email: SetEmailParams -> Command I64
+set-email given = counting (joined
+      [[Say "UPDATE account SET email = "], put table/text given.email, [Say " WHERE id = "]
+      , put table/id given.id
+      ])
+
+data AllTokensRow = {
+  digest: String,
+  ends-at: Timestamp,
+}
+
+all-tokens: Lookup AllTokensRow
+all-tokens = Lookup
+  { kinds = [Texts, Moments]
+  , sql = joined [[Say "SELECT digest, ends_at FROM account_token"]]
+  , read = \row -> AllTokensRow
+      { digest = cell-at table/text 0 row
+      , ends-at = cell-at table/moment 1 row
+      }
+  }
+
+data MoveTokenParams = {
+  ends: Timestamp,
+  digest: String,
+}
+
+move-token: MoveTokenParams -> Command I64
+move-token given = counting (joined
+      [[Say "UPDATE account_token SET ends_at = "], put table/moment given.ends
+      , [Say " WHERE digest = "], put table/text given.digest
+      ])
+
+data AllPasswordsRow = {
+  account-id: Id Account,
+  next-at: Timestamp,
+}
+
+all-passwords: Lookup AllPasswordsRow
+all-passwords = Lookup
+  { kinds = [Wholes, Moments]
+  , sql = joined [[Say "SELECT account_id, next_at FROM account_password"]]
+  , read = \row -> AllPasswordsRow
+      { account-id = cell-at table/id 0 row
+      , next-at = cell-at table/moment 1 row
+      }
+  }
+
+data MovePasswordParams = {
+  next: Timestamp,
+  account: Id Account,
+}
+
+move-password: MovePasswordParams -> Command I64
+move-password given = counting (joined
+      [[Say "UPDATE account_password SET next_at = "], put table/moment given.next
+      , [Say " WHERE account_id = "], put table/id given.account
+      ])
+
+-- Migrations
+
+migrations: Migrations
+migrations = Migrations
+  { sqlite =
+      [Migration { number = 1, name = "0001-accounts", checksum = "2ad47066d92bc97f", fingerprint = "45814a0b4913e5e5", sql = <<~'SQL' }
+        -- Who can sign in, and how.
+        --
+        -- Maratus needs the columns id, name, email and active of account, and the other tables as they
+        -- are here. The constraints have the names that PostgreSQL would give them, so that a program gets
+        -- the same name from both databases. Times are microseconds since 1970.
+
+        CREATE TABLE account (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            -- Goes up with each change. A change names the version that somebody saw.
+            version INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
+            email TEXT NOT NULL CONSTRAINT account_email_check CHECK (email LIKE '%_@_%'),
+            role TEXT NOT NULL DEFAULT 'member' CONSTRAINT account_role_check CHECK (role IN ('member', 'admin')),
+            active INTEGER NOT NULL DEFAULT 1 CONSTRAINT account_active_check CHECK (active IN (0, 1))
+        ) STRICT;
+
+        CREATE UNIQUE INDEX account_email_key ON account (lower(email));
+
+        -- Sessions, proofs that somebody has just signed in, links for signing in, challenges for
+        -- passkeys, and tries with a password. The browser has a random token, and this only has its
+        -- digest, so nobody can sign in with what's in here.
+        CREATE TABLE account_token (
+            digest TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CONSTRAINT account_token_kind_check CHECK (kind IN ('session', 'recent', 'link', 'challenge', 'try')),
+            -- Challenges and tries have none.
+            account_id INTEGER REFERENCES account (id) ON DELETE CASCADE,
+            ends_at INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE INDEX account_token_account_id_idx ON account_token (account_id);
+        CREATE INDEX account_token_ends_at_idx ON account_token (ends_at);
+        CREATE INDEX account_token_kind_ends_at_idx ON account_token (kind, ends_at);
+
+        -- An account that's switched off is signed out for good. Its links stop working then, and also
+        -- when it gets another address, because the old one could be somebody else's.
+        CREATE TRIGGER account_token_outdated AFTER UPDATE OF active, email ON account
+        BEGIN
+            DELETE FROM account_token
+            WHERE account_id = NEW.id AND (NOT NEW.active OR (kind = 'link' AND NEW.email <> OLD.email));
+        END;
+
+        -- The public halves of passkeys. What's text without a meaning is in Base64url.
+        CREATE TABLE account_passkey (
+            id TEXT PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+            -- What stands for the account in the passkey. It's random, so it says nothing about them.
+            user_handle TEXT NOT NULL,
+            public_key TEXT NOT NULL,
+            -- How many signatures it had made when it was last used, if it counts them
+            signatures INTEGER NOT NULL,
+            -- The kind of device or program that keeps it, by its AAGUID
+            provider TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            used_at INTEGER
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE INDEX account_passkey_account_id_idx ON account_passkey (account_id);
+
+        CREATE TABLE account_password (
+            account_id INTEGER PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
+            -- With its salt and the parameters of Argon2id
+            hash TEXT NOT NULL,
+            -- Wrong tries since the last right one, and from when on another counts
+            failures INTEGER NOT NULL DEFAULT 0,
+            next_at INTEGER NOT NULL DEFAULT 0
+        ) STRICT, WITHOUT ROWID;
+        SQL
+      , Migration { number = 2, name = "0002-people", checksum = "466e2be5801a664a", fingerprint = "45814a0b4913e5e5", sql = <<~'SQL' }
+        INSERT INTO account (name, email, role) VALUES
+            ('Ada', 'ada@example.org', 'admin'),
+            ('Edda', 'edda@example.org', 'member'),
+            ('Vera', 'vera@example.org', 'member'),
+            ('Mia', 'mia@example.org', 'member');
+        SQL
+      ]
+  , shape = <<~'JSON'
+      [["account","column 1: id INTEGER, key 1"],
+      ["account","column 2: version INTEGER NOT NULL, default 1"],
+      ["account","column 3: name TEXT NOT NULL"],
+      ["account","column 4: email TEXT NOT NULL"],
+      ["account","column 5: role TEXT NOT NULL, default 'member'"],
+      ["account","column 6: active INTEGER NOT NULL, default 1"],
+      ["account","table AUTOINCREMENT STRICT"],
+      ["account_email_key","unique index on account (an expression)"],
+      ["account_passkey","column 1: id TEXT NOT NULL, key 1"],
+      ["account_passkey","column 2: account_id INTEGER NOT NULL"],
+      ["account_passkey","column 3: user_handle TEXT NOT NULL"],
+      ["account_passkey","column 4: public_key TEXT NOT NULL"],
+      ["account_passkey","column 5: signatures INTEGER NOT NULL"],
+      ["account_passkey","column 6: provider TEXT NOT NULL"],
+      ["account_passkey","column 7: added_at INTEGER NOT NULL"],
+      ["account_passkey","column 8: used_at INTEGER"],
+      ["account_passkey","reference (account_id) to account (id) ON UPDATE NO ACTION ON DELETE CASCADE"],
+      ["account_passkey","table STRICT WITHOUT ROWID"],
+      ["account_passkey_account_id_idx","index on account_passkey (account_id)"],
+      ["account_password","column 1: account_id INTEGER NOT NULL, key 1"],
+      ["account_password","column 2: hash TEXT NOT NULL"],
+      ["account_password","column 3: failures INTEGER NOT NULL, default 0"],
+      ["account_password","column 4: next_at INTEGER NOT NULL, default 0"],
+      ["account_password","reference (account_id) to account (id) ON UPDATE NO ACTION ON DELETE CASCADE"],
+      ["account_password","table STRICT WITHOUT ROWID"],
+      ["account_token","column 1: digest TEXT NOT NULL, key 1"],
+      ["account_token","column 2: kind TEXT NOT NULL"],
+      ["account_token","column 3: account_id INTEGER"],
+      ["account_token","column 4: ends_at INTEGER NOT NULL"],
+      ["account_token","reference (account_id) to account (id) ON UPDATE NO ACTION ON DELETE CASCADE"],
+      ["account_token","table STRICT WITHOUT ROWID"],
+      ["account_token_account_id_idx","index on account_token (account_id)"],
+      ["account_token_ends_at_idx","index on account_token (ends_at)"],
+      ["account_token_kind_ends_at_idx","index on account_token (kind, ends_at)"],
+      ["account_token_outdated","trigger on account"]]
+      JSON
+  , postgres =
+      [Migration { number = 1, name = "0001-accounts", checksum = "", fingerprint = "", sql = <<~'SQL' }
+        -- Who can sign in, and how.
+        --
+        -- Maratus needs the columns id, name, email and active of account, and the other tables as they
+        -- are here.
+
+        CREATE TABLE account (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            -- Goes up with each change. A change names the version that somebody saw.
+            version bigint NOT NULL DEFAULT 1,
+            name text NOT NULL CONSTRAINT account_name_check CHECK (name <> ''),
+            -- With "C", only the letters A to Z count as the same in lower case. Some other letters become
+            -- one of those too, and then somebody else's address would be this one.
+            email text COLLATE "C" NOT NULL CONSTRAINT account_email_check CHECK (email LIKE '%_@_%'),
+            role text NOT NULL DEFAULT 'member' CONSTRAINT account_role_check CHECK (role IN ('member', 'admin')),
+            active boolean NOT NULL DEFAULT true
+        );
+
+        CREATE UNIQUE INDEX account_email_key ON account (lower(email));
+
+        -- Sessions, proofs that somebody has just signed in, links for signing in, challenges for
+        -- passkeys, and tries with a password. The browser has a random token, and this only has its
+        -- digest, so nobody can sign in with what's in here.
+        CREATE TABLE account_token (
+            digest text PRIMARY KEY,
+            kind text NOT NULL CONSTRAINT account_token_kind_check CHECK (kind IN ('session', 'recent', 'link', 'challenge', 'try')),
+            -- Challenges and tries have none.
+            account_id bigint REFERENCES account (id) ON DELETE CASCADE,
+            ends_at timestamptz NOT NULL
+        );
+
+        CREATE INDEX account_token_account_id_idx ON account_token (account_id);
+        CREATE INDEX account_token_ends_at_idx ON account_token (ends_at);
+        CREATE INDEX account_token_kind_ends_at_idx ON account_token (kind, ends_at);
+
+        -- An account that's switched off is signed out for good. Its links stop working then, and also
+        -- when it gets another address, because the old one could be somebody else's.
+        CREATE FUNCTION account_token_outdated() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            DELETE FROM account_token
+            WHERE account_id = NEW.id AND (NOT NEW.active OR (kind = 'link' AND NEW.email <> OLD.email));
+            RETURN NULL;
+        END
+        $$;
+
+        CREATE TRIGGER account_token_outdated AFTER UPDATE OF active, email ON account
+        FOR EACH ROW EXECUTE FUNCTION account_token_outdated();
+
+        -- The public halves of passkeys. What's text without a meaning is in Base64url.
+        CREATE TABLE account_passkey (
+            id text PRIMARY KEY,
+            account_id bigint NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+            -- What stands for the account in the passkey. It's random, so it says nothing about them.
+            user_handle text NOT NULL,
+            public_key text NOT NULL,
+            -- How many signatures it had made when it was last used, if it counts them
+            signatures bigint NOT NULL,
+            -- The kind of device or program that keeps it, by its AAGUID
+            provider text NOT NULL,
+            added_at timestamptz NOT NULL,
+            used_at timestamptz
+        );
+
+        CREATE INDEX account_passkey_account_id_idx ON account_passkey (account_id);
+
+        CREATE TABLE account_password (
+            account_id bigint PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
+            -- With its salt and the parameters of Argon2id
+            hash text NOT NULL,
+            -- Wrong tries since the last right one, and from when on another counts
+            failures bigint NOT NULL DEFAULT 0,
+            next_at timestamptz NOT NULL DEFAULT 'epoch'
+        );
+        SQL
+      , Migration { number = 2, name = "0002-people", checksum = "", fingerprint = "", sql = <<~'SQL' }
+        INSERT INTO account (name, email, role) VALUES
+            ('Ada', 'ada@example.org', 'admin'),
+            ('Edda', 'edda@example.org', 'member'),
+            ('Vera', 'vera@example.org', 'member'),
+            ('Mia', 'mia@example.org', 'member');
+        SQL
+      ]
+  }

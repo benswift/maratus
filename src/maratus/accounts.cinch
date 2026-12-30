@@ -1,0 +1,186 @@
+-- Accounts: people sign in with a passkey, a password, or a link that works once.
+--
+-- An application has these tables in its own database, and a statement that says who somebody is.
+-- The framework has the pages at `/sign-in` and `/account`. Everything in `signed-in` is only for
+-- those who have signed in:
+--
+--     members: Accounts MemberRow
+--     members = Accounts { ..accounts member, may-invite = \me -> me.role == account-role.admin }
+--
+--     answer db request = signed-in members db layout request (\visit me -> case http/req-path request of
+--       "/" -> Live (visited visit (poll db)) (layout (Some me))
+--       _ -> Live (refused NotFound) (layout (Some me)))
+--
+-- `guides/accounts.md` has the tables, and says what else there is to know.
+import algebra/semigroup
+import data/string as string
+import effect/stm (STM)
+import text/http (WireRequest)
+import text/http as http
+import text/uri (encode)
+
+import maratus/accounts/pages (
+  Asked, is-own, origin-of, sign-in-first, signed-in-as, tokens-in, wanted-in
+)
+import maratus/accounts/pages as pages
+import maratus/accounts/schema (Account, account-token-kind)
+import maratus/accounts/store (account-called, first-email, holder-of, is-unused)
+import maratus/accounts/store as store
+import maratus/data (Db, Failure, Id, Lookup, Rejected, explain, id-text, query)
+import maratus/html
+import syntax maratus/html as html
+import maratus/program as program
+import maratus/resource (Seen)
+import maratus/resource/visit (Visit, visited)
+import maratus/serve (Answer, App, Around, Reply, answered, redirect)
+import maratus/terminal (Words, complain, misused, option, say)
+import maratus/words (split, without-end)
+
+export Accounts (..), accounts, signed-in, who
+export begin, Link (..), link, link-button
+export start
+export Visit (..), visited
+
+-- | How an application looks somebody up, and what goes for its accounts. `person` is what it
+-- knows about them, such as their name and their role.
+data Accounts person = {
+  -- | Who somebody is, by the number of their account. It finds nobody once the account isn't
+  -- active any more.
+  find: I64 -> Lookup person,
+  -- | How long somebody stays signed in.
+  days: I64,
+  -- | Who can make links for others. Whoever has a link can sign in with it, so these people can
+  -- sign in as anybody.
+  may-invite: person -> Bool,
+}
+
+-- | With this statement of the application, two weeks for a session, and nobody who can make links
+-- on a page. `link` as the first word after the program's name makes them as well.
+accounts: (find: Id a -> Lookup person) -> Accounts person
+accounts find = Accounts { find = \number -> find (Id number), days = 14, may-invite = \_ -> False }
+
+-- | Answer for whoever is signed in, and send everybody else to sign in first. The function gets
+-- the visit for live pages, and the person as they are now. `/sign-in`, `/sign-out` and all that
+-- starts with `/account/` never get there, because the framework answers them. The layout goes
+-- around those pages, with nobody if they aren't signed in.
+signed-in: Accounts person -> Db r -> (layout: Option person -> Around) -> WireRequest -> (Visit person -> person -> [IO, STM] Answer) -> [IO, STM] Answer
+signed-in known db layout request use = do
+  let
+    path = drop 1 (split "/" (http/req-path request))
+    tokens = tokens-in request
+  found <- held known db tokens.session
+  case found of
+    Err why -> answered (layout None) (Err why)
+    Ok holder ->
+      let person = map (\(_, one) -> one) holder
+      in case holder of
+        _ | is-own path -> pages/answer (Asked
+          { db, request, around = layout person, days = known.days, tokens
+          , holder = map (\(account, _) -> account) holder
+          , may-invite = maybe False known.may-invite person
+          }) path
+        None -> Reply (redirect (sign-in-first request))
+        Some (account, me) -> use (Visit
+          { who = \_ -> who known db request
+          , sign-in = sign-in-first request
+          , follows = \_ -> ["accounts:" <> id-text account]
+          , uploads = "build/uploads"
+          }) me
+
+-- | Who has sent a request, if they're signed in, such as for the menu of a page that's open to
+-- everybody.
+who: Accounts person -> Db r -> WireRequest -> [IO, STM] Result Failure (Option person)
+who known db request = do
+  let tokens = tokens-in request
+  found <-? held known db tokens.session
+  Ok (map (\(_, person) -> person) found)
+
+-- | Whose session it is, and who that is to the application.
+held: Accounts person -> Db r -> (session: String) -> [IO, STM] Result Failure (Option (Id Account, person))
+held known db session = do
+  found <-? holder-of db account-token-kind.session session
+  case found of
+    None -> Ok None
+    Some account -> do
+      let Id number = account
+      people <-? query db (known.find number)
+      Ok (map (\person -> (account, person)) (head people))
+
+-- | Sign somebody in who has shown in some other way who they are, and lead them on. `to` can come
+-- from a form, because an address of another site only leads to `/`. It's `NotFound` if the
+-- account isn't active. A page on which people make their own account ends with this.
+begin: Accounts person -> Db r -> WireRequest -> Id a -> (to: String) -> [IO, STM] Result Failure Answer
+begin known db request account to = case origin-of request of
+  None -> Err (Rejected pages/needs-https)
+  Some origin -> do
+    let Id number = account
+    person <-? store/about db (Id number)
+    store/tidy db
+    tokens <-? store/begin db known.days (tokens-in request) person.id
+    Ok (signed-in-as known.days origin tokens (wanted-in to))
+
+-- | The path of a link for signing in, and the address of the account that it's for.
+data Link = { path: String, email: String }
+
+-- | Make a link with which somebody can sign in once, for an application that can send it to them.
+-- None if there's no active account with this address. Send it to the address that comes with it,
+-- not to the one that somebody has typed.
+link: Db r -> (email: String) -> [IO, STM] Result Failure (Option Link)
+link db email = do
+  found <-? account-called db email
+  case found of
+    None -> Ok None
+    Some person -> do
+      token <-? store/link db person.id
+      Ok (Some (Link { path = "/sign-in/" <> token, email = person.email }))
+
+-- | For the page of a row in the resource that has the accounts: a button that leads to a page for
+-- making a link. It's only there for those who can do that. Use it as `more = link-button members`.
+link-button: Accounts person -> person -> Seen r -> Html
+link-button known me seen = html!{
+  @if {known.may-invite me} {<p><a class="button" href={"/account/links/" <> id-text seen.row.id}>Make a link for signing in</a></p>}
+}
+
+-- | `start` of `maratus/program`, for a program that can also make links. `lunch link
+-- ada@example.org https://lunch.example.org` prints one for that account and this site, or for
+-- `http://localhost:4000`. `maratus dev` prints one for the first account as long as nobody has
+-- another way to sign in.
+start: Words -> Db r -> App s -> [IO, STM] Int
+start words db app = case words.plain of
+  "link" : email : site -> do
+    made <- link db email
+    case made of
+      Err why -> gives-up (explain why)
+      Ok None -> gives-up ("There's no active account with the address " <> email)
+      Ok (Some one) -> do
+        say (maybe "http://localhost:4000" (\address -> maybe address identity (without-end "/" address)) (head site) <> one.path)
+        0
+  "link" : _ -> do
+    complain "Say whom the link is for, and for which site: link EMAIL [https://example.org]"
+    misused
+  _ -> do
+    ready <- first-link words db
+    case ready of
+      Err why -> gives-up (explain why)
+      Ok "" -> program/start words app
+      Ok hint -> do
+        say hint
+        program/start words app
+
+gives-up: (why: String) -> [IO] Int
+gives-up why = do
+  complain why
+  1
+
+-- | How to sign in for the first time, or nothing if somebody can already.
+first-link: Words -> Db r -> [IO, STM] Result Failure String
+first-link words db = do
+  unused <-? is-unused db
+  first <-? first-email db
+  case first of
+    Some email | unused && head words.plain == Some "dev" -> do
+      made <-? link db email
+      let port = maybe "4000" identity (option "port" words)
+      Ok (maybe "" (\one -> string/concat-all ["Sign in as ", email, " with http://localhost:", port, one.path]) made)
+    Some email | unused -> Ok (string/concat-all ["Nobody can sign in yet. To make a link, run this program with: link ", email, " https://…"])
+    _ -> Ok ""

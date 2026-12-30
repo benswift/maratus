@@ -3,7 +3,8 @@
 // PROGRAM is tests/programs/accounts.cinch. This plays the browser and the device that keeps the
 // passkeys, and signs with OpenSSL.
 import { spawnSync } from "node:child_process";
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { copied, copy, device, fresh, kinds, provider, sha256, text, there, unlocked } from "./tools/device.mjs";
 
 const [program] = process.argv.slice(2);
 let failed = 0;
@@ -19,66 +20,13 @@ function ask(...words) {
   return status === 0 ? stdout.trimEnd() : `no: ${stderr.trimEnd()}`;
 }
 
-const text = (bytes) => Buffer.from(bytes).toString("base64url");
-const sha256 = (data) => createHash("sha256").update(data).digest();
 const here = "https://lunch.example", site = "lunch.example";
-
-const kinds = {
-  "P-256": { algorithm: -7, hash: "sha256", keys: () => generateKeyPairSync("ec", { namedCurve: "P-256" }) },
-  Ed25519: { algorithm: -8, hash: null, keys: () => generateKeyPairSync("ed25519") },
-  RSA: { algorithm: -257, hash: "sha256", keys: () => generateKeyPairSync("rsa", { modulusLength: 2048 }) },
-};
-const provider = Buffer.from("ea9b8d664d011d213ce4b6b48cb575d4", "hex");
-
-/** The flags for: there, unlocked, can have a copy, has a copy, with the key of a new passkey. */
-const there = 1, unlocked = 4, copied = 8, copy = 16, fresh = 64;
-
-/** A device with a new passkey. */
-function device(kind) {
-  const { publicKey, privateKey } = kinds[kind].keys(), id = randomBytes(32), person = randomBytes(64);
-  const key = publicKey.export({ type: "spki", format: "der" });
-  const about = ({ domain = site, flags, count = 0, more = Buffer.alloc(0) }) =>
-    Buffer.concat([sha256(domain), Buffer.from([flags]), Buffer.from([count >>> 24, count >>> 16, count >>> 8, count]), more]);
-  const client = (type, { challenge, origin = here, client = {} }) =>
-    Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false, ...client }));
-  const answer = (response) => JSON.stringify({ id: text(id), rawId: text(id), type: "public-key", authenticatorAttachment: "platform", clientExtensionResults: {}, response });
-  return {
-    id: text(id), person: text(person), key: text(key),
-    /** A challenge for a new passkey, which ends with the user handle. */
-    asked: text(Buffer.concat([randomBytes(32), person])),
-    /** What `navigator.credentials.create` returns. */
-    make(challenge, change = {}) {
-      const size = change.id?.length ?? id.length;
-      const more = Buffer.concat([provider, Buffer.from([size >> 8, size]), change.id ?? id, Buffer.from("a5010203262001", "hex")]);
-      return answer({
-        clientDataJSON: text(client(change.type ?? "webauthn.create", { challenge, ...change })),
-        authenticatorData: text(about({ flags: there | unlocked | fresh, more, ...change })),
-        transports: ["internal"],
-        publicKey: text(change.key ?? key),
-        publicKeyAlgorithm: change.algorithm ?? kinds[kind].algorithm,
-        attestationObject: "o2NmbXRkbm9uZQ",
-        ...change.response,
-      });
-    },
-    /** What `navigator.credentials.get` returns. */
-    show(challenge, change = {}) {
-      const data = about({ flags: there | unlocked, ...change }), said = client(change.type ?? "webauthn.get", { challenge, ...change });
-      return answer({
-        clientDataJSON: text(said),
-        authenticatorData: text(data),
-        signature: text(sign(kinds[kind].hash, Buffer.concat([data, sha256(said)]), privateKey)),
-        userHandle: text(person),
-        ...change.response,
-      });
-    },
-  };
-}
 
 // Passkeys
 
 const challenge = text(randomBytes(32));
 for (const kind of Object.keys(kinds)) {
-  const mine = device(kind), other = device(kind);
+  const mine = device(kind, here), other = device(kind, here);
   const made = (change) => ask("made", here, mine.make(mine.asked, change));
   const shown = (change, key = mine.key) => ask("shown", here, key, mine.show(challenge, change));
 
@@ -132,17 +80,17 @@ for (const kind of Object.keys(kinds)) {
     return changed({ signature: text(wrong) }) !== "no: it's signed by somebody else";
   }).length), "0");
 }
-check("P-384, which nobody has asked for", ask("made", here, device("P-256").make(challenge, {
+check("P-384, which nobody has asked for", ask("made", here, device("P-256", here).make(challenge, {
   key: generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey.export({ type: "spki", format: "der" }),
 })), "no: the key isn't of a kind that was asked for");
-check("an RSA key that takes long to check", ask("made", here, device("RSA").make(challenge, {
+check("an RSA key that takes long to check", ask("made", here, device("RSA", here).make(challenge, {
   key: createPublicKey({ key: { kty: "RSA", n: text(Buffer.alloc(2048, 255)), e: "AQAB" }, format: "jwk" }).export({ type: "spki", format: "der" }),
 })), "no: the key isn't of a kind that was asked for");
 check("no JSON", ask("made", here, "passkey"), "no: the answer isn't JSON");
 check("a list", ask("shown", here, "", "[]"), "no: there's no rawId");
 {
-  const mine = device("P-256"), at = "http://localhost:4000";
-  check("on localhost", ask("shown", at, mine.key, mine.show(challenge, { origin: at, domain: "localhost" })), `${mine.id} ${mine.person} 0 ${challenge}`);
+  const at = "http://localhost:4000", mine = device("P-256", at);
+  check("on localhost", ask("shown", at, mine.key, mine.show(challenge)), `${mine.id} ${mine.person} 0 ${challenge}`);
 }
 
 // Passwords

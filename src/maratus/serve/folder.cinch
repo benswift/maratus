@@ -7,6 +7,7 @@
 import algebra/semigroup
 import data/bytes as bytes
 import data/string as string
+import effect/stm (STM)
 import text/http (WireRequest, WireResponse)
 import text/http as http
 import text/scan as scan
@@ -21,7 +22,7 @@ import maratus/serve (Answer, FromFile, Reply)
 import maratus/site/output (file-name, is-safe)
 import maratus/words (split)
 
-export from-folder, with-file, wanted
+export from-folder, files-first, with-file, wanted
 
 -- | What a browser gets for a file below a folder. `/notes/` is the file `notes/index.html`,
 -- and an address without a file gets `404.html`, if that's there. Hidden files aren't found,
@@ -30,23 +31,36 @@ export from-folder, with-file, wanted
 from-folder: (folder: String) -> WireRequest -> [IO] Answer
 from-folder folder request = case wanted request of
   Err refused -> Reply refused
-  Ok address ->
-    if any is-hidden (split "/" address) then missing folder else do
-      let file = under folder (file-name address)
-      there <- files/about file
-      index <- files/about (under folder (file-name (address <> "/")))
-      case (there, index) of
-        (Some known, _) | address /= "/404.html" -> do
-          let version = string/concat-all ["\"", nat-to-string known.changed, "-", nat-to-string known.size, "\""]
-          if http/req-header request "If-None-Match" == Some version
-            then Reply (kept version (http/response-text 304 ""))
-            else do
-              found <- with-file known (kept version (http/response-bytes 200 (content-type file) (bytes/new 0)))
-              case found of
-                Some answer -> answer
-                None -> missing folder
-        (None, Some _) -> Reply (http/response-redirect 301 (link-to (address <> "/")))
-        _ -> missing folder
+  Ok address -> do
+    found <- file-at folder address request
+    case found of
+      Some answer -> answer
+      None -> missing folder
+
+-- | The file at this address, or what the function answers if there is none. That's for an
+-- application whose pages are only for some people, while its styles and pictures are for all.
+files-first: (folder: String) -> WireRequest -> (Unit -> [IO, STM] Answer) -> [IO, STM] Answer
+files-first folder request otherwise = do
+  found <- (case wanted request of
+    Err _ -> None
+    Ok address -> file-at folder address request)
+  case found of
+    Some answer -> answer
+    None -> otherwise ()
+
+file-at: (folder: String) -> (address: String) -> WireRequest -> [IO] Option Answer
+file-at folder address request = if any is-hidden (split "/" address) || address == "/404.html" then None else do
+  let file = under folder (file-name address)
+  there <- files/about file
+  index <- files/about (under folder (file-name (address <> "/")))
+  case (there, index) of
+    (Some known, _) ->
+      let version = string/concat-all ["\"", nat-to-string known.changed, "-", nat-to-string known.size, "\""]
+      in if http/req-header request "If-None-Match" == Some version
+        then Some (Reply (kept version (http/response-text 304 "")))
+        else with-file known (kept version (http/response-bytes 200 (content-type file) (bytes/new 0)))
+    (None, Some _) -> Some (Reply (http/response-redirect 301 (link-to (address <> "/"))))
+    _ -> None
 
 -- | A response with this file as its body, if it's still there. A small file is read here, and
 -- a big one while the browser takes it.

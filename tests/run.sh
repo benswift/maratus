@@ -1,16 +1,17 @@
 #!/bin/sh
 # Build and run the framework's tests: tests/run.sh [NAME]... With RELEASE=1, their programs are
 # built as for a release.
-# They are parts, system, arriving, markdown, decks, highlight, form, uploads, accounts, story,
-# fields, connection, assets, live, floods, downloads, site, code, messages, browser, slides, data,
-# refuse and schema.
+# They are parts, system, arriving, markdown, decks, highlight, form, uploads, accounts,
+# signing-in, passkeys, story, fields, connection, assets, live, floods, downloads, site, code,
+# messages, browser, slides, data, refuse and schema.
 # Without a name, all of them run. `pages` stands for those that open connections or browsers, and
 # `programs` for the others. guides does what the guides say, and only runs by its name.
-# data, schema and guides run PostgreSQL servers of their own. browser, decks, fields, slides and
-# guides need a Chrome, which CHROME can name. browser, decks and fields also use a Firefox if
-# there's one. JOBS is how many of the programs are compiled at the same time. Unless it's set,
-# that's one for each processor and for each 3 GB of memory, but 12 at most. With fewer than 12,
-# tests that measure, use a browser or compile by themselves run one at a time.
+# data, signing-in, schema and guides run PostgreSQL servers of their own. browser, passkeys,
+# decks, fields, slides and guides need a Chrome, which CHROME can name. browser, passkeys, decks
+# and fields also use a Firefox if there's one. JOBS is how many of the programs are compiled at
+# the same time. Unless it's set, that's one for each processor and for each 3 GB of memory, but
+# 12 at most. With fewer than 12, tests that measure, use a browser or compile by themselves run
+# one at a time.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
@@ -71,6 +72,8 @@ run() {
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
         accounts) program accounts && node tests/accounts.mjs "$bin/accounts" ;;
+        signing-in) built command && alone sh tests/both.sh accounts node ../signing-in.mjs ;;
+        passkeys) built command && alone node tests/passkeys.mjs bin/maratus ;;
         story) program story && "$bin/story" ;;
         fields) program fields && alone node tests/fields.mjs "$bin/fields" ;;
         connection) program connection ;;
@@ -111,8 +114,8 @@ start() {
     } &
 }
 
-programs="parts system arriving markdown highlight form uploads accounts story connection assets site code messages data refuse schema"
-pages="decks fields live floods downloads browser slides"
+programs="parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema"
+pages="decks fields live floods downloads browser passkeys slides"
 # shellcheck disable=SC2086 # one word for each part
 case "$*" in
     '') set -- $programs $pages ;;
@@ -120,7 +123,7 @@ case "$*" in
     pages) set -- $pages ;;
 esac
 rm -f "$bin/command.result" "$bin/maratus-slides.result" "$bin/counter.result"
-case " $* " in *" site "* | *" code "* | *" messages "* | *" browser "* | *" slides "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
+case " $* " in *" site "* | *" code "* | *" messages "* | *" signing-in "* | *" browser "* | *" passkeys "* | *" slides "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
 case " $* " in *" slides "* | *" guides "*) start maratus-slides ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they build at the same time.

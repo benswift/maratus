@@ -247,15 +247,15 @@ async function library() {
   assert.equal(both[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
 }
 
-// The module of `maratus new --data` is up to date.
-const template = join(here, '../templates/data')
-const fresh = () => run('sh', [tool, '--check'], { cwd: template })
+// The modules of the templates and of the framework's own tables are up to date.
+const kept = ['templates/data', 'templates/accounts', 'packages/accounts'].map((folder) => join(here, '..', folder))
+const fresh = () => Promise.all(kept.map((folder) => run('sh', [tool, '--check'], { cwd: folder })))
 
 // `cinch fmt` leaves the modules as they are. Only Stage 3 has it.
 async function layout() {
   const cinch = join(process.env.CINCH_HOME, 'build/bootstrap/stage3/cinch')
   if (!existsSync(cinch)) return console.log('there is no Stage 3 to format the module with')
-  for (const project of [base, template]) {
+  for (const project of [base, ...kept]) {
     const copy = join(scratch, 'formatted.cinch')
     cpSync(join(project, made), copy)
     await run(cinch, ['fmt', copy])

@@ -22,6 +22,9 @@ available tasks.
   SQL statements, `packages/docs/` builds package documentation sites, and
   `packages/vite-plugin-cinch/` is a Vite plugin for importing Cinch modules as
   WebAssembly
+- `packages/accounts/` contains the tables and SQL statements of
+  `maratus/accounts`. After a change there, run `maratus schema` in that folder.
+  The migration for SQLite is a link to the one in `templates/accounts/`
 - `upstream/` holds external packages and patches for two of them plus the
   compiler; `mise run setup` populates the directory and applies the patches
 - `vendor/` contains the C libraries for parsing Markdown (`cmark-gfm`) and YAML

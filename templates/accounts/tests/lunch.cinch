@@ -1,0 +1,68 @@
+-- What people see and do, without a browser.
+import algebra/semigroup
+import effect/stm (STM)
+import text/http (WireRequest)
+import text/http as http
+
+import maratus/accounts (begin, link)
+import maratus/data (Db, Id, id-from)
+import maratus/data/table (add-row, give)
+import maratus/serve (Answer, answered)
+import maratus/testing (suite)
+import maratus/testing/explore (Exploration, usual)
+import maratus/testing/sqlite (explore-data, on-sqlite)
+import maratus/testing/story (
+  answers, click, disconnect, fill, person, reads, reconnect, story, visit
+)
+import maratus/words (split)
+
+import members (members)
+import schema (account, account-table, migrations)
+import site (answer, layout)
+
+main: [IO, STM] Int
+main = do
+  stories <- on-sqlite migrations (\db -> do
+    ready <- with-edda db
+    made <- link db "edda@example.org"
+    let link-for-edda = case made of
+          Ok (Some one) -> one.path
+          _ -> ""
+    votes <- story "everybody has one vote" ready
+      [person "Ada" [visit "/as/1"]
+      , person "Edda" [visit "/as/2", click "Salad", click "Soup"]
+      , person "Ada" [reads "output" ["1", "0", "0"]]
+      ]
+    accounts <- story "only admins see the accounts" ready
+      [person "Ada" [visit "/as/1", click "Accounts", click "Edda"]
+      , person "Edda" [visit "/as/2", visit "/accounts", reads ".empty" ["There's nothing here that you can see."]]
+      ]
+    first <- story "a link signs in once, and then a password does" ready
+      [person "Edda"
+          [visit link-for-edda, click "Sign in", fill "New password" "four words and a comma", click "Save", click "Sign out"
+          , visit link-for-edda, answers 404
+          , visit "/", fill "Email" "edda@example.org", fill "Password" "four words and a comma", click "Sign in"
+          , reads "h1" ["What's for lunch?"]
+          ]
+      ]
+    [votes, accounts, first])
+  -- Two people do these in every order.
+  anything <- explore-data "every open page is up to date" (Exploration
+    { ..usual
+    , people = [("Ada", [visit "/as/1"]), ("Edda", [visit "/as/2"])]
+    , steps = [click "Soup", click "Salad", click "Sign out", disconnect, reconnect]
+    , clicks = False
+    }) migrations with-edda
+  suite (append stories [anything])
+
+-- | The site with a second account, and with an address such as `/as/2` that signs in at once the
+-- account that has this number.
+with-edda: Db r -> [IO, STM] (WireRequest -> [IO, STM] Answer)
+with-edda db = do
+  added <- add-row db account-table [give account.name "Edda", give account.email "edda@example.org"]
+  ignore added
+  \request -> case split "/" (http/req-path request) of
+    ["", "as", number] -> do
+      begun <- begin members db request (maybe (Id 0) identity (id-from number)) "/"
+      answered (layout None) begun
+    _ -> answer db request

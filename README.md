@@ -12,6 +12,7 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
   for tables and SQL statements.
 - Declaring a table's labels, relationships and permissions generates its lists
   and forms.
+- People sign in with passkeys, passwords or one-time links.
 
 Maratus is experimental and has no release yet. Cinch changes daily, so each
 version is pinned to a single compiler revision, and API names will still
@@ -65,10 +66,11 @@ a file.
 6. [A live application](guides/live-application.md)
 7. [Databases](guides/databases.md)
 8. [Resources](guides/resources.md)
-9. [Testing](guides/testing.md)
-10. [JavaScript and WebAssembly](guides/javascript.md)
-11. [Slides](guides/decks.md)
-12. [Imports](guides/imports.md)
+9. [Accounts](guides/accounts.md)
+10. [Testing](guides/testing.md)
+11. [JavaScript and WebAssembly](guides/javascript.md)
+12. [Slides](guides/decks.md)
+13. [Imports](guides/imports.md)
 
 ## Examples
 

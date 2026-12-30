@@ -1,0 +1,323 @@
+-- What accounts keep in a database: who is signed in, links and challenges that work once,
+-- passkeys, and passwords. The tables are in `packages/accounts/migrations`.
+--
+-- A browser gets a random token, and the database only its digest. A failure that somebody should
+-- hear of is a `Rejected` with a sentence for them.
+import algebra/semigroup
+import data/bytes (sha256-bytes)
+import data/json (Json)
+import data/nat as nat
+import data/string as string
+import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-micros)
+import effect/random as random
+import effect/stm (STM)
+import text/scan (string-downcase-ascii)
+
+import maratus/accounts/passkey (as-text, challenge-for, is-signed, made, shown, to-make, to-show)
+import maratus/accounts/password (fits, hashed, nobodys, weakness)
+import maratus/accounts/schema
+import maratus/data (
+  Command, Db, Failure, Id, NotFound, Rejected, Taken, now, query, query-one, run, transaction
+)
+import maratus/data/table (Choice)
+import maratus/terminal (log)
+
+export Account, PersonRow (..), PasskeysRow (..)
+export holder-of, about, account-called, first-email, is-unused
+export Tokens (..), begin, end, start-over, tidy, link, follow
+export to-sign-in, with-passkey, unless-known, with-password
+export Ways (..), ways, to-add-passkey, add, choose-password, remove-passkey, remove-password
+
+-- Tokens
+
+digest-of: (token: String) -> String
+digest-of token = random/hex-of-bytes (sha256-bytes (string/to-bytes token))
+
+after: (seconds: I64) -> Timestamp -> Timestamp
+after seconds time = maybe epoch identity (from-unix-micros (wrapping-add-i64 (to-unix-micros time) (wrapping-mul-i64 seconds 1000000)))
+
+-- | Remember a token for this many seconds, and return it.
+keep: Db r -> Choice AccountTokenKind -> Option (Id Account) -> (seconds: I64) -> (token: String) -> [IO, STM] Result Failure String
+keep db kind account seconds token = do
+  time <- now
+  _ <-? run db (add-token (AddTokenParams { digest = digest-of token, kind, account, ends = after seconds time }))
+  Ok token
+
+-- | Remove some of the tokens whose time is over. It's not in the transaction of anything else, and
+-- if it fails, the next one does it.
+tidy: Db r -> [IO, STM] Unit
+tidy db = do
+  time <- now
+  gone <- run db (forget-tokens time)
+  ignore gone
+
+-- | Whose token this is, if it's still good.
+holder-of: Db r -> Choice AccountTokenKind -> (token: String) -> [IO, STM] Result Failure (Option (Id Account))
+holder-of db kind token = if token == "" then Ok None else do
+  time <- now
+  found <-? query db (holder (HolderParams { digest = digest-of token, kind, now = time }))
+  Ok (head found)
+
+-- | Use up a token, and get the account that it's for. None if there's no such token any more.
+take: Db r -> Choice AccountTokenKind -> (token: String) -> [IO, STM] Result Failure (Option (Option (Id Account)))
+take db kind token = do
+  time <- now
+  gone <-? run db (take-token (TakeTokenParams { digest = digest-of token, kind, now = time }))
+  Ok (head gone)
+
+-- Accounts
+
+about: Db r -> Id Account -> [IO, STM] Result Failure PersonRow
+about db account = query-one db (about-account account)
+
+-- | The active account with this address, in upper or lower case.
+account-called: Db r -> (email: String) -> [IO, STM] Result Failure (Option PersonRow)
+account-called db email = do
+  found <-? query db (account-at (string-downcase-ascii email))
+  Ok (head found)
+
+-- | The address of the oldest active account.
+first-email: Db r -> [IO, STM] Result Failure (Option String)
+first-email db = do
+  found <-? query db first-account
+  Ok (head found)
+
+-- | Whether nobody is signed in, or can sign in without a link.
+is-unused: Db r -> [IO, STM] Result Failure Bool
+is-unused db = do
+  time <- now
+  count <-? query-one db (count-ways time)
+  Ok (count == 0)
+
+-- Sessions
+
+-- | What a browser has from somebody who's signed in there, or nothing in place of each.
+data Tokens = {
+  session: String,
+  -- | That they have signed in within the last twenty minutes. Only then can they change how they
+  -- do that, because an open computer could be anybody's by now.
+  recent: String,
+}
+
+-- | Sign somebody in for some days, and get the tokens for their browser. If it has a session of
+-- theirs already, that one stays as it is, and with it the pages in other tabs. Any other one ends.
+begin: Db r -> (days: I64) -> (before: Tokens) -> Id Account -> [IO, STM] Result Failure Tokens
+begin db days before account = do
+  new-session <- random/hex 32
+  new-recent <- random/hex 32
+  transaction db (\_ -> do
+    whose <-? holder-of db account-token-kind.session before.session
+    let stays = whose == Some account
+    _ <-? end db (if stays then Tokens { ..before, session = "" } else before)
+    session <-? (if stays then Ok before.session else keep db account-token-kind.session (Some account) (wrapping-mul-i64 days 86400) new-session)
+    recent <-? keep db account-token-kind.recent (Some account) 1200 new-recent
+    Ok (Tokens { session, recent }))
+
+-- | Sign a browser out, and get whose session it was.
+end: Db r -> Tokens -> [IO, STM] Result Failure (Option (Id Account))
+end db tokens = do
+  _ <-? take db account-token-kind.recent tokens.recent
+  gone <-? take db account-token-kind.session tokens.session
+  Ok (maybe None identity gone)
+
+-- | End all sessions and links of an account, and get new tokens for this browser. If somebody has
+-- a copy of the ones that it had, that's of no use any more.
+start-over: Db r -> (days: I64) -> Id Account -> [IO, STM] Result Failure Tokens
+start-over db days account = transaction db (\_ -> do
+  _ <-? run db (end-tokens account)
+  begin db days (Tokens { session = "", recent = "" }) account)
+
+-- | The token of a new link, which works once and for three days. Older links of the account end.
+link: Db r -> Id Account -> [IO, STM] Result Failure String
+link db account = do
+  token <- random/hex 32
+  transaction db (\_ -> do
+    _ <-? run db (end-links account)
+    keep db account-token-kind.link (Some account) 259200 token)
+
+-- | Sign in with the token of a link, and get the tokens for the browser and whose they are. None
+-- if the link has been used, or its time is over.
+follow: Db r -> (days: I64) -> (before: Tokens) -> (token: String) -> [IO, STM] Result Failure (Option (Tokens, Id Account))
+follow db days before token = transaction db (\_ -> do
+  used <-? take db account-token-kind.link token
+  case used of
+    Some (Some account) -> do
+      tokens <-? begin db days before account
+      Ok (Some (tokens, account))
+    _ -> Ok None)
+
+-- Passkeys
+
+-- | How long somebody has for a passkey, in seconds.
+patience: I64
+patience = 600
+
+-- | The options for signing in with a passkey.
+to-sign-in: Db r -> (origin: String) -> [IO, STM] Result Failure Json
+to-sign-in db origin = do
+  challenge <- random/bytes 32
+  _ <-? keep db account-token-kind.challenge None patience (as-text challenge)
+  Ok (to-show origin (as-text challenge))
+
+-- | Sign in with what the browser has answered to those. `NotFound` means that there's no such
+-- passkey, or not any more.
+with-passkey: Db r -> (days: I64) -> (before: Tokens) -> (origin: String) -> (answer: String) -> [IO, STM] Result Failure Tokens
+with-passkey db days before origin answer = do
+  one <-? understood (shown origin answer)
+  asked <-? take db account-token-kind.challenge one.challenge
+  known <-? (if is-some asked then query-one db (known-passkey one.id) else Err too-late)
+  let count = maybe 0 identity (nat/checked-to-i64 one.count)
+  _ <-? understood (case () of
+    _ | one.person /= known.user-handle -> Err "it's for another account"
+    _ | not (is-signed known.public-key one) -> Err "the signature isn't from its key"
+    -- Most passkeys don't count, and always say zero.
+    _ | count <= known.signatures && not (count == 0 && known.signatures == 0) -> Err "it has counted fewer signatures than before, so there may be a copy"
+    _ -> Ok ())
+  -- The passkey is known, so the browser has to keep it. The account can be active again later.
+  _ <-? (if known.active then Ok () else Err (Rejected "Your account isn't active at the moment."))
+  time <- now
+  transaction db (\_ -> do
+    _ <-? run db (use-passkey (UsePasskeyParams { id = one.id, signatures = count, now = Some time }))
+    begin db days before known.account-id)
+
+-- | This passkey if it isn't in anybody's account, or else nothing. A browser can forget one like
+-- that.
+unless-known: Db r -> (id: String) -> [IO, STM] Result Failure String
+unless-known db id = do
+  found <-? (if id == "" then Ok [] else query db (known-passkey id))
+  Ok (if is-empty found then id else "")
+
+-- | The options for a new passkey. All of an account have the same user handle, so that a
+-- provider knows which belong together.
+to-add-passkey: Db r -> (origin: String) -> PersonRow -> [IO, STM] Result Failure Json
+to-add-passkey db origin person = do
+  known <-? query db (passkeys person.id)
+  bytes <- random/bytes 32
+  fresh <- random/bytes 32
+  let
+    whose = maybe (as-text fresh) (\one -> one.user-handle) (head known)
+    challenge = challenge-for bytes whose
+  _ <-? keep db account-token-kind.challenge (Some person.id) patience challenge
+  Ok (to-make origin challenge whose person.email person.name (map (\one -> one.id) known))
+
+-- | Add the passkey that the browser has made with those.
+add: Db r -> (origin: String) -> Id Account -> (answer: String) -> [IO, STM] Result Failure Unit
+add db origin account answer = do
+  one <-? understood (made origin answer)
+  asked <-? take db account-token-kind.challenge one.challenge
+  time <- now
+  added <- (if asked /= Some (Some account) then Err too-late else run db (add-passkey (AddPasskeyParams
+    { id = one.id
+    , account
+    , user-handle = one.person
+    , public-key = one.key
+    , signatures = maybe 0 identity (nat/checked-to-i64 one.count)
+    , provider = one.provider
+    , now = time
+    })))
+  case added of
+    Ok _ -> Ok ()
+    Err (Taken _) -> Err (Rejected "This passkey is there already.")
+    Err why -> Err why
+
+-- | The log says what's wrong with an answer. Somebody who only wants to sign in can't do anything
+-- about it.
+understood: Result String a -> [IO] Result Failure a
+understood found = case found of
+  Ok one -> Ok one
+  Err why -> do
+    log ("The answer about a passkey isn't right: " <> why)
+    Err (Rejected "That didn't work. Try again.")
+
+too-late: Failure
+too-late = Rejected "That took too long. Try again."
+
+-- Passwords
+
+-- | How many passwords the server hashes in ten seconds, to check one or to keep a new one. It does
+-- nothing else in the meantime, so this keeps it from being busy with what one person sends.
+most-tries: I64
+most-tries = 50
+
+-- | After this many wrong passwords in a row, only a new password helps.
+most-failures: I64
+most-failures = 100
+
+-- | How long an account has to wait after so many wrong passwords in a row, in seconds.
+wait-after: (failures: I64) -> I64
+wait-after failures = maybe 3600 identity (lookup failures
+  [(1, 0), (2, 0), (3, 0), (4, 0), (5, 30), (6, 60), (7, 120), (8, 240), (9, 480), (10, 960), (11, 1920)])
+
+-- | Sign in with a password. Nobody can find out here which addresses have an account: the answer
+-- is the same for one that has none, and takes as long.
+with-password: Db r -> (days: I64) -> (before: Tokens) -> (email: String) -> (password: String) -> [IO, STM] Result Failure Tokens
+with-password db days before email password = do
+  known <-? begin-try db email
+  is-right <-? fits (maybe nobodys (\(_, hash) -> hash) known) password
+  time <- now
+  case known of
+    Some (account, _) | is-right -> transaction db (\_ -> do
+      _ <-? run db (forget-failures (ForgetFailuresParams { account, now = time }))
+      begin db days before account)
+    _ -> Err (Rejected "The address or the password isn't right. After a few wrong passwords, an account has to wait for up to an hour.")
+
+-- | Count a password that the server is about to hash, unless there are too many at the moment.
+count-try: Db r -> [IO, STM] Result Failure String
+count-try db = do
+  token <- random/hex 16
+  time <- now
+  tries <-? query-one db (count-tries time)
+  if tries < most-tries then keep db account-token-kind.kind-try None 10 token
+    else Err (Rejected "Many people are signing in at the moment. Try again in a few seconds.")
+
+-- | Get the account with this address and its hash, if this try may count. It's a failure until the
+-- password turns out to be right.
+begin-try: Db r -> (email: String) -> [IO, STM] Result Failure (Option (Id Account, String))
+begin-try db email = do
+  time <- now
+  transaction db (\_ -> do
+    _ <-? count-try db
+    found <-? query db (password-at (string-downcase-ascii email))
+    case head found of
+      Some known | known.failures < most-failures && known.next-at <= time -> do
+        noted <-? run db (note-failure (NoteFailureParams { account = known.id, failures = known.failures, next = after (wait-after (wrapping-add-i64 known.failures 1)) time }))
+        Ok (if noted == 1 then Some (known.id, known.hash) else None)
+      _ -> Ok None)
+
+-- | Give an account another password, and start over. `site` is the name of the host.
+choose-password: Db r -> (site: String) -> (days: I64) -> PersonRow -> (password: String) -> [IO, STM] Result Failure Tokens
+choose-password db site days person password = do
+  _ <-? maybe (Ok ()) (\why -> Err (Rejected why)) (weakness [person.name, person.email, site] password)
+  _ <-? count-try db
+  hash <-? hashed password
+  transaction db (\_ -> do
+    _ <-? run db (set-password (SetPasswordParams { account = person.id, hash }))
+    start-over db days person.id)
+
+-- What an account has
+
+-- | The ways to sign in to an account without a link.
+data Ways = { passkeys: List PasskeysRow, has-password: Bool }
+
+ways: Db r -> Id Account -> [IO, STM] Result Failure Ways
+ways db account = do
+  known <-? query db (passkeys account)
+  count <-? query-one db (count-passwords account)
+  Ok (Ways { passkeys = known, has-password = count > 0 })
+
+remove-passkey: Db r -> (days: I64) -> Id Account -> (id: String) -> [IO, STM] Result Failure Tokens
+remove-passkey db days account id = without-one db days account (forget-passkey (ForgetPasskeyParams { id, account }))
+
+remove-password: Db r -> (days: I64) -> Id Account -> [IO, STM] Result Failure Tokens
+remove-password db days account = without-one db days account (forget-password account)
+
+-- | Remove a way to sign in, unless it's the last one, and start over. Whoever has lost a device
+-- wants it to be signed out as well.
+without-one: Db r -> (days: I64) -> Id Account -> Command I64 -> [IO, STM] Result Failure Tokens
+without-one db days account removes = transaction db (\_ -> do
+  gone <-? run db removes
+  left <-? ways db account
+  case () of
+    _ | gone == 0 -> Err NotFound
+    _ | is-empty left.passkeys && not left.has-password -> Err (Rejected "This is the only way to sign in to your account. Add another one first.")
+    _ -> start-over db days account)

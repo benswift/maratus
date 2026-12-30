@@ -1,0 +1,1 @@
+../../../../packages/accounts/migrations/postgres/0001-accounts.sql

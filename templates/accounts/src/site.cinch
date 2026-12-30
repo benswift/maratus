@@ -1,0 +1,66 @@
+-- What's at which address, and what's around every page. The files in `public` are for everybody,
+-- at addresses such as `/app.css`, and all pages are for people who have signed in.
+import effect/stm (STM)
+import text/http as http
+import text/http (WireRequest)
+
+import maratus/accounts (Visit, signed-in, visited)
+import maratus/data (Db)
+import maratus/html
+import syntax maratus/html as html
+import maratus/live (NotFound, refused)
+import maratus/resource/pages (head, pages)
+import maratus/serve (Answer, Live)
+import maratus/serve/folder (files-first)
+import maratus/words (split)
+
+import lunch (lunch)
+import members (everybody, is-admin, members)
+import schema (MemberRow)
+
+export answer, layout
+
+answer: Db r -> WireRequest -> [IO, STM] Answer
+answer db request = files-first "public" request (\_ ->
+  signed-in members db layout request (for-members db request))
+
+-- | What's at which address for somebody who has signed in.
+for-members: Db r -> WireRequest -> Visit MemberRow -> MemberRow -> [IO, STM] Answer
+for-members db request visit me = case split "/" (http/req-path request) of
+  ["", ""] -> Live (visited visit (lunch db)) (layout (Some me))
+  "" : "accounts" : _ -> pages db visit everybody (layout (Some me)) request
+  _ -> Live (refused NotFound) (layout (Some me))
+
+-- | Around every page, also those for signing in, where nobody is there yet.
+layout: Option MemberRow -> (title: String) -> Html -> Html
+layout person title content = html!{
+  <!doctype html>
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>{title}</title>
+      <link rel="icon" href="data:,">
+      {head}
+      <link rel="stylesheet" href="/app.css">
+    </head>
+    <body>
+      <header class="page-head">
+        <a class="site" href="/">Lunch</a>
+        {map menu person}
+      </header>
+      <main>{content}</main>
+    </body>
+  </html>
+}
+
+menu: MemberRow -> Html
+menu me = html!{
+  <nav aria-label="Main">
+    <ul>
+      @if {is-admin me} {<li><a href="/accounts">Accounts</a></li>}
+      <li><a href="/account">{me.name}</a></li>
+      <li><form method="post" action="/sign-out"><button>Sign out</button></form></li>
+    </ul>
+  </nav>
+}
