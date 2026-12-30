@@ -251,20 +251,17 @@ row. An action checks it again in its transaction, for a form, an event of an
 open page and a call from the program alike. A form with a value that the action
 doesn't ask for is an error.
 
-A `Visit` says how the pages find out who somebody is. They ask again at each
-event, because a session can end and a role can change while a page is open:
+A `Visit` tells the pages how to look up who somebody is, which they do again at
+each event, because a session can end and a role can change while a page is open.
+With [accounts](accounts.md), `signed-in` passes one to your function:
 
 ```cinch
-visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [account-topic one], uploads }
+    _ -> signed-in members db layout request (\visit actor -> page-for db (Visit { ..visit, uploads }) actor request path)
 ```
 
-`follows` has the topics of messages that are about the reader. When the program
-changes somebody's role, it sends one, and their open pages ask again.
-
-Maratus has no accounts or passwords. The admin's
-[session.cinch](../examples/admin/src/admin/session.cinch) keeps sessions in
-the database, and its page for signing in only has a button for each invented
-person.
+Its `follows` returns the topics of messages about this person. When the program
+changes somebody's role, it sends one, and their open pages look the role up
+again.
 
 ## Rows that belong together
 

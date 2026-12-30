@@ -265,7 +265,7 @@ column as values too, and functions in
 count rows:
 
 ```cinch
-    edda <-? add-row db account-table [give account.name "Edda Editor", give account.role account-role.editor]
+    edda <-? add-row db account-table [give account.name "Edda Editor", give account.email "edda@example.org", give account.role account-role.editor]
 ```
 
 All of these give a `Result`, as `run` does: `add-row` the id of the new row, and

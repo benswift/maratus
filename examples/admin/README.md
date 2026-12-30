@@ -35,10 +35,9 @@ changes, the pages that are open with it change at once.
 
 **Signing in is only for a demonstration.** The page lists the accounts, and a
 click on one is enough. Don't let other people reach this server, and don't put
-real data into it. A session is a random token in a cookie that scripts can't
-read. The database only has its SHA-256, and the session ends after a day. For
-real accounts, replace the page `/sign-in` in `src/admin/site.cinch`, and serve
-the application over TLS with `Secure` on the cookie.
+real data into it. Everything else about [accounts](../../guides/accounts.md) is
+the framework's. Without the two lines for `/sign-in` in `src/admin/site.cinch`,
+people get its page for passkeys and passwords.
 
 ## Where things are
 
@@ -53,8 +52,7 @@ the application over TLS with `Secure` on the cookie.
   all resources
 - `src/admin/programme.cinch` is a page written by hand, the programme of an
   event at `/events/2/programme`. Its statement is in `statements.sql`
-- `src/admin/session.cinch` is about signing in, and `seed.cinch` has the
-  invented people
+- `src/admin/seed.cinch` has the invented people
 
 Another resource needs a migration for each database, a declaration, and a line
 in `each-resource`. Projects came last, and took 15 lines of Cinch.

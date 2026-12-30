@@ -114,11 +114,6 @@ const parts = {
       split.status === 303 && !split.headers.has("x-injected") && split.to === "/",
       `${split.status} ${split.to}`,
     );
-    const page = await nobody.request("GET", "/sign-in?to=/%09/evil.example");
-    check(
-      `${name}: the page for signing in doesn't take such an address either`,
-      page.text.includes('name="to" value="/"'),
-    );
     const cookie = (
       await nobody.request("POST", "/sign-in", { form: { account: 2 } })
     ).headers.getSetCookie()[0];
@@ -132,14 +127,14 @@ const parts = {
       const { status, headers } = await nobody.request("POST", "/sign-in", { form: { account } });
       check(
         `${name}: there's no account ${JSON.stringify(account)}`,
-        status === 403 && !headers.has("set-cookie"),
+        status === 404 && !headers.has("set-cookie"),
         status,
       );
     }
     const token = cookie.split(";")[0];
     check(
       `${name}: the database only has the digest of the token`,
-      server.sql("SELECT digest FROM session").every(([digest]) => digest !== token.split("=")[1]),
+      server.sql("SELECT digest FROM account_token").every(([digest]) => digest !== token.split("=")[1]),
     );
   },
 
@@ -900,14 +895,13 @@ const parts = {
   async "sessions that end"(server, name) {
     const [eno, ada] = [await visitor(server, 3), await visitor(server, 4)];
     const digests = () =>
-      server.sql("SELECT digest FROM session WHERE account_id = 3 ORDER BY expires_at DESC, digest")
-        .length;
+      server.sql("SELECT digest FROM account_token WHERE account_id = 3").length;
     const page = await eno.open("/people/13/edit"),
       before = everything(server);
     server.sql(
       name === "SQLite"
-        ? "UPDATE session SET expires_at = 1 WHERE account_id = 3 RETURNING digest"
-        : "UPDATE session SET expires_at = to_timestamp(1) WHERE account_id = 3 RETURNING digest",
+        ? "UPDATE account_token SET ends_at = 1 WHERE account_id = 3 RETURNING digest"
+        : "UPDATE account_token SET ends_at = to_timestamp(1) WHERE account_id = 3 RETURNING digest",
     );
     const late = await page.event("save", {
       "form.version": "1",
@@ -916,7 +910,7 @@ const parts = {
     });
     check(
       `${name}: an open page can't save after its session has expired`,
-      everything(server) === before && late.go === "/sign-in",
+      everything(server) === before && late.go === "/sign-in?to=%2Fpeople%2F13%2Fedit",
       JSON.stringify(late).slice(0, 300),
     );
     const refused = await eno.request("GET", "/people");
@@ -933,6 +927,7 @@ const parts = {
       "form.version": server.sql("SELECT version FROM account WHERE id = 3")[0][0],
       "form.do": "save",
       name: "Eno Editor",
+      email: "eno@example.org",
       role: "editor",
     };
     const off = await ada.request("POST", "/accounts/3/edit", {

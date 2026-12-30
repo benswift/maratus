@@ -5,28 +5,24 @@
 import algebra/semigroup
 import data/string as string
 import effect/stm (STM)
-import text/cookie as cookie
 import text/http as http
 import text/http (WireRequest)
-import text/uri (encode)
 
-import maratus/addresses (is-local)
-import maratus/data (Db, Id, id-from, id-text)
+import maratus/accounts (Accounts, accounts, begin, link-button, signed-in)
+import maratus/data (Db, Id, id-from, id-text, query)
 import maratus/data/table (Nothing)
 import maratus/html
 import syntax maratus/html as html
-import maratus/live (NotFound, Rejected, message, refused)
+import maratus/live (NotFound, refused)
 import maratus/resource (Resource)
 import maratus/resource/pages (Visit, head, pages, visited)
-import maratus/serve (
-  Answer, Around, Live, Reply, Telling, answered, html-response, posted, redirect
-)
+import maratus/serve (Answer, Around, Live, Reply, answered, html-response, posted, redirect)
 import maratus/words (split)
 
 import admin/programme (programme-link, programme-page)
 import admin/resources as resources
-import admin/rights (Actor, Admin, Editor, Role, Viewer)
-import admin/session as session
+import admin/rights (Actor, Admin, Editor, Role, Viewer, role-of)
+import admin/schema (actor, can-sign-in)
 
 export each-resource, answer
 
@@ -39,44 +35,46 @@ each-resource use =
   , use resources/talks
   , use resources/projects
   , use resources/tags
-  , use resources/accounts
+  , use (Resource { ..resources/accounts, more = link-button members })
   ]
+
+-- | Who can sign in. Admins can also make links with which others do.
+members: Accounts Actor
+members = Accounts
+  { ..accounts (\id -> map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) (actor id))
+  , may-invite = \actor -> case actor.role of
+      Admin -> True
+      _ -> False
+  }
 
 answer: Db r -> (uploads: String) -> WireRequest -> [IO, STM] Answer
 answer db uploads request = do
   let
-    token = token-of request
     method = http/req-method request
     path = drop 1 (split "/" (http/req-path request))
   case (method, path) of
     ("GET", ["admin.css"]) -> Reply (own-file "text/css; charset=utf-8" style)
     ("GET", ["icon.svg"]) -> Reply (own-file "image/svg+xml" icon)
-    ("GET", ["sign-in"]) -> sign-in-page db request
-    ("POST", ["sign-in"]) -> signed-in db request
-    ("POST", ["sign-out"]) -> signed-out db token
+    -- Only for the demonstration. Without these two, the framework's page is at this address.
+    ("GET", ["sign-in"]) -> choice-of-accounts db request
+    ("POST", ["sign-in"]) -> chosen-account db request
     _ | not (elem method ["GET", "POST"]) ->
       Reply (http/resp-with-header (http/response-text 405 "The admin only answers GET, HEAD and POST.") "Allow" "GET, HEAD, POST")
-    _ -> answered outside (do
-      known <-? session/who db token
-      case known of
-        None -> Ok (Reply (redirect (if method == "GET" then sign-in-for (http/req-request-uri request) else sign-in)))
-        Some actor -> Ok (page-for db uploads token actor request path))
+    _ -> signed-in members db layout request (\visit actor -> page-for db (Visit { ..visit, uploads }) actor request path)
 
 own-file: (kind: String) -> (text: String) -> http/WireResponse
 own-file kind text = http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "Cache-Control" "max-age=300"
 
-page-for: Db r -> (uploads: String) -> (token: String) -> Actor -> WireRequest -> (path: List String) -> [IO, STM] Answer
-page-for db uploads token actor request path =
-  let visit = Visit { who = \_ -> session/who db token, sign-in, follows = \one -> [account-topic one], uploads }
-  in case path of
-    [""] -> Reply (redirect "/people")
-    name : _ -> do
-      found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about ->
-        if about.known.name /= name then \_ -> None else \_ -> do
-          answered <- pages db visit about (around actor name) request
-          Some answered))
-      maybe (Live (refused NotFound) (around actor "")) identity found
-    [] -> Live (refused NotFound) (around actor "")
+page-for: Db r -> Visit Actor -> Actor -> WireRequest -> (path: List String) -> [IO, STM] Answer
+page-for db visit actor request path = case path of
+  [""] -> Reply (redirect "/people")
+  name : _ -> do
+    found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about ->
+      if about.known.name /= name then \_ -> None else \_ -> do
+        answered <- pages db visit about (around actor name) request
+        Some answered))
+    maybe (Live (refused NotFound) (around actor "")) identity found
+  [] -> Live (refused NotFound) (around actor "")
 
 -- | The pages that the admin has besides those of its resources.
 by-hand: Db r -> Visit Actor -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
@@ -98,53 +96,27 @@ first-of tries = case tries of
       Some one -> Some one
       None -> first-of rest
 
--- Signing in and out
+-- Signing in for the demonstration
 
-sign-in: String
-sign-in = "/sign-in"
+chosen-account: Db r -> WireRequest -> [IO, STM] Answer
+chosen-account db request = do
+  let field = \name -> maybe "" identity (http/req-form-value request name)
+  begun <- begin members db request (maybe (Id 0) identity (id-from (field "account"))) (field "to")
+  answered outside begun
 
-sign-in-for: (address: String) -> String
-sign-in-for address = if address == "/" then sign-in else sign-in <> "?to=" <> encode address
-
--- | Where to go after signing in. Only an address of this site counts.
-wanted: Option String -> String
-wanted given = case given of
-  Some address -> if is-local address then address else "/"
-  None -> "/"
-
-token-of: WireRequest -> String
-token-of request = maybe "" cookie/value (http/req-cookie request "session")
-
-account-topic: Actor -> String
-account-topic actor = "accounts:" <> id-text actor.id
-
-signed-in: Db r -> WireRequest -> [IO, STM] Answer
-signed-in db request = answered outside (do
-  begun <-? session/begin db (maybe (Id 0) identity (id-from (maybe "" identity (http/req-form-value request "account"))))
-  token <-? maybe (Err (Rejected "There's no such account, or it isn't active.")) (\token -> Ok token) begun
-  Ok (Reply (http/resp-with-header (redirect (wanted (http/req-form-value request "to"))) "Set-Cookie" ("session=" <> token <> "; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"))))
-
--- | End the session, and tell the pages that are still open with it.
-signed-out: Db r -> (token: String) -> [IO, STM] Answer
-signed-out db token = answered outside (do
-  known <-? session/who db token
-  _ <-? session/end db token
-  Ok (Telling (maybe [] (\actor -> [message [account-topic actor]]) known) without-cookie))
-
-without-cookie: http/WireResponse
-without-cookie = http/resp-with-header (redirect sign-in) "Set-Cookie" "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-
-sign-in-page: Db r -> WireRequest -> [IO, STM] Answer
-sign-in-page db request = answered outside (do
-  accounts <-? session/accounts db
-  let to = wanted (http/req-query-param request "to")
+choice-of-accounts: Db r -> WireRequest -> [IO, STM] Answer
+choice-of-accounts db request = answered outside (do
+  all <-? query db can-sign-in
+  let to = maybe "/" identity (http/req-query-param request "to")
   Ok (Reply (html-response 200 (outside "Sign in" html!{
-    <h1>Sign in</h1>
-    <p>This is a demonstration. The people are invented, and the accounts have no passwords.</p>
-    <form method="post" action={sign-in} class="accounts">
-      <input type="hidden" name="to" value={to}>
-      @for one in {accounts} {<p><button name="account" value={id-text one.id}>{one.name}</button> <span>{role-name one.role}</span></p>}
-    </form>
+    <div class="page">
+      <h1>Sign in</h1>
+      <p>This is a demonstration. The people are invented, and anybody can choose an account.</p>
+      <form method="post" action="/sign-in" class="accounts">
+        <input type="hidden" name="to" value={to}>
+        @for one in {all} {<p><button name="account" value={id-text one.id}>{one.name}</button> <span>{role-name (role-of one.role)}</span></p>}
+      </form>
+    </div>
   }))))
 
 role-name: Role -> String
@@ -155,11 +127,16 @@ role-name role = case role of
 
 -- Layout
 
+layout: Option Actor -> Around
+layout person = case person of
+  Some actor -> around actor ""
+  None -> outside
+
 -- | Around a page for somebody who isn't signed in, or of whom that isn't known.
 outside: Around
 outside title inner = document title html!{
   <header class="page-head"><a class="site" href="/">Admin</a></header>
-  <main id="content"><div class="page">{inner}</div></main>
+  <main id="content">{inner}</main>
 }
 
 around: Actor -> (here: String) -> Around
@@ -169,7 +146,7 @@ around actor here title inner = document title html!{
     <a class="site" href="/">Admin</a>
     <div class="menu">
       <nav aria-label="Main"><ul>{concat-map identity (each-resource (\about -> menu-item actor here about))}</ul></nav>
-      <form method="post" action="/sign-out" class="who"><span>{actor.name}</span> <button>Sign out</button></form>
+      <form method="post" action="/sign-out" class="who"><a href="/account">{actor.name}</a> <button>Sign out</button></form>
     </div>
   </header>
   <main id="content">{inner}</main>
