@@ -51,6 +51,7 @@ import maratus/serve/loop (Closed, Connection, Loop, Opened, Received, Stopped)
 import maratus/serve/loop as loop
 import maratus/serve/queue (Queue, and-last, next-of, none-waiting)
 import maratus/serve/range (in-range)
+import maratus/serve/sockets (Port, Unavailable)
 import maratus/serve/web-socket as web-socket
 import maratus/terminal (log)
 import maratus/words (after, all-bytes, before, replace, split)
@@ -61,8 +62,7 @@ export answered, posted, texts-in
 
 -- | An application, with a state that is kept between requests.
 data App s = {
-  -- | The port, or 0 for any free port.
-  port: I64,
+  port: Port,
   -- | Whether connections from other computers are accepted.
   everywhere: Bool,
   -- | The name of the session cookie, which can also be prefixed with `__Host-`. When the cookie
@@ -210,9 +210,8 @@ data Follower = {
   counted-from: Monotonic,
 }
 
--- | Answer requests until the process is stopped. `ready` is called with the port. The result is
--- `False` if the server can't listen on this port.
-run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, STM] Bool
+-- | Answer requests until the process is stopped. `ready` is called with the port.
+run: App s -> (ready: I64 -> [IO, STM] Unit) -> [IO, STM] Result Unavailable Unit
 run app ready = do
   started <- loop/start app.port app.everywhere (loop/Bounds
     { for-one = app.limits.waiting
@@ -220,12 +219,12 @@ run app ready = do
     , patience = app.limits.idle
     })
   case started of
-    None -> False
-    Some (connections, port) -> do
+    Err why -> Err why
+    Ok (connections, port) -> do
       ready port
       start <- monotonic-now
       turn app connections (Room { peers = table/empty, asking = none-waiting, behind = none-waiting }) start start
-      True
+      Ok ()
 
 -- | Handle one event. `swept` is the last call of `each-second`, and `called` that of `every`.
 #[diverges]

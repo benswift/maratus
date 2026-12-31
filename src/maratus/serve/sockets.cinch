@@ -10,8 +10,8 @@ import maratus/memory (
 )
 import maratus/signals (on-ending, on-signal)
 
-export Socket, listen, free-port, Arrival (..), arrival, Input (..), receive, push, say-no-more,
-  hang-up, shut
+export Port, port-from, Unavailable (..), Socket, listen, free-port
+export Arrival (..), arrival, Input (..), receive, push, say-no-more, hang-up, shut
 export Buffer, buffer, let-go, files-allowed, asked-to-stop
 export Table, Place, table, forget, add, remove, owners
 export Wish (..), watch, ignore, Waited (..), wait, next
@@ -26,30 +26,54 @@ foreign import ccall "setrlimit" set-limit: I32 -> I64 -> [IO] I32
 foreign import ccall "pipe" make-pipe: I64 -> [IO] I32
 foreign import ccall "poll" poll: I64 -> I64 -> I32 -> [IO] I32
 
--- | Listen on a port, or on any free one if it's 0, and return the number. Only connections from
--- this computer are accepted, unless `everywhere` is true.
-listen: (port: I64) -> (everywhere: Bool) -> [IO] Option (Socket, I64)
-listen port everywhere = if port < 0 || port > 65535 then None else do
+-- | A port, or 0 for any free one.
+type Port = { number: I64 | 0 <= number && number <= 65535 }
+
+port-from: I64 -> Option Port
+port-from number = if 0 <= number && number <= 65535 then Some number else None
+
+-- | The reason why nothing can listen on a port.
+data Unavailable
+  | InUse
+  -- | Only administrators can use this port.
+  | Reserved
+  -- | The number of any other error in the system.
+  | Broken I64
+
+-- | Listen on a port, and return the number. Only connections from this computer are accepted,
+-- unless `everywhere` is true.
+listen: Port -> (everywhere: Bool) -> [IO] Result Unavailable (Socket, I64)
+listen port everywhere = do
   made <- sys/socket sys/af-inet sys/sock-stream 0
-  if made < 0 then None else do
+  if made < 0 then Err (why-not made) else do
     let address = sys/sockaddr-in-loopback (wrapping-u32-to-u16 (wrapping-i64-to-u32 port))
     switch-on made sys/sol-socket sys/so-reuseaddr
     bound <- with-alive address (bind made (bytes-data address) everywhere)
     listens <- (if bound < 0 then bound else sys/listen made 512)
-    is-ready <- prepare made
-    found <- port-of made
-    if listens < 0 || not is-ready || found == 0 then do
+    ready <- (if listens < 0 then listens else prepare made)
+    if ready < 0 then do
         shut (Socket made)
-        None
-      else Some (Socket made, found)
+        Err (why-not ready)
+      else do
+        found <- port-of made
+        Ok (Socket made, found)
+
+-- | The reason for a negative result of a system call. A port that is in use is number 98 on Linux
+-- and 48 on macOS.
+why-not: (result: I64) -> Unavailable
+why-not result = case sys/errno result of
+  13 -> Reserved
+  48 -> InUse
+  98 -> InUse
+  other -> Broken other
 
 -- | An unused port.
 free-port: [IO] Option I64
 free-port = do
   found <- listen 0 False
   case found of
-    None -> None
-    Some (socket, port) -> do
+    Err _ -> None
+    Ok (socket, port) -> do
       shut socket
       Some port
 
@@ -69,13 +93,12 @@ port-of descriptor = do
   if done == 0 then u32-to-i64 (u16-to-u32 (sys/sockaddr-in-port found)) else 0
 
 -- | Configure a socket: small pieces are sent immediately, it isn't passed on to child processes,
--- and it's non-blocking.
-prepare: (descriptor: I64) -> [IO] Bool
+-- and it's non-blocking. The result is negative if that isn't possible.
+prepare: (descriptor: I64) -> [IO] I64
 prepare descriptor = do
   switch-on descriptor sys/ipproto-tcp sys/tcp-nodelay
   _ <- sys/fcntl descriptor 2 1
-  done <- sys/set-nonblocking descriptor
-  0 <= done
+  sys/set-nonblocking descriptor
 
 switch-on: (descriptor: I64) -> (level: I64) -> (option: I64) -> [IO] Unit
 switch-on descriptor level option = do
@@ -94,8 +117,8 @@ arrival: (listener: Socket) -> [IO] Arrival
 arrival (Socket listener) = do
   came <- accept listener
   if 0 <= came then do
-      is-ready <- prepare came
-      if is-ready then Somebody (Socket came) else do
+      ready <- prepare came
+      if 0 <= ready then Somebody (Socket came) else do
         shut (Socket came)
         Full
     else if sys/is-would-block came then Nobody

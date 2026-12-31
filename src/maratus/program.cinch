@@ -10,6 +10,7 @@ import maratus/develop (develop)
 import maratus/failure (Failure, explain)
 import maratus/process (leave)
 import maratus/serve (App, run)
+import maratus/serve/sockets (Broken, InUse, Port, Reserved, port-from)
 import maratus/terminal (Known, Words, arguments, complain, has, misused, option, say, understood)
 import maratus/words (whole-number)
 
@@ -51,14 +52,14 @@ start-with: (public: List String) -> Words -> App s -> [IO, STM] Int
 start-with public words app = do
   let everywhere = has "everywhere" words
   case (words.plain, port-of words) of
-    (_, None) -> do
-      complain "--port has to be a number up to 65535, or 0 for any free port"
+    (_, Err why) -> do
+      complain why
       misused
-    ("dev" : _, Some port) -> do
+    ("dev" : _, Ok port) -> do
       problems <- env/lookup problems-setting
       let file = maybe "" (\found -> maybe "" identity found) (to-option problems)
       served port (develop file public (App { ..app, port, everywhere }))
-    (_, Some port) -> served port (App { ..app, port, everywhere })
+    (_, Ok port) -> served port (App { ..app, port, everywhere })
 
 -- | The exit code of `main` after `with-database`: the result of `start`, or 1 after printing why
 -- the database can't be used.
@@ -69,25 +70,35 @@ finished outcome = case outcome of
     complain (explain why)
     1
 
-port-of: Words -> Option I64
+-- | The port from the arguments, or an error message.
+--
+-- workaround: with the result `Option Port`, programs can't be linked with the library of
+-- `tools/library.sh`. The seed then calls a version of this function that returns the number in a
+-- register, and that version has another name in the library.
+port-of: Words -> Result String Port
 port-of words = case option "port" words of
-  None -> Some 4000
-  Some digits -> case whole-number digits of
-    Some port | port >= 0 && port < 65536 -> Some port
-    _ -> None
+  None -> Ok 4000
+  Some digits -> maybe (Err "--port has to be a number up to 65535, or 0 for any free port") Ok (do
+    number <-? whole-number digits
+    port-from number)
 
 -- | The environment variable with the path of the file for errors in the program, which is written
 -- by `maratus dev`.
 problems-setting: String
 problems-setting = "MARATUS_PROBLEMS"
 
-served: I64 -> App s -> [IO, STM] Int
+served: Port -> App s -> [IO, STM] Int
 served port app = do
-  ok <- run app (\found -> say ("http://localhost:" <> string/from-i64 found <> "/"))
-  if ok then 0 else do
-    complain ("Port " <> string/from-i64 port <> " is already in use. Choose another one with --port")
-    port-in-use
+  outcome <- run app (\found -> say ("http://localhost:" <> string/from-i64 found <> "/"))
+  let refused = \why -> do
+        complain ("The server can't be started at port " <> string/from-i64 port <> ", because " <> why)
+        not-started
+  case outcome of
+    Ok () -> 0
+    Err InUse -> refused "it's already in use. Choose another one with --port"
+    Err Reserved -> refused "only administrators can use it. Choose another one with --port"
+    Err (Broken number) -> refused ("of the system error " <> string/from-i64 number)
 
--- | The exit code if the port is already in use, which is checked in `maratus dev`.
-port-in-use: Int
-port-in-use = 98
+-- | The exit code if the server can't be started, which is checked in `maratus dev`.
+not-started: Int
+not-started = 98

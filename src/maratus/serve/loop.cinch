@@ -14,8 +14,8 @@ import maratus/each (each)
 import maratus/scan (between)
 import maratus/serve/queue (Queue, and-last, in-front, in-order, next-of, none-waiting)
 import maratus/serve/sockets (
-  Buffer, End, Failed, Full, Input, Nobody, Place, Quiet, Reading, Ready, Silence, Socket, Somebody,
-  Table, Writing
+  Broken, Buffer, End, Failed, Full, Input, Nobody, Place, Port, Quiet, Reading, Ready, Silence,
+  Socket, Somebody, Table, Unavailable, Writing
 )
 import maratus/serve/sockets as sockets
 
@@ -170,14 +170,16 @@ linger-time = from-seconds 2
 pause: Duration
 pause = from-millis 200
 
--- | Listen on a port, or on any free one if it's zero, and return its number. Only connections from
--- this computer are accepted, unless `everywhere` is true.
-start: (port: I64) -> (everywhere: Bool) -> Bounds -> [IO, STM] Option (Loop, I64)
+-- | Listen on a port, and return its number. Only connections from this computer are accepted,
+-- unless `everywhere` is true.
+start: Port -> (everywhere: Bool) -> Bounds -> [IO, STM] Result Unavailable (Loop, I64)
 start port everywhere bounds = do
   stopping <- sockets/asked-to-stop
   listening <- sockets/listen port everywhere
   case (stopping, listening) of
-    (Some stop, Some (listener, found)) -> do
+    (_, Err why) -> Err why
+    (None, _) -> Err (Broken too-many-files)
+    (Some stop, Ok (listener, found)) -> do
       allowed <- sockets/files-allowed (wrapping-add-i64 (wrapping-mul-i64 most 2) spare)
       -- There are two places for the other sockets.
       empty <- sockets/table (wrapping-add-i64 2 (wrapping-shr-i64 (wrapping-sub-i64 allowed spare) 1))
@@ -189,11 +191,11 @@ start port everywhere bounds = do
             (entrance, both) <-? sockets/add first listener (\_ -> Listener)
             Some (stopper, entrance, both)
       case added of
-        None -> None
+        None -> Err (Broken too-many-files)
         Some (stopper, entrance, both) -> do
           sockets/watch stopper Reading
           sockets/watch entrance Reading
-          Some (Loop
+          Ok (Loop
             { common = Common { bounds, totals }
             , sockets = both
             , listener
@@ -204,7 +206,10 @@ start port everywhere bounds = do
             , closed-until = now
             , swept = now
             }, found)
-    _ -> None
+
+-- | The number of the error in the system if the process can't open more files or sockets.
+too-many-files: I64
+too-many-files = 24
 
 -- | Wait for the next event, for at most this time.
 #[diverges]
