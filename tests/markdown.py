@@ -66,6 +66,8 @@ OWN = [
     ("usual", "- :::tip\n  a\n  :::\n- b", '<ul>\n<li>\n<aside class="callout tip" role="note"><p class="callout-title">Tip</p>\n      <p>a</p>\n</aside></li>\n<li>b</li>\n</ul>\n'),
     ("usual", "At 11:59pm it's 3::2, :::tip no", "<p>At 11:59pm it's 3::2, :::tip no</p>\n"),
     ("usual", ":::tip\nx", "page.md:1: this :::tip isn't closed. Add a line with ::: after it"),
+    # Without a limit in the parser, this takes minutes.
+    ("usual", ":::a\n" * 40000, "page.md:1: this is nested too deeply"),
     ("usual", "a\n\n:::tpi\nx\n:::", "page.md:3: there's no directive :::tpi. There are details, note, info, tip, warning, danger"),
     ("components", ':::figure[Cap]{#one .wide width=40 src="a b.png" zoom}\n:::', "<x-component data-name=\"figure\" data-line=\"1\" data-given=\"{id: &#39;one&#39;, class: &#39;wide&#39;, width: 40, src: &#39;a b.png&#39;, zoom: true}\"></x-component>"),
     ("components", '<Picture\n  file="a.webp"\n  alt="A &amp; B"\n/>\n\nText <Badge n={-1} on={true} /> *<Em>x</Em>*', "<x-component data-name=\"Picture\" data-line=\"1\" data-given=\"{file: &#39;a.webp&#39;, alt: &#39;A &amp; B&#39;}\"></x-component><p>Text <x-component data-name=\"Badge\" data-line=\"6\" data-given=\"{n: -1, on: true}\"></x-component> <em><x-component data-name=\"Em\" data-line=\"6\" data-given=\"{}\">x</x-component></em></p>\n"),
