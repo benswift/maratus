@@ -10,7 +10,7 @@ import text/show (nat-to-string)
 import maratus/each (each)
 import maratus/files (absolute, under)
 import maratus/files as files
-import maratus/problem (Checked, Problem, all-of, describe, problem)
+import maratus/problem (Checked, all-of, describe, problem)
 import maratus/process as process
 import maratus/program (serving)
 import maratus/site/output (write-all)
@@ -31,19 +31,28 @@ import manual/shelf (Lost, Volume, counted, folders-in, neighbours, shelf)
 main: [IO, STM] Int
 main = do
   words <- arguments
-  case words of
-    _ | any (\word -> elem word ["--help", "help"]) words -> do
-      say usage
-      0
-    "read" : rest -> only-read rest
-    "pages" : rest -> only-pages rest
-    "dev" : rest -> develop rest
-    "serve" : rest -> serve rest
-    "check" : rest -> check rest
-    "all" : rest -> all-in rest
-    -- This is the last step of `maratus build`, and nothing else is required.
-    "build" : _ -> 0
-    _ -> make words
+  result <- run words
+  case result of
+    Ok status -> status
+    Err problems -> do
+      complain-of problems
+      1
+
+-- | Run a command. The result is the status for the shell.
+run: List String -> [IO, STM] Checked Int
+run words = case words of
+  _ | any (\word -> elem word ["--help", "help"]) words -> do
+    say usage
+    Ok 0
+  "read" : rest -> only-read rest
+  "pages" : rest -> only-pages rest
+  "dev" : rest -> Ok (develop rest)
+  "serve" : rest -> Ok (serve rest)
+  "check" : rest -> check rest
+  "all" : rest -> all-in rest
+  -- This is the last step of `maratus build`, and nothing else is required.
+  "build" : _ -> Ok 0
+  _ -> make words
 
 usage: String
 usage = """
@@ -82,65 +91,54 @@ known = [With "out" "FOLDER", With "source" "ADDRESS", With "link" "PACKAGE=ADDR
 
 -- | Generate the manual of a package. It's written to `build/docs`, unless there is another folder
 -- in `--out`.
-make: List String -> [IO] Int
+make: List String -> [IO] Checked Int
 make words = do
   asked <- understood known words
   let folder = first-of asked
   out <- absolute (maybe (under folder "build/docs") identity (option "out" asked))
-  made <- made-from asked folder (out <> ".work")
+  made <-? made-from asked folder (out <> ".work")
   finish out made
 
-finish: String -> Checked Result -> [IO] Int
-finish out made = case made of
-  Err problems -> failed problems
-  Ok result -> do
-    written <- write-all out result.outputs
-    case written of
-      Err problems -> failed problems
-      Ok done -> do
-        say (out <> ": " <> counted done.pages "page" <> (if result.faults == 0 then "" else ", and "
-          <> counted result.faults "problem" <> " in report.html"))
-        0
+finish: (out: String) -> Result -> [IO] Checked Int
+finish out made = do
+  done <-? write-all out made.outputs
+  say (out <> ": " <> counted done.pages "page" <> (if made.faults == 0 then "" else ", and "
+    <> counted made.faults "problem" <> " in report.html"))
+  Ok 0
 
-check: List String -> [IO] Int
+check: List String -> [IO] Checked Int
 check words = do
   asked <- understood known words
   let folder = first-of asked
   work <- absolute (under folder "build/docs.work")
-  made <- made-from asked folder work
-  case made of
-    Err problems -> failed problems
-    Ok result -> do
-      say (json/print result.summary)
-      if result.faults == 0 then 0 else 1
+  made <-? made-from asked folder work
+  say (json/print made.summary)
+  Ok (if made.faults == 0 then 0 else 1)
 
-only-read: List String -> [IO] Int
+only-read: List String -> [IO] Checked Int
 only-read words = do
   asked <- understood known words
   case (asked.plain, option "out" asked) of
     (folder : _, Some out) -> do
       into <- absolute out
-      result <- reading asked folder into (into <> ".work")
-      case result of
-        Err problems -> failed problems
-        Ok _ -> do
-          say into
-          0
-    _ -> misused
+      _ <-? reading asked folder into (into <> ".work")
+      say into
+      Ok 0
+    _ -> Ok misused
 
-only-pages: List String -> [IO] Int
+only-pages: List String -> [IO] Checked Int
 only-pages words = do
   asked <- understood known words
   case (asked.plain, option "out" asked) of
     ([folder], Some out) -> do
-      made <- pages-of asked [] folder
-      finish out (map (\(_, result) -> result) made)
+      (_, made) <-? pages-of asked [] folder
+      finish out made
     (first : rest, Some out) -> together asked out (first : rest) []
-    _ -> misused
+    _ -> Ok misused
 
 -- | Generate the manuals of all packages in some folders. Each package is read in a separate
 -- process, so that an error in one of them has no effect on the others.
-all-in: List String -> [IO] Int
+all-in: List String -> [IO] Checked Int
 all-in words = do
   asked <- understood known words
   out <- absolute (maybe (under (first-of asked) "build/docs") identity (option "out" asked))
@@ -148,14 +146,12 @@ all-in words = do
   let
     trees = if is-empty asked.plain then ["."] else asked.plain
     work = out <> ".work"
-  found <- all-of (each folders-in trees)
-  case map concat found of
-    _ | is-some (option "source" asked) && length-nat trees /= 1 -> do
+  if is-some (option "source" asked) && length-nat trees /= 1 then do
       complain "--source is only possible with a single folder"
-      misused
-    Err problems -> failed problems
-    Ok all-folders -> do
-      folders <- outside [out <> "/", work <> "/"] all-folders
+      Ok misused
+    else do
+      found <-? all-of (each folders-in trees)
+      folders <- outside [out <> "/", work <> "/"] (concat found)
       let
         places = map (\at -> under work (nat-to-string at <> "/data")) (iterate (length-nat folders) (_ + 1) 1)
         program = \folder place -> append [maybe "" identity itself, "read", folder, "--out", place]
@@ -188,7 +184,7 @@ told work (folder, (_, said)) = do
   Lost { folder = after-last "/" folder, why = seen-from whole (replace (work <> "/") "" (scan/string-strip said)) }
 
 -- | Write several manuals to one folder, with links between them.
-together: Words -> (out: String) -> (folders: List String) -> List Lost -> [IO] Int
+together: Words -> (out: String) -> (folders: List String) -> List Lost -> [IO] Checked Int
 together asked out folders lost = do
   about <- each (\one -> from-json package (under one "package.json")) folders
   made <- each (pages-of asked (filter-map to-option about)) folders
@@ -197,18 +193,13 @@ together asked out folders lost = do
     more = append (filter-map (\(folder, one) -> case one of
       Err problems -> Some (Lost { folder = after-last "/" (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) })
       Ok _ -> None) (zip folders made)) lost
-  styles <- own-files
-  written <- (case styles of
-    Err problems -> Err problems
-    Ok ready -> write-all out (shelf (filter (\(address, _) -> address /= "/manual.js") ready) volumes more))
-  case written of
-    Err problems -> failed problems
-    Ok done -> do
-      each (\one -> say (one.about.name <> " " <> one.about.version <> ": " <> counted one.result.faults "problem" <> " in its report.html"))
-        (filter (\one -> one.result.faults > 0) volumes)
-      say (out <> ": " <> counted (length-nat volumes) "manual" <> " with " <> counted done.pages "page"
-        <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
-      if is-empty more then 0 else 1
+  styles <-? own-files
+  done <-? write-all out (shelf (filter (\(address, _) -> address /= "/manual.js") styles) volumes more)
+  each (\one -> say (one.about.name <> " " <> one.about.version <> ": " <> counted one.result.faults "problem" <> " in its report.html"))
+    (filter (\one -> one.result.faults > 0) volumes)
+  say (out <> ": " <> counted (length-nat volumes) "manual" <> " with " <> counted done.pages "page"
+    <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
+  Ok (if is-empty more then 0 else 1)
 
 -- | Serve the manual, and generate it again after each change in the package.
 develop: List String -> [IO, STM] Int
@@ -229,20 +220,12 @@ serve words = do
 first-of: Words -> String
 first-of asked = maybe "." identity (head asked.plain)
 
-failed: List Problem -> [IO] Int
-failed problems = do
-  complain-of problems
-  1
-
 made-from: Words -> (folder: String) -> (work: String) -> [IO] Checked Result
 made-from asked folder work = do
   let data-folder = under work "data"
-  result <- reading asked folder data-folder work
-  case result of
-    Err problems -> Err problems
-    Ok _ -> do
-      made <- pages-of asked [] data-folder
-      map (\(_, one) -> one) made
+  _ <-? reading asked folder data-folder work
+  (_, made) <-? pages-of asked [] data-folder
+  Ok made
 
 reading: Words -> String -> (into: String) -> (work: String) -> [IO] Checked Unit
 reading asked folder into work = do
@@ -253,12 +236,9 @@ reading asked folder into work = do
 -- | `beside` contains the packages whose manuals are in the same folder.
 pages-of: Words -> (beside: List Package) -> (folder: String) -> [IO] Checked (Package, Result)
 pages-of asked beside folder = do
-  manual <- load folder (\about -> append (links asked) (append (neighbours beside about) usual-links))
-  files <- own-files
-  case (manual, files) of
-    (Err problems, _) -> Err problems
-    (_, Err problems) -> Err problems
-    (Ok one, Ok ready) -> Ok (one.about, pages ready one)
+  manual <-? load folder (\about -> append (links asked) (append (neighbours beside about) usual-links))
+  styles <-? own-files
+  Ok (manual.about, pages styles manual)
 
 -- | The addresses of the manuals of other packages.
 links: Words -> List Link

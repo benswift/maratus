@@ -70,38 +70,25 @@ data Checks = {
 read: Reading -> [IO] Checked Package
 read order = do
   folder <- absolute order.folder
-  home <- compiler
-  found <- packages-with True folder
-  case (home, found) of
-    (Err problems, _) -> Err problems
-    (_, Err problems) -> Err problems
-    (_, Ok []) -> Err []
-    (Ok checkout, Ok (one : needs)) -> do
+  checkout <-? compiler
+  found <-? packages-with True folder
+  case found of
+    [] -> Err []
+    one : needs -> do
       listed <- (if is-empty one.modules then below-source folder else one.modules)
-      sources <- all-of (each (source-in folder) listed)
       let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
-      case sources of
+      _ <-? (case () of
         _ | not (is-package one.name) -> wrong "the name of the package isn't valid. Use a name like \"somebody/something\""
         _ | not (is-version one.version) -> wrong "the version of the package isn't valid. Use a version like \"0.1.0\""
         _ | is-empty listed -> wrong "there are no modules in this package"
-        Err problems -> Err problems
-        Ok given -> do
-          checks <- check-all order folder given (Checks { alone = [], refused = [] })
-          case checks of
-            Err problems -> Err problems
-            Ok done -> do
-              types <- types-of order checkout folder done given
-              comments <- comments-of order checkout given
-              case (types, comments) of
-                (Err problems, _) -> Err problems
-                (_, Err problems) -> Err problems
-                (Ok places, Ok known) -> do
-                  modules <- each-module places known (filter (\entry -> entry.exposed) given)
-                  case modules of
-                    Err problems -> Err problems
-                    Ok described -> do
-                      borrowed <- borrowed-by checkout places (map (\entry -> entry.name) given) described
-                      gathered order checkout folder one needs given done.refused borrowed described
+        _ -> Ok ())
+      given <-? all-of (each (source-in folder) listed)
+      checks <-? check-all order folder given (Checks { alone = [], refused = [] })
+      places <-? types-of order checkout folder checks given
+      comments <-? comments-of order checkout given
+      modules <-? each-module places comments (filter (.exposed) given)
+      borrowed <- borrowed-by checkout places (map (.name) given) modules
+      gathered order checkout folder one needs given checks.refused borrowed modules
 
 -- | The modules of a package without a list of modules in its manifest.
 below-source: String -> [IO] List Listed
@@ -159,21 +146,18 @@ check-all order folder given so-far = do
         let (fine, failing) = parted by-itself
         check-all order folder given (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
       (None, None) -> do
-        ready <- prepared (to-check order folder)
-        case ready of
-          Err unrelated -> Err unrelated
-          Ok _ -> do
-            -- Any of the modules could be the cause.
-            let names = map (\one -> one.name) left
-            by-themselves <- check-each 6 False (to-check order folder) names
-            case parted by-themselves of
-              (_, []) -> do
-                -- There is an error if all of them are imported, but none if each one is imported
-                -- alone.
-                kept <- check-each 6 True (to-check order folder) names
-                let (fine, failing) = parted kept
-                Ok (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
-              (_, failing) -> check-all order folder given (with-failing given failing so-far)
+        _ <-? prepared (to-check order folder)
+        -- Any of the modules could be the cause.
+        let names = map (\one -> one.name) left
+        by-themselves <- check-each 6 False (to-check order folder) names
+        case parted by-themselves of
+          (_, []) -> do
+            -- There is an error if all of them are imported, but none if each one is imported
+            -- alone.
+            kept <- check-each 6 True (to-check order folder) names
+            let (fine, failing) = parted kept
+            Ok (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
+          (_, failing) -> check-all order folder given (with-failing given failing so-far)
 
 parted: List (String, Checked String) -> (List (String, String), List (String, String))
 parted results =
@@ -241,15 +225,12 @@ types-of order checkout folder checks given = do
     together = filter (\one -> is-none (lookup one.name checks.alone) && is-none (lookup one.name checks.refused)) given
     out = under order.work "types"
   files/remove out
-  opened <- each-ok (\(name, place) -> do
+  others <-? each-ok (\(name, place) -> do
     let into = out <> "/alone/" <> name
     done <- open-types order checkout place into
     map (\_ -> (name, into <> "/" <> name <> ".cinchif")) done) checks.alone
-  most <- (if is-empty together then Ok () else open-types order checkout (checked-types (to-check order folder)) (out <> "/all"))
-  case (opened, most) of
-    (Err problems, _) -> Err problems
-    (_, Err problems) -> Err problems
-    (Ok others, Ok _) -> Ok (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
+  _ <-? (if is-empty together then Ok () else open-types order checkout (checked-types (to-check order folder)) (out <> "/all"))
+  Ok (append others (map (\one -> (one.name, out <> "/all/" <> one.name <> ".cinchif")) together))
 
 open-types: Reading -> (checkout: String) -> (package: String) -> (into: String) -> [IO] Checked Unit
 open-types order checkout package into = do
@@ -276,15 +257,13 @@ comments-of order checkout given = do
     listed = under order.work "modules.json"
     result = under order.work "comments.json"
   written <- files/write listed (string/to-bytes (json/print (array (\one -> object [("name", JStr one.name), ("file", JStr one.place)]) given)))
+  _ <-? map-err (\what -> [problem listed 0 what]) written
   (status, said) <- process/output-of
     ["node", under order.tools "comments.mjs", checkout <> "/website/scripts/library-docs.mjs", listed, result]
   if status /= 0 then Err [problem "" 0 ("the comments can't be read. Node is required for this: " <> scan/string-strip said)]
     else do
-      read <- from-json (list comments) result
-      case (written, read) of
-        (Err what, _) -> Err [problem listed 0 what]
-        (_, Err problems) -> Err problems
-        (_, Ok found) -> Ok (table/from-pairs found)
+      found <-? from-json (list comments) result
+      Ok (table/from-pairs found)
 
 comments: Decoder (String, Comments)
 comments = (\name about found remarks -> (name, marked (Comments { about, found = table/from-pairs found, remarks }) found))

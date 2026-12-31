@@ -87,35 +87,28 @@ data Lost = { at: String, line: Nat, address: String }
 load: (folder: String) -> (links: Package -> List address/Link) -> [IO] Checked Manual
 load folder links = do
   known <- files/exists (under folder "package.json")
-  about <- (if known then from-json package (under folder "package.json") else extracted folder)
-  case about of
-    Err problems -> Err problems
-    Ok one -> case faults folder one of
-      first : rest -> Err (first : rest)
-      [] -> do
-        let expected = filter (\entry -> entry.exposed && is-none entry.problem) one.modules
-        modules <- all-of (each (module-in folder known) expected)
-        sources <- filter-map identity (each (source-in folder) one.modules)
-        case modules of
-          Err problems -> Err problems
-          Ok found -> do
-            let
-              shown = map (\page -> (page, entries page)) found
-              places = address/places one (links one) shown
-            found-pages <- filter-map identity (each (page-in folder) one.guides)
-            files-there <- files/below (under folder "guides")
-            let
-              pictures = filter (\name -> is-file name && not (elem name one.guides)) (map (\file -> file.name) files-there)
-              pages = in-order found-pages
-              leads = target-of one (map (\page -> page.file) pages) pictures
-            chapters <- each (chapter places (\name -> leads (file-of one name))) shown
-            guides <- each (\page -> guide page (finished False (with-anchors (linked (outside places (leads page.file)) page.document)))) pages
-            Ok (Manual
-              { about = one, places, chapters, sources, guides
-              , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
-              , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
-                  (concat-map lost-of chapters)
-              , remarks = concat-map remarks-of found })
+  about <-? (if known then from-json package (under folder "package.json") else extracted folder)
+  _ <-? (case faults folder about of
+    [] -> Ok ()
+    found -> Err found)
+  modules <-? all-of (each (module-in folder known) (filter (\entry -> entry.exposed && is-none entry.problem) about.modules))
+  sources <- filter-map identity (each (source-in folder) about.modules)
+  found-pages <- filter-map identity (each (page-in folder) about.guides)
+  files-there <- files/below (under folder "guides")
+  let
+    shown = map (\page -> (page, entries page)) modules
+    places = address/places about (links about) shown
+    pictures = filter (\name -> is-file name && not (elem name about.guides)) (map (\file -> file.name) files-there)
+    pages = in-order found-pages
+    leads = target-of about (map (\page -> page.file) pages) pictures
+  chapters <- each (chapter places (\name -> leads (file-of about name))) shown
+  guides <- each (\page -> guide page (finished False (with-anchors (linked (outside places (leads page.file)) page.document)))) pages
+  Ok (Manual
+    { about, places, chapters, sources, guides
+    , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
+    , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
+        (concat-map lost-of chapters)
+    , remarks = concat-map remarks-of modules })
 
 faults: String -> Package -> List Problem
 faults folder one =
@@ -145,12 +138,10 @@ extracted folder = do
 module-in: String -> (whole: Bool) -> Listing -> [IO] Checked Module
 module-in folder whole one = do
   let place = under folder ((if whole then "modules/" else "") <> one.name <> ".cinchdoc")
-  read <- from-json cinchdoc place
-  case read of
-    Ok page | page.name /= one.name && whole -> Err [problem place 0 ("this file is for the module " <> page.name)]
-    -- In the output of the compiler, the name of a module is only the name of the file.
-    Ok page -> Ok (Module { ..page, name = one.name })
-    Err problems -> Err problems
+  page <-? from-json cinchdoc place
+  -- In the output of the compiler, the name of a module is only the name of the file.
+  if whole && page.name /= one.name then Err [problem place 0 ("this file is for the module " <> page.name)]
+    else Ok (Module { ..page, name = one.name })
 
 source-in: String -> Listing -> [IO] Option Text
 source-in folder one = do
