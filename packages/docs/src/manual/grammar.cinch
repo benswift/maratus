@@ -1,11 +1,9 @@
 -- Parsing Cinch code with tree-sitter. The parser is C code that is generated from the grammar for
 -- Cinch, and is only called in this module.
-import data/bytes as bytes
 import data/machine (saturating-i64-to-u32)
 import data/string as string
-import foreign/managed (with-alive)
 
-import maratus/memory (text-at)
+import maratus/memory (free, text-at, with-text, zeroed)
 
 export Place (..), Event (..), Walked (..), walk
 
@@ -22,6 +20,12 @@ data Event
 -- | The final state after the traversal, and whether all of the code could be parsed.
 data Walked s = { state: s, is-clean: Bool }
 
+-- What the pointers from tree-sitter point to. None of them are null, unless the parser was generated
+-- for another version of the library. The program then ends with an error.
+opaque type Parser: Type
+opaque type Language: Type
+opaque type Tree: Type
+
 -- Structs that are passed by value in the API of tree-sitter.
 #[repr(C)]
 data Node = { start: U32, row: U32, column: U32, alias: U32, id: I64, tree: I64 }
@@ -29,15 +33,15 @@ data Node = { start: U32, row: U32, column: U32, alias: U32, id: I64, tree: I64 
 #[repr(C)]
 data Point = { row: U32, column: U32 }
 
-foreign import ccall "tree_sitter_cinch" cinch: [IO] I64
-foreign import ccall "ts_parser_new" new-parser: [IO] I64
-foreign import ccall "ts_parser_delete" delete-parser: I64 -> [IO] Unit
-foreign import ccall "ts_parser_set_language" set-language: (parser: I64) -> (language: I64) -> [IO] U8
-foreign import ccall "ts_parser_parse_string" parse: (parser: I64) -> (before: I64) -> (words: I64) -> (size: U32) -> [IO] I64
-foreign import ccall "ts_tree_delete" delete-tree: I64 -> [IO] Unit
+foreign import ccall "tree_sitter_cinch" cinch: [IO] RawPtr Language
+foreign import ccall "ts_parser_new" new-parser: [IO] RawPtr Parser
+foreign import ccall "ts_parser_delete" delete-parser: RawPtr Parser -> [IO] Unit
+foreign import ccall "ts_parser_set_language" set-language: RawPtr Parser -> RawPtr Language -> [IO] U8
+foreign import ccall "ts_parser_parse_string" parse: RawPtr Parser -> (before: I64) -> (words: I64) -> (size: U32) -> [IO] RawPtr Tree
+foreign import ccall "ts_tree_delete" delete-tree: RawPtr Tree -> [IO] Unit
 
 #[sret]
-foreign import ccall "ts_tree_root_node" root: (tree: I64) -> [IO] Node
+foreign import ccall "ts_tree_root_node" root: RawPtr Tree -> [IO] Node
 
 #[byval]
 foreign import ccall "ts_node_has_error" has-error: Node -> [IO] U8
@@ -80,30 +84,17 @@ walk code step start = do
   parser <- new-parser
   language <- cinch
   _ <- set-language parser language
-  tree <- tree-of parser (string/to-bytes code)
-  -- The tree can only be missing if the parser was generated for another version of the library.
-  walked <- (if tree == 0 then Walked { state = start, is-clean = False } else walk-tree tree step start)
-  delete-tree tree
-  delete-parser parser
-  walked
-
-tree-of: (parser: I64) -> Bytes -> [IO] I64
-tree-of parser words = with-alive words (parse parser 0 (bytes-data words) (saturating-i64-to-u32 (bytes/len-i64 words)))
-
-walk-tree: (tree: I64) -> (step: s -> Event -> s) -> s -> [IO] Walked s
-walk-tree tree step start = do
+  tree <- with-text code (\words -> parse parser 0 words (saturating-i64-to-u32 (string/byte-length-i64 code)))
   top <- root tree
   broken <- has-error top
-  let cursor = bytes/new 32
-  state <- with-alive cursor (walk-from (bytes-data cursor) top step start)
-  Walked { state, is-clean = broken == 0 }
-
-walk-from: (cursor: I64) -> Node -> (step: s -> Event -> s) -> s -> [IO] s
-walk-from cursor top step start = do
+  cursor <- zeroed 32
   set-cursor cursor top
   state <- visit cursor step start
   empty-cursor cursor
-  state
+  free cursor
+  delete-tree tree
+  delete-parser parser
+  Walked { state, is-clean = broken == 0 }
 
 #[diverges]
 visit: (cursor: I64) -> (step: s -> Event -> s) -> s -> [IO] s
