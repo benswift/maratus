@@ -28,7 +28,7 @@ for the next time.
 | --- | --- |
 | `migrations/sqlite/0001-accounts.sql` | the tables for accounts, sessions, passkeys and passwords |
 | `statements.sql` | the SQL statements, including `member` for looking up a person |
-| `src/members.cinch` | the permissions, and the pages at `/accounts` where admins manage the accounts |
+| `src/members.cinch` | the permissions, and the resource for the accounts, which admins manage at `/accounts` |
 | `src/site.cinch` | the routes, and the layout with the menu |
 
 ## The current user
@@ -39,14 +39,15 @@ in. Everybody else is redirected to `/sign-in`:
 ```cinch
 answer: Db r -> WireRequest -> [IO, STM] Answer
 answer db request = files-first "public" request (\_ ->
-  signed-in members db layout request (for-members db request))
+  signed-in members db (layout request) request (for-members db request))
 
 -- | The routes for somebody who has signed in.
 for-members: Db r -> WireRequest -> Visit MemberRow -> MemberRow -> [IO, STM] Answer
-for-members db request visit me = case split "/" (http/req-path request) of
-  ["", ""] -> Live (visited visit (lunch db)) (layout (Some me))
-  "" : "accounts" : _ -> pages db visit everybody (layout (Some me)) request
-  _ -> Live (refused NotFound) (layout (Some me))
+for-members db request visit me =
+  let inside = layout request (Some me)
+  in case http/req-path request of
+    "/" -> Live (visited visit (lunch db)) inside
+    _ -> pages db visit sections inside request (\_ -> Live (refused NotFound) inside)
 ```
 
 `me` is the row from the statement `member`. Add the columns that you need on
@@ -72,7 +73,7 @@ members = Accounts { ..accounts member, may-invite = is-admin }
 ```
 
 If there is a separate type for people in your code, convert the row with `map`,
-as in the [admin example](../examples/admin/src/admin/site.cinch).
+as in the [admin example](../examples/admin/src/admin/rights.cinch).
 
 Your layout is also used for the pages of the framework. The argument for the
 person is `None` if nobody has signed in. In this layout, there is a menu for
@@ -182,10 +183,10 @@ Match a public page before the call of `signed-in`:
 ```diff title="src/site.cinch"
  answer: Db r -> WireRequest -> [IO, STM] Answer
 -answer db request = files-first "public" request (\_ ->
--  signed-in members db layout request (for-members db request))
+-  signed-in members db (layout request) request (for-members db request))
 +answer db request = files-first "public" request (\_ -> case http/req-path request of
-+  "/join" -> Live (join db) (layout None)
-+  _ -> signed-in members db layout request (for-members db request))
++  "/join" -> Live (join db) (layout request None)
++  _ -> signed-in members db (layout request) request (for-members db request))
 …
 +import join (join)
  import lunch (lunch)

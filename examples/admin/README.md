@@ -45,14 +45,14 @@ of the framework with passkeys and passwords instead, remove the two routes for
 | File | Contents |
 | --- | --- |
 | `migrations/sqlite`, `migrations/postgres` | the tables. In the next build after a change here or in `statements.sql`, the tables of both databases are compared, the statements are checked on each, and `src/admin/schema.cinch` is generated |
-| `src/admin/resources.cinch` | the resources, with their labels, validation, relationships, lists and actions |
-| `src/admin/subjects.cinch` | the rows of each table that somebody can see, based on the rules for the three roles in `rights.cinch` |
-| `src/admin/site.cinch` | the routes, and `each-resource`, the list of all resources |
+| `src/admin/resources.cinch` | the resources, with their labels, validation, relationships, lists and actions, and `sections`, the list of all of them |
+| `src/admin/rights.cinch` | the three roles, with the rows that people can see and change |
+| `src/admin/site.cinch` | the routes and the layout |
 | `src/admin/programme.cinch` | a handwritten page, the programme of an event at `/events/2/programme`, with a separate statement in `statements.sql` |
 | `src/admin/seed.cinch` | the sample data |
 
 To add a resource, write a migration for each database and a declaration, and
-add a line to `each-resource`. Projects were added last, in 15 lines of Cinch.
+add it to `sections`. Projects were added last, in 12 lines of Cinch.
 
 ## Tests
 

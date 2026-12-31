@@ -283,6 +283,10 @@ of rows for `change-rows`, `remove-rows` and `count-rows`.
 `account-role.editor` is one of the strings in the `CHECK` constraint of this
 column, so any other string is a compile error.
 
+For the rows of each table, there's also a record type with a field for each
+column, such as `Account`. It's the type of a row in the functions of a
+[resource](resources.md#further-steps-in-an-action).
+
 ## Column types
 
 | Cinch | SQLite | PostgreSQL |

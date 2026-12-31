@@ -5,18 +5,19 @@
 -- entries that they own. Admins can do everything.
 import data/time/timestamp (Timestamp)
 
+import maratus/accounts (Accounts, accounts)
 import maratus/data (Id)
 import maratus/data/table (
-  Choice, Everything, Field, Nothing, Only, Reach, either-of, give, is, narrowed
+  Choice, Everything, Field, Nothing, Only, Reach, either-of, is, narrowed
 )
 import maratus/resource (
-  Action, Input, Subject, add, changing, delete, edit, filtered, input, listed, only-in, only-shown,
-  refers, setting, stamped, tallied
+  Action, Input, add, changing, delete, edit, filtered, input, listed, only-in, only-shown,
+  recording, setting, stamped, tallied
 )
 
-import admin/schema (Account, AccountRole, account-role)
+import admin/schema (Account, AccountRole, account-role, actor)
 
-export Role (..), role-of, Actor (..)
+export Role (..), role-of, Actor (..), members
 export Ownership (..), seen, changed-by, only-admins, inputs, actions
 
 data Role
@@ -34,6 +35,16 @@ role-of role =
 
 -- | The person who is signed in.
 data Actor = { id: Id Account, name: String, role: Role }
+
+-- | The accounts with which people can sign in. Admins can also create sign-in links for other
+-- people.
+members: Accounts Actor
+members = Accounts
+  { ..accounts (\id -> map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) (actor id))
+  , may-invite = \actor -> case actor.role of
+      Admin -> True
+      _ -> False
+  }
 
 -- | The columns that are used in the rules.
 data Ownership r s = {
@@ -63,10 +74,10 @@ only-admins actor = case actor.role of
 
 -- | The inputs for these columns. They aren't part of any form, except for the owner in the action
 -- with which it's changed.
-inputs: Ownership r s -> Subject Actor Account -> List (Input Actor r)
-inputs about accounts =
+inputs: Ownership r s -> List (Input Actor r)
+inputs about =
   [input "State" about.state |> only-shown |> listed |> tallied
-  , refers "Owner" about.owner accounts |> only-in ["hand-over"] |> listed |> filtered
+  , input "Owner" about.owner |> only-in ["hand-over"] |> listed |> filtered
   , stamped "Changed" about.changed-at
   ]
 
@@ -77,7 +88,7 @@ actions: Ownership r s -> (others: List (Action Actor r)) -> List (Action Actor 
 actions about others =
   let in-state = \state actor -> narrowed (changed-by about actor) (Only (is about.state state))
   in concat-map identity
-    [[Action { ..add (changed-by about), sets = \_ actor -> [give about.owner actor.id] }, edit (changed-by about)]
+    [[add (changed-by about) |> recording about.owner (\now -> now.actor.id), edit (changed-by about)]
     , others
     , [changing "publish" "Publish" "Published." (in-state about.draft) |> setting about.state about.published
       , changing "unpublish" "Back to draft" "It's a draft again." (in-state about.published) |> setting about.state about.draft

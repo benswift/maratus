@@ -1,4 +1,5 @@
--- Performing the actions of a resource, on both databases.
+-- Performing the actions of a resource, on both databases. The resource has to be connected with the
+-- other sections of the application (see `maratus/resource/declared`).
 --
 -- In the transaction of an action, it's checked again whether the person can see the row, together
 -- with the policy of the action and the version of the row. The same checks therefore apply to a
@@ -8,7 +9,7 @@ import data/hash-map as table
 import data/json
 import data/list (find-map, nub)
 import data/string as string
-import data/time/timestamp (to-unix-micros)
+import data/time/timestamp (Timestamp, to-unix-micros)
 import effect/stm (STM)
 
 import maratus/data (Busy, Dangling, Db, Failure, Fault, Id, Taken, Unfit, explain, now)
@@ -20,12 +21,13 @@ import maratus/data/table (
   place, remove-rows, scoped, written
 )
 import maratus/each (each-ok)
+import maratus/failure (is-expected)
 import maratus/id (number-of)
 import maratus/json as json
 import maratus/live (Message)
 import maratus/resource (
-  Action, Adds, Failed, Invalid, Link, Missing, Outcome, Problem, Refused, Removes, Resource, Row,
-  Stale, Stamped, Target, action-called, row-version, shown-text
+  Action, Addition, Adds, Failed, Happened, Invalid, Link, Missing, Now, Outcome, Problem, Refused,
+  Removes, Resource, Row, Stale, Stamped, Target, action-called, row-version, shown-text
 )
 import maratus/resource/declared (
   Links, Value, columns-in, links-in, prepared, references, row-id, used-as
@@ -77,7 +79,7 @@ data Done r = {
 act: Db r -> Resource actor t -> (name: String) -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
 act db about name actor chosen given = case action-called about name of
   Some doing -> perform db about doing actor chosen given
-  None -> Err (general (Failed (Fault (string/concat-all ["the resource ", about.known.name, " has no action called ", name]))))
+  None -> Err (general (Failed (Fault (string/concat-all ["the resource ", about.name, " has no action called ", name]))))
 
 -- | The same with an action that doesn't have to be part of the resource.
 perform: Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> (given: List (String, String)) -> [IO, STM] Result (Trouble t) (Done t)
@@ -96,12 +98,13 @@ perform db about doing actor chosen given = case (doing.allows actor, prepared a
         , links = filter-map (\(name, one) -> case one of
             Links link ids -> Some (name, link, ids)
             _ -> None) values
-        , sets = append (doing.sets time actor) (if doing.does == Removes then [] else stamps) }
+        , sets = append (map (\one -> Given { column = one.column, cell = one.cell (Now { actor, time }) }) doing.sets) (if doing.does == Removes then [] else stamps)
+        , time }
     outcome <- transaction-or (\why -> general (from-failure about doing why)) db (\_ -> (case doing.does of
       Adds -> add db job
       _ -> with-each db job chosen))
     case map-err (\trouble -> trouble.why) outcome of
-      Err (Failed failure) -> log (explain failure)
+      Err (Failed failure) | not (is-expected failure) -> log (explain failure)
       _ -> ()
     outcome
 
@@ -126,19 +129,20 @@ data Job actor r = {
   given: List (Given r),
   links: List (String, Link actor, List I64),
   sets: List (Given r),
+  time: Timestamp,
 }
 
 -- The functions below are called within a transaction.
 
 add: Db r -> Job actor t -> [IO, STM] Result (Trouble t) (Done t)
 add db job = do
-  let table = job.about.known.table
+  let table = job.about.table
   _ <-? only-seen db job None
   id <-? add-row db table (append job.given job.sets) |> kept job
   touched <-? link-all db job id job.links
   allowed <-? count-rows db table (both (is (row-id table) id) (scoped (job.doing.allows job.actor))) |> lifted
   if allowed == 0 then Err (general Refused) else do
-    others <-? check-outcome db job.about id
+    others <-? check-outcome db job None id
     Ok (Done { ids = [id], news = news-of job [id] (append touched others) })
 
 -- | There is one message for all of the rows.
@@ -153,7 +157,7 @@ with-each db job chosen = do
 with-one: Db r -> Job actor t -> Chosen t -> [IO, STM] Result (Trouble t) (List (String, I64))
 with-one db job chosen = do
   let about = job.about
-  found <-? meeting db about job.actor about.known.table.columns [job.doing] (visible about job.actor chosen.id) [] |> lifted
+  found <-? meeting db about job.actor about.table.columns [job.doing] (visible about job.actor chosen.id) [] |> lifted
   case found of
     [before] ->
       let about-row = \why -> Trouble { with-row = Some (chosen.id, before.title), why }
@@ -170,9 +174,9 @@ with-one db job chosen = do
 -- the policies.
 target-row: Job actor t -> Row t -> Condition t
 target-row job before = all-of
-  [is (row-id job.about.known.table) before.id
-  , is (row-version job.about.known.table) before.version
-  , scoped (job.about.known.seen job.actor)
+  [is (row-id job.about.table) before.id
+  , is (row-version job.about.table) before.version
+  , scoped (job.about.seen job.actor)
   , scoped (job.doing.allows job.actor)
   ]
 
@@ -180,12 +184,12 @@ alter: Db r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (Strin
 alter db job before = do
   let
     about = job.about
-    next = give (row-version about.known.table) (wrapping-add-i64 before.version 1)
+    next = give (row-version about.table) (wrapping-add-i64 before.version 1)
   _ <-? only-seen db job (Some before)
-  changed <-? change-rows db about.known.table (concat-map identity [job.given, job.sets, [next]]) (target-row job before) |> kept job
+  changed <-? change-rows db about.table (concat-map identity [job.given, job.sets, [next]]) (target-row job before) |> kept job
   _ <-? was-there changed
   touched <-? link-all db job before.id job.links
-  others <-? check-outcome db about before.id
+  others <-? check-outcome db job (Some before) before.id
   Ok (append touched others)
 
 -- | The row may have been changed by another program after it was read.
@@ -198,19 +202,20 @@ remove: Db r -> Job actor t -> Row t -> [IO, STM] Result (Trouble t) (List (Stri
 remove db job before = do
   let about = job.about
   links <-? all-links db (links-in about.inputs) before.id |> lifted
-  removed <-? remove-rows db about.known.table (target-row job before) |> kept job
+  removed <-? remove-rows db about.table (target-row job before) |> kept job
   _ <-? was-there removed
+  _ <-? followed db job (Some before) before
   Ok (linked-with about links)
 
 -- | The current version of a row, independently of the person.
 plain-row: Db r -> Resource actor t -> Id t -> [IO, STM] Result Failure (Option (Row t))
 plain-row db about id = do
-  let columns = about.known.table.columns
+  let columns = about.table.columns
   found <-? rows db (map (\column -> column.kind) columns) (joined
     [[Say "SELECT "]
-    , listed (map (\column -> [Say (place about.known.table.name column)]) columns)
-    , [Say (string/concat-all [" FROM ", quoted about.known.table.name, " WHERE "])]
-    , written (is (row-id about.known.table) id) about.known.table.name
+    , listed (map (\column -> [Say (place about.table.name column)]) columns)
+    , [Say (string/concat-all [" FROM ", quoted about.table.name, " WHERE "])]
+    , written (is (row-id about.table) id) about.table.name
     ])
   Ok (map (\cells ->
     let
@@ -220,18 +225,31 @@ plain-row db about id = do
         _ -> 0
     in Row { id, version, cells = named }) (head found))
 
--- | Check the row after the action, and return the rows that it refers to or is linked with. The
--- checked row may have to be displayed on their pages for the first time, such as after it's
--- published.
-check-outcome: Db r -> Resource actor t -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
-check-outcome db about id = do
+-- | Check the row after the action, run the further steps, and return the rows that it refers to or
+-- is linked with. The checked row may have to be displayed on their pages for the first time, such
+-- as after it's published.
+check-outcome: Db r -> Job actor t -> (before: Option (Row t)) -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
+check-outcome db job before id = do
+  let about = job.about
   after <-? plain-row db about id |> lifted
   links <-? all-links db (links-in about.inputs) id |> lifted
   case after of
     None -> Err (general Missing)
-    Some row -> case filter-map (\check -> check (Outcome { row, links })) about.checks of
-      [] -> Ok (append (referred about row) (linked-with about links))
+    Some row -> case filter-map (\check -> check (Outcome { row = about.table.row row.cells, links })) about.checks of
+      [] -> do
+        _ <-? followed db job before row
+        Ok (append (referred about row) (linked-with about links))
       wrong -> Err (general (Invalid wrong))
+
+-- | Run the steps that were added with `also`.
+followed: Db r -> Job actor t -> (before: Option (Row t)) -> Row t -> [IO, STM] Result (Trouble t) Unit
+followed db job before row = do
+  let
+    whole = \one -> job.about.table.row one.cells
+    happened = Happened { actor = job.actor, time = job.time, id = row.id, row = whole row, before = map whole before }
+  _ <-? each-ok (\one -> case one of
+    Addition step -> step db happened) job.doing.additions |> kept job
+  Ok ()
 
 -- | The IDs of the rows of each link, independently of the person.
 all-links: Db r -> List (String, Link actor) -> Id t -> [IO, STM] Result Failure (List (String, List I64))
@@ -340,7 +358,7 @@ from-failure about doing failure = case failure of
 blamed: Resource actor r -> (rule: String) -> (usual: String) -> (String, String)
 blamed about rule usual =
   let
-    column = maybe (maybe "" identity (without-start (about.known.table.name <> ".") rule)) identity (lookup rule about.known.table.rules)
+    column = maybe (maybe "" identity (without-start (about.table.name <> ".") rule)) identity (lookup rule about.table.rules)
     explaining = \input -> map (\words -> (input.name, words)) (lookup rule input.explains)
   in maybe (column, usual) identity (find-map explaining about.inputs)
 
@@ -350,16 +368,17 @@ blamed about rule usual =
 topic-of: (name: String) -> (id: I64) -> String
 topic-of name id = string/concat-all [name, ":", string/from-i64 id]
 
--- | A message for the lists of the resource, for the pages of these rows, and for the pages of the
--- other rows in `touched`. The body contains the IDs of these rows, but not of the others.
+-- | A message for the lists of the resource, for the pages of these rows, for the pages of the
+-- other rows in `touched`, and for the further topics of the action. The body contains the IDs of
+-- these rows, but not of the others.
 news-of: Job actor r -> List (Id r) -> (touched: List (String, I64)) -> List Message
 news-of job ids touched =
   let
-    name = job.about.known.name
+    name = job.about.name
     numbers = map (\id -> string/from-i64 (number-of id)) ids
     body = json/object [("of", JStr name), ("ids", json/listed (map JStr numbers)), ("action", JStr job.doing.name)]
     rows = append (map (\id -> (name, number-of id)) ids) touched
-    topics = map (\(resource-name, id) -> topic-of resource-name id) rows
+    topics = append job.doing.topics (map (\(resource-name, id) -> topic-of resource-name id) rows)
   in if is-empty ids then [] else [Message { topics = name : without-repeats topics, body }]
 
 -- | Remove duplicates. In `nub`, each string would be compared with all others, and there can be

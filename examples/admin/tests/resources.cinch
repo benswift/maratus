@@ -9,34 +9,34 @@ import effect/stm (STM)
 import effect/test (Check, assert, assert-eq)
 import text/scan as scan
 
-import maratus/data (Db, Failure, Id, explain, query, transaction)
+import maratus/data (Db, Failure, Id, Rejected, explain, query, transaction)
 import maratus/data/sql (Put, Say, Whole, change)
-import maratus/data/table (Table, add-row, give)
+import maratus/data/table (Table, add-row, give, not-null)
 import maratus/each (each, each-ok)
 import maratus/html (html-string)
 import maratus/resource (
-  Action, Failed, Input, Invalid, Missing, Problem, Refused, Resource, Seen, Stale, Subject,
-  Unaccepted, as-target, falling, filtered, found-by, ids-text, in-order, input, linked, only-in,
-  refers, row-version, shaped, shown-text, tallied, up-to, without-pages
+  Action, Failed, Input, Invalid, Markdown, Missing, Problem, Refused, Resource, Section, Seen,
+  Stale, Unaccepted, add, also, back-link, changing, delete, everybody, falling, filtered, ids-text,
+  in-order, input, linked, only-in, recording, row-version, section, shaped, shown-text, tallied,
+  telling, up-to, value
 )
-import maratus/resource (Markdown)
+import maratus/resource/declared (connected, input-called)
 import maratus/resource/look (shown-cell)
 import maratus/resource/pages (gaps)
 import maratus/resource/store (
-  Chosen, Done, Found, Search, Trouble, act, asked, choices, everything, find-rows, one
+  Chosen, Done, Found, Search, Trouble, asked, choices, everything
 )
+import maratus/resource/store as store
 import maratus/testing (Test, suite)
 import maratus/testing/postgres (on-postgres)
 import maratus/testing/sqlite (on-sqlite)
 
-import admin/resources (events, people, publications, tags, talks)
+import admin/resources (accounts, events, people, publications, sections, sees, tags, talks)
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
-  Account, Event, Person, Tag, account, account-role, account-table, authorship, event, migrations,
-  person, person-table, programme
+  Event, Person, Tag, account, account-role, account-table, authorship, event, migrations, person,
+  person-table, programme, tag, tag-table, talk
 )
-import admin/subjects (sees)
-import admin/subjects as subjects
 
 main: [IO, STM] Int
 main = do
@@ -77,43 +77,52 @@ all-cases db = do
       h <- own-statement db cast
       i <- many-links db cast
       j <- narrowed-by-links db cast
-      concat-map identity [a, b, c, d, e, f, g, h, i, j]
+      k <- further-steps db cast
+      concat-map identity [a, b, c, d, e, f, g, h, i, j, k]
 
 -- Invalid declarations that aren't detected by the compiler
 
 declarations: List Check
 declarations =
   let
-    anybody = Actor { id = Id 0, name = "", role = Admin }
-    found = \about -> string/join (gaps anybody about) "; "
+    among = \all -> string/join (gaps all) "; "
+    others = drop 1 sections
+    found = \about -> among (section about : others)
     changed = \name change -> found (Resource { ..people, inputs = map (\one -> if one.name == name then change one else one) people.inputs })
     more = \one -> found (Resource { ..people, inputs = append people.inputs [one] })
+    changed-paper = \name change -> among
+      (section (Resource { ..publications, inputs = map (\one -> if one.name == name then change one else one) publications.inputs })
+        : filter (\one -> not (is-called "publications" one)) sections)
   in
-    [assert-eq "the declarations of the admin have none" "" (string/join [found people, string/join (gaps anybody publications) "; ", string/join (gaps anybody tags) "; "] "")
+    [assert-eq "the declarations of the admin have none" "" (among sections)
+    , assert-eq "a table without a resource" "tags: publications refers to the table publication, but there's no section for it" (among (filter (\one -> not (is-called "publications" one)) sections))
+    , assert-eq "two resources with one name" "people: there are two sections with this name" (among (section people : sections))
+    , assert-eq "a name that can't be used in an address" "our people: this name can't be part of an address" (found (Resource { ..people, name = "our people" }))
     , assert-eq "a title without an input" "people: there's no input for the title, name; people: the action new: there's no value for name, which is required in a new row"
         (found (Resource { ..people, inputs = filter (\one -> one.name /= "name") people.inputs }))
     , assert-eq "a table without a version" "people: the table person has no column version"
-        (found (Resource { ..people, known = Subject { ..people.known, table = Table { ..people.known.table, columns = filter (\one -> one.name /= "version") people.known.table.columns } } }))
+        (found (Resource { ..people, table = Table { ..people.table, columns = filter (\one -> one.name /= "version") people.table.columns } }))
     , assert-eq "a new row without an owner" "people: the action new: there's no value for owner_id, which is required in a new row"
-        (found (Resource { ..people, actions = map (\one -> if one.name == "new" then Action { ..one, sets = \_ _ -> [] } else one) people.actions }))
+        (found (Resource { ..people, actions = map (\one -> if one.name == "new" then Action { ..one, sets = [] } else one) people.actions }))
     , assert-eq "a column that is only set by the database" "people: the action new: the input version can only be set by the database"
         (more (input "Version" (row-version person-table) |> only-in ["new"]))
     , assert-eq "a column that's given twice" "people: the action new: the input owner_id is also set by the action itself" (changed "owner_id" (\one -> only-in ["new"] one))
     , assert-eq "the time of the last change in a form" "people: the action new: the input changed_at is also set by the action itself"
         (changed "changed_at" (\one -> only-in ["new"] one))
-    , assert-eq "a link without a table in between" "events: the action new: the input talks can only be displayed, because there's no table in between"
-        (string/join (gaps anybody (Resource { ..events, inputs = map (\one -> if one.name == "talks" then only-in ["new"] one else one) events.inputs })) "; ")
+    , assert-eq "a link without a table in between" "events: the action new: the input all can only be displayed, because there's no table in between"
+        (among (section (Resource { ..events, inputs = append events.inputs [linked "all" "All" (not-null talk.event-id) talk.id |> only-in ["new"]] })
+          : filter (\one -> not (is-called "events" one)) sections))
     , assert-eq "a picture with something else" "people: the action new: the input portrait is a picture, so the action has to be a change without any other inputs" (changed "portrait" (\one -> only-in ["new"] one))
     , assert-eq "an action that doesn't exist" "people: portrait is in the form of an action that doesn't exist: portray" (changed "portrait" (\one -> only-in ["portray"] one))
     , assert-eq "a column without values to choose from" "people: job can't be used as a filter, because there are no values to choose from" (changed "job" (\one -> filtered one))
     , assert-eq "a name that is reserved in addresses" "people: page can't be used as a filter, because its name has another meaning in the address of a list"
-        (more (linked "page" "Pages" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors" |> filtered))
+        (more (linked "page" "Pages" authorship.person-id authorship.publication-id |> filtered))
     , assert-eq "a tally without options" "people: owner_id can't be tallied, because there are no options" (changed "owner_id" (\one -> tallied one))
-    , assert-eq "modifiers for columns, applied to a link" "people: talks can't have this kind of field; people: talks is a link, so a list can't be sorted by it; people: talks is a link, so there's no text to check"
-        (changed "talks" (\one -> one |> shaped Markdown |> falling |> up-to 3))
-    , assert-eq "modifiers for links, applied to a column" "people: job can't be ordered by authorship.position; people: job isn't a link, so it has no other side"
-        (changed "job" (\one -> one |> in-order authorship.position |> found-by "authors"))
-    , assert-eq "an order from another table" "people: talks can't be ordered by authorship.position" (changed "talks" (\one -> in-order authorship.position one))
+    , assert-eq "modifiers for columns, applied to a link" "publications: tags can't have this kind of field; publications: tags is a link, so a list can't be sorted by it; publications: tags is a link, so there's no text to check"
+        (changed-paper "tags" (\one -> one |> shaped Markdown |> falling |> up-to 3))
+    , assert-eq "modifiers for links, applied to a column" "people: job can't be ordered by authorship.position; people: job doesn't refer to another row, so there's no page for a list"
+        (changed "job" (\one -> one |> in-order authorship.position |> back-link "Authors"))
+    , assert-eq "an order from another table" "publications: tags can't be ordered by authorship.position" (changed-paper "tags" (\one -> in-order authorship.position one))
     , assert-eq "a type of field that isn't possible for the column" "people: joined_on can't have this kind of field" (changed "joined_on" (\one -> shaped Markdown one))
     , assert-eq "a constraint that doesn't exist" "people: email has a message for the constraint person_mail_key, which doesn't exist. The constraints of the table are person_email_key, person_name_check, person_pkey, person_state_check"
         (changed "email" (\one -> Input { ..one, explains = [("person_mail_key", "")] }))
@@ -121,7 +130,21 @@ declarations =
     , assert-eq "two actions with one name" "people: there are two actions called new" (found (Resource { ..people, actions = append people.actions (take 1 people.actions) }))
     ]
 
+is-called: (name: String) -> Section Actor -> Bool
+is-called name one = case one of
+  Section about -> about.name == name
+
 -- Helpers
+
+-- | The functions of the framework, with the resources of the admin.
+act: Db r -> Resource Actor t -> (name: String) -> Actor -> List (Chosen t) -> List (String, String) -> [IO, STM] Result (Trouble t) (Done t)
+act db about name actor chosen given = store/act db sections about name actor chosen given
+
+one: Db r -> Resource Actor t -> Actor -> Id t -> [IO, STM] Result Failure (Seen t)
+one db about actor id = store/one db sections about actor id
+
+find-rows: Db r -> Resource Actor t -> Actor -> Search -> [IO, STM] Result Failure (Found t)
+find-rows db about actor search = store/find-rows db sections about actor search
 
 -- | The result in one line.
 told: Result (Trouble t) (Done t) -> String
@@ -221,8 +244,8 @@ adding-people db cast = do
       , assert-eq "without the hour" "invalid closes_at: Enter a date and a time such as 2026-03-01T09:30." (told untimed)
       ])
   , ("a reference to another row",
-      [assert-eq "is a link" "<a href=\"/accounts/2\">Edda</a>" (owner-in subjects/accounts seen)
-      , assert-eq "is only the title if there are no pages for these rows" "Edda" (owner-in (without-pages subjects/accounts) seen)
+      [assert-eq "is a link" "<a href=\"/accounts/2\">Edda</a>" (owner-in sections seen)
+      , assert-eq "is only the title if there are no pages for these rows" "Edda" (owner-in [section (Resource { ..accounts, has-pages = False })] seen)
       ])
   , ("a viewer can't add anybody", [assert-eq "refused" "refused" (told refused)])
   , ("errors are assigned to the inputs", [assert-eq "all of them" "invalid name: Fill this in. email: Enter an email address such as name@example.org. joined_on: Enter a date such as 2026-03-01." (told empty)])
@@ -243,9 +266,11 @@ adding-people db cast = do
 
 -- The content of a row, as text
 
--- | The owner of a person, as displayed on a page.
-owner-in: Subject Actor Account -> Option (Seen Person) -> String
-owner-in known seen = maybe "" (\one -> html-string (shown-cell "people" (refers "Owner" person.owner-id known) one)) seen
+-- | The owner of a person, as displayed on a page of an application with these resources.
+owner-in: List (Section Actor) -> Option (Seen Person) -> String
+owner-in all seen = case (seen, input-called (connected all people) "owner_id") of
+  (Some one, Some owner) -> html-string (shown-cell "people" owner one)
+  _ -> ""
 
 title-in: Option (Seen t) -> String
 title-in seen = maybe "nothing" (\one -> one.title) seen
@@ -335,10 +360,10 @@ seeing-people db cast = do
   counted <- find-rows db people cast.vera visible
   hidden <- seen-by db people cast.vera mine
   open <- seen-by db people cast.vera shown
-  owners <- choices db (as-target subjects/accounts) cast.eno "" 10
-  no-owners <- choices db (as-target subjects/accounts) cast.vera "" 10
-  all-owners <- choices db (as-target subjects/accounts) cast.ada "" 10
-  persons <- choices db (as-target subjects/people) cast.vera "visible" 10
+  owners <- choices db accounts cast.eno "" 10
+  no-owners <- choices db accounts cast.vera "" 10
+  all-owners <- choices db accounts cast.ada "" 10
+  persons <- choices db people cast.vera "visible" 10
   [("only visible entries are listed and counted",
       [assert-eq "a viewer" "1, Visible Shown" viewer
       , assert-eq "another editor" "1, Visible Shown" eno
@@ -673,6 +698,49 @@ many-links db cast = do
       , assert-eq "a list that is filtered by the link contains all of them" "229" (either explain (\found -> string/from-i64 found.total) all-of-them)
       , assert-eq "more than 200 can't be replaced" "Copy: invalid tags: There are too many entries to change them here." (told replaced)
       , assert-eq "the row can still be changed" "done" (told renamed)
+      ])
+  ]
+
+-- | Actions with further steps in the same transaction. For each name that a person gets, there's a
+-- new tag, and the name of a tag has to be unique.
+further-steps: Db r -> Cast -> [IO, STM] List (String, List Check)
+further-steps db cast = do
+  a <- person-called db cast.edda "Step A"
+  b <- person-called db cast.edda "Step B"
+  let
+    noting = \doing -> doing |> also (\db now ->
+      add-row db tag-table [give tag.name (maybe "Nobody" (\one -> one.name) now.before <> " is now " <> now.row.name)])
+    renaming = changing "edit" "Edit" "Saved." everybody |> recording person.job (\now -> now.actor.name) |> noting |> telling ["tags"]
+    doing-it = \doing chosen name -> store/perform db sections people doing cast.edda chosen [("name", name)]
+  renamed <- doing-it renaming [at a 1] "Step C"
+  after <- seen-by db people cast.edda a
+  noted <- listed db tags cast.edda ({ ..everything, words = "step a" })
+  twice <- doing-it renaming [at a 2, at b 1] "Step B"
+  same <- doing-it renaming [at a 3, at b 2] "Step B"
+  taken <- doing-it renaming [at b 2, at a 3] "Step B"
+  unchanged <- seen-by db people cast.edda a
+  refused <- doing-it (renaming |> also (\_ _ -> if False then Ok () else Err (Rejected "Not on a Sunday."))) [at a 3] "Quentin"
+  still <- seen-by db people cast.edda a
+  left <- listed db tags cast.edda ({ ..everything, words = "quentin" })
+  made <- doing-it (add everybody |> recording person.owner-id (\now -> now.actor.id) |> noting) [] "Xanthe"
+  gone <- store/perform db sections people (delete everybody |> also (\db now -> add-row db tag-table [give tag.name (now.row.name <> " has left")])) cast.edda [at (first-id made) 1] []
+  others <- listed db tags cast.edda ({ ..everything, words = "xanthe" })
+  [("steps in the transaction of an action",
+      [assert-eq "done" "done" (told renamed)
+      , assert-eq "a value that depends on the person" "Edda" (maybe "" identity (maybe None (\one -> value person.job one.row) after))
+      , assert-eq "the row before and after the action" "1, Step A is now Step C" noted
+      , assert-eq "the message is also for another list" (topics ["people", "tags", topic "people" a, topic "accounts" cast.edda.id]) (news-in renamed)
+      , assert-eq "once for each row" "done" (told twice)
+      , assert-eq "a new row, and a deleted one" "2, Nobody is now Xanthe, Xanthe has left" others
+      , assert-eq "both are done" "done done" (told made <> " " <> told gone)
+      ])
+  , ("if a step fails, nothing is saved",
+      [assert-eq "the second row" "Step B: invalid : This is already in use." (told same)
+      , assert-eq "in the other order" "Step B: invalid : This is already in use." (told taken)
+      , assert-eq "neither of them has changed" "3" (version-in unchanged)
+      , assert-eq "with a message of its own" "Step B: failed Not on a Sunday." (told refused)
+      , assert-eq "the row hasn't changed" "Step B" (title-in still)
+      , assert-eq "and the steps before are undone" "0" left
       ])
   ]
 

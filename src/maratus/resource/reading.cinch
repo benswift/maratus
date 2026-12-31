@@ -1,4 +1,5 @@
--- Reading the rows of a resource, on both databases.
+-- Reading the rows of a resource, on both databases. The resource has to be connected with the other
+-- sections of the application (see `maratus/resource/declared`).
 --
 -- The person is always an argument. The condition for the rows that they can see is part of the SQL
 -- for each list, each count, each choice and each single row, before the result is divided into
@@ -52,10 +53,10 @@ quoted name = string/concat-all ["\"", name, "\""]
 parts: Resource actor r -> actor -> List (Column r) -> List (Action actor r) -> List Part
 parts about actor columns acts =
   let
-    table = about.known.table.name
+    table = about.table.name
     plain = \column -> Part { kind = column.kind, sql = [Say (place table column)] }
   in concat-map identity
-    [[plain (row-id about.known.table).column, plain (row-version about.known.table).column, plain about.known.title]
+    [[plain (row-id about.table).column, plain (row-version about.table).column, plain about.title]
     , map plain columns
     , map (\(column, to) -> Part { kind = Texts, sql = title-of actor to (place table column) }) (referring about columns)
     , map (\act -> Part { kind = Flags, sql = written (scoped (act.allows actor)) table }) acts
@@ -106,13 +107,13 @@ on-rows about = filter (\act -> act.does /= Adds) about.actions
 
 -- | The condition for the row with this ID, if this person can see it.
 visible: Resource actor r -> actor -> Id r -> Condition r
-visible about actor id = both (is (row-id about.known.table) id) (scoped (about.known.seen actor))
+visible about actor id = both (is (row-id about.table) id) (scoped (about.seen actor))
 
 -- | One row with all columns and up to 200 rows of each link, or `NotFound` if this person can't
 -- see it.
 one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Seen t)
 one db about actor id = do
-  found <-? meeting db about actor about.known.table.columns (on-rows about) (visible about actor id) []
+  found <-? meeting db about actor about.table.columns (on-rows about) (visible about actor id) []
   whole <-? with-links db (links-in about.inputs) actor most-links found
   maybe (Err NotFound) (\seen -> Ok seen) (head whole)
 
@@ -128,7 +129,7 @@ meeting: Db r -> Resource actor t -> actor -> List (Column t) -> List (Action ac
 meeting db about actor columns acts condition ending = do
   let
     wanted = parts about actor columns acts
-    table = about.known.table.name
+    table = about.table.name
   found <-? rows db (map (\part -> part.kind) wanted) (joined [select wanted table, written condition table, ending])
   Ok (filter-map (\cells -> read-seen about columns acts cells) found)
 
@@ -224,7 +225,7 @@ find-rows db about actor search = do
 -- | The number of rows that match a search, and the number for each option.
 numbers: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
 numbers db about actor search = do
-  total <-? count-rows db about.known.table (searched about actor search)
+  total <-? count-rows db about.table (searched about actor search)
   tally <-? (case columns-in (used-as Tallied about) of
     [] -> Ok []
     column : _ -> counted db about column (searched about actor ({ ..search, only = filter (\(name, _) -> name /= column.name) search.only })))
@@ -233,8 +234,8 @@ numbers db about actor search = do
 -- | The condition for the rows that match a search and that this person can see.
 searched: Resource actor r -> actor -> Search -> Condition r
 searched about actor search = all-of
-  [scoped (about.known.seen actor)
-  , has-words (about.known.title : filter (\column -> column.name /= about.known.title.name) (columns-in (used-as Searched about))) search.words
+  [scoped (about.seen actor)
+  , has-words (about.title : filter (\column -> column.name /= about.title.name) (columns-in (used-as Searched about))) search.words
   , all-of (map (\(name, text) -> with-value about actor name text) search.only)
   ]
 
@@ -256,7 +257,7 @@ links-to about actor link text = case whole-number text of
   Some id -> Condition (\row -> joined
     [[Say (string/concat-all
         ["(EXISTS (SELECT 1 FROM ", quoted link.through, " AS \"link row\" JOIN ", quoted link.to.table, " AS \"other row\" ON \"other row\".\"id\" = \"link row\".", quoted link.theirs
-        , " WHERE \"link row\".", quoted link.mine, " = ", place row (row-id about.known.table).column, " AND \"other row\".\"id\" = "])
+        , " WHERE \"link row\".", quoted link.mine, " = ", place row (row-id about.table).column, " AND \"other row\".\"id\" = "])
       , Put (Whole id), Say " AND "]
     , link.to.seen actor "other row"
     , [Say "))"]
@@ -274,7 +275,7 @@ order-of about search = if can-sort about search.by then (search.by, search.fall
 sorting: Resource actor r -> actor -> Search -> Sql
 sorting about actor search =
   let
-    table = about.known.table.name
+    table = about.table.name
     (name, is-falling) = order-of about search
     direction = if is-falling then " DESC NULLS LAST" else " ASC NULLS LAST"
     key = \sql -> append sql [Say direction, Say ", "]
@@ -283,12 +284,12 @@ sorting about actor search =
       _ -> case column.kind of
         Texts -> append (key [Say (string/concat-all ["lower(", place table column, ")"])]) (key [Say (place table column)])
         _ -> key [Say (place table column)]) (columns-in (maybe [] (\input -> [input]) (input-called about name)))
-  in Say " ORDER BY " : append keys [Say (place table (row-id about.known.table).column)]
+  in Say " ORDER BY " : append keys [Say (place table (row-id about.table).column)]
 
 counted: Db r -> Resource actor t -> Column t -> Condition t -> [IO, STM] Result Failure (List (String, I64))
 counted db about column condition = do
   let
-    table = about.known.table.name
+    table = about.table.name
     name = place table column
   found <-? rows db [Texts, Wholes] (joined
     [[Say (string/concat-all ["SELECT ", name, ", count(*) FROM ", quoted table, " WHERE "])]
@@ -306,8 +307,8 @@ again db about actor ids = case ids of
   _ -> do
     let
       shown = used-as Listed about
-      any-one = any-of (map (\id -> is (row-id about.known.table) id) ids)
-    found <-? meeting db about actor (columns-in shown) (on-rows about) (both any-one (scoped (about.known.seen actor))) []
+      any-one = any-of (map (\id -> is (row-id about.table) id) ids)
+    found <-? meeting db about actor (columns-in shown) (on-rows about) (both any-one (scoped (about.seen actor))) []
     with-links db (links-in shown) actor few-links found
 
 -- | The rows that somebody can choose for a column or a link, sorted by title. They can be filtered

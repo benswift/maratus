@@ -8,45 +8,21 @@ import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
 
-import maratus/accounts (Accounts, accounts, begin, link-button, signed-in)
+import maratus/accounts (begin, signed-in)
 import maratus/data (Db, Id, id-from, id-text, query)
-import maratus/data/table (Nothing)
 import maratus/html
 import syntax maratus/html as html
 import maratus/live (NotFound, refused)
-import maratus/resource (Resource)
-import maratus/resource/pages (Visit, head, pages, visited)
+import maratus/resource/pages (Visit, head, menu, pages, visited)
 import maratus/serve (Answer, Around, Live, Reply, answered, html-response, posted, redirect)
 import maratus/words (split)
 
-import admin/programme (programme-link, programme-page)
-import admin/resources as resources
-import admin/rights (Actor, Admin, Editor, Role, Viewer, role-of)
-import admin/schema (actor, can-sign-in)
+import admin/programme (programme-page)
+import admin/resources (sections)
+import admin/rights (Actor, Admin, Editor, Role, Viewer, members, role-of)
+import admin/schema (can-sign-in)
 
-export each-resource, answer
-
--- | All resources with pages. New resources have to be added here.
-each-resource: (forall t. Resource Actor t -> a) -> List a
-each-resource use =
-  [ use resources/people
-  , use resources/publications
-  , use (Resource { ..resources/events, more = programme-link })
-  , use resources/talks
-  , use resources/projects
-  , use resources/tags
-  , use (Resource { ..resources/accounts, more = link-button members })
-  ]
-
--- | The accounts with which people can sign in. Admins can also create sign-in links for other
--- people.
-members: Accounts Actor
-members = Accounts
-  { ..accounts (\id -> map (\one -> Actor { id = one.id, name = one.name, role = role-of one.role }) (actor id))
-  , may-invite = \actor -> case actor.role of
-      Admin -> True
-      _ -> False
-  }
+export answer
 
 answer: Db r -> (uploads: String) -> WireRequest -> [IO, STM] Answer
 answer db uploads request = do
@@ -62,41 +38,21 @@ answer db uploads request = do
     ("POST", ["sign-in"]) -> chosen-account db request
     _ | not (elem method ["GET", "POST"]) ->
       Reply (http/resp-with-header (http/response-text 405 "Only GET, HEAD and POST requests are possible here.") "Allow" "GET, HEAD, POST")
-    _ -> signed-in members db layout request (\visit actor -> page-for db (Visit { ..visit, uploads }) actor request path)
+    _ -> signed-in members db (layout request) request (\visit actor -> page-for db (Visit { ..visit, uploads }) actor request path)
 
 own-file: (kind: String) -> (text: String) -> http/WireResponse
 own-file kind text = http/resp-with-header (http/response-bytes 200 kind (string/to-bytes text)) "Cache-Control" "max-age=300"
 
 page-for: Db r -> Visit Actor -> Actor -> WireRequest -> (path: List String) -> [IO, STM] Answer
-page-for db visit actor request path = case path of
-  [""] -> Reply (redirect "/people")
-  name : _ -> do
-    found <- first-of ((\_ -> by-hand db visit (around actor name) request path) : each-resource (\about ->
-      if about.known.name /= name then \_ -> None else \_ -> do
-        answered <- pages db visit about (around actor name) request
-        Some answered))
-    maybe (Live (refused NotFound) (around actor "")) identity found
-  [] -> Live (refused NotFound) (around actor "")
-
--- | The pages that don't belong to a resource.
-by-hand: Db r -> Visit Actor -> Around -> WireRequest -> (path: List String) -> [IO, STM] Option Answer
-by-hand db visit around-it request path = case path of
-  ["events", event, "programme"] -> case id-from event of
-    None -> None
-    Some id -> do
-      let page = visited visit (programme-page db id)
-      answered <- if http/req-method request == "POST" then posted page "publish" around-it request else Live page around-it
-      Some answered
-  _ -> None
-
-first-of: List (Unit -> [IO, STM] Option a) -> [IO, STM] Option a
-first-of tries = case tries of
-  [] -> None
-  try-one : rest -> do
-    found <- try-one ()
-    case found of
-      Some one -> Some one
-      None -> first-of rest
+page-for db visit actor request path =
+  let inside = layout request (Some actor)
+  in case path of
+    [""] -> Reply (redirect "/people")
+    ["events", event, "programme"] -> case id-from event of
+      Some id | http/req-method request == "POST" -> posted (visited visit (programme-page db id)) "publish" inside request
+      Some id -> Live (visited visit (programme-page db id)) inside
+      None -> Live (refused NotFound) inside
+    _ -> pages db visit sections inside request (\_ -> Live (refused NotFound) inside)
 
 -- Signing in for the demonstration
 
@@ -129,9 +85,9 @@ role-name role = case role of
 
 -- Layout
 
-layout: Option Actor -> Around
-layout person = case person of
-  Some actor -> around actor ""
+layout: WireRequest -> Option Actor -> Around
+layout request person = case person of
+  Some actor -> around actor request
   None -> outside
 
 -- | The layout for people who aren't signed in, and for errors after which this isn't known.
@@ -141,26 +97,18 @@ outside title inner = document title html!{
   <main id="content">{inner}</main>
 }
 
-around: Actor -> (here: String) -> Around
-around actor here title inner = document title html!{
+around: Actor -> WireRequest -> Around
+around actor request title inner = document title html!{
   <a class="skip" href="#content">Skip to the content</a>
   <header class="page-head">
     <a class="site" href="/">Admin</a>
     <div class="menu">
-      <nav aria-label="Main"><ul>{concat-map identity (each-resource (\about -> menu-item actor here about))}</ul></nav>
+      <nav aria-label="Main"><ul>{menu sections actor request}</ul></nav>
       <form method="post" action="/sign-out" class="who"><a href="/account">{actor.name}</a> <button>Sign out</button></form>
     </div>
   </header>
   <main id="content">{inner}</main>
 }
-
--- | A link to the list, unless this person can't see any entries in it.
-menu-item: Actor -> (here: String) -> Resource Actor t -> List Html
-menu-item actor here about = case about.known.seen actor of
-  Nothing -> []
-  _ ->
-    let address = "/" <> about.known.name
-    in [if about.known.name == here then html!{<li><a href={address} aria-current="true">{about.many}</a></li>} else html!{<li><a href={address}>{about.many}</a></li>}]
 
 -- | With this policy, only scripts, styles and pictures from this site are allowed, and none of
 -- them can be inline.

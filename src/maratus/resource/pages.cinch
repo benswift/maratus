@@ -1,4 +1,4 @@
--- The generated pages of a resource, at these addresses: the list at `/people`, a row at
+-- The generated pages of all resources, at these addresses: the list at `/people`, a row at
 -- `/people/12`, and the actions at `/people/new` and `/people/12/edit`.
 --
 -- All of them are live pages. The forms also work without scripts: they're posted by the browser,
@@ -12,13 +12,16 @@ import data/string as string
 import effect/stm (STM)
 import text/http (WireRequest)
 import text/http as http
+import text/scan as scan
 
 import maratus/data (Db, Fault, id-from)
-import maratus/html (Html, html-raw)
-import maratus/live (NotFound, View, refused)
-import maratus/resource (Action, Adds, Resource, action-called)
+import maratus/data/table (Nothing)
+import maratus/html
+import syntax maratus/html as html
+import maratus/live (View)
+import maratus/resource (Action, Adds, Resource, Section, action-called)
 import maratus/resource/addresses (everything-address, new-address, row-address, search-in)
-import maratus/resource/declared (gaps, input-called, inputs-of)
+import maratus/resource/declared (connected, gaps, gaps-in, input-called, inputs-of)
 import maratus/resource/editing (Again, Editing, Saved, editing)
 import maratus/resource/editing as editing
 import maratus/resource/form (sent)
@@ -30,7 +33,7 @@ import maratus/resource/visit (Visit, anybody, drawn, trouble-text, visited, wit
 import maratus/serve (Answer, Around, Live, Telling, posted, redirect, texts-in)
 import maratus/words (split)
 
-export pages, head, gaps
+export pages, menu, head, gaps
 export Visit (..), anybody, visited, trouble-text
 export everything-address, row-address, new-address
 export Notice (..), notice-part, titled, shown-references
@@ -45,46 +48,72 @@ head = html-raw """
   <script defer src="/_maratus/resources.js"></script>
   """
 
--- | The answer for any address that starts with the name of the resource, such as
--- `/people/12/edit`.
-pages: Db r -> Visit actor -> Resource actor t -> Around -> WireRequest -> [IO, STM] Answer
-pages db visit about around request =
+-- | The items of a menu with all sections, for a `<ul>` in the layout. A section isn't included if
+-- it has no pages, or if this person can't see any of its rows. The one with the current page is
+-- marked with `aria-current`.
+menu: List (Section actor) -> actor -> WireRequest -> Html
+menu sections actor request = html!{@for one in {sections} {{menu-item one actor (http/req-path request)}}}
+
+menu-item: Section actor -> actor -> (path: String) -> Html
+menu-item one actor path = case one of
+  Section about ->
+    let
+      address = "/" <> about.name
+      here = if path == address then Some "page" else if scan/string-starts-with (address <> "/") path then Some "true" else None
+      is-open = about.has-pages && (case about.seen actor of
+        Nothing -> False
+        _ -> True)
+    in html!{@if {is-open} {<li><a href={address} aria-current={here}>{about.many}</a></li>}}
+
+-- | The answer for the addresses of these sections, such as `/people/12/edit`. For any other
+-- address, it's the result of `otherwise`.
+pages: Db r -> Visit actor -> List (Section actor) -> Around -> WireRequest -> (otherwise: Unit -> [IO, STM] Answer) -> [IO, STM] Answer
+pages db visit sections around request otherwise = case split "/" (http/req-path request) of
+  "" : name : rest -> case find (\one -> is-at name one) sections of
+    Some one -> (case one of
+      Section about -> pages-of db visit sections (connected sections about) around request rest otherwise)
+    None -> otherwise ()
+  _ -> otherwise ()
+
+is-at: (name: String) -> Section actor -> Bool
+is-at name one = case one of
+  Section about -> about.has-pages && about.name == name
+
+-- | The answer for one section, where `rest` is the part of the address after its name.
+pages-of: Db r -> Visit actor -> List (Section actor) -> Resource actor t -> Around -> WireRequest -> (rest: List String) -> (otherwise: Unit -> [IO, STM] Answer) -> [IO, STM] Answer
+pages-of db visit sections about around request rest otherwise =
   let
     asked = texts-in (http/req-query request)
     said = maybe "" (\doing -> doing.done) (maybe None (action-called about) (lookup "did" asked))
-    shown = \view-for -> Live (visited visit (\actor -> without-gaps actor about (view-for actor))) around
+    shown = \view-for -> Live (visited visit (\actor -> without-gaps sections about (view-for actor))) around
     list = listing db about (search-in about asked) said
     form = \doing id -> editing db about doing id asked said
-    missing = Live (refused NotFound) around
-    path = case split "/" (http/req-path request) of
-      "" : name : rest | name == about.known.name -> Some rest
-      _ -> None
-  in case (http/req-method request, path) of
-    ("GET", Some []) -> shown list
-    ("POST", Some []) -> posted (visited visit list) "act" around request
-    ("GET", Some [one]) -> case (id-from one, adding-called about one) of
+  in case (http/req-method request, rest) of
+    ("GET", []) -> shown list
+    ("POST", []) -> posted (visited visit list) "act" around request
+    ("GET", [one]) -> case (id-from one, adding-called about one) of
       (Some id, _) -> shown (showing db about id said)
       (_, Some doing) -> shown (form doing None)
-      _ -> missing
-    ("POST", Some [one]) -> case adding-called about one of
+      _ -> otherwise ()
+    ("POST", [one]) -> case adding-called about one of
       Some doing -> saved db visit about doing (form doing None) around request
-      None -> missing
-    (method, Some [one, name]) -> case (id-from one, action-called about name) of
+      None -> otherwise ()
+    (method, [one, name]) -> case (id-from one, action-called about name) of
       (Some id, Some doing) | doing.does /= Adds -> case (method, filter (\input -> is-some (picture-in input)) (inputs-of about doing)) of
         ("GET", input : _) -> shown (picture-form db about doing input id)
         ("GET", _) -> shown (form doing (Some id))
         ("POST", input : _) -> picture-posted db visit about doing input id around request
         ("POST", _) -> saved db visit about doing (form doing (Some id)) around request
-        _ -> missing
-      _ -> missing
-    ("GET", Some [one, name, file]) -> case (id-from one, maybe None picture-in (input-called about name)) of
+        _ -> otherwise ()
+      _ -> otherwise ()
+    ("GET", [one, name, file]) -> case (id-from one, maybe None picture-in (input-called about name)) of
       (Some id, Some column) -> picture-answer db visit about column id file around request
-      _ -> missing
-    _ -> missing
+      _ -> otherwise ()
+    _ -> otherwise ()
 
 -- | The view, or a failure if there are errors in the declaration, which are then logged.
-without-gaps: actor -> Resource actor t -> View s -> View s
-without-gaps actor about view = View { ..view, start = \_ -> case gaps actor about of
+without-gaps: List (Section actor) -> Resource actor t -> View s -> View s
+without-gaps sections about view = View { ..view, start = \_ -> case gaps-in sections about of
   [] -> view.start ()
   found -> Err (Fault (string/join found "; ")) }
 

@@ -1,115 +1,179 @@
 -- The resources of the admin. Each of them has an input for everything that is displayed of a row,
 -- with all declarations that aren't in the migrations: labels, checks, links, the features of the
 -- list, and permissions.
-import maratus/data/table (Everything, Nothing, Only, is, narrowed, not-null, not-so)
-import maratus/resource (
-  Action, Input, Markdown, Outcome, Picture, Resource, Subject, add, asking, changing, delete, edit,
-  email, explained, filtered, found-by, holds, in-order, input, linked, listed, may-refer, needed,
-  only-in, resource, rising, searched, shaped, tallied, up-to, with-help
-)
+import algebra/semigroup
 
-import admin/rights (Actor, Ownership, Viewer)
+import maratus/accounts (link-button)
+import maratus/data (Id, Sees)
+import maratus/data/table (Everything, Field, Nothing, Only, Table, among, both, is, narrowed, not-so)
+import maratus/html
+import syntax maratus/html as html
+import maratus/resource (Action, Input, Markdown, Outcome, Picture, Resource, Section, add, asking, back-link, changing, delete, edit, email, everybody, explained, filtered, in-order, input, linked, listed, needed, only-in, only-shown, policies, resource, rising, searched, section, shaped, tallied, up-to, with-help)
+import maratus/resource/pages (row-address)
+
+import admin/rights (Actor, Admin, Editor, Ownership, Viewer, members)
 import admin/rights as rights
 import admin/schema
-import admin/subjects as subjects
 
+export sections, sees
 export people, publications, events, talks, projects, tags, accounts
+export programme-address
+
+-- | All resources, in the order of the menu. New ones have to be added here.
+sections: List (Section Actor)
+sections =
+  [section people, section publications, section events, section talks, section projects, section tags, section accounts]
+
+-- | The policies for `may_see(…)` in statements.sql.
+sees: Actor -> Sees
+sees actor = policies sections actor
 
 -- | A resource with an owner and a state for each row, which is a draft or published. The inputs
 -- for the state, the owner and the last change are added after the given ones, together with the
 -- actions for them.
-owned: Subject Actor r -> Ownership r s -> List (Input Actor r) -> (others: List (Action Actor r)) -> Resource Actor r
-owned known rules inputs others = resource known (append inputs (rights/inputs rules subjects/accounts)) (rights/actions rules others)
+owned: (name: String) -> Table r -> (title: Field r String) -> Ownership r s -> List (Input Actor r) -> (others: List (Action Actor r)) -> Resource Actor r
+owned name table title rules inputs others = Resource
+  { ..resource name table title
+  , seen = rights/seen rules
+  , inputs = append inputs (rights/inputs rules)
+  , actions = rights/actions rules others
+  }
+
+person-owned: Ownership Person PersonState
+person-owned = Ownership
+  { owner = person.owner-id, state = person.state, changed-at = person.changed-at
+  , draft = person-state.draft, published = person-state.published }
 
 people: Resource Actor Person
-people = owned subjects/people subjects/person-owned
+people = owned "people" person-table person.name person-owned
   [input "Name" person.name |> needed |> up-to 200
   , input "Portrait" person.portrait |> shaped Picture |> only-in ["portrait"]
   , input "Position" person.job |> up-to 200 |> listed |> searched
   , input "Email" person.email |> email |> searched |> explained "person_email_key" "Somebody else has this address."
   , input "Joined" person.joined-on |> listed
   , input "Biography" person.biography |> shaped Markdown
-  , linked "publications" "Publications" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors"
-  , linked "talks" "Talks" speaker.person-id speaker.talk-id subjects/talks |> found-by "speakers"
-  , linked "projects" "Projects" member.person-id member.project-id subjects/projects |> found-by "members"
   ]
-  [changing "portrait" "Portrait" "Saved." (rights/changed-by subjects/person-owned)]
+  [changing "portrait" "Portrait" "Saved." (rights/changed-by person-owned)]
+
+publication-owned: Ownership Publication PublicationState
+publication-owned = Ownership
+  { owner = publication.owner-id, state = publication.state, changed-at = publication.changed-at
+  , draft = publication-state.draft, published = publication-state.published }
 
 publications: Resource Actor Publication
 publications = Resource
-  { ..owned subjects/publications subjects/publication-owned
+  { ..owned "publications" publication-table publication.title publication-owned
       [input "Title" publication.title |> needed |> up-to 500
       , input "Kind" publication.kind |> listed |> filtered
       , input "Year" publication.year |> listed |> explained "publication_year_check" "Choose a year from 1500 to 2200."
-      , linked "authors" "Authors" authorship.publication-id authorship.person-id subjects/people |> in-order authorship.position |> listed |> filtered
+      , linked "authors" "Authors" authorship.publication-id authorship.person-id |> in-order authorship.position |> listed |> back-link "Publications"
       , input "Venue" publication.venue |> with-help "The journal, publisher or conference." |> up-to 300 |> searched
       , input "DOI" publication.doi |> with-help "For example 10.1000/182, without https://doi.org/." |> searched |> explained "publication_doi_key" "Another publication has this DOI."
       , input "Abstract" publication.abstract |> shaped Markdown
-      , linked "tags" "Tags" publication-tag.publication-id publication-tag.tag-id subjects/tags |> filtered
+      , linked "tags" "Tags" publication-tag.publication-id publication-tag.tag-id |> filtered
       ] []
   , checks = [needs-author]
   }
 
 needs-author: Outcome Publication -> Option (String, String)
 needs-author after =
-  if holds publication.state publication-state.published after.row && is-empty (maybe [] identity (lookup "authors" after.links))
+  if after.row.state == publication-state.published && is-empty (maybe [] identity (lookup "authors" after.links))
     then Some ("authors", "A published publication has to have at least one author.")
     else None
 
+event-owned: Ownership Event EventState
+event-owned = Ownership
+  { owner = event.owner-id, state = event.state, changed-at = event.changed-at
+  , draft = event-state.draft, published = event-state.published }
+
 events: Resource Actor Event
-events = owned subjects/events subjects/event-owned
-  [input "Title" event.title |> needed |> up-to 300
-  , input "First day" event.starts-on |> listed |> rising
-  , input "Last day" event.ends-on |> with-help "Only for events of more than one day." |> explained "event_ends_on_check" "The last day is before the first."
-  , input "Registration closes" event.closes-at |> with-help "Leave this empty if there's no registration."
-  , input "Place" event.place |> up-to 300 |> listed |> searched
-  , input "Description" event.description |> shaped Markdown
-  , linked "talks" "Talks" (not-null talk.event-id) talk.id subjects/talks |> found-by "event_id"
-  ] []
+events = Resource
+  { ..owned "events" event-table event.title event-owned
+      [input "Title" event.title |> needed |> up-to 300
+      , input "First day" event.starts-on |> listed |> rising
+      , input "Last day" event.ends-on |> with-help "Only for events of more than one day." |> explained "event_ends_on_check" "The last day is before the first."
+      , input "Registration closes" event.closes-at |> with-help "Leave this empty if there's no registration."
+      , input "Place" event.place |> up-to 300 |> listed |> searched
+      , input "Description" event.description |> shaped Markdown
+      ] []
+  , more = programme-link
+  }
+
+-- | The link to the programme on the page of an event.
+programme-link: Actor -> Event -> Html
+programme-link _ event = html!{<p><a class="button" href={programme-address event.id}>Programme</a></p>}
+
+programme-address: Id Event -> String
+programme-address (Id number) = row-address "events" number <> "/programme"
+
+talk-owned: Ownership Talk TalkState
+talk-owned = Ownership
+  { owner = talk.owner-id, state = talk.state, changed-at = talk.changed-at
+  , draft = talk-state.draft, published = talk-state.published }
 
 talks: Resource Actor Talk
-talks = owned subjects/talks subjects/talk-owned
+talks = owned "talks" talk-table talk.title talk-owned
   [input "Title" talk.title |> needed |> up-to 300
-  , linked "speakers" "Speakers" speaker.talk-id speaker.person-id subjects/people |> in-order speaker.position |> listed |> filtered
-  , may-refer "Event" talk.event-id subjects/events |> listed |> filtered
+  , linked "speakers" "Speakers" speaker.talk-id speaker.person-id |> in-order speaker.position |> listed |> back-link "Talks"
+  , input "Event" talk.event-id |> listed |> back-link "Talks"
   , input "Day" talk.given-on |> listed
   , input "Abstract" talk.abstract |> shaped Markdown
-  , linked "tags" "Tags" talk-tag.talk-id talk-tag.tag-id subjects/tags |> filtered
+  , linked "tags" "Tags" talk-tag.talk-id talk-tag.tag-id |> filtered
   ] []
 
+project-owned: Ownership Project ProjectState
+project-owned = Ownership
+  { owner = project.owner-id, state = project.state, changed-at = project.changed-at
+  , draft = project-state.draft, published = project-state.published }
+
 projects: Resource Actor Project
-projects = owned subjects/projects subjects/project-owned
+projects = owned "projects" project-table project.title project-owned
   [input "Title" project.title |> needed |> up-to 300
-  , linked "members" "Members" member.project-id member.person-id subjects/people |> in-order member.position |> listed |> filtered
+  , linked "members" "Members" member.project-id member.person-id |> in-order member.position |> listed |> back-link "Projects"
   , input "First day" project.starts-on |> listed |> rising
   , input "Last day" project.ends-on |> with-help "Leave this empty if the project hasn't ended yet." |> listed |> explained "project_ends_on_check" "The last day is before the first."
   , input "Summary" project.summary |> shaped Markdown |> searched
   ] []
 
 -- | Everybody can see the tags, and editors can add new ones. Only admins can change or delete
--- tags, because they're also used by other people.
+-- tags, because they're also used by other people. The entries with a tag are also in the list, so
+-- they aren't declared with `back-link`.
 tags: Resource Actor Tag
-tags = resource subjects/tags
-  [input "Name" tag.name |> needed |> up-to 60 |> explained "tag_name_key" "There's already a tag with this name."
-  , linked "publications" "Publications" publication-tag.tag-id publication-tag.publication-id subjects/publications |> found-by "tags" |> listed
-  , linked "talks" "Talks" talk-tag.tag-id talk-tag.talk-id subjects/talks |> found-by "tags" |> listed
-  ]
-  [add (\actor -> case actor.role of
-      Viewer -> Nothing
-      _ -> Everything)
-  , edit rights/only-admins
-  , delete rights/only-admins |> asking "It's also removed from all entries with this tag."
-  ]
+tags = Resource
+  { ..resource "tags" tag-table tag.name
+  , seen = everybody
+  , inputs =
+      [input "Name" tag.name |> needed |> up-to 60 |> explained "tag_name_key" "There's already a tag with this name."
+      , linked "publications" "Publications" publication-tag.tag-id publication-tag.publication-id |> only-shown |> listed
+      , linked "talks" "Talks" talk-tag.tag-id talk-tag.talk-id |> only-shown |> listed
+      ]
+  , actions =
+      [add (\actor -> case actor.role of
+          Viewer -> Nothing
+          _ -> Everything)
+      , edit rights/only-admins
+      , delete rights/only-admins |> asking "It's also removed from all entries with this tag."
+      ]
+  }
 
 -- | Only admins can change accounts. Nobody can edit their own account here, so there's always at
--- least one admin.
+-- least one admin. Editors can see the accounts that can be the owner of an entry.
 accounts: Resource Actor Account
-accounts = resource subjects/accounts
-  [input "Name" account.name |> needed |> up-to 100
-  , input "Email" account.email |> needed |> email |> searched |> explained "account_email_key" "There's already an account with this address."
-  , input "Role" account.role |> listed |> tallied
-  , input "Active" account.active |> with-help "Nobody can sign in with an inactive account, and whoever is signed in with it is signed out." |> only-in ["edit"] |> listed |> filtered
-  ]
-  [add rights/only-admins
-  , edit (\actor -> narrowed (rights/only-admins actor) (Only (not-so (is account.id actor.id))))
-  ]
+accounts = Resource
+  { ..resource "accounts" account-table account.name
+  , seen = \actor -> (case actor.role of
+      Admin -> Everything
+      Editor -> Only (both (is account.active True) (among account.role [account-role.editor, account-role.admin]))
+      Viewer -> Nothing)
+  , inputs =
+      [input "Name" account.name |> needed |> up-to 100
+      , input "Email" account.email |> needed |> email |> searched |> explained "account_email_key" "There's already an account with this address."
+      , input "Role" account.role |> listed |> tallied
+      , input "Active" account.active |> with-help "Nobody can sign in with an inactive account, and whoever is signed in with it is signed out." |> only-in ["edit"] |> listed |> filtered
+      ]
+  , actions =
+      [add rights/only-admins
+      , edit (\actor -> narrowed (rights/only-admins actor) (Only (not-so (is account.id actor.id))))
+      ]
+  , more = \actor one -> link-button members actor one.id
+  }

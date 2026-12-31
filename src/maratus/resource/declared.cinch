@@ -1,10 +1,13 @@
--- Functions on declarations, for the store and the pages: the inputs of an action, the possible
--- uses of an input in a list, parsing values, and errors in the declaration. All of them are pure.
+-- Functions on declarations, for the store and the pages: the references between the resources of an
+-- application, the inputs of an action, the possible uses of an input in a list, parsing values, and
+-- errors in the declaration. All of them are pure.
+import data/list (find-map, nub)
 import data/string as string
 import data/time/date (year)
 import data/time/timestamp as timestamp
 import text/scan as scan
 import text/time/iso as iso
+import text/uri (encode)
 
 import maratus/data (Id)
 import maratus/data/sql (
@@ -14,18 +17,70 @@ import maratus/data/table (Column, Field, Given, Table, field, with-default)
 import maratus/data/table as table
 import maratus/resource (
   Action, Adds, Calendar, Changes, Clock, Falling, Filtered, In, Input, Invalid, Lines, Link,
-  Listed, Markdown, Options, Picture, Problem, Refers, Removes, Resource, Rising, Searched, Seen,
-  Shape, Stamped, Tallied, Target, Through, Tick, Unaccepted, Use, action-called, ids-text,
-  shown-text
+  Listed, Markdown, Options, Picture, Problem, Refers, Removes, Resource, Rising, Searched, Section,
+  Seen, Shape, Stamped, Tallied, Target, Through, Tick, Unaccepted, Use, action-called, as-target,
+  ids-text, linked-by, only-shown, shown-text
 )
 import maratus/times (from-utc, utc)
 import maratus/words (all-bytes, split, whole-number)
 
-export row-id, shown-to
+export connected, row-id, shown-to
 export inputs-of, input-called, title-input, label-of, target-of
 export used-as, columns-in, links-in, references, can-narrow, usual-order, can-sort
 export text-in, ids-in, parsed, Meant (..), prepared, mistake-in, is-left-out
-export gaps
+export gaps, gaps-in
+
+-- The sections of an application
+
+-- | The resource as one of these sections. The targets of the references are only known afterwards,
+-- and the lists that are declared with `back-link` in other resources are added after the inputs, so
+-- this isn't possible twice.
+connected: List (Section actor) -> Resource actor r -> Resource actor r
+connected sections about = Resource
+  { ..about, inputs = append (map (\one -> with-target sections one) about.inputs) (concat-map (\one -> back-links about one) sections) }
+
+-- | The input with the resource to which it refers. If there are several for the table, it's the
+-- first one.
+with-target: List (Section actor) -> Input actor r -> Input actor r
+with-target sections one = case one.source of
+  In column (Refers to) -> Input { ..one, source = In column (Refers (target-in sections to)) }
+  Through link -> Input
+    { ..one, source = Through (Link { ..link, to = target-in sections link.to, by = find-map (\other -> other-side link other) sections }) }
+  _ -> one
+
+target-in: List (Section actor) -> Target actor -> Target actor
+target-in sections to = maybe to identity (find-map (\one -> case one of
+  Section about -> if about.table.name == to.table then Some (as-target about) else None) sections)
+
+-- | The input for the same link in the other resource, if the list there can be filtered by it.
+other-side: Link actor -> Section actor -> Option String
+other-side link one = case one of
+  Section other -> if other.table.name /= link.to.table then None
+    else map (\input -> input.name) (find (\input -> can-narrow input && is-other-side link input) other.inputs)
+
+is-other-side: Link actor -> Input actor r -> Bool
+is-other-side link one = case one.source of
+  In column (Refers _) -> link.through == link.to.table && link.mine == column.name
+  Through other -> link.through == other.through && link.mine == other.theirs && link.theirs == other.mine
+  _ -> False
+
+-- | The lists for the pages of a resource that are declared with `back-link` in this section.
+back-links: Resource actor r -> Section actor -> List (Input actor r)
+back-links about one = case one of
+  Section other -> filter-map (\input -> case (input.back, input.source) of
+    (Some label, In column (Refers to)) | to.table == about.table.name -> Some (back-list label
+      (Link { through = other.table.name, mine = column.name, theirs = "id", place = None, to = as-target other, by = Some input.name }))
+    (Some label, Through link) | link.to.table == about.table.name -> Some (back-list label
+      (Link { through = link.through, mine = link.theirs, theirs = link.mine, place = None, to = as-target other, by = Some input.name }))
+    _ -> None) other.inputs
+
+-- | The name is the label in lower case with dashes, such as `talks-and-events`.
+back-list: (label: String) -> Link actor -> Input actor r
+back-list label link =
+  let name = string/pack (map (\c -> if c == ' ' then '-' else c) (string/unpack (scan/string-downcase-ascii label)))
+  in only-shown (linked-by name label link)
+
+-- Inputs
 
 -- | The column with the ID of a row.
 row-id: Table r -> Field r (Id r)
@@ -51,7 +106,7 @@ inputs-of: Resource actor r -> Action actor r -> List (Input actor r)
 inputs-of about doing = filter (\one -> case (one.forms, one.source) of
   (Some names, _) -> elem doing.name names
   (_, In _ Picture) -> False
-  (_, Through link) -> is-usual doing && link.through /= link.to.table && is-none link.by
+  (_, Through link) -> is-usual doing && link.through /= link.to.table
   _ -> is-usual doing && not (is-used Stamped one)) about.inputs
 
 is-usual: Action actor r -> Bool
@@ -59,7 +114,7 @@ is-usual doing = doing.name == "new" || doing.name == "edit"
 
 -- | The input for the column that is used as the title.
 title-input: Resource actor r -> Option (Input actor r)
-title-input about = input-called about about.known.title.name
+title-input about = input-called about about.title.name
 
 -- | The inputs with this use.
 used-as: Use -> Resource actor r -> List (Input actor r)
@@ -110,13 +165,13 @@ usual-order: Resource actor r -> (String, Bool)
 usual-order about = case (used-as Rising about, used-as Falling about) of
   (first : _, _) -> (first.name, False)
   (_, first : _) -> (first.name, True)
-  _ -> (about.known.title.name, False)
+  _ -> (about.title.name, False)
 
 -- | Whether a list can be sorted by the column with this name.
 can-sort: Resource actor r -> (name: String) -> Bool
 can-sort about name =
   let (usual, _) = usual-order about
-  in name == about.known.title.name || name == usual || any (\column -> column.name == name) (columns-in (used-as Listed about))
+  in name == about.title.name || name == usual || any (\column -> column.name == name) (columns-in (used-as Listed about))
 
 -- | The value of an input in a row, as a string for a form. A time is without fractions of a second
 -- there.
@@ -239,24 +294,31 @@ prepared about doing texts =
 
 -- Errors in a declaration
 
--- | Errors in a resource that can't be found by the type checker. They're also detected on its
--- pages, and logged. `actor` is somebody who can perform all actions, because some of the values
--- that are set by an action depend on the actor.
-gaps: actor -> Resource actor r -> List String
-gaps actor about =
+-- | Errors in the declarations of an application that can't be found by the type checker. The ones
+-- of a resource are also detected on its pages, and logged.
+gaps: List (Section actor) -> List String
+gaps sections = nub (concat-map (\one -> case one of
+  Section about -> gaps-in sections (connected sections about)) sections)
+
+-- | The errors in one of these resources, which has to be connected with the others.
+gaps-in: List (Section actor) -> Resource actor r -> List String
+gaps-in sections about =
   let
-    known = about.known
-    columns = map (\one -> one.name) known.table.columns
+    columns = map (\one -> one.name) about.table.columns
     twice = \what names -> map (\name -> string/concat-all ["there are two ", what, " called ", name]) (repeated names)
+    is-called = \one -> case one of
+      Section other -> other.name == about.name
     found = concat-map identity
-      [twice "actions" (map (\one -> one.name) about.actions)
+      [(if encode about.name == about.name then [] else ["this name can't be part of an address"])
+      , (if is-empty (drop 1 (filter is-called sections)) then [] else ["there are two sections with this name"])
+      , twice "actions" (map (\one -> one.name) about.actions)
       , twice "inputs" (map (\one -> one.name) about.inputs)
-      , filter-map (\name -> if elem name columns then None else Some (string/concat-all ["the table ", known.table.name, " has no column ", name])) ["id", "version"]
-      , (if is-some (title-input about) then [] else [string/concat-all ["there's no input for the title, ", known.title.name]])
+      , filter-map (\name -> if elem name columns then None else Some (string/concat-all ["the table ", about.table.name, " has no column ", name])) ["id", "version"]
+      , (if is-some (title-input about) then [] else [string/concat-all ["there's no input for the title, ", about.title.name]])
       , concat-map (\one -> input-gaps about one) about.inputs
-      , concat-map (\one -> action-gaps actor about one) about.actions
+      , concat-map (\one -> action-gaps about one) about.actions
       ]
-  in map (\one -> string/concat-all [known.name, ": ", one]) found
+  in map (\one -> string/concat-all [about.name, ": ", one]) found
 
 repeated: List String -> List String
 repeated names = case names of
@@ -286,20 +348,23 @@ input-gaps about one =
       , (is-link && not (is-empty one.checks), "is a link, so there's no text to check")
       ]
     actions = filter (\name -> is-none (action-called about name)) (maybe [] identity one.forms)
-    constraints = filter (\name -> is-none (lookup name about.known.table.rules)) (map (\(name, _) -> name) one.explains)
+    constraints = filter (\name -> is-none (lookup name about.table.rules)) (map (\(name, _) -> name) one.explains)
   in map (\words -> string/concat-all [one.name, " ", words]) (concat-map identity
     [one.mistakes
+    , (case target-of one of
+        Some to | to.name == "" -> [string/concat-all ["refers to the table ", to.table, ", but there's no section for it"]]
+        _ -> [])
     , filter-map (\(is-wrong, words) -> if is-wrong then Some words else None) rules
     , map (\name -> string/concat "is in the form of an action that doesn't exist: " name) actions
-    , map (\name -> string/concat-all ["has a message for the constraint ", name, ", which doesn't exist. The constraints of the table are ", scan/join ", " (map (\(there, _) -> there) about.known.table.rules)]) constraints
+    , map (\name -> string/concat-all ["has a message for the constraint ", name, ", which doesn't exist. The constraints of the table are ", scan/join ", " (map (\(there, _) -> there) about.table.rules)]) constraints
     ])
 
-action-gaps: actor -> Resource actor r -> Action actor r -> List String
-action-gaps actor about doing =
+action-gaps: Resource actor r -> Action actor r -> List String
+action-gaps about doing =
   let
     asked = inputs-of about doing
     names = map (\one -> one.name) asked
-    set = append (map (\one -> one.column.name) (doing.sets timestamp/epoch actor)) (map (\one -> one.name) (used-as Stamped about))
+    set = append (map (\one -> one.column.name) doing.sets) (map (\one -> one.name) (used-as Stamped about))
     wrong = concat-map (\one -> map (\words -> string/concat-all ["the input ", one.name, " ", words]) (concat-map identity
       [(if elem one.name ["id", "version"] then ["can only be set by the database"] else [])
       , (if elem one.name set then ["is also set by the action itself"] else [])
@@ -313,6 +378,6 @@ action-gaps actor about doing =
     missing = (case doing.does of
       Adds -> filter-map (\column ->
         if column.has-default || column.is-optional || elem column.name names || elem column.name set then None
-          else Some (string/concat-all ["there's no value for ", column.name, ", which is required in a new row"])) about.known.table.columns
+          else Some (string/concat-all ["there's no value for ", column.name, ", which is required in a new row"])) about.table.columns
       _ -> [])
   in map (\one -> string/concat-all ["the action ", doing.name, ": ", one]) (append wrong missing)
