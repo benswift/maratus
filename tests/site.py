@@ -883,8 +883,9 @@ make setting = do
         check("its tests", status == 0 and "2 passed" in said, said)
         files = lambda folder: {name: (folder / name).read_bytes() for name in names(folder)}  # noqa: E731
         for name, one in same.items():
+            with_own = one.result()
             (home / name / "layout.html").unlink()
-            for how, (status, said), before, after in (("its own layout", one.result(), "own-before", "own"), ("the default layout", run(home / name, "build", "--drafts"), "before", "dist")):
+            for how, (status, said), before, after in (("its own layout", with_own, "own-before", "own"), ("the default layout", run(home / name, "build", "--drafts"), "before", "dist")):
                 before, after = files(home / "same" / before), files(home / name / after)
                 different = [name for name in before.keys() | after.keys() if before.get(name) != after.get(name)]
                 check(f"the program makes the same site as the command, with {how} ({name})", status == 0 and len(after) > 20 and not different, (said, different))
