@@ -1,14 +1,15 @@
 // Test the errors of `maratus schema` in migrations and statements. Each case is a change to the
 // migrations or statements of tests/data, with the expected message. It's tested in a project with
 // SQLite, in one with PostgreSQL, and in one with both. After that, the location and the layout of
-// the generated module are tested, the commands with which it's generated, and `maratus resource`:
+// the generated module are tested, the commands with which it's generated, `maratus resource`, and
+// the socket of `maratus postgres`:
 //
 //     node tests/schema.mjs COMMAND
 //
 // COMMAND is maratus, which runs the tool before a project is compiled.
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -305,6 +306,18 @@ async function library() {
   assert.match(sqlite[0], /"SELECT author\.name AS author, book\.\\"id\\", book\.\\"author_id\\", [^*]*, book\.\\"shelf\\", author\.born_on FROM book /)
 }
 
+// A server that is started with `maratus postgres` has no password, so only the person who started it
+// can connect to its socket.
+async function servers() {
+  const folder = join(scratch, 'server')
+  const { stdout } = await run(command, ['postgres', 'start', folder])
+  try {
+    assert.equal((statSync(stdout.trim()).mode & 0o777).toString(8), '700')
+  } finally {
+    await run(command, ['postgres', 'stop', folder])
+  }
+}
+
 // The paths of the resources from the test above
 let written
 
@@ -328,7 +341,7 @@ async function layout() {
 try {
   const waiting = cases.flatMap((one, number) => [one[3] ?? Object.keys(projects)].flat()
     .map((project) => [project, one, number]))
-  const count = waiting.length + 7
+  const count = waiting.length + 8
   const wrong = []
   await sums()
   const worker = async () => {
@@ -342,7 +355,7 @@ try {
     return []
   })
   written = alone(resources)
-  await Promise.all([...Array.from({ length: 6 }, worker), written, alone(fresh), alone(places), alone(changes), alone(commands), alone(library), alone(layout)])
+  await Promise.all([...Array.from({ length: 6 }, worker), written, alone(fresh), alone(places), alone(changes), alone(commands), alone(library), alone(layout), alone(servers)])
   for (const one of wrong) console.error(one)
   console.log(`${count - wrong.length} of ${count} cases passed`)
   process.exitCode = wrong.length ? 1 : 0

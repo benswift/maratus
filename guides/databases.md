@@ -410,7 +410,8 @@ maratus test
 
 For `maratus test` and `maratus schema`, a temporary PostgreSQL server is
 started. To start a server for development, use `maratus postgres`. It's only
-available through a Unix socket, and there is no password for the user `admin`:
+available through a Unix socket, to which other users of the computer can't
+connect. There is no password for the user `admin`:
 
 ```sh skip
 maratus postgres start build/postgres

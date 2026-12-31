@@ -5,9 +5,9 @@
 #   start a server with the data in this folder, and print the path of the socket
 # maratus postgres stop FOLDER
 #
-# The server is only available on a Unix socket. The command is run with the path of the socket in
-# $POSTGRES_SOCKET, and that of the data in $POSTGRES_DATA. The user is admin, without a password.
-# Additional options for initdb can be set in $POSTGRES_INITDB_ARGS.
+# The server is only available on a Unix socket, and only to you. The command is run with the path
+# of the socket in $POSTGRES_SOCKET, and that of the data in $POSTGRES_DATA. The user is admin,
+# without a password. Additional options for initdb can be set in $POSTGRES_INITDB_ARGS.
 set -eu
 
 local=$(cd "$(dirname "$0")/.." && pwd)/.local
@@ -21,9 +21,11 @@ create() {
     }
 }
 
-# The path of a socket is limited to about 100 characters, so it's in the outer folder.
+# The path of a socket is limited to about 100 characters, so it's in the outer folder. There's no
+# password, so other users of the computer aren't allowed to connect to it.
 start() {
-    "$bin/pg_ctl" -D "$1/data" -l "$1/server.log" -o "-k $1 -c listen_addresses= $2" -w start >/dev/null || {
+    "$bin/pg_ctl" -D "$1/data" -l "$1/server.log" \
+        -o "-k $1 -c unix_socket_permissions=0700 -c listen_addresses= $2" -w start >/dev/null || {
         tail -20 "$1/server.log" >&2
         return 1
     }
