@@ -5,22 +5,23 @@
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
+import data/finite (Finite, elements)
 import data/json (JArr, JArrEnd, JBool, JNull, JNum, JObj, JObjEnd, JStr, Json)
 import data/list (nub)
 import text/json as json
 
 import maratus/decode (
-  Decoder, anything, checked, flag, list, optional, or-else, required, text, whole
+  Decoder, anything, checked, flag, list, one-of, optional, or-else, required, text, whole
 )
 import maratus/files as files
 import maratus/problem (Checked, in-file, problem)
-import maratus/yaml (Field, Fields, Items, Value, Words)
+import maratus/yaml (Fields, Items, Words)
 import maratus/yaml as yaml
 
 export Package (..), Listing (..), Source (..), Other (..), Loan (..), Example (..), package,
   package-json
-export Module (..), Declaration (..), Member (..), Parameter (..), Fixity (..), Remark (..),
-  cinchdoc, cinchdoc-json
+export Module (..), Declaration (..), Kind (..), kinds, is-instance, Member (..), Role (..),
+  Parameter (..), Fixity (..), Remark (..), cinchdoc, cinchdoc-json
 export Doc (..), Tag (..), doc, remark, object, array, from-json
 
 data Package = {
@@ -54,7 +55,7 @@ data Source = {
 data Other = { name: String, version: String, modules: List String }
 
 -- | A type or a signature of another package, and the module there in which it's documented.
-data Loan = { id: String, kind: String, home: String }
+data Loan = { id: String, kind: Kind, home: String }
 
 -- | An example in a comment or a guide, and the result of running it. `owner` is the qualified name
 -- of the declaration, or the path of the guide.
@@ -75,9 +76,7 @@ data Declaration = {
   -- | The qualified name, which starts with the name of the module that contains the declaration:
   -- `data/list.map`.
   id: String,
-  -- | `data`, `record`, `alias`, `refinement`, `effect`, `signature`, `value`, `instance`, or
-  -- `named instance` for one that has to be named explicitly where it's used.
-  kind: String,
+  kind: Kind,
   name: String,
   -- | The type, with qualified names. For a `data`, it's empty.
   scheme: String,
@@ -92,8 +91,34 @@ data Declaration = {
   doc: Option Doc,
 }
 
--- | A constructor, a field, an operation of an effect, or a method.
-data Member = { kind: String, name: String, scheme: String, line: Nat, doc: Option Doc }
+data Kind
+  | Data-type
+  | Record-type
+  | Alias
+  | Refinement
+  | Effect
+  | Signature
+  | Value
+  | Instance
+  -- | An instance that has to be named explicitly where it's used.
+  | Named-instance
+  deriving (Eq, Finite)
+
+-- | Whether it's an instance of a signature.
+is-instance: Declaration -> Bool
+is-instance one = one.kind == Instance || one.kind == Named-instance
+
+-- | A name inside a declaration.
+data Member = { role: Role, name: String, scheme: String, line: Nat, doc: Option Doc }
+
+data Role
+  | Constructor
+  | Field
+  -- | A function of an effect.
+  | Operation
+  -- | A function of a signature.
+  | Method
+  deriving (Eq, Finite)
 
 data Parameter = { name: String, kind: String }
 
@@ -131,7 +156,7 @@ package = Package
   <*> or-else [] "modules" (list listing)
   <*> or-else [] "guides" (list text)
   <*> or-else [] "others" (list (Other <$> required "name" text <*> or-else "" "version" text <*> or-else [] "modules" (list text)))
-  <*> or-else [] "borrowed" (list (Loan <$> required "id" text <*> or-else "data" "kind" text <*> required "module" text))
+  <*> or-else [] "borrowed" (list (Loan <$> required "id" text <*> or-else Data-type "kind" kind <*> required "module" text))
   <*> or-else [] "examples" (list (Example <$> required "owner" text <*> or-else "" "name" text <*> or-else False "passed" flag <*> or-else "" "said" text))
 
 listing: Decoder Listing
@@ -154,7 +179,7 @@ cinchdoc = Module
 declaration: Decoder Declaration
 declaration = Declaration
   <$> required "id" text
-  <*> or-else "value" "kind" text
+  <*> or-else Value "kind" kind
   <*> required "name" text
   <*> or-else "" "scheme" text
   <*> or-else "" "signature" text
@@ -166,11 +191,22 @@ declaration = Declaration
 
 member: Decoder Member
 member = Member
-  <$> or-else "" "kind" text
+  <$> required "kind" role
   <*> required "name" text
   <*> or-else "" "scheme" text
   <*> or-else 0 "line" whole
   <*> optional "doc" doc
+
+kind: Decoder Kind
+kind = one-of kinds
+
+-- | The words for the kinds in the files. The last four are only written by `cinch doc extract`.
+kinds: List (String, Kind)
+kinds = append (map (\one -> (kind-word one, one)) elements)
+  [("codata", Data-type), ("effects", Effect), ("shape", Signature), ("class", Signature)]
+
+role: Decoder Role
+role = one-of (map (\one -> (role-word one, one)) elements)
 
 remark: Decoder Remark
 remark = (\line code what -> Remark { line, what = said-of code what })
@@ -193,7 +229,7 @@ doc = Doc
 
 -- | Each kind of tag is a field, whose value is a string, a list of strings, or a list of objects
 -- with names.
-tags: Value -> Result String (List Tag)
+tags: yaml/Value -> Result String (List Tag)
 tags value = case value.content of
   Fields fields -> Ok (concat-map (\field -> case field.value.content of
     Words words -> [Tag { kind = field.name, name = "", words }]
@@ -201,13 +237,13 @@ tags value = case value.content of
     _ -> []) fields)
   _ -> Err "the tags of a comment should be an object"
 
-tag: String -> Value -> Option Tag
+tag: String -> yaml/Value -> Option Tag
 tag kind value = case value.content of
   Words words -> Some (Tag { kind, name = "", words })
   Fields fields -> Some (Tag { kind, name = said "name" fields, words = said "text" fields })
   _ -> None
 
-said: String -> List Field -> String
+said: String -> List yaml/Field -> String
 said name fields = case find (\one -> one.name == name) fields of
   Some field -> (case field.value.content of
     Words words -> words
@@ -215,6 +251,25 @@ said name fields = case find (\one -> one.name == name) fields of
   None -> ""
 
 -- Writing
+
+kind-word: Kind -> String
+kind-word one = case one of
+  Data-type -> "data"
+  Record-type -> "record"
+  Alias -> "alias"
+  Refinement -> "refinement"
+  Effect -> "effect"
+  Signature -> "signature"
+  Value -> "value"
+  Instance -> "instance"
+  Named-instance -> "named instance"
+
+role-word: Role -> String
+role-word one = case one of
+  Constructor -> "constructor"
+  Field -> "field"
+  Operation -> "operation"
+  Method -> "method"
 
 object: List (String, Json) -> Json
 object fields = foldr (\(name, value) rest -> JObj name value rest) JObjEnd fields
@@ -238,7 +293,7 @@ package-json one = json/print (object
   , ("guides", array JStr one.guides)
   , ("others", array (\other -> object
       [("name", JStr other.name), ("version", JStr other.version), ("modules", array JStr other.modules)]) one.others)
-  , ("borrowed", array (\one -> object [("id", JStr one.id), ("kind", JStr one.kind), ("module", JStr one.home)]) one.borrowed)
+  , ("borrowed", array (\one -> object [("id", JStr one.id), ("kind", JStr (kind-word one.kind)), ("module", JStr one.home)]) one.borrowed)
   , ("examples", array (\example -> object
       [("owner", JStr example.owner), ("name", JStr example.name), ("passed", JBool example.passed), ("said", JStr example.said)]) one.examples)
   ])
@@ -255,10 +310,10 @@ cinchdoc-json one = json/print (object
 
 declaration-json: Declaration -> Json
 declaration-json one = object
-  [("id", JStr one.id), ("kind", JStr one.kind), ("name", JStr one.name), ("scheme", JStr one.scheme)
+  [("id", JStr one.id), ("kind", JStr (kind-word one.kind)), ("name", JStr one.name), ("scheme", JStr one.scheme)
   , ("typeParameters", array (\parameter -> object [("name", JStr parameter.name), ("kind", JStr parameter.kind)]) one.parameters)
   , ("children", array (\member -> object
-      [("kind", JStr member.kind), ("name", JStr member.name), ("scheme", JStr member.scheme)
+      [("kind", JStr (role-word member.role)), ("name", JStr member.name), ("scheme", JStr member.scheme)
       , ("line", counted member.line), ("doc", maybe-json doc-json member.doc)]) one.members)
   , ("hides", JBool one.hides), ("line", counted one.line), ("doc", maybe-json doc-json one.doc)
   ]

@@ -11,7 +11,8 @@ import maratus/decode (
 )
 import maratus/yaml (Fields, Items, Value)
 
-import manual/cinchdoc (Declaration, Doc, Fixity, Member, Parameter)
+import manual/cinchdoc (Declaration, Doc, Fixity, Kind, Member, Parameter, Role, kinds)
+import manual/cinchdoc as cinchdoc
 import manual/scheme (short)
 
 export Interface (..), Known (..), interface, declarations
@@ -118,17 +119,17 @@ declarations about found =
     , map (of-signature about) public-signatures
     , map (\one ->
         let known = about "value" one.symbol
-        in Declaration { ..blank, id = one.symbol, kind = "value", name = one.name, scheme = one.scheme, line = known.line, doc = known.doc })
+        in Declaration { ..blank, id = one.symbol, kind = cinchdoc/Value, name = one.name, scheme = one.scheme, line = known.line, doc = known.doc })
         (filter (\one -> not (elem one.name effects)) found.values)
     , map (\one ->
         let known = about "instance" one.id
-        in Declaration { ..blank, id = one.id, kind = if one.implicit then "instance" else "named instance", name = short one.id, scheme = one.target, line = known.line, doc = known.doc })
+        in Declaration { ..blank, id = one.id, kind = if one.implicit then cinchdoc/Instance else cinchdoc/Named-instance, name = short one.id, scheme = one.target, line = known.line, doc = known.doc })
         found.instances
     ]
 
 blank: Declaration
 blank = Declaration
-  { id = "", kind = "", name = "", scheme = "", written = "", parameters = [], members = [], hides = False, line = 0, doc = None }
+  { id = "", kind = cinchdoc/Data-type, name = "", scheme = "", written = "", parameters = [], members = [], hides = False, line = 0, doc = None }
 
 is-public: Signature -> Bool
 is-public one = not (is-empty one.exports) || any (\method -> not (is-empty method.exports)) one.methods
@@ -140,20 +141,20 @@ of-type about values one =
     -- With `export Shade, Red`, only `Red` is exported. In this case, a constructor with the same
     -- name as the type isn't marked as private, although it can't be used in other modules.
     public = filter (\constructor -> not constructor.private && not (one.abstract && constructor.name == one.name)) one.constructors
-    member = \kind name scheme ->
+    member = \role name scheme ->
       let inner = about "member" (one.identity <> "." <> name)
-      in Member { kind, name, scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc }
-    constructors = map (\constructor -> member "constructor" constructor.name constructor.scheme) public
+      in Member { role, name, scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc }
+    constructors = map (\constructor -> member cinchdoc/Constructor constructor.name constructor.scheme) public
     -- The fields of a record are public if the constructor is.
     fields = case (one.kind, public) of
       ("effect", _) -> filter-map (\name -> case find (\value -> value.name == name) values of
-        Some value -> Some (member "operation" name value.scheme)
-        None -> if one.abstract then None else Some (member "operation" name "")) one.fields
-      (_, first : _) -> map (\(name, scheme) -> member "field" name scheme) (zip one.fields first.fields)
+        Some value -> Some (member cinchdoc/Operation name value.scheme)
+        None -> if one.abstract then None else Some (member cinchdoc/Operation name "")) one.fields
+      (_, first : _) -> map (\(name, scheme) -> member cinchdoc/Field name scheme) (zip one.fields first.fields)
       _ -> []
   in Declaration
     { ..blank
-    , id = one.identity, kind = if one.kind == "record" || one.kind == "effect" || one.kind == "refinement" then one.kind else "data"
+    , id = one.identity, kind = maybe cinchdoc/Data-type identity (lookup one.kind kinds)
     , name = one.name
     , scheme = maybe "" (\(binder, carrier, predicate) -> "{ " <> binder <> ": " <> carrier <> " | " <> predicate <> " }") one.refinement
     , parameters = one.parameters
@@ -167,7 +168,7 @@ of-alias: (String -> String -> Known) -> Alias -> Declaration
 of-alias about one =
   let known = about "type" one.identity
   in Declaration
-    { ..blank, id = one.identity, kind = "alias", name = one.name, scheme = one.meaning
+    { ..blank, id = one.identity, kind = cinchdoc/Alias, name = one.name, scheme = one.meaning
     , parameters = map (\(name, kind) -> Parameter { name, kind }) (zip one.parameters one.kinds)
     , line = known.line, doc = known.doc }
 
@@ -175,10 +176,10 @@ of-signature: (String -> String -> Known) -> Signature -> Declaration
 of-signature about one =
   let known = about "type" one.identity
   in Declaration
-    { ..blank, id = one.identity, kind = "signature", name = one.name, parameters = one.parameters
+    { ..blank, id = one.identity, kind = cinchdoc/Signature, name = one.name, parameters = one.parameters
     , members = map (\method ->
         let inner = about "member" (one.identity <> "." <> method.name)
-        in Member { kind = "method", name = method.name, scheme = method.scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc })
+        in Member { role = cinchdoc/Method, name = method.name, scheme = method.scheme, line = if inner.line == 0 then known.line else inner.line, doc = inner.doc })
         (filter (\method -> not (is-empty method.exports)) one.methods)
     , hides = any (\method -> is-empty method.exports) one.methods
     , line = known.line, doc = known.doc }

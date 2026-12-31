@@ -208,7 +208,9 @@ size <- measured (Square 2)
 const attack = `"><img src=x onerror="window.hurt=1"><script>window.hurt=1</script>`;
 function poisoned(value, key = "") {
   if (Array.isArray(value)) return value.map((one) => poisoned(one, key));
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, poisoned(one, name)]));
+  // The kind of a type parameter can be any type. That of a declaration is one of a few words, and
+  // anything else is an error.
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, name === "kind" && key !== "typeParameters" ? one : poisoned(one, name)]));
   const shown = ["name", "scheme", "signature", "markdown", "summary", "what", "said", "owner", "problem", "id", "sign", "words", "kind", "compiler", "revision"];
   return typeof value === "string" && shown.includes(key) ? value + attack : value;
 }
@@ -230,6 +232,12 @@ async function hostile(browser) {
     const { status, said } = await docs("pages", bad, "--out", result);
     check(`${what} is an error`, status === 1 && said.includes("isn't a valid") && !existsSync(result), said);
   }
+  const some = join(bad, "modules/shapes/plain.cinchdoc"), kept = readFileSync(some, "utf8");
+  writeFileSync(join(bad, "package.json"), JSON.stringify(about));
+  writeFileSync(some, kept.replace('"kind":"value"', `"kind":${JSON.stringify(attack)}`));
+  const odd = await docs("pages", bad, "--out", result);
+  check("an unknown kind of declaration is an error", odd.status === 1 && odd.said.includes('"kind" should be one of') && !existsSync(result), odd.said);
+  writeFileSync(some, kept);
   const keep = { name: about.name, version: about.version, guides: about.guides, modules: about.modules.map((one) => ({ ...one, problem: one.problem && one.problem + attack })) };
   writeFileSync(join(bad, "package.json"), JSON.stringify({ ...poisoned(about), ...keep, source: { address: `https://example.com/${attack}`, revision: attack } }));
   for (const name of globSync("modules/**/*.cinchdoc", { cwd: bad })) {
