@@ -29,9 +29,19 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 
 /** The page of a person, with the functions for these tests. */
 const handy = (page, address, { click } = page) => Object.assign(page, {
-  /** Click a button. If it's only displayed by the script of the page, wait for it first. */
+  /**
+   * Click a button. If it's only displayed by the script of the page, wait until it's drawn, because
+   * a click before that isn't sent to the button.
+   */
   async click(selector) {
-    await page.until((selector) => document.querySelector(selector)?.checkVisibility({ visibilityProperty: true }), { given: [selector] });
+    await page.until(async (selector) => {
+      const isDisplayed = () => document.querySelector(selector)?.checkVisibility({ visibilityProperty: true });
+      if (!isDisplayed()) return false;
+      // The button is in the next frame, which has been drawn when the one after that begins.
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return isDisplayed();
+    }, { given: [selector] });
     await click(selector);
   },
   arrives: (path) => page.until((path) => document.readyState === "complete" && location.pathname === path, { given: [path] }),
@@ -122,7 +132,7 @@ async function withoutScript(browser, address) {
   check("the layout doesn't shift when the script is loaded", [usual, await seen()], [`${at},true,true`, `${at},false,false`]);
   await page.send("Emulation.setScriptExecutionDisabled", { value: true });
   await page.navigate(address + "/sign-in");
-  await page.until(() => matchMedia("(scripting: none)").matches && document.querySelector("#password"));
+  await page.until(() => matchMedia("(scripting: none)").matches && document.readyState === "complete");
   const [above, ...shown] = (await seen()).split(",");
   check("without scripts there's no gap", Number(above) < Number(at) && shown.join() === "false,false");
   await page.close();
@@ -164,11 +174,10 @@ async function withPasskeys(browser, address, link) {
   await page.arrives("/");
   check("signing in with the suggestion in the field for the address", await page.run(() => document.querySelector("h1").textContent), "What's for lunch?");
 
-  await phone.touched(false);
-  await page.signOut();
-  await phone.asked(1);
+  // This is changed before the page requests a passkey. A request that is already being processed can
+  // still be confirmed after the change.
   await phone.recognises(false);
-  await phone.touched(true);
+  await page.signOut();
   await page.click(withPasskey);
   await page.says(".problem", "Nothing has happened");
   check("somebody who isn't recognised by the device", await page.run(() => location.pathname), "/sign-in");
@@ -222,10 +231,8 @@ async function withPasskeys(browser, address, link) {
   await page.says(".notice", "The passkey is removed");
   check("a passkey that is removed here is also removed from the device", await phone.until((all) => all.length === 0));
 
-  await page.signOut();
-  await phone.asked(1);
   await phone.add();
-  await page.run(() => (location.href = "/account"));
+  await page.signOut();
   await page.says(".notice", "This passkey isn't in your account any more.");
   check("one that isn't known to the site is also removed", await phone.until((all) => all.length === 0));
   check("no errors in the console", [...page.complaints(404), ...other.complaints()], []);
