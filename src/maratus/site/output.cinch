@@ -179,24 +179,22 @@ write-all folder outputs = case faults outputs of
       (None, _ : _) -> Err [problem folder 0 "this folder contains files that weren't written by a build. Remove the folder, or choose another one with --out"]
       _ -> do
         let now = table/from-pairs (map (\file -> (file.name, file)) there)
-        result <- each-ok (write-one folder now) outputs
-        case result of
-          Err what -> Err [problem "" 0 what]
-          Ok wrote -> do
-            let
-              names = map file-of outputs
-              wanted = table/from-pairs (map (\name -> (name, ())) names)
-              is-old = \name -> name /= "" && is-none (table/lookup-str name wanted) && is-some (table/lookup-str name now)
-              old = filter is-old (maybe [] scan/string-lines record)
-            each (remove-one folder) old
-            noted <- files/write (under folder record-name) (string/to-bytes (scan/join "\n" names))
-            case noted of
-              Err what -> Err [problem "" 0 what]
-              Ok _ ->
-                let pages = length-nat (filter is-page outputs)
-                in Ok (Written
-                  { pages, others = length-nat (filter (\one -> not (is-page one)) outputs)
-                  , changed = length-nat (filter identity wrote), removed = length-nat old })
+        wrote <-? from-disk (each-ok (write-one folder now) outputs)
+        let
+          names = map file-of outputs
+          wanted = table/from-pairs (map (\name -> (name, ())) names)
+          is-old = \name -> name /= "" && is-none (table/lookup-str name wanted) && is-some (table/lookup-str name now)
+          old = filter is-old (maybe [] scan/string-lines record)
+        each (remove-one folder) old
+        _ <-? from-disk (files/write (under folder record-name) (string/to-bytes (scan/join "\n" names)))
+        let (pages, others) = partition is-page outputs
+        Ok (Written
+          { pages = length-nat pages, others = length-nat others
+          , changed = length-nat (filter identity wrote), removed = length-nat old })
+
+-- | The error of the system already names the file.
+from-disk: Result String a -> Checked a
+from-disk done = map-err (\what -> [problem "" 0 what]) done
 
 is-page: Output -> Bool
 is-page output = case output of
@@ -222,10 +220,8 @@ put name content = do
   there <- files/read name
   if there == Some content then Ok False
     else do
-      done <- files/write name content
-      case done of
-        Ok _ -> Ok True
-        Err what -> Err what
+      _ <-? files/write name content
+      Ok True
 
 copy-newer: (from: String) -> (to: String) -> Option files/File -> [IO] Result String Bool
 copy-newer from to there = do
@@ -234,10 +230,8 @@ copy-newer from to there = do
     (None, _) -> Err ("there's no file " <> from)
     (Some one, Some other) | one.size == other.size && one.changed == other.changed -> Ok False
     _ -> do
-      done <- files/copy from to
-      case done of
-        Ok _ -> Ok True
-        Err what -> Err what
+      _ <-? files/copy from to
+      Ok True
 
 remove-one: String -> (name: String) -> [IO] Unit
 remove-one folder name = do
