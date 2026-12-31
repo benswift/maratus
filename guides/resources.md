@@ -31,54 +31,43 @@ CREATE TABLE book (
 ) STRICT;
 ```
 
-```sh
-maratus schema
-```
-
 An `id`, a `version` and a string column for the title of a row are required for
 a resource. The version is incremented in every action that changes a row, and
 compared with the version that the person has seen, so that concurrent edits of
 the same row are detected. Increment it in your own statements as well. With
 `AUTOINCREMENT`, the ID of a deleted row is never used again in SQLite.
 
-## The declaration
+## The first version
 
-```cinch title="src/books.cinch"
--- The resource for books: the labels and rules of its columns, and its actions.
-import maratus/data/table (is)
-import maratus/resource (
-  Markdown, Resource, add, changing, delete, edit, everybody, explained, input, listed, needed,
-  only-if, resource, searched, setting, shaped, tallied, up-to
-)
+```sh
+maratus resource book books
+```
 
-import schema (Book, book, book-state, book-table)
+This is for the table `book`, and `books` is the name in addresses. The first
+version of the resource is written to `src/books.cinch`, with an input for each
+column. It isn't overwritten later, so you can edit it as you like:
 
-export books
-
--- | Everybody can see and change every book.
-books: Resource Unit Book
+```cinch
+books: Resource actor Book
 books = Resource
   { ..resource "books" book-table book.title
   , seen = everybody
   , inputs =
-      [input "Title" book.title |> needed |> up-to 200 |> explained "book_title_author_key" "This book is already on the list."
-      , input "Author" book.author |> needed |> up-to 200 |> listed |> searched
-      , input "Year" book.year |> listed |> explained "book_year_check" "Choose a year from 1400 to 2200."
+      [input "Title" book.title |> needed
+      , input "Author" book.author |> needed |> listed
+      , input "Year" book.year |> listed
       , input "State" book.state |> listed |> tallied
       , input "Notes" book.notes |> shaped Markdown
       ]
-  , actions =
-      [add everybody
-      , edit everybody
-      , changing "lend" "Lend" "It's lent now." (only-if (is book.state book-state.here)) |> setting book.state book-state.lent
-      , changing "take-back" "Take back" "It's here again." (only-if (is book.state book-state.lent)) |> setting book.state book-state.here
-      , delete everybody
-      ]
+  , actions = [add everybody, edit everybody, delete everybody]
   }
 ```
 
-The arguments of `resource` are the name in addresses, the table, and the column
-with the title of a row. There is a default for everything else:
+Everybody can see and change all rows in this version. Restrict this with
+[permissions](#permissions) before the application is online.
+
+The arguments of `resource` are the name, the table, and the column with the
+title of a row. There is a default for every other field:
 
 | Field | Meaning | Default |
 | --- | --- | --- |
@@ -89,37 +78,6 @@ with the title of a row. There is a default for everything else:
 | `checks` | [rules across columns](#rules-across-columns) | none |
 | `more` | [additional content](#custom-pages) for the page of a row | none |
 | `has-pages` | whether there are generated pages for the rows | `True` |
-
-The form field for an input depends on the type of the column: a select field
-for a `CHECK` with a list of strings, a date picker for a date or a time, and a
-checkbox for a boolean. Inputs are configured with functions after the pipe
-operator `|>`:
-
-| Function | Meaning |
-| --- | --- |
-| `needed`, `up-to`, `email`, `that` | the input is validated. A string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field. To set a lower limit, use `up-to` |
-| `explained` | a message for a violated constraint of the table, or for a [trigger](databases.md#database-failures) |
-| `shaped` | a field for Markdown, for several lines or for a picture |
-| `labelled`, `with-help`, `starting` | the labels of the options, a help text below the label, and the initial value in the form for a new row |
-| `listed` | the column is also in the list, after the title, and people can sort the list by it |
-| `searched` | the column is included in the search, as well as the title |
-| `filtered`, `tallied` | people can filter the list by a value of the column. With `tallied`, the number of rows for each value is also displayed above the list |
-| `rising`, `falling` | the list is sorted by this column by default. Without them, it's sorted by title |
-| `only-in ["lend"]`, `only-shown` | with `only-in`, the input is only in the forms of these actions, and with `only-shown` in none. By default, it's in those of `edit` and `new`, the action that is created with `add` |
-
-`stamped "Changed" book.changed-at` would be a timestamp that is updated
-whenever a row is added or changed by an action, and isn't in any form. Other
-timestamps can be entered in the forms. They're all displayed in the [time zone
-of the browser](live-application.md#times).
-
-For the actions `add`, `edit` and `delete`, there are default names and messages.
-Use `adding`, `changing` and `removing` for others. The last argument is a
-function that returns the rows on which somebody can perform the action, such as
-`everybody` or `only-if` with a condition. With `setting`, a column is set to a
-fixed value, and with `asking`, people are asked for confirmation.
-
-There is no input in the form of `lend`, so this action is a button. It's only
-displayed for books with the state `here`.
 
 ## The generated pages
 
@@ -169,10 +127,11 @@ layout request title content = html!{
 }
 ```
 
-The addresses of a resource start with its name. For all other addresses, the
-last argument of `pages` is called. `menu` contains a link to each list, except
-for the resources of which this person can't see any rows. `head` contains the
-style sheets and scripts of the framework.
+`sections` is the list of all resources in the application. The addresses of a
+resource start with its name. For all other addresses, the last argument of
+`pages` is called. `menu` contains a link to each list, except for the resources
+of which this person can't see any rows. `head` contains the style sheets and
+scripts of the framework.
 
 ```sh
 maratus dev
@@ -201,6 +160,76 @@ displayed. If the action fails for one of the others, none of them is changed.
 
 Without JavaScript, the pages consist of ordinary links and forms. Strings that
 aren't part of the declaration, such as "Search", are in English.
+
+## Changing the declaration
+
+This version of `src/books.cinch` has limits for the strings, messages for the
+constraints of the table, a search by author, and two more actions:
+
+```diff title="src/books.cinch"
++import maratus/data/table (is)
+ import maratus/resource (
+-  Markdown, Resource, add, delete, edit, everybody, input, listed, needed, resource, shaped,
+-  tallied
++  Markdown, Resource, add, changing, delete, edit, everybody, explained, input, listed, needed,
++  only-if, resource, searched, setting, shaped, tallied, up-to
+ )
+ 
+-import schema (Book, book, book-table)
++import schema (Book, book, book-state, book-table)
+…
+-      [input "Title" book.title |> needed
+-      , input "Author" book.author |> needed |> listed
+-      , input "Year" book.year |> listed
++      [input "Title" book.title |> needed |> up-to 200 |> explained "book_title_author_key" "This book is already on the list."
++      , input "Author" book.author |> needed |> up-to 200 |> listed |> searched
++      , input "Year" book.year |> listed |> explained "book_year_check" "Choose a year from 1400 to 2200."
+…
+-  , actions = [add everybody, edit everybody, delete everybody]
++  , actions =
++      [add everybody
++      , edit everybody
++      , changing "lend" "Lend" "It's lent now." (only-if (is book.state book-state.here)) |> setting book.state book-state.lent
++      , changing "take-back" "Take back" "It's here again." (only-if (is book.state book-state.lent)) |> setting book.state book-state.here
++      , delete everybody
++      ]
+   }
+```
+
+### Inputs
+
+The form field for an input depends on the type of the column: a select field
+for a `CHECK` with a list of strings, a date picker for a date or a time, and a
+checkbox for a boolean. Inputs are configured with functions after the pipe
+operator `|>`:
+
+| Function | Meaning |
+| --- | --- |
+| `needed`, `up-to`, `email`, `that` | the input is validated. A string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field. To set a lower limit, use `up-to` |
+| `explained` | a message for a violated constraint of the table, or for a [trigger](databases.md#database-failures) |
+| `shaped` | a field for Markdown, for several lines or for a picture |
+| `labelled`, `with-help`, `starting` | the labels of the options, a help text below the label, and the initial value in the form for a new row |
+| `listed` | the column is also in the list, after the title, and people can sort the list by it |
+| `searched` | the column is included in the search, as well as the title |
+| `filtered`, `tallied` | people can filter the list by a value of the column. With `tallied`, the number of rows for each value is also displayed above the list |
+| `rising`, `falling` | the list is sorted by this column by default. Without them, it's sorted by title |
+| `only-in ["lend"]`, `only-shown` | with `only-in`, the input is only in the forms of these actions, and with `only-shown` in none. By default, it's in those of `edit` and `new`, the action that is created with `add` |
+
+`stamped "Changed" book.changed-at` would be a timestamp that is updated
+whenever a row is added or changed by an action, and isn't in any form. Other
+timestamps can be entered in the forms. They're all displayed in the [time zone
+of the browser](live-application.md#times).
+
+### Actions
+
+For the actions `add`, `edit` and `delete`, there are default names and
+messages. Use `adding`, `changing` and `removing` for others. The last argument
+is a function that returns the rows on which somebody can perform the action,
+such as `everybody` or `only-if` with a condition. With `setting`, a column is
+set to a fixed value, and with `asking`, people are asked for confirmation.
+
+There is no input in the form of `lend`, so this action is a button. It's only
+displayed for books with the state `here`.
 
 ## Errors in a declaration
 
@@ -246,8 +275,7 @@ error message on the pages of such a resource, and the reason is in the log.
 
 ## References
 
-In this example, a loan is added to a second table whenever somebody lends a
-book:
+In this example, there is a second table for the loans of the books:
 
 ```sql title="migrations/sqlite/0002-loans.sql"
 CREATE TABLE loan (
@@ -262,27 +290,29 @@ ALTER TABLE book ADD COLUMN borrower TEXT NOT NULL DEFAULT '';
 ```
 
 ```sh
-maratus schema
+maratus resource loan loans
 ```
 
-```cinch title="src/loans.cinch"
--- The resource for loans. Nobody can change them.
-import maratus/resource (Resource, back-link, everybody, falling, input, listed, resource)
-
-import schema (Loan, loan, loan-table)
-
-export loans
-
-loans: Resource Unit Loan
+```cinch
+loans: Resource actor Loan
 loans = Resource
   { ..resource "loans" loan-table loan.borrower
   , seen = everybody
   , inputs =
-      [input "Borrower" loan.borrower
+      [input "Borrower" loan.borrower |> needed
       , input "Book" loan.book-id |> listed |> back-link "Loans"
-      , input "Lent" loan.lent-at |> listed |> falling
+      , input "Lent at" loan.lent-at |> listed
       ]
+  , actions = [add everybody, edit everybody, delete everybody]
   }
+```
+
+```diff title="src/site.cinch"
+ import books (books)
++import loans (loans)
+…
+-sections = [section books]
++sections = [section books, section loans]
 ```
 
 The table to which `loan.book-id` refers is known from the migration. In a form,
@@ -294,14 +324,6 @@ have pages, set `has-pages = False` there. Only their titles are displayed then.
 With `back-link "Loans"`, a list with this label is added to the page of each
 book. People can also filter the loans by a book, as in `/loans?book_id=12`.
 
-```diff title="src/site.cinch"
- import books (books)
-+import loans (loans)
-…
--sections = [section books]
-+sections = [section books, section loans]
-```
-
 What happens to other rows when a row is deleted depends on the foreign key.
 With `ON DELETE CASCADE` they're deleted as well. Without an `ON DELETE` clause,
 the row isn't deleted, and there is a message that other rows still refer to it.
@@ -312,7 +334,7 @@ select fields.
 ## Further steps in an action
 
 Use `also` for anything else that has to be done in the same transaction as the
-action, such as adding the loan:
+action. Here, a loan is added whenever somebody lends a book:
 
 ```diff title="src/books.cinch"
 -import maratus/data/table (is)
@@ -338,8 +360,7 @@ action, such as adding the loan:
        ]
    }
 +
-+-- | Each loan is also added to the list of loans.
-+lend: Action Unit Book
++lend: Action actor Book
 +lend = changing "lend" "Lend" "It's lent now." (only-if (is book.state book-state.here))
 +  |> setting book.state book-state.lent
 +  |> also (\db now -> add-row db loan-table
@@ -348,6 +369,21 @@ action, such as adding the loan:
 +       , give loan.lent-at now.time
 +       ])
 +  |> telling ["loans"]
+```
+
+Nobody has to add or change loans by hand any more:
+
+```diff title="src/loans.cinch"
+-import maratus/resource (
+-  Resource, add, back-link, delete, edit, everybody, input, listed, needed, resource
+-)
++import maratus/resource (Resource, back-link, everybody, falling, input, listed, needed, resource)
+…
+-      , input "Lent at" loan.lent-at |> listed
++      , input "Lent at" loan.lent-at |> listed |> falling
+       ]
+-  , actions = [add everybody, edit everybody, delete everybody]
+   }
 ```
 
 With the input for the borrower, `lend` has a form in place of the button. The
@@ -377,11 +413,34 @@ row becomes the owner:
     [[add (changed-by about) |> recording about.owner (\now -> now.actor.id), edit (changed-by about)]
 ```
 
+## Links through a join table
+
+Use `linked` for a many-to-many relationship, such as the authors of a
+publication. Two of the arguments are columns of the join table, first the
+reference to this row and then the reference to the other row:
+
+```cinch
+      , linked "authors" "Authors" authorship.publication-id authorship.person-id |> in-order authorship.position |> listed |> back-link "Publications"
+```
+
+People choose the authors in the form of a publication. With `back-link`, the
+publications are listed on the page of a person, where they can't be changed.
+The list of publications can be filtered by a person, as in
+`/publications?authors=12`.
+
+The argument of `in-order` is the column for the position of each entry. When
+people change the authors, all entries of this row in the join table are
+replaced, so any other column there is reset to the default value.
+
+A hidden author isn't mentioned in the form of a publication, and is still an
+author after the form is saved.
+
 ## Permissions
 
 The current user is called the actor, and is an argument of the functions in a
-resource. The type of the actor is `Unit` in this example, because nobody signs
-in. In the admin it's an account:
+resource. Nobody signs in to the example in this guide, so the type of the actor
+is `Unit` in `sections`, and the declarations have the type variable `actor`. In
+the admin, the actor is an account:
 
 ```cinch
 data Actor = { id: Id Account, name: String, role: Role }
@@ -416,28 +475,6 @@ that you pass to `signed-in`:
 `follows` in a `Visit` is a function that returns the topics of messages about
 the actor. When the role of a person is changed, such a message is sent, and the
 role is looked up again for all open pages of this person.
-
-## Links through a join table
-
-Use `linked` for a many-to-many relationship, such as the authors of a
-publication. Two of the arguments are columns of the join table, first the
-reference to this row and then the reference to the other row:
-
-```cinch
-      , linked "authors" "Authors" authorship.publication-id authorship.person-id |> in-order authorship.position |> listed |> back-link "Publications"
-```
-
-People choose the authors in the form of a publication. With `back-link`, the
-publications are listed on the page of a person, where they can't be changed.
-The list of publications can be filtered by a person, as in
-`/publications?authors=12`.
-
-The argument of `in-order` is the column for the position of each entry. When
-people change the authors, all entries of this row in the join table are
-replaced, so any other column there is reset to the default value.
-
-A hidden author isn't mentioned in the form of a publication, and is still an
-author after the form is saved.
 
 ## Pictures
 
@@ -558,7 +595,7 @@ main = do
     lent <- story "only a book that's here can be lent" (answer db)
       [person "Vera" [visit "/books/1"]
       , person "Edda" [visit "/books/1", click "Lend", fill "Borrower" "Kofi", click "Lend", sees "It's lent now."]
-      , person "Vera" [within ".buttons" [sees "Take back", sees-no "Lend"], click "Loans", click "Kofi", click "Middlemarch"]
+      , person "Vera" [within ".buttons" [sees "Take back", sees-no "Lend"], click "Loans", click "Kofi", click "Middlemarch", sees "Kofi"]
       ]
     [twice, lent])
   suite stories

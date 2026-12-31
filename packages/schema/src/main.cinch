@@ -5,6 +5,9 @@
 -- migrations/postgres on the new server in $POSTGRES_SOCKET. The statements in statements.sql are
 -- then checked against the resulting tables. The module is written to src/schema.cinch, or to
 -- another schema.cinch below src if that was generated before.
+--
+-- With `resource TABLE NAME`, as in `maratus resource`, the first version of a resource for one of
+-- the tables is written to src/NAME.cinch.
 import algebra/semigroup
 import data/bytes as bytes
 import data/list (concat, length-nat)
@@ -15,21 +18,29 @@ import text/hex as hex
 import text/scan as scan
 
 import maratus/each (each)
-import maratus/files (below, read-text, write)
+import maratus/files (below, exists, read-text, write)
 import maratus/problem (Problem, problem)
 import maratus/terminal (
   Words, arguments, complain, complain-of, has, misused, say, understood
 )
+import maratus/words (without-end)
 
-import schema/facts (Facts)
-import schema/module (is-from, is-made, module-of, same-options)
+import schema/facts (Facts, Table)
+import schema/module (is-from, is-made, module-of, same-options, value-of)
 import schema/postgres as postgres
+import schema/resource (First, resource-for)
 import schema/sqlite as sqlite
 
 main: [IO, STM] Int
 main = do
   words <- arguments
   case words of
+    "resource" : rest | elem "--help" rest -> do
+      say help-for-resource
+      0
+    "resource" : rest -> do
+      asked <- understood [] rest
+      declare asked.plain
     _ | elem "--help" words -> do
       say help
       0
@@ -53,27 +64,92 @@ help = """
                   compiles the project
   """
 
+help-for-resource: String
+help-for-resource = """
+  maratus resource TABLE NAME
+
+  Write the first version of a resource for a table of the database, with an input for each
+  column. With `maratus resource book books`, it's in src/books.cinch, and the pages will be at
+  /books. Change the file as you like. It's never overwritten by this command.
+  """
+
 update: Words -> [IO] Int
 update asked = case asked.plain of
   word : _ -> do
     complain ("\"" <> word <> "\" isn't expected here. The options are --check and --if-changed")
     misused
-  [] -> do
-    found <- output
-    source <- sources
-    server <- env/lookup "POSTGRES_SOCKET"
-    case found of
-      Err problems -> failed problems
-      Ok name -> do
-        before <- read-text name
-        case server of
-          _ | has "if-changed" asked && any (is-from source.checksum) before -> 0
-          Ok None | not (is-empty source.for-postgres) -> needs-server
-          _ -> do
-            outcome <- made name source
-            case outcome of
-              Err problems -> failed problems
-              Ok wanted -> finish (has "check" asked) wanted
+  [] -> with-module (has "if-changed" asked) (\wanted -> finish (has "check" asked) wanted)
+
+-- | Pass the generated module of the project in the current folder to a function. If the SQL hasn't
+-- changed and `only-changed` is true, the function isn't called.
+with-module: (only-changed: Bool) -> (Made -> [IO] Int) -> [IO] Int
+with-module only-changed use = do
+  found <- output
+  source <- sources
+  server <- env/lookup "POSTGRES_SOCKET"
+  case found of
+    Err problems -> failed problems
+    Ok name -> do
+      before <- read-text name
+      case server of
+        _ | only-changed && any (is-from source.checksum) before -> 0
+        Ok None | not (is-empty source.for-postgres) -> needs-server
+        _ -> do
+          outcome <- made name source
+          case outcome of
+            Err problems -> failed problems
+            Ok wanted -> use wanted
+
+-- | Write the first version of a resource, beside the module with the tables.
+declare: List String -> [IO] Int
+declare words = case words of
+  [table, name] -> with-module False (\wanted -> write-resource table name wanted)
+  _ -> do
+    complain "A table and a name for its pages are required, as in `maratus resource book books`"
+    misused
+
+write-resource: (table: String) -> (name: String) -> Made -> [IO] Int
+write-resource table name tables-in = do
+  let
+    folder = maybe "" identity (without-end "schema.cinch" tables-in.name)
+    path = folder <> name <> ".cinch"
+    schema = maybe "schema" identity (without-end ".cinch" (string/slice tables-in.name 4 (string/length tables-in.name)))
+  there <- exists path
+  all <- below "src"
+  modules <- each (read-in "src") (filter (scan/string-ends-with ".cinch") (map (\one -> one.name) all))
+  case resource-for name schema tables-in.tables table of
+    Err one -> failed [one]
+    Ok _ | there -> failed [problem "" 0 (path <> " already exists, and isn't overwritten")]
+    Ok first -> do
+      updated <- finish False tables-in
+      if updated /= 0 then updated else save-first path first.text (next-steps schema first tables-in modules)
+
+save-first: (path: String) -> (text: String) -> (steps: String) -> [IO] Int
+save-first path text steps = do
+  saved <- write path (string/to-bytes text)
+  case saved of
+    Err why -> failed [problem path 0 why]
+    Ok _ -> do
+      say (path <> ": the first version of the resource. Edit it as you like.\nEverybody can see and change all rows until you restrict this in `seen` and `actions`.\n\n" <> steps)
+      0
+
+-- | What has to be done by hand. `modules` contains the paths and the texts of all modules.
+next-steps: (schema: String) -> First -> Made -> List (String, String) -> String
+next-steps schema first tables-in modules =
+  let
+    folder = maybe "" identity (without-end "schema" schema)
+    import-it = "  import " <> folder <> first.name <> " (" <> first.value <> ")\n"
+    has-list = \(_, text) -> any (scan/string-starts-with "sections =") (scan/string-lines text)
+    is-missing = \parent -> not (any (\(path, text) -> path /= tables-in.name && scan/string-contains (value-of parent <> "-table") text) modules)
+    missing = filter is-missing first.parents
+    for-parents = map (\parent -> "\n\nIt refers to the table " <> parent <> ", for which there has to be a resource as well:\n\n  maratus resource " <> parent <> " NAME") missing
+  in (case find has-list modules of
+    Some (path, _) -> "Add it to `sections` in " <> path <> ":\n\n" <> import-it <> "\n  section " <> first.value
+    None -> "Add its pages to the module with your routes:\n\n"
+      <> "  import maratus/resource (Section, section)\n  import maratus/resource/pages (anybody, head, menu, pages)\n" <> import-it
+      <> "\n  sections: List (Section Unit)\n  sections = [section " <> first.value <> "]\n"
+      <> "\nThen call `pages` for all addresses that you don't match yourself, and add `head` to the layout.\nThere is a complete example in the guide on resources:\nhttps://github.com/benswift/maratus/blob/main/guides/resources.md")
+    <> string/concat-all for-parents
 
 failed: List Problem -> [IO] Int
 failed problems = do
@@ -109,8 +185,8 @@ sources = do
 form: String
 form = "7"
 
--- | The generated module: the path, the text, and a summary of the content.
-data Made = { name: String, text: String, count: String }
+-- | The generated module: the path, the text, a summary of the content, and the tables in it.
+data Made = { name: String, text: String, count: String, tables: List Table }
 
 made: (name: String) -> Sources -> [IO] Result (List Problem) Made
 made name source = do
@@ -123,7 +199,7 @@ made name source = do
       postgres/facts-beside on-sqlite others source.statements)
   let (text, twice) = module-of source.checksum facts
   case append (map (same name) twice) (same-options facts) of
-    [] -> Ok (Made { name, text, count = counted facts })
+    [] -> Ok (Made { name, text, count = counted facts, tables = facts.tables })
     problems -> Err problems
 
 -- | The path of the module. A file that wasn't generated by this command is never replaced.

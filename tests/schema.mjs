@@ -1,7 +1,7 @@
 // Test the errors of `maratus schema` in migrations and statements. Each case is a change to the
 // migrations or statements of tests/data, with the expected message. It's tested in a project with
 // SQLite, in one with PostgreSQL, and in one with both. After that, the location and the layout of
-// the generated module are tested, and the commands with which it's generated:
+// the generated module are tested, the commands with which it's generated, and `maratus resource`:
 //
 //     node tests/schema.mjs COMMAND
 //
@@ -236,6 +236,55 @@ async function commands() {
   }
 }
 
+// The first versions of resources for the tables of the admin example, written by `maratus resource`,
+// compile together, without errors in the declarations.
+async function resources() {
+  const folder = join(scratch, 'resources')
+  const admin = join(here, '../examples/admin')
+  mkdirSync(join(folder, 'src'), { recursive: true })
+  cpSync(join(admin, 'migrations/sqlite'), join(folder, 'migrations/sqlite'), { recursive: true })
+  cpSync(join(admin, 'statements.sql'), join(folder, own))
+  const manifest = readFileSync(join(admin, 'package.toml'), 'utf8')
+  writeFileSync(join(folder, 'package.toml'), manifest.replaceAll('path = "../..', `path = "${join(here, '..')}`).replace(/^native.*\n/m, ''))
+  const resource = (...words) => run(command, ['resource', ...words], { cwd: folder })
+
+  const first = await resource('person', 'people')
+  assert.match(first.stdout, /src\/people\.cinch: the first version[^]*sections = \[section people\][^]*maratus resource account NAME/)
+  const tables = { publication: 'publications', event: 'events', talk: 'talks', project: 'projects', tag: 'tags', account: 'staff' }
+  for (const [table, name] of Object.entries(tables)) await resource(table, name)
+  const names = ['people', ...Object.values(tables)]
+  writeFileSync(join(folder, 'src/main.cinch'), `import maratus/program (report)
+import maratus/resource (Section, section)
+import maratus/resource/pages (gaps)
+import maratus/terminal (say)
+
+${names.map((name) => `import ${name} (${name})`).join('\n')}
+
+sections: List (Section Unit)
+sections = [${names.map((name) => `section ${name}`).join(', ')}]
+
+main: [IO] Int
+main = do
+  report (gaps sections)
+  say "no errors"
+  0
+`)
+  assert.match((await run(command, ['build'], { cwd: folder })).stdout, /no errors/)
+
+  // There are a list of sections and the other resources now, and a constant can't be called `tag`.
+  const again = await resource('tag', 'tag')
+  assert.match(again.stdout, /Add it to `sections` in src\/main\.cinch:\s+import tag \(all-tag\)\s+section all-tag\s*$/)
+  const wrong = [
+    [['tag', 'tags'], /src\/tags\.cinch already exists/],
+    [['tags', 'labels'], /there's no table tags\. The tables are account, /],
+    [['tag', 'Labels'], /"Labels" can't be the name of a resource/],
+    [['authorship', 'authors'], /authorship has no column id with the primary key\. For a table between two others, use `linked`/],
+    [['tag'], /A table and a name for its pages are required/],
+  ]
+  for (const [words, message] of wrong) await assert.rejects(resource(...words), (error) => message.test(error.stderr))
+  return names.map((name) => join(folder, `src/${name}.cinch`))
+}
+
 // The generated types for the statements in tests/schema are the same for SQLite and PostgreSQL.
 // These statements contain a value of each type, and a parameter in each position. The modules only
 // differ in the migrations.
@@ -250,26 +299,30 @@ async function library() {
   assert.equal(both[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
 }
 
+// The paths of the resources from the test above
+let written
+
 // The modules of the templates, and the module for the framework's own tables, are up to date.
 const kept = ['templates/data', 'templates/accounts', 'packages/accounts'].map((folder) => join(here, '..', folder))
 const fresh = () => Promise.all(kept.map((folder) => run('sh', [tool, '--check'], { cwd: folder })))
 
 // The modules are already in the format of `cinch fmt`, which is only available in Stage 3.
 async function layout() {
+  const files = [...[base, ...kept].map((project) => join(project, made)), ...(await written)]
   const cinch = join(process.env.CINCH_HOME, 'build/bootstrap/stage3/cinch')
   if (!existsSync(cinch)) return console.log('the layout wasn\'t checked, because Stage 3 isn\'t available')
-  for (const project of [base, ...kept]) {
+  for (const file of files) {
     const copy = join(scratch, 'formatted.cinch')
-    cpSync(join(project, made), copy)
+    cpSync(file, copy)
     await run(cinch, ['fmt', copy])
-    assert.equal(readFileSync(copy, 'utf8'), readFileSync(join(project, made), 'utf8'))
+    assert.equal(readFileSync(copy, 'utf8'), readFileSync(file, 'utf8'))
   }
 }
 
 try {
   const waiting = cases.flatMap((one, number) => [one[3] ?? Object.keys(projects)].flat()
     .map((project) => [project, one, number]))
-  const count = waiting.length + 6
+  const count = waiting.length + 7
   const wrong = []
   await sums()
   const worker = async () => {
@@ -278,8 +331,12 @@ try {
       if (problem) wrong.push(problem)
     }
   }
-  const alone = (one) => one().catch((error) => wrong.push(`${one.name}: ${error.message}`))
-  await Promise.all([...Array.from({ length: 6 }, worker), alone(fresh), alone(places), alone(changes), alone(commands), alone(library), alone(layout)])
+  const alone = (one) => one().catch((error) => {
+    wrong.push(`${one.name}: ${error.message}`)
+    return []
+  })
+  written = alone(resources)
+  await Promise.all([...Array.from({ length: 6 }, worker), written, alone(fresh), alone(places), alone(changes), alone(commands), alone(library), alone(layout)])
   for (const one of wrong) console.error(one)
   console.log(`${count - wrong.length} of ${count} cases passed`)
   process.exitCode = wrong.length ? 1 : 0

@@ -1,0 +1,190 @@
+-- The first version of a resource for a table, which is written by `maratus resource`.
+--
+-- There is an input for each column. How it's used in the list and in the forms depends on the type
+-- of the column, and for some strings and times on the name.
+import algebra/semigroup
+import data/list (concat, nub, sort, zip)
+import data/string as string
+import text/scan as scan
+
+import maratus/problem (Problem, problem)
+
+import checker/names (apart, field-name, is-value-name)
+import schema/facts (Column, Day, Flag, IdOf, Moment, OneOf, Table, Whole, Words)
+import schema/module (listed, literal, tag, value-of, wrapped)
+
+export First (..), resource-for
+
+-- | A resource: its name, the name of the value in the module, the text of the module, and the other
+-- tables to which the table refers.
+data First = { name: String, value: String, text: String, parents: List String }
+
+-- | The first version of a resource with this name. `schema` is the generated module with the tables.
+resource-for: (name: String) -> (schema: String) -> List Table -> (table: String) -> Result Problem First
+resource-for name schema tables wanted = case find (\one -> one.name == wanted) tables of
+  _ | not (is-value-name name) -> wrong (literal name <> " can't be the name of a resource. Use lower-case letters, digits and dashes, as in reading-lists")
+  None -> wrong ("there's no table " <> wanted <> ". The tables are " <> scan/join ", " (map (\one -> one.name) tables))
+  Some table -> case (column-called "id" table, column-called "version" table, title-of table) of
+    (Some id, _, _) | id.holds /= IdOf table.name -> no-id table
+    (None, _, _) -> no-id table
+    (_, None, _) -> wrong (wanted <> " has no column version, which is required for detecting concurrent changes. Add it in a migration:\n\n  ALTER TABLE " <> wanted <> " ADD COLUMN version INTEGER NOT NULL DEFAULT 1;\n\nOn PostgreSQL, the type is bigint")
+    (_, _, None) -> wrong (wanted <> " has no string column for the title of a row." <> for-links)
+    (_, _, Some title) -> Ok (written name schema table title)
+
+wrong: String -> Result Problem a
+wrong words = Err (problem "" 0 words)
+
+no-id: Table -> Result Problem a
+no-id table = wrong (table.name <> " has no column id with the primary key." <> for-links)
+
+for-links: String
+for-links = " For a table between two others, use `linked` in the resource for one of them"
+
+column-called: String -> Table -> Option Column
+column-called name table = find (\one -> one.name == name) table.columns
+
+-- | The column by which people can recognise a row: `name` or `title`, or otherwise the first string
+-- that is required.
+title-of: Table -> Option Column
+title-of table =
+  let texts = filter (\one -> one.holds == Words && not one.is-optional) table.columns
+  in case (find (\one -> elem one.name ["name", "title"]) texts, texts) of
+    (Some one, _) -> Some one
+    (_, first : _) -> Some first
+    _ -> None
+
+-- | The other tables to which a table refers.
+parents-of: Table -> List String
+parents-of table = nub (concat-map (\one -> case one.holds of
+  IdOf parent | parent /= table.name -> [parent]
+  _ -> []) table.columns)
+
+-- | An expression for the resource, as the functions that are applied one after the other.
+type Steps = List String
+
+written: (name: String) -> (schema: String) -> Table -> (title: Column) -> First
+written name schema table title =
+  let
+    value = value-of table.name
+    others = filter (\(_, one) -> not (elem one.name ["id", "version"])) (zip (apart (map (\one -> field-name one.name) table.columns)) table.columns)
+    is-title = \(_, one) -> one.name == title.name
+    -- The title is the first field in the forms.
+    columns = append (filter is-title others) (filter (\one -> not (is-title one)) others)
+    place = \column -> maybe "" (\(field, _) -> value <> "." <> field) (find (\(_, one) -> one.name == column.name) columns)
+    inputs = with-uses (heading name) title (map (\(field, one) -> (one, input-for title (value <> "." <> field) one)) columns)
+    added = concat-map (\(field, one) -> if is-added one && not one.has-default then ["recording " <> value <> "." <> field <> " (\\now -> now.time)"] else []) columns
+    actions = [("add everybody" : added), ["edit everybody"], ["delete everybody"]]
+    used = sort (nub (concat [["Resource", "everybody", "resource"], concat-map names-in (append inputs actions)]))
+    called = if elem name (append used [value, value <> "-table"]) then "all-" <> name else name
+  in First { name, value = called, parents = parents-of table, text = scan/join "\n" (concat
+    [["-- The resource for " <> spaced name <> ": who can see them, the inputs, and the actions."]
+    , imported "maratus/resource" used
+    , ["", "import " <> schema <> " (" <> scan/join ", " [tag table.name, value, value <> "-table"] <> ")", "", "export " <> called, ""]
+    , ["-- | Everybody can see, add, change and delete all rows."]
+    , [called <> ": Resource actor " <> tag table.name, called <> " = Resource"]
+    , ["  { ..resource " <> literal name <> " " <> value <> "-table " <> place title, "  , seen = everybody"]
+    , listed "  , inputs =" (map together inputs)
+    , listed "  , actions =" (map together actions)
+    , ["  }", ""]
+    ]) }
+
+together: Steps -> String
+together steps = scan/join " |> " steps
+
+-- | The names that have to be imported for an expression.
+names-in: Steps -> List String
+names-in steps = concat-map (\one -> if one == "shaped Markdown" then ["Markdown", "shaped"] else take 1 (scan/string-words one)) steps
+
+imported: (from: String) -> List String -> List String
+imported from names =
+  let short = "import " <> from <> " (" <> scan/join ", " names <> ")"
+  in if string/length short <= 100 then [short] else concat [["import " <> from <> " ("], indented (wrapped 3 names), [")"]]
+
+-- | A comma is required at the end of each line except the last one.
+indented: List String -> List String
+indented lines = case lines of
+  [] -> []
+  [last] -> ["  " <> last]
+  line : rest -> ("  " <> line <> ",") : indented rest
+
+-- | The input for a column, without its use in lists.
+input-for: (title: Column) -> (field: String) -> Column -> Steps
+input-for title field one =
+  let
+    is-required = one.name == title.name || (one.holds == Words && not one.is-optional && not one.has-default)
+    start = "input " <> literal (label-for one) <> " " <> field
+  in case one.holds of
+    Moment | elem (last-word one) when-changed -> ["stamped " <> literal (label-for one) <> " " <> field]
+    Moment | is-added one -> [start, "only-shown"]
+    Words -> concat
+      [[start], if is-required then ["needed"] else [], if last-word one == "email" then ["email"] else []
+      , if is-long one then ["shaped Markdown"] else []]
+    _ -> [start]
+
+-- | Whether a time is that of the creation of a row, which is set automatically.
+is-added: Column -> Bool
+is-added one = one.holds == Moment && elem (last-word one) when-added
+
+-- | Whether the name is one of those that are often used for long texts.
+is-long: Column -> Bool
+is-long one = one.holds == Words && elem (last-word one)
+  ["abstract", "bio", "biography", "body", "content", "description", "details", "notes", "summary", "text"]
+
+-- | The last word of the name, apart from the `at` of a time.
+last-word: Column -> String
+last-word one =
+  let words = filter (_ /= "at") (scan/string-split-on "-" (field-name one.name))
+  in maybe "" identity (head (reverse words))
+
+-- | The label of an input, such as `Book` for `book_id`, `Changed` for `changed_at` and `Lent at` for
+-- `lent_at`.
+label-for: Column -> String
+label-for one =
+  let is-automatic = one.holds == Moment && elem (last-word one) (append when-added when-changed)
+  in case (one.holds, reverse (scan/string-split-on "-" (field-name one.name))) of
+    (IdOf _, "id" : first : rest) -> heading (scan/join "-" (reverse (first : rest)))
+    (_, "at" : first : rest) | is-automatic -> heading (scan/join "-" (reverse (first : rest)))
+    _ -> heading (field-name one.name)
+
+when-added: List String
+when-added = ["added", "created", "inserted"]
+
+when-changed: List String
+when-changed = ["changed", "modified", "updated"]
+
+-- | Up to four columns are in the list, in addition to the title. People can filter it by the
+-- options, and the first column with options is tallied. The page of a row to which this one refers
+-- contains a list with the label `many`. If there are two references to the same table, there is
+-- only a list for the first one.
+with-uses: (many: String) -> (title: Column) -> List (Column, Steps) -> List Steps
+with-uses many title inputs =
+  let
+    columns = map (\(one, _) -> one) inputs
+    is-in = \some one -> any (\other -> other.name == one.name) some
+    shown = take 4 (filter (\one -> one.name /= title.name && not (is-long one)) columns)
+    tallied = take 1 (filter is-choice columns)
+    linked = first-of-each [] columns
+    use-of = \one -> case one.holds of
+      IdOf _ | is-in linked one -> ["back-link " <> literal many]
+      IdOf _ -> ["filtered"]
+      Flag -> ["filtered"]
+      _ | is-in tallied one -> ["tallied"]
+      _ -> if is-choice one then ["filtered"] else []
+  in map (\(one, steps) -> concat [steps, if is-in shown one then ["listed"] else [], use-of one]) inputs
+
+is-choice: Column -> Bool
+is-choice one = not (is-empty one.texts)
+
+first-of-each: (parents: List String) -> List Column -> List Column
+first-of-each parents columns = case columns of
+  [] -> []
+  one : rest -> case one.holds of
+    IdOf parent | not (elem parent parents) -> one : first-of-each (parent : parents) rest
+    _ -> first-of-each parents rest
+
+-- | For example, `Reading lists` for `reading-lists`.
+heading: String -> String
+heading name = scan/string-capitalize-ascii (spaced name)
+
+spaced: String -> String
+spaced name = scan/join " " (scan/string-split-on "-" name)
