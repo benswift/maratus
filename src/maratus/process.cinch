@@ -13,9 +13,10 @@ import text/show (nat-to-string)
 
 import maratus/files (exists, folder-of, make-folder, read-text)
 import maratus/memory (
-  byte-at, free, int-at, kept, set-int, set-word, shared, text-at, with-text, word-at, zeroed
+  Aside, Children, byte-at, free, int-at, kept, set-int, set-word, shared, text-at, with-text,
+  word-at, zeroed
 )
-import maratus/signals (on-ending)
+import maratus/signals (Calling, Kill, Signal, Terminate, Usual, number-of, on-ending)
 import maratus/words (without-end)
 
 export Child, start, start-aside, stop, ended, pause, itself, leave, output-of, output-unless,
@@ -44,9 +45,9 @@ start folder words = started folder words False
 -- | If `group` is true, all processes that were started by the program are also stopped by `stop`.
 started: (folder: String) -> List String -> (group: Bool) -> [IO] Option Child
 started folder words group = if is-empty words then None else do
-  children <- kept 0 (wrapping-mul-i64 8 most-children)
-  action <- pass-on-address 0
-  on-ending action
+  children <- kept Children (wrapping-mul-i64 8 most-children)
+  function <- pass-on-address 0
+  on-ending (Calling function)
   number <- with-text folder (\place -> with-words words (\list -> forked place list group))
   if number < 0 then None else do
       let child = Child { number, group }
@@ -83,9 +84,9 @@ forked folder words group = do
 -- therefore be called here, with plain machine words.
 in-child: (folder: I64) -> (words: I64) -> (group: Bool) -> [IO] Unit
 in-child folder words group = do
-  on-ending 0
+  on-ending Usual
   _ <- (if group then set-group 0 0 else 0)
-  once-parent-ends 15
+  once-parent-ends Terminate
   first <- byte-at folder 0
   entered <- (if first == 0 then 0 else enter folder)
   if entered /= 0 then say-why folder else do
@@ -98,17 +99,17 @@ in-child folder words group = do
 -- Linux. `prctl` is declared with `...` in C, which makes no difference for a call on this
 -- platform.
 #[when(target/os == Linux)]
-once-parent-ends: (signal: I64) -> [IO] Unit
+once-parent-ends: Signal -> [IO] Unit
 #[when(target/os == Linux)]
 once-parent-ends signal = do
-  _ <- prctl 1 signal
+  _ <- prctl 1 (wrapping-i32-to-i64 (number-of signal))
   ()
 
 #[when(target/os == Linux)]
 foreign import ccall "prctl" prctl: (option: I32) -> (value: I64) -> [IO] I32
 
 #[when(target/os == Darwin)]
-once-parent-ends: (signal: I64) -> [IO] Unit
+once-parent-ends: Signal -> [IO] Unit
 #[when(target/os == Darwin)]
 once-parent-ends _ = ()
 
@@ -136,14 +137,14 @@ replace-child children first old new = if first > 0 then do
 
 remove-child: Child -> [IO] Unit
 remove-child child = do
-  children <- kept 0 (wrapping-mul-i64 8 most-children)
+  children <- kept Children (wrapping-mul-i64 8 most-children)
   replace-child children most-children (whom child) 0
 
 -- | Pass a signal on to all children, and end this program. This function can be called by the
 -- system at any time, so it can't allocate memory either.
 pass-on: (number: I32) -> [IO] Unit
 pass-on number = do
-  place <- shared 0
+  place <- shared Children
   children <- word-at place 0
   tell children most-children
   exit (wrapping-add-i32 128 number)
@@ -152,7 +153,7 @@ tell: (children: I64) -> (first: I64) -> [IO] Unit
 tell children first = if first > 0 then do
     let at = wrapping-sub-i64 first 1
     word <- word-at children (wrapping-mul-i64 8 at)
-    _ <- (if word == 0 then 0 else send (wrapping-i64-to-i32 word) 15)
+    _ <- (if word == 0 then 0 else send (wrapping-i64-to-i32 word) (number-of Terminate))
     tell children at
   else ()
 
@@ -168,9 +169,11 @@ prim pass-on-address: I64 -> [IO] I64
 -- started, or if 16 programs that were started with this function are still running.
 start-aside: List String -> [IO] Bool
 start-aside words = do
-  places <- kept 24 (wrapping-mul-i64 8 most-aside)
-  at <- vacancy places most-aside
-  if at < 0 then False else do
+  places <- kept Aside (wrapping-mul-i64 8 most-aside)
+  vacant <- vacancy places most-aside
+  case vacant of
+    None -> False
+    Some at -> do
       child <- start "" words
       case child of
         None -> False
@@ -181,23 +184,23 @@ start-aside words = do
 most-aside: I64
 most-aside = 16
 
--- | The offset of a free place among the first `first` ones, or a negative number. The system keeps
--- an entry for each program that has ended until its exit status is read, which is also done here.
-vacancy: (places: I64) -> (first: I64) -> [IO] I64
+-- | The offset of a free place among the first `first` ones. The system keeps an entry for each
+-- program that has ended until its exit status is read, which is also done here.
+vacancy: (places: I64) -> (first: I64) -> [IO] Option I64
 vacancy places first = if first > 0 then do
     let at = wrapping-mul-i64 8 (wrapping-sub-i64 first 1)
     number <- word-at places at
     outcome <- (if number == 0 then Some 0 else ended (Child { number = wrapping-i64-to-i32 number, group = False }))
     _ <- (if is-some outcome then set-word places at 0 else 0)
     others <- vacancy places (wrapping-sub-i64 first 1)
-    if is-some outcome then at else others
-  else -1
+    if is-some outcome then Some at else others
+  else None
 
 -- | Send a signal to a program to end it, and wait until it has ended. After three seconds, it's
 -- killed.
 stop: Child -> [IO] Unit
 stop child = do
-  _ <- send (wrapping-i64-to-i32 (whom child)) 15
+  _ <- send (wrapping-i64-to-i32 (whom child)) (number-of Terminate)
   gone-after child False 0
   remove-child child
 
@@ -207,7 +210,7 @@ gone-after child gone tries = do
   -- Signal 0 is only a check of whether the process exists.
   others <- (if child.group then send (wrapping-i64-to-i32 (whom child)) 0 else -1)
   if gone && others /= 0 then () else do
-      _ <- (if tries == 300 then send (wrapping-i64-to-i32 (whom child)) 9 else 0)
+      _ <- (if tries == 300 then send (wrapping-i64-to-i32 (whom child)) (number-of Kill) else 0)
       pause 10
       found <- (if gone then 1 else wait-for child.number 0 without-waiting)
       gone-after child (found /= 0) (tries + 1)

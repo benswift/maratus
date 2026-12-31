@@ -6,9 +6,9 @@ import foreign/managed (with-alive)
 import prim/sys/io as sys
 
 import maratus/memory (
-  bytes-at, free, int-at, last-error, set-int, set-word, shared, word-at, zeroed
+  StopPipe, bytes-at, free, int-at, last-error, set-int, set-word, shared, word-at, zeroed
 )
-import maratus/signals (on-ending, on-signal)
+import maratus/signals (BrokenPipe, Calling, FileTooLarge, Ignored, on-ending, on-signal)
 
 export Port, port-from, Unavailable (..), Socket, listen, free-port
 export Arrival (..), arrival, Input (..), receive, push, say-no-more, hang-up, shut
@@ -225,7 +225,7 @@ open-files = 8
 -- written to a pipe. It's never read, so the socket stays readable.
 asked-to-stop: [IO] Option Socket
 asked-to-stop = do
-  ends <- shared 16
+  ends <- shared StopPipe
   known <- word-at ends 0
   made <- (if known == 0 then make-pipe ends else 0)
   if made /= 0 then None else do
@@ -234,11 +234,11 @@ asked-to-stop = do
     source-ready <- prepare-pipe source
     target-ready <- prepare-pipe target
     stop <- stop-address 0
-    on-ending stop
+    on-ending (Calling stop)
     -- By default, the process would be ended by these signals when the browser closes a connection,
     -- or when a file reaches the size limit. They're ignored, so that the write fails instead.
-    on-signal 13 1
-    on-signal 25 1
+    on-signal BrokenPipe Ignored
+    on-signal FileTooLarge Ignored
     if source-ready && target-ready then Some (Socket source) else None
 
 prepare-pipe: (descriptor: I64) -> [IO] Bool
@@ -249,7 +249,7 @@ prepare-pipe descriptor = do
 
 stop: I32 -> [IO] Unit
 stop _ = do
-  ends <- shared 16
+  ends <- shared StopPipe
   target <- int-at ends 4
   _ <- sys/write target ends 1
   ()

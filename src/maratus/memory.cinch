@@ -9,7 +9,7 @@ import foreign/managed (with-alive)
 
 export byte-at, int-at, word-at, bytes-at, text-at
 export set-int, set-word
-export zeroed, free, shared, kept, with-text, last-error
+export zeroed, free, Global (..), shared, kept, with-text, last-error
 
 foreign import ccall "memmove" move: (to: I64) -> (from: I64) -> (size: I64) -> [IO] I64
 foreign import ccall "strlen" length-at: I64 -> [IO] I64
@@ -34,10 +34,29 @@ foreign import ccall "free" free: (address: I64) -> [IO] Unit
 zeroed: (size: I64) -> [IO] I64
 zeroed size = allocate 1 size
 
--- | The address of a global word that is 0 at the start of the program. Global memory is the only
--- kind that can be used in signal handlers. Offsets 0 and 24 are used by `maratus/process`, 8 by
--- `maratus/terminal`, 16 by `maratus/serve/sockets`, and 32 by `maratus/accounts/attempt`.
-prim shared: (offset: I64) -> [IO] I64
+-- | The global words. Each one belongs to a single module.
+data Global
+  -- | For `maratus/process`
+  | Children
+  | Aside
+  -- | For `maratus/terminal`
+  | LastLine
+  -- | For `maratus/serve/sockets`
+  | StopPipe
+  -- | For `maratus/accounts/attempt`
+  | Attempts
+
+-- | The address of a global word, which is 0 at the start of the program. Global memory is the only
+-- kind that can be used in signal handlers.
+shared: Global -> [IO] I64
+shared global = in-globals (case global of
+  Children -> 0
+  Aside -> 8
+  LastLine -> 16
+  StopPipe -> 24
+  Attempts -> 32)
+
+prim in-globals: (offset: I64) -> [IO] I64
   unsafe llvm {
     %a = call i64 asm ".pushsection .bss.maratus_shared,\22aw\22,\40nobits\0A.balign 8\0A.ifndef maratus_shared\0Amaratus_shared: .zero 64\0A.endif\0A.popsection\0Aleaq maratus_shared(%rip), $0", "=r"()
     %b = add i64 %a, %0
@@ -55,10 +74,10 @@ prim shared: (offset: I64) -> [IO] I64
   } when os darwin when arch aarch64
 
 -- | Permanent memory for more than a single word, which is allocated and filled with zeros in the
--- first call. Its address is stored in the global word at this offset.
-kept: (offset: I64) -> (size: I64) -> [IO] I64
-kept offset size = do
-  place <- shared offset
+-- first call. Its address is stored in the global word.
+kept: Global -> (size: I64) -> [IO] I64
+kept global size = do
+  place <- shared global
   known <- word-at place 0
   if known /= 0 then known else do
       made <- zeroed size

@@ -1,21 +1,51 @@
--- Signal handlers. An action is the address of a C function, 0 for the default action, or 1 for
--- ignoring the signal.
+-- Signals: what a process does when it receives one. No memory is allocated here, so everything can
+-- be called in a child process before `exec`.
 
-export on-signal, on-ending
+export Signal (..), Action (..), number-of, on-signal, on-ending
 
-foreign import ccall "signal" signal: (number: I32) -> (action: I64) -> [IO] I64
+-- | The signals that are used here. Their numbers are the same on Linux and macOS.
+data Signal
+  | HangUp
+  | Interrupt
+  | Kill
+  | BrokenPipe
+  | Terminate
+  | FileTooLarge
 
-on-signal: (number: I32) -> (action: I64) -> [IO] Unit
-on-signal number action = do
-  _ <- signal number action
+number-of: Signal -> I32
+number-of signal = case signal of
+  HangUp -> 1
+  Interrupt -> 2
+  Kill -> 9
+  BrokenPipe -> 13
+  Terminate -> 15
+  FileTooLarge -> 25
+
+data Action
+  -- | What the system does by default, which is to end the process in most cases.
+  | Usual
+  | Ignored
+  -- | Call the C function at this address.
+  | Calling I64
+
+address-of: Action -> I64
+address-of action = case action of
+  Usual -> 0
+  Ignored -> 1
+  Calling address -> address
+
+foreign import ccall "signal" set: (number: I32) -> (action: I64) -> [IO] I64
+
+on-signal: Signal -> Action -> [IO] Unit
+on-signal signal action = do
+  _ <- set (number-of signal) (address-of action)
   ()
 
--- | Set the action for SIGHUP, SIGINT and SIGTERM, which end a program by default. SIGHUP stays
--- ignored if it already is, which is required for `nohup`. No memory is allocated here, so this can
--- be called in a child process before `exec`.
-on-ending: (action: I64) -> [IO] Unit
+-- | Set the action for the signals that end a program by default. `HangUp` stays ignored if it
+-- already is, which is required for `nohup`.
+on-ending: Action -> [IO] Unit
 on-ending action = do
-  before <- signal 1 action
-  if before == 1 then on-signal 1 1 else ()
-  on-signal 2 action
-  on-signal 15 action
+  before <- set (number-of HangUp) (address-of action)
+  if before == address-of Ignored then on-signal HangUp Ignored else ()
+  on-signal Interrupt action
+  on-signal Terminate action
