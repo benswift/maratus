@@ -11,6 +11,7 @@ import algebra/semigroup ((<>))
 import category/applicative ((<*>))
 import category/functor ((<$>))
 import data/list as list
+import data/result (map-err)
 import data/string as string
 import data/time/date as date
 import effect/clock as clock
@@ -122,18 +123,15 @@ with-server server prepare use = do
   -- Without this, the program would be ended by SIGPIPE when writing to a connection that was
   -- closed by the server.
   on-signal 13 1
-  ready <- get-ready server prepare
-  case ready of
-    Err why -> Err why
-    Ok _ -> do
-      held <- tvar-new-io None
-      inside <- tvar-new-io False
-      again <- tvar-new-io (0, Away "")
-      let link = Link { server, held, inside, again }
-      db <- lend (engine link)
-      outcome <- use db
-      hang-up link
-      Ok outcome
+  _ <-? get-ready server prepare
+  held <- tvar-new-io None
+  inside <- tvar-new-io False
+  again <- tvar-new-io (0, Away "")
+  let link = Link { server, held, inside, again }
+  db <- lend (engine link)
+  outcome <- use db
+  hang-up link
+  Ok outcome
 
 -- | Run the migrations that haven't been run in a database yet, each in a transaction. There is a
 -- lock, so that this can't be done by two programs at the same time. It fails if a migration was
@@ -142,30 +140,20 @@ with-server server prepare use = do
 migrate: Migrations -> Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit
 migrate wanted conn = do
   let steps = map (\step -> mk-migration step.number step.name step.sql "") wanted.postgres
-  report <- run-pg-migrations "maratus" conn steps
-  case report of
-    Err why -> Err why
-    Ok _ -> do
-      known <- query conn "SELECT name FROM _cinch_schema_migrations ORDER BY version" [] (row-of [Texts])
-      case known of
-        Err why -> Err why
-        Ok names -> case drop (list/length-nat steps) names of
-          [Words newer] : _ -> Err (ProtocolError (newer-migration newer))
-          _ -> Ok ()
+  _ <-? run-pg-migrations "maratus" conn steps
+  names <-? query conn "SELECT name FROM _cinch_schema_migrations ORDER BY version" [] (row-of [Texts])
+  case drop (list/length-nat steps) names of
+    [Words newer] : _ -> Err (ProtocolError (newer-migration newer))
+    _ -> Ok ()
 
 get-ready: Server -> (forall (s: Region). Conn s v17 ReadWrite -> [IO, STM] Result (Error PgError) Unit) -> [IO, STM] Result Failure Unit
 get-ready server prepare = do
   limit <- tvar-new-io ready-limit
-  made <- connect server limit
-  case made of
-    Err why -> Err why
-    Ok conn -> do
-      outcome <- prepare conn
-      closed <- close-pg conn
-      ignore closed
-      case outcome of
-        Ok _ -> Ok ()
-        Err problem -> Err (failure problem)
+  conn <-? connect server limit
+  outcome <- prepare conn
+  closed <- close-pg conn
+  ignore closed
+  map-err failure outcome
 
 engine: Link r -> Engine r
 engine link = Engine
@@ -179,19 +167,14 @@ engine link = Engine
 
 execute: Link r -> String -> List Cell -> [IO, STM] Result Failure I64
 execute link sql given = do
-  done <- ask link (\conn -> exec conn sql (map parameter given))
-  case done of
-    Ok summary -> Ok (wrapping-u64-to-i64 summary.rows-affected)
-    Err why -> Err why
+  summary <-? ask link (\conn -> exec conn sql (map parameter given))
+  Ok (wrapping-u64-to-i64 summary.rows-affected)
 
 begin: Link r -> [IO, STM] Result Failure Unit
 begin link = do
-  begun <- twice link (\conn -> simple-exec conn "BEGIN READ WRITE")
-  case begun of
-    Err why -> Err why
-    Ok _ -> do
-      _ <- atomically (tvar-write link.inside True)
-      Ok ()
+  _ <-? twice link (\conn -> simple-exec conn "BEGIN READ WRITE")
+  _ <- atomically (tvar-write link.inside True)
+  Ok ()
 
 commit: Link r -> [IO, STM] Result Failure Unit
 commit link = do
@@ -300,32 +283,26 @@ reconnect link = do
 start: Server -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 start server = do
   limit <- tvar-new-io connect-limit
-  made <- connect server limit
-  case made of
-    Err why -> Err why
-    Ok conn -> do
-      set <- simple-exec conn session
-      case set of
-        Ok _ -> do
-          _ <- atomically (tvar-write limit answer-limit)
-          Ok conn
-        Err problem -> do
-          closed <- close-pg conn
-          ignore closed
-          Err (failure problem)
+  conn <-? connect server limit
+  set <- simple-exec conn session
+  case set of
+    Ok _ -> do
+      _ <- atomically (tvar-write limit answer-limit)
+      Ok conn
+    Err problem -> do
+      closed <- close-pg conn
+      ignore closed
+      Err (failure problem)
 
 connect: Server -> (limit: TVar U64) -> [IO, STM] Result Failure (Conn r v17 ReadWrite)
 connect server limit = do
   opened <- net/unix-connect server.socket
-  case opened of
-    Err _ -> Err (Away ("there's no PostgreSQL server at " <> server.socket))
-    Ok socket -> do
-      ends <- tvar-new-io 0
-      let base = default-pg-config server.user server.password server.database
-      made <- connect-pg-rw v17 (ConnectConfig { ..base, endpoint = UnixEndpoint server.socket, application-name = "maratus" }) (Some (timed socket ends limit))
-      case made of
-        Ok (conn, _) -> Ok conn
-        Err problem -> Err (failure problem)
+  socket <-? map-err (\_ -> Away ("there's no PostgreSQL server at " <> server.socket)) opened
+  ends <- tvar-new-io 0
+  let base = default-pg-config server.user server.password server.database
+  made <- connect-pg-rw v17 (ConnectConfig { ..base, endpoint = UnixEndpoint server.socket, application-name = "maratus" }) (Some (timed socket ends limit))
+  (conn, _) <-? map-err failure made
+  Ok conn
 
 hang-up: Link r -> [IO, STM] Unit
 hang-up link = do
@@ -428,9 +405,9 @@ column kind at = case kind of
   Texts -> words <$> decode-nullable-col at
   Flags -> flag <$> decode-nullable-col at
   Moments -> moment <$> decode-nullable-col at
-  Days -> RowDecoder { decode = \dialect row -> case run-decoder (decode-nullable-col at) dialect row of
-    Ok found -> day at found
-    Err problem -> Err problem }
+  Days -> RowDecoder { decode = \dialect row -> do
+    found <-? run-decoder (decode-nullable-col at) dialect row
+    day at found }
 
 whole: Option I64 -> Cell
 whole found = maybe (Empty Wholes) (\number -> Whole number) found

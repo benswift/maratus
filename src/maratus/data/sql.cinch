@@ -7,6 +7,7 @@
 -- `maratus/data/sqlite` and `maratus/data/postgres` are the two adapters. Both provide a `Db`, and
 -- the rest of a program doesn't depend on which of them is used.
 import algebra/semigroup
+import data/result (map-err)
 import data/string as string
 import data/time/date (Date)
 import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
@@ -182,21 +183,17 @@ transaction-or lift (Db engine stage) body = do
   case before of
     Outside -> do
       begun <- engine.begin ()
-      case begun of
-        Err why -> Err (lift why)
-        Ok _ -> do
-          atomically (tvar-write stage Inside)
-          outcome <- unspoilt lift stage body
-          atomically (tvar-write stage Outside)
-          case outcome of
-            Err why -> do
-              engine.rollback ()
-              Err why
-            Ok value -> do
-              kept <- engine.commit ()
-              case kept of
-                Ok _ -> Ok value
-                Err why -> Err (lift why)
+      _ <-? map-err lift begun
+      atomically (tvar-write stage Inside)
+      outcome <- unspoilt lift stage body
+      atomically (tvar-write stage Outside)
+      case outcome of
+        Err why -> do
+          engine.rollback ()
+          Err why
+        Ok value -> do
+          kept <- engine.commit ()
+          map-err lift (map (\_ -> value) kept)
     _ -> unspoilt lift stage body
 
 -- | The result of the function for a transaction, unless something in it has failed. If the
