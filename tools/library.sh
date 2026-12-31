@@ -11,7 +11,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 [ ! -L "$CINCH_HOME/seed" ] || exit 0
-[ "${1:-}" = --folder ] || sh tools/made.sh
+sh tools/made.sh
 # This path is also used in src/maratus/build.cinch, where only the modification times of the files
 # are compared. Here, the library also remains valid if only the times have changed, such as after a
 # switch to another branch and back.
