@@ -1,30 +1,63 @@
 -- The content of a page from the perspective of the people who use it: the text, and the links,
 -- buttons and fields by their visible names. `maratus/testing/story` is based on this module.
---
--- Everything that somebody has typed or checked is stored in the tree, in attributes whose names
--- start with a space, which isn't possible in HTML. The number of each element is also stored in
--- this way.
 import algebra/semigroup
-import data/list (concat, length-nat, nub, zip)
+import data/list (length-nat, nub)
 import data/string as string
+import text/hex as hex
 import text/html/document (
-  HtmlComment, HtmlDoctypeNode, HtmlElement, HtmlNodesEnd, HtmlText, Node, parse-nodes
+  HtmlComment, HtmlDoctypeNode, HtmlElement, HtmlNodesEnd, HtmlText, Node, parse-nodes,
+  serialize-nodes
 )
 import text/html/selector (parse-selector, query)
 import text/scan as scan
+import text/sha256 as sha256
 import text/show (nat-to-string)
 
-import maratus/words (natural-number, pieces, split)
+import maratus/words (natural-number, pieces)
 
-export Element (..), page, elements, matching, text-of, described, exact
+export Screen (..), Entry, Change, Focus, Element (..), page, elements, matching
+export text-of, described, shared, digest
 export given, has, is-seen, is-off, is-submit, name-of, called, usable, fields, labelled, options,
   boxes
-export form-of, form-fields, together, default-button, form-data, field-data, missing, nearest,
-  emptied
-export typed, ticked, picked, awaiting, answered, form-answered, focused, unfocused, focus-mark
+export form-of, form-fields, together, default-button, form-data, field-data, missing, nearest
+export typed, ticked, picked, awaiting, answered, form-answered, focused, unfocused, is-focused
 export patched, with-hidden, Spot, spot, at-spot, rejoined, unsent, targets, joined-words, value,
   is-ticked
 export is-same-choice, is-line, raw-text
+
+-- | A page as somebody sees it: the content from the server, and what they've done with the fields
+-- since then, by the numbers of the elements.
+data Screen = {
+  content: Node,
+  entries: List (Nat, Entry),
+  changes: List (Nat, Change),
+  -- | The fields of this person: those that they have changed, and those that were changed or added
+  -- in the response to one of their events. When the value of a field is changed by a message, it
+  -- isn't one of these any more.
+  theirs: List Nat,
+  focus: Option Focus,
+}
+
+-- | What somebody has entered in a field, in place of the value from the server.
+data Entry
+  | Text String
+  | Ticked Bool
+  | Chosen (List String)
+  deriving (Eq)
+
+-- | Why the server doesn't have the value of a field.
+data Change
+  -- | It hasn't responded to an event with the value yet.
+  | Unanswered
+  -- | The event with this number is waiting for a connection.
+  | Waiting Nat
+  -- | It had already responded, and the value is sent again after a reconnection.
+  | Repeated
+  deriving (Eq)
+
+-- | The field with the focus. A text that's being typed there is kept until the server has responded
+-- to the form.
+data Focus = { field: Nat, is-sent: Bool } deriving (Eq)
 
 -- | An element, and the elements around it from the inside out. `at` is its number on the page.
 data Element = {
@@ -33,41 +66,26 @@ data Element = {
   attributes: List (String, String),
   inside: Node,
   around: List Element,
+  entry: Option Entry,
+  change: Option Change,
+  is-theirs: Bool,
 }
 
+-- The elements
+
+page: (html: String) -> Screen
+page html = untouched (with-numbers (parse-nodes (string/to-bytes html)))
+
+untouched: Node -> Screen
+untouched content = Screen { content, entries = [], changes = [], theirs = [], focus = None }
+
+-- The number of each element is in the tree, because the results of `query` are copies. The name of
+-- the attribute starts with a space, which isn't possible in HTML.
 number-mark: String
 number-mark = " at"
 
-typed-mark: String
-typed-mark = " typed"
-
-ticked-mark: String
-ticked-mark = " ticked"
-
--- Marks a field that somebody has changed, until the server has responded to an event with the
--- value. If this event is waiting for a connection, the mark identifies the event. It's "0" if the
--- server had already responded, and the value is sent again after a reconnection.
-new-mark: String
-new-mark = " new"
-
--- Marks the fields of this person: those that they have changed, and those that were changed or
--- added in the response to one of their events. The mark is removed when the value of a field is
--- changed by a message.
-own-mark: String
-own-mark = " own"
-
--- Marks the field with the focus. The value is `sent` when the server has responded to the form.
--- Until then, the text is kept.
-focus-mark: String
-focus-mark = " focus"
-
-private-mark: String
-private-mark = " private"
-
--- The tree
-
-page: (html: String) -> Node
-page html = case numbered (parse-nodes (string/to-bytes html)) 0 of
+with-numbers: Node -> Node
+with-numbers content = case numbered content 0 of
   (tree, _) -> tree
 
 numbered: Node -> Nat -> (Node, Nat)
@@ -87,45 +105,40 @@ with-attribute: String -> String -> List (String, String) -> List (String, Strin
 with-attribute name value attributes = (name, value) : filter (\(other, _) -> other /= name) attributes
 
 -- | All elements, in order.
-elements: Node -> List Element
-elements tree = reverse (gathered tree [] [])
+elements: Screen -> List Element
+elements screen = reverse (gathered screen screen.content [] [])
 
-gathered: Node -> List Element -> List Element -> List Element
-gathered nodes around found = case nodes of
+gathered: Screen -> Node -> List Element -> List Element -> List Element
+gathered screen nodes around found = case nodes of
   HtmlElement name attributes inside next ->
-    let one = Element { at = number-in attributes, name, attributes, inside, around }
-    in gathered next around (gathered inside (one : around) (one : found))
-  HtmlText _ next -> gathered next around found
-  HtmlComment _ next -> gathered next around found
-  HtmlDoctypeNode _ _ _ next -> gathered next around found
+    let
+      at = number-in attributes
+      one = Element { at, name, attributes, inside, around, entry = lookup at screen.entries, change = lookup at screen.changes, is-theirs = elem at screen.theirs }
+    in gathered screen next around (gathered screen inside (one : around) (one : found))
+  HtmlText _ next -> gathered screen next around found
+  HtmlComment _ next -> gathered screen next around found
+  HtmlDoctypeNode _ _ _ next -> gathered screen next around found
   HtmlNodesEnd -> found
 
 number-in: List (String, String) -> Nat
 number-in attributes = maybe 0 identity (natural-number (maybe "" identity (lookup number-mark attributes)))
 
 -- | The elements that match a CSS selector, in order.
-matching: (selector: String) -> Node -> Result String (List Element)
-matching selector tree = case parse-selector selector of
+matching: (selector: String) -> Screen -> Result String (List Element)
+matching selector screen = case parse-selector selector of
   Err _ -> Err ("“" <> selector <> "” isn't a valid CSS selector")
-  Ok wanted -> Ok (with-numbers (map (\one -> one.at) (roots (query wanted tree))) (elements tree))
+  Ok wanted ->
+    let found = numbers (query wanted screen.content)
+    in Ok (filter (\one -> elem one.at found) (elements screen))
 
--- `query` returns all matches as a single list of siblings.
-roots: Node -> List Element
-roots nodes = case nodes of
-  HtmlElement name attributes inside next ->
-    Element { at = number-in attributes, name, attributes, inside, around = [] } : roots next
-  HtmlText _ next -> roots next
-  HtmlComment _ next -> roots next
-  HtmlDoctypeNode _ _ _ next -> roots next
+-- The numbers of siblings. `query` returns all matches as a single list of these.
+numbers: Node -> List Nat
+numbers nodes = case nodes of
+  HtmlElement _ attributes _ next -> number-in attributes : numbers next
+  HtmlText _ next -> numbers next
+  HtmlComment _ next -> numbers next
+  HtmlDoctypeNode _ _ _ next -> numbers next
   HtmlNodesEnd -> []
-
--- The numbers in both lists are ascending.
-with-numbers: List Nat -> List Element -> List Element
-with-numbers wanted all = case all of
-  [] -> []
-  one : rest -> case wanted of
-    [] -> []
-    first : others -> if one.at == first then one : with-numbers others rest else with-numbers wanted rest
 
 -- | The value of an attribute.
 given: (name: String) -> Element -> Option String
@@ -185,30 +198,41 @@ texts nodes found = case nodes of
 
 -- | The page as lines of text, for error messages and for comparing what two people see. A button
 -- is `[Save]`, a link `<Home>`, a field `"Ada"` and a checked box `[x]`.
-described: Node -> List String
-described nodes = case described-from nodes (writing []) of
+described: Screen -> List String
+described screen = lines-of (short-forms (\_ -> False) (elements screen)) screen.content
+
+-- | The same for these parts of the page, without the values of form fields, which are different for
+-- each person. The options of select fields are kept. A field with a `phx-change` is also treated as
+-- a form field. The values of all other fields, such as a checkbox for a completed task, are the same
+-- for everybody and are kept.
+shared: Screen -> (parts: List Node) -> List String
+shared screen parts =
+  let
+    all = elements screen
+    is-personal = \one -> is-field one && (is-some (form-of all one) || is-some (nearest (has "phx-change") one))
+  in concat-map (lines-of (short-forms is-personal all)) parts
+
+lines-of: (short: List (Nat, String)) -> Node -> List String
+lines-of short nodes = case described-from short nodes (writing []) of
   written -> reverse (ended written).lines
 
--- | The whole content of the page, including everything that has been typed or checked, for
--- comparing two pages. It makes no difference whether a value was typed by somebody or sent by the
--- server.
-exact: Node -> String
-exact nodes = string/concat-all (reverse (exact-pieces nodes []))
+-- | A text for comparing two pages, with a digest of the content, and everything that has been typed
+-- or checked. It makes no difference whether a value was typed by somebody or sent by the server.
+digest: Screen -> String
+digest screen =
+  let
+    is-typed = \one -> is-some one.entry && content one /= content (from-server one)
+    state = \one -> string/join (nat-to-string one.at : (if one.is-theirs then "theirs" else "")
+      : maybe "" change-words one.change : (if is-typed one then content one else [])) "\u{1}"
+    states = map state (filter (\one -> is-typed one || is-some one.change || one.is-theirs) (elements screen))
+    focus = maybe "" (\focus -> nat-to-string focus.field <> (if focus.is-sent then " sent" else "")) screen.focus
+  in string/join (hex/encode (sha256/sum (serialize-nodes screen.content)) : focus : states) "\n"
 
-exact-pieces: Node -> List String -> List String
-exact-pieces nodes found = case nodes of
-  HtmlElement name attributes inside next ->
-    let
-      one = Element { at = 0, name, attributes, inside, around = [] }
-      is-theirs = (has typed-mark one || has ticked-mark one) && content one /= content (without-marks one)
-      marks = filter-map (\mark -> map (\state -> (mark, state)) (lookup mark attributes)) (append (if is-theirs then [typed-mark, ticked-mark] else []) [new-mark, own-mark, focus-mark])
-      others = filter (\(other, _) -> not (among other [number-mark, typed-mark, ticked-mark, new-mark, own-mark, focus-mark])) attributes
-      opened = foldl (\before (other, state) -> state : "\u{1}" : other : "\u{1}" : before) (name : "\u{2}" : found) (append marks others)
-    in exact-pieces next ("\u{4}" : exact-pieces inside ("\u{3}" : opened))
-  HtmlText words next -> exact-pieces next (words : found)
-  HtmlComment _ next -> exact-pieces next found
-  HtmlDoctypeNode _ _ _ next -> exact-pieces next found
-  HtmlNodesEnd -> found
+change-words: Change -> String
+change-words change = case change of
+  Unanswered -> "unanswered"
+  Waiting number -> "waiting " <> nat-to-string number
+  Repeated -> "repeated"
 
 data Writer = { lines: List String, now: List String }
 
@@ -226,21 +250,21 @@ ended writer = case joined-words (string/concat-all (reverse writer.now)) of
 add: String -> Writer -> Writer
 add words writer = Writer { ..writer, now = words : writer.now }
 
-described-from: Node -> Writer -> Writer
-described-from nodes writer = case nodes of
-  HtmlText words next -> described-from next (add words writer)
+described-from: (short: List (Nat, String)) -> Node -> Writer -> Writer
+described-from short nodes writer = case nodes of
+  HtmlText words next -> described-from short next (add words writer)
   HtmlElement name attributes inside next ->
-    if is-hidden name attributes then described-from next writer
-    else case (name, short-form name attributes inside) of
-      (_, Some words) -> described-from next (add (" " <> words <> " ") writer)
-      ("br", _) -> described-from next (ended writer)
-      ("td", _) -> described-from next (add "  " (described-from inside writer))
-      ("th", _) -> described-from next (add "  " (described-from inside writer))
-      ("li", _) -> described-from next (ended (described-from inside (add "- " (ended writer))))
-      _ | is-inline name || name == "label" || name == "output" -> described-from next (described-from inside writer)
-      _ -> described-from next (ended (described-from inside (add (heading name) (ended writer))))
-  HtmlComment _ next -> described-from next writer
-  HtmlDoctypeNode _ _ _ next -> described-from next writer
+    if is-hidden name attributes then described-from short next writer
+    else case (name, lookup (number-in attributes) short) of
+      (_, Some words) -> described-from short next (add (" " <> words <> " ") writer)
+      ("br", _) -> described-from short next (ended writer)
+      ("td", _) -> described-from short next (add "  " (described-from short inside writer))
+      ("th", _) -> described-from short next (add "  " (described-from short inside writer))
+      ("li", _) -> described-from short next (ended (described-from short inside (add "- " (ended writer))))
+      _ | is-inline name || name == "label" || name == "output" -> described-from short next (described-from short inside writer)
+      _ -> described-from short next (ended (described-from short inside (add (heading name) (ended writer))))
+  HtmlComment _ next -> described-from short next writer
+  HtmlDoctypeNode _ _ _ next -> described-from short next writer
   HtmlNodesEnd -> writer
 
 heading: String -> String
@@ -251,45 +275,41 @@ heading name = case name of
   "h4" -> "#### "
   _ -> ""
 
--- Buttons, links and fields as one word
-short-form: String -> List (String, String) -> Node -> Option String
-short-form name attributes inside =
-  let one = Element { at = 0, name, attributes, inside, around = [] }
-  in case name of
-    "select" | has private-mark one -> Some ("… of \"" <> string/join (map (\(_, words) -> words) (options one)) "\", \"" <> "\"")
-    _ | has private-mark one -> Some "…"
-    "button" -> Some ("[" <> own-name one <> "]")
-    "a" | has "href" one -> Some ("<" <> own-name one <> ">")
-    "img" -> Some (maybe "" identity (given "alt" one))
-    "textarea" -> Some ("\"" <> value one <> "\"")
-    "select" -> Some ("\"" <> string/join (map (\(_, words) -> words) (chosen one)) "\", \"" <> "\"")
-    "input" -> Some (case kind one of
-      "checkbox" -> if is-ticked one then "[x]" else "[ ]"
-      "radio" -> if is-ticked one then "(x)" else "( )"
-      "submit" -> "[" <> own-name one <> "]"
-      "button" -> "[" <> own-name one <> "]"
-      "reset" -> "[" <> own-name one <> "]"
-      "image" -> "[" <> own-name one <> "]"
-      _ -> "\"" <> value one <> "\"")
-    _ -> None
+-- Buttons, links and fields as one word each, by their numbers. The values of some fields are left
+-- out.
+short-forms: (is-left-out: Element -> Bool) -> List Element -> List (Nat, String)
+short-forms is-left-out = filter-map (\one -> map (\words -> (one.at, words)) (short-form (is-left-out one) one))
+
+short-form: (is-left-out: Bool) -> Element -> Option String
+short-form is-left-out one = case one.name of
+  "select" | is-left-out -> Some ("… of \"" <> string/join (map (\(_, words) -> words) (options one)) "\", \"" <> "\"")
+  _ | is-left-out -> Some "…"
+  "button" -> Some ("[" <> own-name one <> "]")
+  "a" | has "href" one -> Some ("<" <> own-name one <> ">")
+  "img" -> Some (maybe "" identity (given "alt" one))
+  "textarea" -> Some ("\"" <> value one <> "\"")
+  "select" -> Some ("\"" <> string/join (map (\(_, words) -> words) (chosen one)) "\", \"" <> "\"")
+  "input" -> Some (case kind one of
+    "checkbox" -> if is-ticked one then "[x]" else "[ ]"
+    "radio" -> if is-ticked one then "(x)" else "( )"
+    "submit" -> "[" <> own-name one <> "]"
+    "button" -> "[" <> own-name one <> "]"
+    "reset" -> "[" <> own-name one <> "]"
+    "image" -> "[" <> own-name one <> "]"
+    _ -> "\"" <> value one <> "\"")
+  _ -> None
 
 -- Names
 
 -- | The type of an `input` or a `button`.
 kind: Element -> String
-kind one = case (one.name, map lower-case (given "type" one)) of
+kind one = case (one.name, map scan/string-downcase-ascii (given "type" one)) of
   ("button", Some "button") -> "button"
   ("button", Some "reset") -> "reset"
   ("button", _) -> "submit"
   (_, Some "") -> "text"
   (_, Some other) -> other
   _ -> "text"
-
-lower-case: String -> String
-lower-case words = string/pack (map (\c -> if c >= 'A' && c <= 'Z' then maybe c identity (lookup c capitals) else c) (string/unpack words))
-
-capitals: List (Char, Char)
-capitals = zip (string/unpack "ABCDEFGHIJKLMNOPQRSTUVWXYZ") (string/unpack "abcdefghijklmnopqrstuvwxyz")
 
 -- | The name of an element from its own attributes or content.
 own-name: Element -> String
@@ -330,7 +350,7 @@ called name all candidates =
     wanted = joined-words name
     named = map (\one -> (name-of all one, one)) candidates
     exact = filter (\(words, _) -> words == wanted) named
-    close = filter (\(words, _) -> length-nat (split wanted words) > 1) named
+    close = filter (\(words, _) -> wanted /= "" && scan/string-contains wanted words) named
   in map (\(_, one) -> one) (if is-empty exact then close else exact)
 
 -- | Everything that can be clicked. If a link is inside another element that can be clicked, only
@@ -392,10 +412,12 @@ labelled label wanted all candidates =
 listed: List String -> String
 listed names = if is-empty names then "" else ". There's " <> string/join (map (\name -> "“" <> name <> "”") (nub names)) ", "
 
+-- | The value of a field. For a select field, it's the value of the selected option.
 value: Element -> String
-value one = case (given typed-mark one, one.name) of
-  (Some words, _) -> words
+value one = case (one.entry, one.name) of
+  (Some (Text words), _) -> words
   (_, "textarea") -> raw-text one.inside
+  (_, "select") -> string/join (map (\(each, _) -> each) (chosen one)) ", "
   _ -> maybe "" identity (given "value" one)
 
 -- | All characters, including those that aren't visible.
@@ -412,16 +434,16 @@ raw-pieces nodes found = case nodes of
 
 -- | Whether a checkbox is currently checked, or a radio button selected.
 is-ticked: Element -> Bool
-is-ticked one = case given ticked-mark one of
-  Some state -> state == "yes"
-  None -> has "checked" one
+is-ticked one = case one.entry of
+  Some (Ticked state) -> state
+  _ -> has "checked" one
 
 -- | The options of a select field, each with its value and its text.
 options: Element -> List (String, String)
 options one = map (\each -> (option-value each, text-of each.inside)) (options-in one)
 
 options-in: Element -> List Element
-options-in one = filter (\each -> each.name == "option") (elements one.inside)
+options-in one = filter (\each -> each.name == "option") (elements (untouched one.inside))
 
 option-value: Element -> String
 option-value one = maybe (text-of one.inside) identity (given "value" one)
@@ -429,8 +451,8 @@ option-value one = maybe (text-of one.inside) identity (given "value" one)
 -- The options that are currently selected. In a select field with a single line, there is always
 -- one.
 chosen: Element -> List (String, String)
-chosen one = case (given typed-mark one, filter (\each -> has "selected" each) (options-in one), options one) of
-  (Some words, _, all) -> filter (\(value, _) -> value == words) all
+chosen one = case (one.entry, filter (\each -> has "selected" each) (options-in one), options one) of
+  (Some (Chosen values), _, all) -> filter (\(value, _) -> elem value values) all
   (_, [], first : _) | not (has "multiple" one) -> [first]
   (_, [], _) -> []
   (_, some, _) -> map (\each -> (option-value each, text-of each.inside)) (if has "multiple" one then some else take 1 (reverse some))
@@ -513,7 +535,7 @@ sent button name one = case (one.name, kind one) of
 targets: List Element -> (form: Element) -> (last: Option String) -> List (String, String)
 targets all form last =
   let
-    is-open = \one -> maybe False (\mark -> mark /= "0") (given new-mark one) && maybe False (\bound -> bound.at == form.at) (nearest (has "phx-change") one)
+    is-open = \one -> is-some one.change && one.change /= Some Repeated && maybe False (\bound -> bound.at == form.at) (nearest (has "phx-change") one)
     names = nub (filter-map (\one -> if is-open one then Some (maybe "" identity (given "name" one)) else None) (form-fields all form))
   in map (\name -> ("_target", name)) (append (filter (\name -> Some name /= last) names) (maybe [] (\name -> [name]) last))
 
@@ -534,80 +556,71 @@ is-blank all form one = case (one.name, kind one) of
 all-blank: List String -> Bool
 all-blank values = not (any (\value -> value /= "") values)
 
--- | The page without the values of form fields, which are different for each person. The options of
--- select fields are kept. A field with a `phx-change` is also treated as a form field. The values
--- of all other fields, such as a checkbox for a completed task, are the same for everybody and are
--- kept.
-emptied: Node -> Node
-emptied tree =
-  let
-    all = elements tree
-    theirs = map (\one -> one.at) (filter (\one -> is-field one && (is-some (form-of all one) || is-some (nearest (has "phx-change") one))) all)
-  in marked private-mark theirs tree
-
-marked: (mark: String) -> List Nat -> Node -> Node
-marked mark some nodes = case nodes of
-  HtmlElement name attributes inside next ->
-    HtmlElement name (if elem (number-in attributes) some then (mark, "") : attributes else attributes) (marked mark some inside) (marked mark some next)
-  HtmlText words next -> HtmlText words (marked mark some next)
-  HtmlComment words next -> HtmlComment words (marked mark some next)
-  HtmlDoctypeNode name public system next -> HtmlDoctypeNode name public system (marked mark some next)
-  HtmlNodesEnd -> HtmlNodesEnd
-
 -- Changes by people
 
 -- | Type into a field, in place of the current value.
-typed: (at: Nat) -> String -> Node -> Node
-typed at words tree = changed at (with-new typed-mark words) (focused at tree)
-
-with-new: (mark: String) -> (state: String) -> List (String, String) -> List (String, String)
-with-new mark state attributes = with-attribute new-mark "" (with-attribute own-mark "" (with-attribute mark state attributes))
+typed: (at: Nat) -> String -> Screen -> Screen
+typed at words screen = entered (Text words) (focused at screen) at
 
 -- | Check or uncheck a box. If a radio button is selected, the others of its group in the same form
 -- are unselected.
-ticked: (at: Nat) -> Bool -> Node -> Node
-ticked at state tree =
+ticked: (at: Nat) -> Bool -> Screen -> Screen
+ticked at state screen =
   let
-    all = elements tree
+    all = elements screen
     others = maybe [] (\one -> filter (\other -> other.at /= at) (together all one)) (find (\one -> one.at == at) all)
-    without = foldl (\now other -> changed other.at (with-new ticked-mark "no") now) tree others
-  in changed at (with-new ticked-mark (if state then "yes" else "no")) (focused at without)
+  in entered (Ticked state) (foldl (entered (Ticked False)) (focused at screen) (map (\one -> one.at) others)) at
 
 -- | Select an option of a select field by its value.
-picked: (at: Nat) -> (value: String) -> Node -> Node
-picked at value tree = changed at (with-new typed-mark value) (focused at tree)
+picked: (at: Nat) -> (value: String) -> Screen -> Screen
+picked at value screen = entered (Chosen [value]) (focused at screen) at
 
--- | The event with the latest changes in these fields is waiting for a connection. `mark`
--- identifies this event.
-awaiting: (mark: String) -> List Element -> Node -> Node
-awaiting mark them tree = foldl (\now one -> changed one.at (with-attribute new-mark mark) now) tree them
+entered: Entry -> Screen -> (at: Nat) -> Screen
+entered entry screen at = Screen { ..screen, entries = put at entry screen.entries, changes = put at Unanswered screen.changes, theirs = at : screen.theirs }
+
+put: Nat -> a -> List (Nat, a) -> List (Nat, a)
+put at one all = (at, one) : without at all
+
+without: Nat -> List (Nat, a) -> List (Nat, a)
+without at = filter (\(other, _) -> other /= at)
+
+-- | The event with this number, with the latest changes in these fields, is waiting for a connection.
+awaiting: (number: Nat) -> List Element -> Screen -> Screen
+awaiting number them screen = Screen { ..screen, changes = foldl (\now one -> put one.at (Waiting number) now) screen.changes them }
 
 -- | The server has responded to an event with the values of these fields. `later` contains the
--- marks of events with newer changes to which it hasn't responded yet.
-answered: (later: List String) -> List Element -> Node -> Node
-answered later them tree = foldl (\now one ->
-  changed one.at (\attributes -> filter (\(name, _) -> name /= new-mark) attributes) now) tree
-  (filter (\one -> maybe False (\mark -> not (among mark later)) (given new-mark one)) them)
+-- numbers of events with newer changes to which it hasn't responded yet.
+answered: (later: List Nat) -> List Element -> Screen -> Screen
+answered later them screen =
+  let is-later = \change -> any (\number -> change == Waiting number) later
+  in Screen { ..screen, changes = filter (\(at, change) -> is-later change || not (is-in at them)) screen.changes }
+
+is-in: Nat -> List Element -> Bool
+is-in at them = any (\one -> one.at == at) them
 
 -- | The server has responded to a form with these fields. The field with the focus is then also
 -- displayed with the value from the server, until somebody types in it again.
-form-answered: List Element -> Node -> Node
-form-answered them tree = foldl (\now one -> changed one.at (with-attribute focus-mark "sent") now)
-  (answered [] them tree) (filter (has focus-mark) them)
+form-answered: List Element -> Screen -> Screen
+form-answered them screen = Screen { ..(answered [] them screen)
+  , focus = map (\focus -> if is-in focus.field them then Focus { ..focus, is-sent = True } else focus) screen.focus }
 
 -- | Move the focus to this field. Text that is being typed there isn't changed by the client
 -- script.
-focused: (at: Nat) -> Node -> Node
-focused at tree = changed at (\attributes -> with-attribute focus-mark "" attributes) (unfocused tree)
+focused: (at: Nat) -> Screen -> Screen
+focused at screen = Screen { ..(unfocused screen), focus = Some (Focus { field = at, is-sent = False }) }
 
 -- | Remove the focus from a field. If the server has responded to an event with the text, the field
 -- is displayed with the value from the server from now on.
-unfocused: Node -> Node
-unfocused tree = case find (\one -> has focus-mark one) (elements tree) of
-  Some one ->
-    let gone = if is-text one && not (has new-mark one) && has-given one && not (is-own one) then [focus-mark, typed-mark] else [focus-mark]
-    in changed one.at (\attributes -> filter (\(name, _) -> not (among name gone)) attributes) tree
-  None -> tree
+unfocused: Screen -> Screen
+unfocused screen =
+  let is-answered = \one -> is-focused screen.focus one && is-text one && is-none one.change && has-given one && not (is-ignored one)
+  in case find is-answered (elements screen) of
+    Some one -> Screen { ..screen, focus = None, entries = without one.at screen.entries }
+    None -> Screen { ..screen, focus = None }
+
+-- | Whether this element has the focus.
+is-focused: Option Focus -> Element -> Bool
+is-focused focus one = map (.field) focus == Some one.at
 
 -- Whether people type in this field
 is-text: Element -> Bool
@@ -622,19 +635,12 @@ is-line one = is-text one && one.name == "input" && not (among (kind one) ["rang
 has-given: Element -> Bool
 has-given one = one.name /= "input" || has "value" one
 
-is-own: Element -> Bool
-is-own one = is-some (nearest (\each -> given "phx-update" each == Some "ignore") one)
+-- Whether an element is inside one that isn't changed by updates, or is one itself.
+is-ignored: Element -> Bool
+is-ignored one = is-some (nearest has-ignore one)
 
--- Change the attributes of one element.
-changed: Nat -> (List (String, String) -> List (String, String)) -> Node -> Node
-changed at change nodes = case nodes of
-  HtmlElement name attributes inside next ->
-    if number-in attributes == at then HtmlElement name (change attributes) inside next
-      else HtmlElement name attributes (changed at change inside) (changed at change next)
-  HtmlText words next -> HtmlText words (changed at change next)
-  HtmlComment words next -> HtmlComment words (changed at change next)
-  HtmlDoctypeNode name public system next -> HtmlDoctypeNode name public system (changed at change next)
-  HtmlNodesEnd -> HtmlNodesEnd
+has-ignore: Element -> Bool
+has-ignore one = given "phx-update" one == Some "ignore"
 
 -- | The new version of a page, with everything that is kept from the previous one, according to the
 -- rules in `client/live.js`. `is-answer` is whether this version is the response to an event of
@@ -645,62 +651,68 @@ changed at change nodes = case nodes of
 -- After that, a text that differs from the server's is kept while the field has the focus and the
 -- form hasn't been sent, or if there is no `value` for it in the new version. An element with
 -- `phx-update="ignore"` isn't changed.
-patched: (is-answer: Bool) -> (before: Node) -> (after: Node) -> Node
+patched: (is-answer: Bool) -> (before: Screen) -> (after: Screen) -> Screen
 patched is-answer before after =
   let
     olds = elements before
-    is-marked = \one -> any (\mark -> has mark one) [typed-mark, ticked-mark, focus-mark]
-    kept = filter (\one -> is-marked one || given "phx-update" one == Some "ignore") olds
-  in with-hidden olds (with-own is-answer olds (foldl (\tree old -> carried olds old tree) after kept))
+    content = foldl (with-ignored olds) after.content (filter has-ignore olds)
+    news = elements (untouched content)
+    kept = foldl (carried before.focus olds news) (untouched content) (filter (\one -> is-some one.entry || is-focused before.focus one) olds)
+  in with-hidden olds (with-theirs is-answer olds kept)
 
-carried: (olds: List Element) -> Element -> Node -> Node
-carried olds old tree =
-  let news = elements tree
-  in case counterpart olds old news of
-    None -> tree
-    Some new -> if given "phx-update" old == Some "ignore" then page-again (swapped new.at old tree)
-      else
-        let
-          is-typing = given focus-mark old == Some "" && content old /= content (without-marks old)
-          keeps-text = is-text old && (is-typing || not (has-given new))
-          is-heard = is-some (nearest (has "phx-change") new)
-          is-new = has new-mark old && can-keep old new && (keeps-text || is-heard || is-same olds old news new)
-          marks = concat
-            [mark-of focus-mark old
-            , if is-new then mark-of new-mark old else []
-            , if is-new || keeps-text then append (mark-of typed-mark old) (mark-of ticked-mark old) else []
-            ]
-        in changed new.at (\attributes -> append marks attributes) tree
+-- Everything inside an element with `phx-update="ignore"` stays as it was.
+with-ignored: (olds: List Element) -> Node -> Element -> Node
+with-ignored olds content old = case counterpart olds old (elements (untouched content)) of
+  Some new -> with-numbers (swapped new.at old content)
+  None -> content
 
--- Mark the fields of this person in the new version. This is only relevant for fields that are sent
+-- Add what somebody has done with a field to the new version.
+carried: Option Focus -> (olds: List Element) -> (news: List Element) -> Screen -> Element -> Screen
+carried focus olds news screen old = case counterpart olds old news of
+  None -> screen
+  Some new ->
+    let
+      is-typing = focus == Some (Focus { field = old.at, is-sent = False }) && content old /= content (from-server old)
+      keeps-text = is-text old && (is-typing || not (has-given new))
+      is-heard = is-some (nearest (has "phx-change") new)
+      keeps-change = can-keep old new && (keeps-text || is-heard || is-same olds old news new)
+      stays = is-ignored old
+    in Screen { ..screen
+      , entries = with-some new.at (if stays || keeps-text || (is-some old.change && keeps-change) then old.entry else None) screen.entries
+      , changes = with-some new.at (if stays || keeps-change then old.change else None) screen.changes
+      , focus = if is-focused focus old then map (\one -> Focus { ..one, field = new.at }) focus else screen.focus }
+
+with-some: Nat -> Option a -> List (Nat, a) -> List (Nat, a)
+with-some at found all = maybe all (\one -> (at, one) : all) found
+
+-- Add the fields of this person in the new version. This is only relevant for fields that are sent
 -- again after a reconnection.
-with-own: (is-answer: Bool) -> (olds: List Element) -> Node -> Node
-with-own is-answer olds tree =
+with-theirs: (is-answer: Bool) -> (olds: List Element) -> Screen -> Screen
+with-theirs is-answer olds screen =
   let
-    news = elements tree
+    news = elements screen
     before = filter is-sent-again olds
     now = filter is-sent-again news
-    is-theirs = \one -> has new-mark one || (case counterpart now one before of
+    are-theirs = \one -> is-some one.change || (case counterpart now one before of
       None -> is-answer
       Some old -> can-keep old one
-        && (if given-content news one == given-content olds old then has own-mark old else is-answer))
-  in case filter is-theirs now of
-    [] -> tree
-    some -> marked own-mark (map (\one -> one.at) some) tree
+        && (if given-content news one == given-content olds old then old.is-theirs else is-answer))
+  in Screen { ..screen, theirs = append (map (.at) (filter are-theirs now)) screen.theirs }
 
 -- | The value of a hidden field isn't updated while there is a change to which the server hasn't
 -- responded in another field anywhere inside the same parent element. Otherwise, the value is that
 -- from the server.
-with-hidden: (olds: List Element) -> Node -> Node
-with-hidden olds tree =
+with-hidden: (olds: List Element) -> Screen -> Screen
+with-hidden olds screen =
   let
-    news = elements tree
-    open = concat-map (\one -> map (\each -> each.at) one.around) (filter (\one -> is-field one && has new-mark one && is-some (nearest (has "phx-change") one)) news)
+    news = elements screen
+    open = concat-map (\one -> map (\each -> each.at) one.around) (filter (\one -> is-field one && is-some one.change && is-some (nearest (has "phx-change") one)) news)
     is-open = \one -> maybe False (\parent -> elem parent.at open) (head one.around)
-  in foldl (\now one -> case () of
-    _ | is-open one -> maybe now (\old -> if can-keep old one then changed one.at (with-attribute typed-mark (value old)) now else now) (counterpart news one olds)
-    _ | has typed-mark one -> changed one.at (\attributes -> filter (\(name, _) -> name /= typed-mark) attributes) now
-    _ -> now) tree (filter is-hidden-field news)
+    entries = foldl (\now one -> case counterpart news one olds of
+      Some old | is-open one -> if can-keep old one then put one.at (Text (value old)) now else now
+      None | is-open one -> now
+      _ -> without one.at now) screen.entries (filter is-hidden-field news)
+  in Screen { ..screen, entries }
 
 is-hidden-field: Element -> Bool
 is-hidden-field one = one.name == "input" && kind one == "hidden"
@@ -729,17 +741,21 @@ can-keep old new = kind new == kind old && (is-text old || given "value" new == 
 -- | The new version of a page after a reconnection. The server starts again with the initial state,
 -- so the values that somebody has entered are kept in forms with a `phx-change`, and in the fields
 -- of the events in `coming`.
-rejoined: (coming: List Element) -> (before: Node) -> (after: Node) -> Node
+rejoined: (coming: List Element) -> (before: Screen) -> (after: Screen) -> Screen
 rejoined coming before after =
   let
     olds = elements before
     bound = filter (\one -> is-some (nearest (has "phx-change") one)) olds
     first = patched False (answered [] bound before) after
-    is-kept = \one -> has own-mark one && (is-sent-again one || any (\other -> other.at == one.at) coming)
-  in with-hidden olds (foldl (\tree old -> case counterpart olds old (elements tree) of
+    news = elements first
+    is-kept = \one -> one.is-theirs && (is-sent-again one || is-in one.at coming)
+  in with-hidden olds (foldl (\now old -> case counterpart olds old news of
     Some new | can-keep old new ->
-      changed new.at (\attributes -> append (if is-field old && can-have old new then content-marks old else if has own-mark old then [(own-mark, "")] else []) attributes) tree
-    _ -> tree) first (filter is-kept bound))
+      let known = Screen { ..now, theirs = new.at : now.theirs }
+      in if is-field old && can-have old new
+        then Screen { ..known, entries = put new.at (entry-of old) now.entries, changes = put new.at (maybe Repeated identity old.change) now.changes }
+        else known
+    _ -> now) first (filter is-kept bound))
 
 -- Whether a field is sent to the server again after a reconnection. The value of a hidden field can
 -- also be the result of an event.
@@ -755,34 +771,36 @@ is-recovered one = one.name == "form" && has "phx-change" one
 can-have: (old: Element) -> (new: Element) -> Bool
 can-have old new = old.name /= "select" || is-empty (filter (\one -> not (among one (map (\(each, _) -> each) (options new)))) (content old))
 
-content-marks: Element -> List (String, String)
-content-marks one =
-  append [(if is-box one then ticked-mark else typed-mark, string/concat-all (content one)), (new-mark, maybe "0" identity (given new-mark one))] (mark-of own-mark one)
+-- The current content of a field as if somebody had entered it.
+entry-of: Element -> Entry
+entry-of one = case one.name of
+  "select" -> Chosen (content one)
+  _ -> if is-box one then Ticked (is-ticked one) else Text (value one)
 
 -- | The forms that are sent again after a reconnection: each form of the previous version with
 -- values that differ from those on the server, the same form in the new version, and its fields.
 -- These are the fields of the previous version if some of them don't exist in the new one, such as
 -- a line that somebody has added, or options that depend on another choice, and also if the form
 -- was marked as unsaved.
-unsent: (before: Node) -> (now: Node) -> List (Element, Element, List (String, String))
+unsent: (before: Screen) -> (now: Screen) -> List (Element, Element, List (String, String))
 unsent before now =
   let
     olds = elements before
     news = elements now
     is-lost = \old -> maybe True (\new -> content new /= content old) (counterpart olds old news)
-    is-different = \old -> maybe False (\new -> content new /= content (without-marks new)) (counterpart olds old news)
+    is-different = \old -> maybe False (\new -> content new /= content (from-server new)) (counterpart olds old news)
   in filter-map (\form -> do
     there <-? counterpart olds form news
     let
-      theirs = filter (\one -> has own-mark one && is-sent-again one && belongs olds form one) olds
+      theirs = filter (\one -> one.is-theirs && is-sent-again one && belongs olds form one) olds
       with-targets = \found -> append found (targets olds form None)
     if given "phx-unsaved" form == Some "yes" || any is-lost theirs then Some (form, there, with-targets (form-data olds form None))
       else if any is-different theirs then Some (form, there, with-targets (form-data news there None))
       else None) (filter is-recovered olds)
 
--- An element with the values from the server
-without-marks: Element -> Element
-without-marks one = Element { ..one, attributes = filter (\(name, _) -> not (among name [typed-mark, ticked-mark])) one.attributes }
+-- An element with the value from the server
+from-server: Element -> Element
+from-server one = Element { ..one, entry = None }
 
 -- Whether a change by a person can be kept, because the value from the server is the same in the
 -- new version of the field as in the previous one.
@@ -797,16 +815,6 @@ given-content all one = case (one.name, kind one) of
   ("input", "checkbox") -> if has "checked" one then ["yes"] else []
   ("input", "radio") -> map (\other -> maybe "on" identity (given "value" other)) (filter (\other -> has "checked" other) (together all one))
   _ -> [maybe "" identity (given "value" one)]
-
-mark-of: String -> Element -> List (String, String)
-mark-of mark one = case given mark one of
-  Some state -> [(mark, state)]
-  None -> []
-
--- Number the elements again. Those from the previous version still have their old numbers.
-page-again: Node -> Node
-page-again tree = case numbered tree 0 of
-  (counted, _) -> counted
 
 -- Replace an element with one from the previous version.
 swapped: Nat -> Element -> Node -> Node

@@ -67,7 +67,7 @@ maratus test
 ok      everybody sees a vote
 ok      everybody can add something, but only once
 ok      two votes at the same moment both count
-ok      every list is up to date (all 366 states up to 3 steps)
+ok      every list is up to date (all 351 states up to 3 steps)
 4 passed
 ```
 

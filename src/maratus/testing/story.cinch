@@ -19,11 +19,8 @@ import data/list (concat, length-nat)
 import data/string as string
 import effect/stm (STM)
 import effect/test (Fail, Pass)
-import text/html/document (Node)
 import text/http as http
 import text/http (WireRequest, WireResponse)
-import text/hex as hex
-import text/sha256 as sha256
 import text/show (nat-to-string)
 import text/url (query-escape-text)
 
@@ -38,8 +35,8 @@ import maratus/live as live
 import maratus/serve (Answer, FromFile, Live, News, Reply, Telling, failure-response)
 import maratus/testing (Test)
 import maratus/testing/page (
-  Element, Spot, answered, at-spot, awaiting, boxes, called, default-button, described, elements,
-  focused, form-answered, field-data, form-data, form-fields, form-of, given, has, is-off,
+  Element, Screen, Spot, answered, at-spot, awaiting, boxes, called, default-button, described,
+  elements, focused, form-answered, field-data, form-data, form-fields, form-of, given, has, is-off,
   is-same-choice, is-submit, joined-words, labelled, matching, missing, name-of, nearest, options,
   patched, picked, rejoined, spot, targets, text-of, ticked, together, typed, unfocused, unsent,
   usable, with-hidden
@@ -103,7 +100,7 @@ data Tab
   | Other-site String
   | Showing Open
 
-data Open = { address: String, status: Nat, tree: Node, live: Option Connected }
+data Open = { address: String, status: Nat, screen: Screen, live: Option Connected }
 
 -- | A live page. `waiting` contains the changes since the connection was lost, or None as long as
 -- there is one.
@@ -113,10 +110,10 @@ data Connected = {
   waiting: Option (List Waiting),
 }
 
--- | An event of a form, or of a field with a `phx-change` of its own. The fields that were changed
--- just before it are marked with `mark`. For a form that's sent again it's "again", which isn't the
--- mark of any field.
-data Waiting = { about: Spot, mark: String, event: Event }
+-- | An event of a form, or of a field with a `phx-change` of its own. The number is the one that was
+-- given to `awaiting` with the fields that were changed just before it. A form that's sent again
+-- after a reconnection doesn't have one.
+data Waiting = { about: Spot, number: Option Nat, event: Event }
 
 -- Stories
 
@@ -183,7 +180,7 @@ quoted words = "\"" <> words <> "\""
 -- | The page that somebody has open, as lines of text.
 shown-world: (who: String) -> World -> List String
 shown-world who now = case tab-of who now of
-  Showing open -> (who <> " sees this at " <> open.address <> ":") : map (\line -> "  " <> line) (described open.tree)
+  Showing open -> (who <> " sees this at " <> open.address <> ":") : map (\line -> "  " <> line) (described open.screen)
   Other-site address -> [who <> " is at " <> address <> ", which is another site."]
   Empty -> [who <> " has no page open."]
 
@@ -232,26 +229,26 @@ with-page place now act =
 -- | The same with the elements in the part of the page for this step.
 with-part: Place -> World -> (Person -> Open -> List Element -> List Element -> [IO, STM] Outcome) -> [IO, STM] Outcome
 with-part place now act = with-page place now (\one open -> do
-  let all = elements open.tree
-  case narrowed (reverse place.parts) open.tree all of
+  let all = elements open.screen
+  case narrowed (reverse place.parts) open.screen all of
     Err why -> Impossible why
     Ok part -> act one open all part)
 
 -- The elements that are in all of these parts, each inside the one before
-narrowed: List Part -> Node -> List Element -> Result String (List Element)
-narrowed parts tree now = case parts of
+narrowed: List Part -> Screen -> List Element -> Result String (List Element)
+narrowed parts screen now = case parts of
   [] -> Ok now
   part : rest -> do
-    found <-? part-in part tree now
-    narrowed rest tree (filter (\each -> is-in found each || any (is-in found) each.around) now)
+    found <-? part-in part screen now
+    narrowed rest screen (filter (\each -> is-in found each || any (is-in found) each.around) now)
 
 is-in: List Element -> Element -> Bool
 is-in some one = any (\each -> each.at == one.at) some
 
-part-in: Part -> Node -> List Element -> Result String (List Element)
-part-in part tree now = case part of
+part-in: Part -> Screen -> List Element -> Result String (List Element)
+part-in part screen now = case part of
   Within selector -> do
-    found <-? matching selector tree
+    found <-? matching selector screen
     case filter (is-in now) found of
       [] -> Err ("there's nothing for " <> quoted selector)
       some -> Ok some
@@ -282,7 +279,7 @@ offers: (who: String) -> World -> List Step
 offers who now = case tab-of who now of
   Showing open ->
     let
-      all = elements open.tree
+      all = elements open.screen
       names = map (\one -> name-of all one) (filter (\one -> not (is-off one) && is-live-now open one) (usable all))
     in map (\(name, number) -> person who [if count name names == 1 then click name else click-nth name number]) (with-turns names [])
   _ -> []
@@ -309,12 +306,12 @@ with-turns names before = case names of
 is-connected: Open -> Bool
 is-connected open = is-some open.live && is-none (lost open)
 
--- | A digest of the current state: the content of all open pages, and the content that they would
--- have after loading them again. Two states with the same digest are treated as the same.
+-- | The current state as a text: digests of all open pages, and of the same pages after loading them
+-- again. Two states with the same text are treated as the same.
 look: World -> [IO, STM] String
 look now = do
   there <- each (seen-by now) now.people
-  hex/encode (sha256/sum (string/to-bytes (string/join there "\n\n")))
+  string/join there "\n\n"
 
 seen-by: World -> Person -> [IO, STM] String
 seen-by now one = case one.tab of
@@ -323,9 +320,9 @@ seen-by now one = case one.tab of
   Showing open -> do
     fresh <- renewed now one open
     string/join (concat
-      [ [one.name, open.address, if is-connected open then "connected" else "", seen/exact open.tree]
+      [ [one.name, open.address, if is-connected open then "connected" else "", seen/digest open.screen]
       , map (\one -> one.event.name <> "?" <> url-encoded one.event.fields) (maybe [] identity (lost open))
-      , either (\why -> [why]) (\other -> [other.address, seen/exact other.tree]) fresh ]) "\n"
+      , either (\why -> [why]) (\other -> [other.address, seen/digest other.screen]) fresh ]) "\n"
 
 -- The page of this person as it would be after loading it again
 renewed: World -> Person -> Open -> [IO, STM] Result String Open
@@ -358,12 +355,12 @@ load now one request left = do
       again <- live/begin shown
       case (first, again) of
         (Ok _, Ok session) -> Done (with-person ({ ..one, tab = Showing (Open
-          { address = http/req-request-uri request, status = 200, tree = drawn around session
+          { address = http/req-request-uri request, status = 200, screen = drawn around session
           , live = Some (Connected { session, around, waiting = None }) }) }) now)
         (Err why, _) -> arrive now one request (failure-response around why) [] left
         (_, Err why) -> arrive now one request (failure-response around why) [] left
 
-drawn: (String -> Html -> Html) -> Session -> Node
+drawn: (String -> Html -> Html) -> Session -> Screen
 drawn around session = seen/page (html-string (around (live/title session) (live/html session)))
 
 arrive: World -> Person -> WireRequest -> WireResponse -> List Message -> (left: Nat) -> [IO, STM] Outcome
@@ -375,7 +372,7 @@ arrive now given-person request response messages left = do
   let there = somebody one.name heard
   case leads-to address response of
     Here -> Done (with-person ({ ..there, tab = Showing (Open
-      { address, status = http/resp-status response, tree = tree-of response, live = None }) }) heard)
+      { address, status = http/resp-status response, screen = screen-of response, live = None }) }) heard)
     Away place -> Done (with-person ({ ..there, tab = Other-site place }) heard)
     To next ->
       if left == 0 then Wrong ("there are too many redirects, up to " <> address)
@@ -398,8 +395,8 @@ is-redirect status = elem status redirects
 redirects: List Nat
 redirects = [301, 302, 303, 307, 308]
 
-tree-of: WireResponse -> Node
-tree-of response =
+screen-of: WireResponse -> Screen
+screen-of response =
   let body = maybe "" identity (string/from-bytes (http/resp-body response))
   in case http/resp-header response "Content-Type" of
     Some kind | is-some (without-start "text/html" kind) -> seen/page body
@@ -439,13 +436,13 @@ with-cookie cookies header =
 -- | Send an event of a live page, and pass on the messages that follow from it. After a successful
 -- event, `settled` marks the fields that were sent with it as unchanged, because the server then
 -- has the same values. After a failure, the values that somebody has entered are kept.
-send: World -> Person -> Open -> (settled: Node -> Node) -> Event -> [IO, STM] Outcome
+send: World -> Person -> Open -> (settled: Screen -> Screen) -> Event -> [IO, STM] Outcome
 send now one open settled event = case open.live of
   Some live | is-none live.waiting -> do
     reaction <- live/react live.session event
     let
       is-done = reaction.failed == None
-      shown = shown-again is-done (if is-done then Open { ..open, tree = settled open.tree } else open) live reaction.session
+      shown = shown-again is-done (if is-done then Open { ..open, screen = settled open.screen } else open) live reaction.session
     after <- spread reaction.messages one.name 10 (with-person ({ ..one, tab = Showing shown }) now)
     case reaction.next of
       Stay -> Done after
@@ -455,7 +452,7 @@ send now one open settled event = case open.live of
 
 shown-again: (is-answer: Bool) -> Open -> Connected -> Session -> Open
 shown-again is-answer open live session =
-  Open { ..open, tree = patched is-answer open.tree (drawn live.around session), live = Some (Connected { ..live, session }) }
+  Open { ..open, screen = patched is-answer open.screen (drawn live.around session), live = Some (Connected { ..live, session }) }
 
 -- A link to a part of the page that's already open doesn't load anything.
 go-to: World -> Person -> Open -> (link: String) -> [IO, STM] Outcome
@@ -532,7 +529,7 @@ click-nth name number = deed ("click " <> quoted name <> " number " <> nat-to-st
 
 -- After a click, the focus isn't in the previous field any more.
 left-field: Open -> Open
-left-field open = Open { ..open, tree = unfocused open.tree }
+left-field open = Open { ..open, screen = unfocused open.screen }
 
 offered: List String -> String
 offered names = case names of
@@ -571,7 +568,7 @@ submitted now one open all form button =
       _ -> given name form
   in case (empty, in-live open (nearest (has "phx-submit") form)) of
     (_ : _, _) -> Impossible ("the form can't be submitted without " <> string/join (map quoted empty) " and ")
-    (_, Some bound) -> send now one open (\tree -> form-answered (form-fields all form) tree) (Event
+    (_, Some bound) -> send now one open (form-answered (form-fields all form)) (Event
       { name = maybe "" identity (given "phx-submit" bound), fields = concat [phx-values bound, data-given, targets all form None] })
     _ -> case (led-to open.address (maybe open.address identity (setting "action")), setting "method") of
       (_, Some "dialog") -> Done now
@@ -598,16 +595,16 @@ choose label option = deed ("choose " <> quoted label <> " " <> quoted option) (
     group = filter (\each -> boxes "radio" each && any (is-group-called label all) each.around) part
   case (lists, group) of
     (Ok list, _) -> case find (\(value, words) -> words == option || value == option) (options list) of
-      Some (value, _) -> change now one open all list (picked list.at value open.tree)
+      Some (value, _) -> change now one open all list (picked list.at value open.screen)
       None -> Impossible (quoted label <> " has no option " <> quoted option <> offered (map (\(_, words) -> words) (options list)))
     (Err why, []) -> Impossible why
     (_, _) -> case labelled option (boxes "radio") all group of
       Err why -> Impossible why
-      Ok button -> change now one open all button (ticked button.at True open.tree)))
+      Ok button -> change now one open all button (ticked button.at True open.screen)))
 
 is-group-called: String -> List Element -> Element -> Bool
 is-group-called label all one = case one.name of
-  "fieldset" -> any (\each -> each.name == "legend" && text-of each.inside == joined-words label) (elements one.inside)
+  "fieldset" -> any (\each -> each.name == "legend" && is-in each.around one && text-of each.inside == joined-words label) all
   _ -> given "role" one == Some "radiogroup" && name-of all one == joined-words label
 
 -- | Check a checkbox, or select a radio button. If it's already checked, no event is sent.
@@ -621,23 +618,23 @@ untick label = deed ("untick " <> quoted label) (\place now ->
   in-field place now label (boxes "checkbox") (\at -> ticked at False))
 
 -- Change the field with this label, if it's one of those that are wanted.
-in-field: Place -> World -> (label: String) -> (wanted: Element -> Bool) -> ((at: Nat) -> Node -> Node) -> [IO, STM] Outcome
+in-field: Place -> World -> (label: String) -> (wanted: Element -> Bool) -> ((at: Nat) -> Screen -> Screen) -> [IO, STM] Outcome
 in-field place now label wanted act = with-part place now (\one open all part ->
   case labelled label wanted all part of
     Err why -> Impossible why
     Ok field | is-off field -> Impossible (quoted label <> " is disabled")
     Ok field | has "readonly" field -> Impossible (quoted label <> " can only be read")
-    Ok field -> change now one open all field (act field.at open.tree))
+    Ok field -> change now one open all field (act field.at open.screen))
 
 -- | The page after somebody has changed a field. On a live page, an event is sent if the field or
 -- its form has a `phx-change`.
-change: World -> Person -> Open -> List Element -> Element -> Node -> [IO, STM] Outcome
-change now one open before field tree = do
+change: World -> Person -> Open -> List Element -> Element -> Screen -> [IO, STM] Outcome
+change now one open before field screen = do
   let
-    after = Open { ..open, tree }
-    all = elements tree
+    after = Open { ..open, screen }
+    all = elements screen
     now-field = maybe field identity (find (\each -> each.at == field.at) all)
-  if is-same-choice field now-field then Done (with-person ({ ..one, tab = Showing (Open { ..open, tree = focused field.at open.tree }) }) now)
+  if is-same-choice field now-field then Done (with-person ({ ..one, tab = Showing (Open { ..open, screen = focused field.at open.screen }) }) now)
     else case in-live open (nearest (has "phx-change") now-field) of
     None -> Done (with-person ({ ..one, tab = Showing after }) now)
     Some bound -> do
@@ -649,11 +646,11 @@ change now one open before field tree = do
         event = changing bound (maybe "" identity (given "phx-change" bound)) found
       case lost open of
         Some waiting ->
-          let mark = nat-to-string (length-nat waiting + 1)
+          let number = length-nat waiting + 1
           in Done (with-person ({ ..one, tab = Showing (Open
-            { ..after, tree = awaiting mark (together all now-field) tree
-            , live = map (\live -> Connected { ..live, waiting = Some (append waiting [Waiting { about = spot all about, mark, event }]) }) open.live }) }) now)
-        None -> send now one after (\before -> answered [] (fields-of all about) before) event
+            { ..after, screen = awaiting number (together all now-field) screen
+            , live = map (\live -> Connected { ..live, waiting = Some (append waiting [Waiting { about = spot all about, number = Some number, event }]) }) open.live }) }) now)
+        None -> send now one after (answered [] (fields-of all about)) event
 
 -- The fields whose values are part of an event of this form or this field
 fields-of: List Element -> Element -> List Element
@@ -668,8 +665,8 @@ changing bound name found = Event { name, fields = append (phx-values bound) fou
 -- | Press Enter in the field that was filled in last.
 enter: Step
 enter = deed "enter" (\place now -> with-page place now (\one open -> do
-  let all = elements open.tree
-  case find (has seen/focus-mark) all of
+  let all = elements open.screen
+  case find (seen/is-focused open.screen.focus) all of
     None -> Impossible (place.who <> " isn't in a field")
     Some field | field.name == "textarea" -> Impossible "Enter inserts a line break in this field"
     Some field -> case form-of all field of
@@ -705,18 +702,18 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
         case again of
           Ok session -> do
             let
-              olds = elements open.tree
-              first = rejoined (concat-map (fields-for olds) waiting) open.tree (drawn around session)
+              olds = elements open.screen
+              first = rejoined (concat-map (fields-for olds) waiting) open.screen (drawn around session)
               again = filter-map (\(form, there, values) ->
                 let about = spot olds form
                 in if any (\one -> one.about == about) waiting then None
-                  else Some (Waiting { about, mark = "again", event = changing there (maybe "" identity (given "phx-change" there)) values })) (unsent open.tree first)
+                  else Some (Waiting { about, number = None, event = changing there (maybe "" identity (given "phx-change" there)) values })) (unsent open.screen first)
               coming = append again waiting
               news = elements first
               asked = map (\one -> one.at) (concat-map (fields-for news) coming)
               -- For all other fields, the values on the server are the same as on the page.
-              tree = with-hidden olds (answered [] (filter (\one -> is-some (nearest (has "phx-change") one) && not (elem one.at asked)) news) first)
-              next = Open { ..open, tree, live = Some (Connected { session, around, waiting = None }) }
+              screen = with-hidden olds (answered [] (filter (\one -> is-some (nearest (has "phx-change") one) && not (elem one.at asked)) news) first)
+              next = Open { ..open, screen, live = Some (Connected { session, around, waiting = None }) }
             sent-again (with-person ({ ..one, tab = Showing next }) now) one.name open.address coming
           Err why | is-passing why -> Impossible "the page can't be displayed now"
           Err _ -> load now one (get open.address) 10
@@ -732,8 +729,8 @@ sent-again now who address events =
   let one = somebody who now
   in case (events, one.tab) of
     (first : rest, Showing open) | open.address == address -> do
-      let later = map (\each -> each.mark) rest
-      outcome <- send now one open (\tree -> answered later (fields-for (elements tree) first) tree) first.event
+      let later = filter-map (.number) rest
+      outcome <- send now one open (\screen -> answered later (fields-for (elements screen) first) screen) first.event
       case outcome of
         Done after -> sent-again after who address rest
         other -> other
@@ -757,7 +754,7 @@ judged words judge = deed words (\place now -> with-part place now (\_ open all 
 
 -- The text in the part of the page for this step
 part-text: Open -> List Element -> List Element -> String
-part-text open all part = if length-nat all == length-nat part then text-of open.tree
+part-text open all part = if length-nat all == length-nat part then text-of open.screen.content
   else string/join (map (\one -> text-of one.inside) (outermost part)) " "
 
 -- | Check that this text is on the page.
@@ -773,7 +770,7 @@ sees-no text = judged ("sees-no " <> quoted text) (\open all part ->
 -- | Check that the elements that match this CSS selector have exactly these texts, in this order.
 -- For fields, these are the values. `reads ".error" []` means that there are none.
 reads: (selector: String) -> (texts: List String) -> Step
-reads selector texts = judged ("reads " <> quoted selector <> " " <> listed texts) (\open _ part -> case matching selector open.tree of
+reads selector texts = judged ("reads " <> quoted selector <> " " <> listed texts) (\open _ part -> case matching selector open.screen of
   Err why -> Some why
   Ok found ->
     let there = map (\one -> if elem one.name with-values then seen/value one else text-of one.inside)
@@ -827,12 +824,10 @@ up-to-date = deed "up-to-date" (\place now -> with-part place now (\one open _ _
     Err why -> Wrong why))
 
 in-part: Place -> Open -> List String
-in-part place open =
-  let tree = seen/emptied open.tree
-  in case (place.parts, narrowed (reverse place.parts) tree (elements tree)) of
-    ([], _) -> described tree
-    (_, Ok part) -> concat-map (\one -> described one.inside) (outermost part)
-    _ -> []
+in-part place open = case (place.parts, narrowed (reverse place.parts) open.screen (elements open.screen)) of
+  ([], _) -> seen/shared open.screen [open.screen.content]
+  (_, Ok part) -> seen/shared open.screen (map (.inside) (outermost part))
+  _ -> []
 
 -- The first line that isn't the same
 different: List String -> List String -> String
