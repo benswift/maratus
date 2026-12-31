@@ -89,29 +89,32 @@ data Said
   -- | The expression in the braces of `size={3}`
   | Braces String
 
-#[diverges]
-found-from: String -> Bytes -> Nat -> List Found -> List Found
+found-from: String -> Bytes -> (at: Nat) -> List Found -> List Found
 found-from source raw at found =
   if at < bytes/len raw then
     let
       one = bytes/get raw at
       before-it = if at == 0 then 10 else byte raw (nat/saturating-sub at 1)
-      next = case () of
+      tag = case () of
         _ | before-it == 92 -> None
         _ | one == 60 -> tag-at source raw at
         _ | one == 123 -> expression-at source raw at
         _ | one == 105 && before-it == 10 -> import-at source raw at
         _ -> None
-    in case next of
-      Some tag -> found-from source raw (if tag.to > at then tag.to else at + 1) (tag : found)
-      None -> found-from source raw (at + 1) found
+      end = maybe 0 (\one -> one.to) tag
+      next = later (at + 1) end
+    in found-from source raw next (maybe found (_ : found) tag)
   else reverse found
+
+-- | The later one of two positions.
+later: (floor: Nat) -> Nat -> { place: Nat | floor <= place }
+later floor at = if floor <= at then at else floor
 
 tag-at: String -> Bytes -> Nat -> Option Found
 tag-at source raw at = case () of
   _ | is-capital (byte raw (at + 1)) ->
     let
-      end = name-end raw (at + 1)
+      end = while in-name raw (at + 1)
       name = string/slice-bytes source (at + 1) end
       (given, close) = given-from source raw end []
       broken = Found { from = at, to = end, tag = RawBroken ("<" <> name <> " isn't a valid tag. Write it as <" <> name <> " name=\"value\" />, or with \\< if it isn't a tag") }
@@ -121,8 +124,8 @@ tag-at source raw at = case () of
       _ -> broken)
   _ | byte raw (at + 1) == 47 && is-capital (byte raw (at + 2)) ->
     let
-      end = name-end raw (at + 2)
-      close = skip-space raw end
+      end = while in-name raw (at + 2)
+      close = while is-space raw end
     in if byte raw close == 62 then Some (Found { from = at, to = close + 1, tag = RawCloses (string/slice-bytes source (at + 2) end) }) else None
   _ -> None
 
@@ -140,10 +143,10 @@ import-at source raw at =
   if not (starts source at "import ") then None
   else
     let
-      quote = names-end raw (at + 7)
+      quote = while in-names raw (at + 7)
       close = quote-end raw (quote + 1) (byte raw quote)
       semicolon = if byte raw (close + 1) == 59 then close + 2 else close + 1
-      end = spaces-end raw semicolon
+      end = while is-gap raw semicolon
       names = scan/string-strip (string/slice-bytes source (at + 7) quote)
       is-one = is-quote (byte raw quote) && byte raw close == byte raw quote
         && (names == "" || scan/string-ends-with "from" names) && (byte raw end == 10 || byte raw end == 13 || end >= bytes/len raw)
@@ -151,40 +154,39 @@ import-at source raw at =
 
 -- | Attributes in the forms `name`, `name="value"`, `name='value'`, `name=value`, `name={value}`,
 -- `#id` and `.class`, and the position after the last one.
-#[diverges]
-given-from: String -> Bytes -> Nat -> List Given -> (List Given, Nat)
+given-from: String -> Bytes -> (at: Nat) -> List Given -> (List Given, Nat)
 given-from source raw from found =
+  let at = while is-space raw from
+  in case given-at source raw at of
+    Some (given, to) | from < bytes/len raw ->
+      let next = later (from + 1) to
+      in given-from source raw next (given : found)
+    _ -> (reverse found, at)
+
+-- | One attribute, and the position after it.
+given-at: String -> Bytes -> (at: Nat) -> Option (Given, Nat)
+given-at source raw at =
   let
-    at = skip-space raw from
     one = byte raw at
+    short = while in-bare raw (at + 1)
+    end = while in-name raw at
+    value = end + 1
+    open = byte raw value
+    text = \from to -> string/slice-bytes source from to
     named = \name value -> Given { name, at, value }
+    -- Up to a mark that has to be there, and past it
+    up-to = \close make -> if close < bytes/len raw then Some (named (text at end) (make (text (value + 1) close)), close + 1) else None
   in case () of
     _ | one == 35 || one == 46 ->
-      let end = bare-end raw (at + 1)
-      in if end == at + 1 then (reverse found, at)
-        else given-from source raw end (named (if one == 35 then "id" else "class") (Plain (Words (string/slice-bytes source (at + 1) end))) : found)
-    _ | not (in-name one) -> (reverse found, at)
+      if short == at + 1 then None
+        else Some (named (if one == 35 then "id" else "class") (Plain (Words (text (at + 1) short))), short)
+    _ | end == at -> None
+    _ | byte raw end /= 61 -> Some (named (text at end) (Plain (Flag True)), end)
+    _ | is-quote open -> up-to (quote-end raw (value + 1) open) (\words -> Plain (Words (html/unescape words)))
+    _ | open == 123 -> up-to (braces-end raw (value + 1) 0) Braces
     _ ->
-      let
-        end = name-end raw at
-        name = string/slice-bytes source at end
-        value = end + 1
-        open = byte raw value
-        words = \to -> html/unescape (string/slice-bytes source (value + 1) to)
-      in case () of
-        _ | byte raw end /= 61 -> given-from source raw end (named name (Plain (Flag True)) : found)
-        _ | is-quote open ->
-          let close = quote-end raw (value + 1) open
-          in if close >= bytes/len raw then (reverse found, close)
-            else given-from source raw (close + 1) (named name (Plain (Words (words close))) : found)
-        _ | open == 123 ->
-          let close = braces-end raw (value + 1) 0
-          in if close >= bytes/len raw then (reverse found, close)
-            else given-from source raw (close + 1) (named name (Braces (string/slice-bytes source (value + 1) close)) : found)
-        _ ->
-          let close = bare-end raw value
-          in if close == value then (reverse found, value)
-            else given-from source raw close (named name (Plain (bare (string/slice-bytes source value close))) : found)
+      let close = while in-bare raw value
+      in if close == value then None else Some (named (text at end) (Plain (bare (text value close))), close)
 
 -- | A value without quotes: a number, a boolean or a string.
 bare: String -> Content
@@ -275,46 +277,40 @@ is-quote one = one == 34 || one == 39
 is-space: Nat -> Bool
 is-space one = one == 32 || one >= 9 && one <= 13
 
+is-gap: Nat -> Bool
+is-gap one = one == 32 || one == 9
+
 -- Letters, digits and `-`, `.`, `:`, `_`, or a byte of a letter that isn't in ASCII
 in-name: Nat -> Bool
 in-name one = one >= 97 && one <= 122 || is-capital one || one >= 48 && one <= 58 || one == 45 || one == 46 || one == 95 || one >= 128
 
-name-end: Bytes -> Nat -> Nat
-name-end raw at = if at < bytes/len raw then (if in-name (bytes/get raw at) then name-end raw (at + 1) else at) else at
-
-skip-space: Bytes -> Nat -> Nat
-skip-space raw at = if at < bytes/len raw then (if is-space (bytes/get raw at) then skip-space raw (at + 1) else at) else at
-
-spaces-end: Bytes -> Nat -> Nat
-spaces-end raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if one == 32 || one == 9 then spaces-end raw (at + 1) else at
-  else at
-
-quote-end: Bytes -> Nat -> (quote: Nat) -> Nat
-quote-end raw at quote = if at < bytes/len raw then (if bytes/get raw at == quote then at else quote-end raw (at + 1) quote) else at
-
--- The characters that end an unquoted value, an ID or a class
-bare-end: Bytes -> Nat -> Nat
-bare-end raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if is-space one || is-quote one || one == 125 || one == 62 || one == 60 || one == 61 || one == 96 then at else bare-end raw (at + 1)
-  else at
-
 -- Names, commas, stars and braces, before the quote of an import
-names-end: Bytes -> Nat -> Nat
-names-end raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if in-name one || is-space one || one == 44 || one == 42 || one == 36 || one == 123 || one == 125 then names-end raw (at + 1) else at
-  else at
+in-names: Nat -> Bool
+in-names one = in-name one || is-space one || one == 44 || one == 42 || one == 36 || one == 123 || one == 125
 
--- | The position after the closing brace, skipping strings and nested braces.
-#[diverges]
-braces-end: Bytes -> Nat -> (depth: Nat) -> Nat
+-- An unquoted value, an ID or a class
+in-bare: Nat -> Bool
+in-bare one = not (is-space one || is-quote one || one == 125 || one == 62 || one == 60 || one == 61 || one == 96)
+
+-- | The first position from here on with a byte that fails the test, or the end.
+while: (holds: Nat -> Bool) -> Bytes -> (at: Nat) -> Nat
+while holds raw at =
+  if at < bytes/len raw && holds (bytes/get raw at) then while holds raw (at + 1) else at
+
+quote-end: Bytes -> (at: Nat) -> (quote: Nat) -> Nat
+quote-end raw at quote =
+  if at < bytes/len raw && bytes/get raw at /= quote then quote-end raw (at + 1) quote else at
+
+-- | The position of the closing brace, skipping strings and nested braces.
+braces-end: Bytes -> (at: Nat) -> (depth: Nat) -> Nat
 braces-end raw at depth = if at < bytes/len raw then
     let one = bytes/get raw at
     in case () of
-      _ | is-quote one || one == 96 -> braces-end raw (quote-end raw (at + 1) one + 1) depth
+      _ | is-quote one || one == 96 ->
+        let
+          close = quote-end raw (at + 1) one
+          next = later (at + 1) close
+        in braces-end raw (next + 1) depth
       _ | one == 123 -> braces-end raw (at + 1) (depth + 1)
       _ | one == 125 -> if depth == 0 then at else braces-end raw (at + 1) (nat/saturating-sub depth 1)
       _ -> braces-end raw (at + 1) depth
@@ -395,7 +391,7 @@ is-closed-off source = any (\start -> scan/string-starts-with start (scan/string
 
 -- | A paragraph, and the tags in it that apply to whole blocks: all of them if there is no other
 -- content, one that contains all of the other content, and those for which the opening or closing
--- tag is in another paragraph.
+-- tag is in another paragraph. Each step takes a tag away, which the compiler can't see.
 #[diverges]
 paragraph: Nat -> List (Piece Inline) -> Checked (List (Piece Node))
 paragraph line found =
@@ -410,7 +406,6 @@ paragraph line found =
       _ -> last-tags line pieces
     _ -> last-tags line pieces
 
-#[diverges]
 last-tags: Nat -> List (Piece Inline) -> Checked (List (Piece Node))
 last-tags line pieces = case reverse pieces of
   Tagged tag : earlier | closes-alone tag earlier -> map (\blocks -> append blocks [Tagged tag]) (paragraph line (reverse earlier))
@@ -520,37 +515,35 @@ restored tags text = string/concat-all (map (\piece -> case piece of
   Inside words -> words
   Tagged tag -> tag.source) (at-marks tags text))
 
+-- | A component whose closing tag hasn't come yet, with what's before it in reverse order.
+data Open a = { tag: Tag, name: String, given: Value, before: List a }
+
 -- | Convert opening and closing tags to components that contain everything between them.
 nested: (Tag -> String -> Value -> List a -> Bool -> a) -> (Tag -> String -> a) -> List (Piece a) -> Checked (List a)
 nested make comment pieces =
-  let (found, _, wrong) = until-end make comment [] pieces
-  in if is-empty wrong then Ok found else Err wrong
-
--- `open` contains the names of the enclosing components, starting with the innermost.
-#[diverges]
-until-end: (Tag -> String -> Value -> List a -> Bool -> a) -> (Tag -> String -> a) -> (open: List String) -> List (Piece a) -> (List a, List (Piece a), List Problem)
-until-end make comment open pieces = case pieces of
-  [] -> ([], [], [])
-  Inside one : rest ->
-    let (more, left, wrong) = until-end make comment open rest
-    in (one : more, left, wrong)
-  Tagged tag : rest ->
-    let
-      go-on = \first after-it before-it ->
-        let (more, left, wrong) = until-end make comment open after-it
-        in (append first more, left, append before-it wrong)
-      wrong-here = \what -> [problem "" tag.line what]
-    in case tag.kind of
-      Single name given -> go-on [make tag name given [] True] rest []
-      Opens name given ->
-        let
-          (inside, after-it, wrong) = until-end make comment (name : open) rest
-          (closed, others) = case after-it of
-            Tagged end : more | closed-by end == Some name -> (True, more)
-            _ -> (False, after-it)
-          ends = if closed then [] else wrong-here ("<" <> name <> "> isn't closed. Add </" <> name <> ">, or a / before the >")
-        in go-on [make tag name given inside closed] others (append wrong ends)
-      Closes name -> if elem name open then ([], pieces, []) else go-on [] rest (wrong-here ("there's no <" <> name <> "> for this </" <> name <> ">"))
-      Broken what -> go-on [] rest (wrong-here what)
-      Says text -> go-on [comment tag text] rest []
-      _ -> go-on [] rest []
+  let
+    ended = \closed content (Open { tag, name, given, before }) -> make tag name given (reverse content) closed : before
+    unclosed = \(content, wrong) (Open { tag, name, given, before }) ->
+      (ended False content (Open { tag, name, given, before })
+      , problem "" tag.line ("<" <> name <> "> isn't closed. Add </" <> name <> ">, or a / before the >") : wrong)
+    -- The innermost open component comes first, and its content and the problems are in reverse
+    -- order.
+    with-piece = \(open, content, wrong) piece -> case piece of
+      Inside one -> (open, one : content, wrong)
+      Tagged tag ->
+        let wrong-here = \what -> (open, content, problem "" tag.line what : wrong)
+        in case tag.kind of
+          Single name given -> (open, make tag name given [] True : content, wrong)
+          Opens name given -> (Open { tag, name, given, before = content } : open, [], wrong)
+          Closes name -> case break (\(Open { name = other, .. }) -> other == name) open of
+            (_, []) -> wrong-here ("there's no <" <> name <> "> for this </" <> name <> ">")
+            (inner, one : outer) ->
+              let (inside, all) = foldl unclosed (content, wrong) inner
+              in (outer, ended True inside one, all)
+          Broken what -> wrong-here what
+          Says text -> (open, comment tag text : content, wrong)
+          Space -> (open, content, wrong)
+          Dropped -> (open, content, wrong)
+    (open, content, wrong) = foldl with-piece ([], [], []) pieces
+    (found, all) = foldl unclosed (content, wrong) open
+  in if is-empty all then Ok (reverse found) else Err (reverse all)
