@@ -15,7 +15,8 @@ layout of the repository, the [guides](guides/install.md) for its use, and
 - use invented people and temporary databases in tests. PostgreSQL is only
   available through a Unix socket under `.local`
 - before new work, move to the newest Cinch with `mise run newest`, in a
-  separate commit
+  separate commit. Then run `mise run test:release` too, because some bugs of
+  the compiler only affect releases
 - after a change in `src/`, run `mise run library`, which takes two minutes.
   Until then, Maratus is compiled in every build of a program
 
