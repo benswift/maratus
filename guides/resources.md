@@ -307,6 +307,14 @@ more publications than are displayed:
 ```
 
 What happens to other rows when a row is deleted depends on the foreign key.
+References are displayed as links to the pages of the other rows. If there are
+no such pages in the application, use `without-pages` for the subject, and only
+the titles are displayed:
+
+```cinch skip
+accounts = without-pages (subject "accounts" "account" account-table account.name (\_ -> Everything))
+```
+
 With `ON DELETE CASCADE` they're deleted as well. Without an `ON DELETE` clause,
 the row isn't deleted, and there is a message that other rows still refer to it.
 
