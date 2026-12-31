@@ -31,6 +31,9 @@ compiled separately, but Maratus can't be built with it yet. In a trial with a
 compiler process that stayed in memory, a rebuild took 1.5 seconds. The missing
 features belong in Cinch itself.
 
+**More from the declaration of a resource**: calculated fields in SQL, a JSON
+API that is described with OpenAPI, and a history of changes.
+
 ## Later
 
 - **A release** for projects without a checkout of this repository.
