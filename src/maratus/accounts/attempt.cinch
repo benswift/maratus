@@ -17,14 +17,15 @@ import text/uri (encode)
 import maratus/accounts/passkey (as-text, from-text)
 import maratus/accounts/schema (AccountAttemptStep, AttemptAtRow, account-attempt-step)
 import maratus/data/table (Choice)
-import maratus/json (listed, object, string-in)
+import maratus/json (listed, object, string-in, text-in)
 import maratus/memory (set-word, shared, word-at)
 import maratus/process (itself, start-aside)
-import maratus/terminal (arguments)
+import maratus/terminal (arguments, log)
 import maratus/words (after, all-bytes, replace, split, without-start)
 
 export Settings (..), usual, Attempt (..), Step (..), Server (..), stored, attempt-in, parsed
-export handle-in, is-host, no-answer, client-id, return-address, client-metadata
+export Proven, proven, proven-did, Problem (..), noted
+export handle-in, is-host, client-id, return-address, client-metadata
 export setting, allow, continue
 
 -- | The services with which an account is found.
@@ -62,8 +63,7 @@ data Step
   | Away Server (Option String)
   -- | The separate process asks the server who has signed in, with the code from the redirect.
   | Checking Server String
-  -- | The server has confirmed that it's the account with this DID.
-  | Proved String
+  | Proved Proven
   -- | It has failed, for the reason in this message for the person.
   | Failed String
 
@@ -85,6 +85,49 @@ data Server = {
   key: PrivateKey,
 }
 
+-- | The DID of an account, after its server has confirmed that the person has signed in to it.
+data Proven
+  | Proven String
+
+proven-did: Proven -> String
+proven-did (Proven did) = did
+
+-- | Check that the tokens from the server are for the account that was found in the first step.
+proven: Server -> (tokens: Json) -> Result Problem Proven
+proven server tokens = case () of
+  _ | text-in "sub" tokens /= server.did -> Err (Another (string/concat-all [server.issuer, " has confirmed another account than ", server.did]))
+  _ | not (elem "atproto" (split " " (text-in "scope" tokens))) -> Err (Unusable (server.issuer <> " has left out the scope atproto"))
+  _ | scan/string-downcase-ascii (text-in "token_type" tokens) /= "dpop" -> Err (Unusable (server.issuer <> " has another type of token"))
+  _ -> Ok (Proven server.did)
+
+-- | Why somebody couldn't sign in with an atproto account. The strings are for the log.
+data Problem
+  -- | There's no account with this handle, or it refers to an account that has another one.
+  | Unknown (Option String)
+  -- | A server hasn't responded. The reason is logged already.
+  | Silent
+  -- | A server has responded in a way that isn't possible here.
+  | Unusable String
+  -- | The person has signed in to another account.
+  | Another String
+  | Cancelled
+
+-- | Log a problem, and return the message for the person who wants to sign in as `called`.
+noted: (called: String) -> Problem -> [IO] String
+noted called problem = do
+  let
+    no-answer = "The server of your account didn't respond as expected. Try again, or sign in another way."
+    (details, message) = case problem of
+      Unknown why -> (why, "There's no account with the handle " <> called <> ". Check the spelling, or try again in a few minutes if you've only just changed it.")
+      Silent -> (None, no-answer)
+      Unusable why -> (Some why, no-answer)
+      Another why -> (Some why, "You've signed in with another account there, and not with " <> called <> ".")
+      Cancelled -> (None, "You've cancelled signing in with " <> called <> ".")
+  case details of
+    Some why -> log ("Signing in with the atproto account " <> called <> " has failed: " <> why)
+    None -> ()
+  message
+
 -- | The columns `step` and `details` for an attempt.
 stored: Attempt -> (Choice AccountAttemptStep, String)
 stored attempt =
@@ -94,7 +137,7 @@ stored attempt =
       Asking -> (account-attempt-step.asking, [])
       Away server page -> (account-attempt-step.away, append (optional "page" page) (about server))
       Checking server code -> (account-attempt-step.checking, ("code", code) : about server)
-      Proved did -> (account-attempt-step.proved, [("did", did)])
+      Proved (Proven did) -> (account-attempt-step.proved, [("did", did)])
       Failed problem -> (account-attempt-step.failed, [("problem", problem)])
     all = append
       [("called", attempt.called), ("origin", attempt.origin), ("to", attempt.to), ("dns", settings.dns)
@@ -131,7 +174,7 @@ step-in step details = case () of
   _ | step == account-attempt-step.checking -> do
     server <-? server-in details
     map (Checking server) (string-in "code" details)
-  _ | step == account-attempt-step.proved -> map Proved (string-in "did" details)
+  _ | step == account-attempt-step.proved -> map (\did -> Proved (Proven did)) (string-in "did" details)
   _ | step == account-attempt-step.failed -> map Failed (string-in "problem" details)
   _ -> None
 
@@ -179,10 +222,6 @@ is-name-byte one = (one >= 97 && one <= 122) || (one >= 48 && one <= 57) || one 
 
 starts-with-digit: String -> Bool
 starts-with-digit text = all-bytes (\one -> one >= 48 && one <= 57) (string/slice text 0 1)
-
--- | The message if a server has responded wrongly or not at all. The details are logged.
-no-answer: String
-no-answer = "The server of your account didn't respond as expected. Try again, or sign in another way."
 
 -- The application as a client of these servers
 
