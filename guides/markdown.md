@@ -74,11 +74,13 @@ the build, so no script is required on the page.
 ## HTML
 
 HTML in a Markdown file is copied to the page unchanged, because the authors of
-a site are trusted. Pass Markdown from other people through `untrusted` before
-you render it. HTML is then escaped, and links and images are reduced to their
-text unless the address is relative or starts with `http:`, `https:` or
-`mailto:`. The Markdown fields of [resources](resources.md) are rendered like
-this:
+a site are trusted. In Markdown's own syntax, the address of a link is left out
+if it's a script, such as `javascript:…`.
+
+Pass Markdown from other people through `untrusted` before you render it. HTML
+is then escaped, and links and images are reduced to their text unless the
+address is relative or starts with `http:`, `https:` or `mailto:`. The Markdown
+fields of [resources](resources.md) are rendered like this:
 
 ```cinch
   found <- markdown/read markdown/usual text

@@ -1,15 +1,14 @@
 -- Convert a Markdown document to HTML. HTML in the source isn't changed, so use
 -- `maratus/markdown/untrusted` first for a document from somebody else. For components, only the
 -- content is displayed, unless they were replaced with `maratus/markdown/components`.
-import data/bytes as bytes
+import algebra/semigroup
 import data/list as list
-import data/string as string
-import text/html as html
-import text/scan (string-words)
+import text/scan (string-ends-with, string-words)
 import text/show (nat-to-string)
 
 import maratus/addresses as addresses
-import maratus/html (Html, html-raw, html-string)
+import maratus/html
+import syntax maratus/html as html
 import maratus/markdown/tree (
   AlignCentre, AlignLeft, AlignRight, Alignment, Block, Code, CodeText, Comment, CommentText,
   Component, ComponentText, Document, Emphasis, Heading, HtmlBlock, HtmlInline, Image, Inline, Item,
@@ -17,180 +16,125 @@ import maratus/markdown/tree (
   Rule, Strong, Struck, Table, Target, Text, Unaligned, plain-text
 )
 
-export document, blocks, inlines, footnotes, address
+export document, blocks, inlines, footnotes
 
 -- | The text, with the footnotes at the end.
 document: Document -> Html
-document whole = html-raw (string/concat
-  (html-string (blocks whole.content))
-  (html-string (footnotes whole.notes)))
+document whole = joined html!{{blocks whole.content}{footnotes whole.notes}}
+
+-- | The same HTML as a single string, which needs less memory than its elements. All pages of a site
+-- are in memory at the same time, and a short text can be a table with many empty cells.
+joined: Html -> Html
+joined content = html-raw (html-string content)
 
 -- | A part of a document, without the footnotes.
 blocks: List Node -> Html
-blocks nodes = html-raw (string/concat-all (block-list False True nodes))
+blocks nodes = html-frag (block-list False True nodes)
 
 -- | Inline elements, such as those of a heading, without an element around them.
 inlines: List Inline -> Html
-inlines content = html-raw (inline-html content)
+inlines content = html-frag (list/map (\inline -> one-inline inline) content)
 
 -- | The HTML of blocks. Each starts on a new line, except for the paragraphs of a tight list, which
 -- are only text. `fresh` is whether the output is at the start of a line.
-block-list: (tight: Bool) -> (fresh: Bool) -> List Node -> List String
+block-list: (tight: Bool) -> (fresh: Bool) -> List Node -> List Html
 block-list tight fresh nodes = case nodes of
   [] -> []
   (Node { block, .. }) : rest -> case block of
-    Paragraph content | tight -> inline-html content : block-list tight False rest
+    Paragraph content | tight -> inlines content : block-list tight False rest
     Comment _ -> block-list tight fresh rest
-    _ ->
-      let shown = block-html block
-      in if fresh then shown : block-list tight True rest
-        else "\n" : shown : block-list tight True rest
+    _ | fresh -> block-html block : block-list tight True rest
+    _ -> html-raw "\n" : block-html block : block-list tight True rest
 
-block-html: Block -> String
+block-html: Block -> Html
 block-html block = case block of
-  Paragraph content -> string/concat-all ["<p>", inline-html content, "</p>\n"]
-  Heading level id content ->
-    let
-      tag = string/concat "h" (nat-to-string level)
-      name = case id of
-        Some text -> string/concat-all [" id=\"", html/escape text, "\""]
-        None -> ""
-    in string/concat-all ["<", tag, name, ">", inline-html content, "</", tag, ">\n"]
-  Code info code ->
-    let class = case first-word info of
-          "" -> ""
-          language -> string/concat-all [" class=\"language-", html/escape language, "\""]
-    in string/concat-all ["<pre><code", class, ">", html/escape code, "</code></pre>\n"]
-  Quote content -> string/concat-all ["<blockquote>\n", string/concat-all (block-list False True content), "</blockquote>\n"]
-  Items first tight items ->
-    let
-      shown = string/concat-all (list/map (\item -> item-html tight item) items)
-      start = case first of
-        Some number | number /= 1 -> string/concat-all [" start=\"", nat-to-string number, "\""]
-        _ -> ""
-    in case first of
-      None -> string/concat-all ["<ul>\n", shown, "</ul>\n"]
-      Some _ -> string/concat-all ["<ol", start, ">\n", shown, "</ol>\n"]
-  Rule -> "<hr>\n"
+  Paragraph content -> html!{<p>{inlines content}</p>{"\n"}}
+  Heading level id content -> html!{{html-el ("h" <> nat-to-string level) [html-attr "id" id] [inlines content]}{"\n"}}
+  Code info code -> html!{<pre><code class={map ("language-" <> _) (head (string-words info))}>{code}</code></pre>{"\n"}}
+  Quote content -> html!{<blockquote>{"\n"}{block-list False True content}</blockquote>{"\n"}}
+  Items None tight items -> html!{<ul>{"\n"}{list/map (\item -> item-html tight item) items}</ul>{"\n"}}
+  Items (Some first) tight items ->
+    html!{<ol start={if first == 1 then None else Some first}>{"\n"}{list/map (\item -> item-html tight item) items}</ol>{"\n"}}
+  Rule -> html!{<hr>{"\n"}}
   HtmlBlock source -> line-of source
   Table alignments rows -> table-html alignments rows
   Made content -> line-of (html-string content)
-  Component use -> string/concat-all (append (if is-empty use.label then [] else ["<p>", inline-html use.label, "</p>\n"]) (block-list False True use.content))
-  Comment _ -> ""
+  Component use -> html!{@if {not (is-empty use.label)} {<p>{inlines use.label}</p>{"\n"}}{block-list False True use.content}}
+  Comment _ -> html-raw ""
 
--- | HTML with a line break at the end, unless it's empty.
-line-of: String -> String
-line-of html =
-  let
-    raw = string/to-bytes html
-    size = bytes/len raw
-  in if size > 0 && bytes/get raw (size - 1) /= 10 then string/concat html "\n" else html
+-- | HTML from the source with a line break at the end, unless it's empty.
+line-of: String -> Html
+line-of source = html-raw (if source == "" || string-ends-with "\n" source then source else source <> "\n")
 
-first-word: String -> String
-first-word info = case string-words info of
-    word : _ -> word
-    [] -> ""
-
-item-html: Bool -> Item -> String
+item-html: Bool -> Item -> Html
 item-html tight (Item { task, content }) =
   let box = case task of
-        None -> ""
-        Some True -> "<input type=\"checkbox\" checked=\"\" disabled=\"\"> "
-        Some False -> "<input type=\"checkbox\" disabled=\"\"> "
-  in string/concat-all ["<li>", box, string/concat-all (block-list tight False content), "</li>\n"]
+        None -> html-raw ""
+        Some True -> html!{<input type="checkbox" checked="" disabled=""> }
+        Some False -> html!{<input type="checkbox" disabled=""> }
+  in html!{<li>{box}{block-list tight False content}</li>{"\n"}}
 
-table-html: List Alignment -> List (List (List Inline)) -> String
+table-html: List Alignment -> List (List (List Inline)) -> Html
 table-html alignments rows = case rows of
-  [] -> ""
-  headings : rest ->
-    let body = case rest of
-          [] -> ""
-          _ -> string/concat-all ["<tbody>\n", string/concat-all (map (row-html "td" alignments) rest), "</tbody>\n"]
-    in string/concat-all ["<table>\n<thead>\n", row-html "th" alignments headings, "</thead>\n", body, "</table>\n"]
+  [] -> html-raw ""
+  headings : rest -> html!{<table>{"\n"}<thead>{"\n"}{row-html "th" alignments headings}</thead>{"\n"}@if {not (is-empty rest)} {<tbody>{"\n"}{map (row-html "td" alignments) rest}</tbody>{"\n"}}</table>{"\n"}}
 
-row-html: (tag: String) -> List Alignment -> List (List Inline) -> String
-row-html tag alignments cells =
-  string/concat-all ["<tr>\n", string/concat-all (cells-html tag alignments cells), "</tr>\n"]
+row-html: (tag: String) -> List Alignment -> List (List Inline) -> Html
+row-html tag alignments cells = joined html!{<tr>{"\n"}{cells-html tag alignments cells}</tr>{"\n"}}
 
-cells-html: String -> List Alignment -> List (List Inline) -> List String
+cells-html: String -> List Alignment -> List (List Inline) -> List Html
 cells-html tag alignments cells = case cells of
   [] -> []
   cell : rest ->
-    let
-      (align, others) = case alignments of
-        [] -> ("", [])
-        one : more -> (align-attribute one, more)
-      shown = string/concat-all ["<", tag, align, ">", inline-html cell, "</", tag, ">\n"]
-    in shown : cells-html tag others rest
+    let align = side (maybe Unaligned identity (head alignments))
+    in html!{{html-el tag [html-attr "align" align] [inlines cell]}{"\n"}} : cells-html tag (drop 1 alignments) rest
 
-align-attribute: Alignment -> String
-align-attribute alignment = case alignment of
-  Unaligned -> ""
-  AlignLeft -> " align=\"left\""
-  AlignCentre -> " align=\"center\""
-  AlignRight -> " align=\"right\""
+side: Alignment -> Option String
+side alignment = case alignment of
+  Unaligned -> None
+  AlignLeft -> Some "left"
+  AlignCentre -> Some "center"
+  AlignRight -> Some "right"
 
-inline-html: List Inline -> String
-inline-html content = string/concat-all (list/map (\inline -> one-inline inline) content)
-
-one-inline: Inline -> String
+one-inline: Inline -> Html
 one-inline inline = case inline of
-  Text text -> html/escape text
-  LineEnd -> "\n"
-  LineBreak -> "<br>\n"
-  CodeText code -> string/concat-all ["<code>", html/escape code, "</code>"]
-  HtmlInline source -> source
-  Emphasis content -> string/concat-all ["<em>", inline-html content, "</em>"]
-  Strong content -> string/concat-all ["<strong>", inline-html content, "</strong>"]
-  Struck content -> string/concat-all ["<del>", inline-html content, "</del>"]
-  Link target content ->
-    string/concat-all ["<a href=\"", address target.address, "\"", title-attribute target, ">", inline-html content, "</a>"]
-  Image target content ->
-    string/concat-all ["<img src=\"", address target.address, "\" alt=\"", html/escape (plain-text content), "\"", title-attribute target, ">"]
-  NoteMark mark -> mark-html mark
-  MadeText made -> html-string made
-  ComponentText use -> inline-html use.label
-  CommentText _ -> ""
+  Text text -> html-text text
+  LineEnd -> html-raw "\n"
+  LineBreak -> html!{<br>{"\n"}}
+  CodeText code -> html!{<code>{code}</code>}
+  HtmlInline source -> html-raw source
+  Emphasis content -> html!{<em>{inlines content}</em>}
+  Strong content -> html!{<strong>{inlines content}</strong>}
+  Struck content -> html!{<del>{inlines content}</del>}
+  Link target content -> html!{<a href={addresses/encoded target.address} title={title-of target}>{inlines content}</a>}
+  Image target content -> html!{<img src={addresses/encoded target.address} alt={plain-text content} title={title-of target}>}
+  NoteMark mark -> html!{<sup><a href={"#fn-" <> addresses/encoded mark.name} id={mark-id mark.name mark.turn} class="note-mark">{mark.number}</a></sup>}
+  MadeText made -> made
+  ComponentText use -> inlines use.label
+  CommentText _ -> html-raw ""
 
-title-attribute: Target -> String
-title-attribute target = case target.title of
-  "" -> ""
-  title -> string/concat-all [" title=\"", html/escape title, "\""]
-
-mark-html: Mark -> String
-mark-html mark =
-  string/concat-all ["<sup><a href=\"#fn-", address mark.name, "\" id=\"", mark-id mark.name mark.turn, "\" class=\"note-mark\">", nat-to-string mark.number, "</a></sup>"]
+title-of: Target -> Option String
+title-of target = if target.title == "" then None else Some target.title
 
 mark-id: (name: String) -> (turn: Nat) -> String
-mark-id name turn =
-  string/concat-all ["fnref-", address name, if turn <= 1 then "" else string/concat "-" (nat-to-string turn)]
+mark-id name turn = "fnref-" <> addresses/encoded name <> (if turn <= 1 then "" else "-" <> nat-to-string turn)
 
--- | A section with the footnotes, or an empty string if there are none.
+-- | A section with the footnotes, or nothing if there are none.
 footnotes: List Note -> Html
 footnotes notes = case notes of
   [] -> html-raw ""
-  _ -> html-raw (string/concat-all
-    ["<section class=\"footnotes\" aria-label=\"Footnotes\">\n<ol>\n", string/concat-all (map note-html notes), "</ol>\n</section>\n"])
+  _ -> html!{<section class="footnotes" aria-label="Footnotes">{"\n"}<ol>{"\n"}{map note-html notes}</ol>{"\n"}</section>{"\n"}}
 
-note-html: Note -> String
+note-html: Note -> Html
 note-html note =
-  let back = string/concat-all (map (back-link note.name) (count-from 1 note.marks))
-  in string/concat-all ["<li id=\"fn-", address note.name, "\">\n", with-last back note.content, "</li>\n"]
+  let back = html-frag (map (back-link note.name) (list/iterate note.marks (_ + 1) 1))
+  in html!{<li id={"fn-" <> addresses/encoded note.name}>{"\n"}{with-last back note.content}</li>{"\n"}}
 
-count-from: Nat -> Nat -> List Nat
-count-from first count = if count == 0 then [] else first : count-from (first + 1) (count - 1)
-
-back-link: String -> Nat -> String
-back-link name turn =
-  string/concat-all [" <a href=\"#", mark-id name turn, "\" class=\"note-back\" aria-label=\"Back to the text\">↩</a>"]
+back-link: String -> Nat -> Html
+back-link name turn = html!{ <a href={"#" <> mark-id name turn} class="note-back" aria-label="Back to the text">↩</a>}
 
 -- The links back to the references are added at the end of the last paragraph, if there is one.
-with-last: (back: String) -> List Node -> String
+with-last: (back: Html) -> List Node -> Html
 with-last back content = case reverse content of
-  (Node line (Paragraph text)) : before ->
-    string/concat-all (block-list False True (reverse (Node line (Paragraph (append text [MadeText (html-raw back)])) : before)))
-  _ -> string/concat (string/concat-all (block-list False True content)) back
-
--- | An address, encoded for an attribute.
-address: String -> String
-address text = html/escape (addresses/encoded text)
+  (Node line (Paragraph text)) : before -> blocks (reverse (Node line (Paragraph (append text [MadeText back])) : before))
+  _ -> html!{{blocks content}{back}}
