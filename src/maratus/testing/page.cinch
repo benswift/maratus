@@ -151,9 +151,8 @@ has name one = is-some (given name one)
 nearest: (Element -> Bool) -> Element -> Option Element
 nearest wanted one = find wanted (one : one.around)
 
--- The type of the list after `elem` is ambiguous for the compiler if there are other packages.
-among: String -> List String -> Bool
-among name names = elem name names
+numbers-around: Element -> List Nat
+numbers-around one = map (.at) one.around
 
 -- Text
 
@@ -166,14 +165,14 @@ is-kept-back: Element -> Bool
 is-kept-back one = is-hidden one.name one.attributes
 
 is-hidden: String -> List (String, String) -> Bool
-is-hidden name attributes = among name ["head", "script", "style", "template", "noscript", "datalist"]
+is-hidden name attributes = elem name ["head", "script", "style", "template", "noscript", "datalist"]
   || is-some (lookup "hidden" attributes)
   || (name == "input" && lookup "type" attributes == Some "hidden")
 
 -- | Elements without a visible break between them and the text around them. In browsers, custom
 -- elements are also displayed like this by default. There is a hyphen in the names of those.
 is-inline: String -> Bool
-is-inline name = scan/string-contains "-" name || among name
+is-inline name = scan/string-contains "-" name || elem name
   ["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "del", "em", "font", "i", "ins", "kbd", "mark"
   , "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"]
 
@@ -356,7 +355,7 @@ usable: List Element -> List Element
 usable all =
   let
     found = filter (\one -> is-usable one && is-seen one && not (is-nameless one)) all
-    outer = nub (concat-map (\one -> map (\each -> each.at) one.around) found)
+    outer = nub (concat-map numbers-around found)
   in filter (\one -> not (elem one.at outer) || one.name == "a" || one.name == "button") found
 
 is-nameless: Element -> Bool
@@ -367,8 +366,8 @@ is-usable one = has "phx-click" one || case (one.name, given "role" one) of
   ("a", _) -> has "href" one
   ("button", _) -> True
   ("summary", _) -> True
-  ("input", _) -> among (kind one) ["submit", "button", "reset", "image"]
-  (_, Some role) -> among role ["button", "link", "tab", "menuitem", "switch"]
+  ("input", _) -> elem (kind one) ["submit", "button", "reset", "image"]
+  (_, Some role) -> elem role ["button", "link", "tab", "menuitem", "switch"]
   _ -> False
 
 -- | Whether an element is ignored by the browser, because it's disabled (which doesn't apply to
@@ -383,7 +382,7 @@ is-field: Element -> Bool
 is-field one = case one.name of
   "textarea" -> True
   "select" -> True
-  "input" -> not (among (kind one) ["hidden", "submit", "button", "reset", "image"])
+  "input" -> not (elem (kind one) ["hidden", "submit", "button", "reset", "image"])
   _ -> False
 
 fields: List Element -> List Element
@@ -485,7 +484,7 @@ default-button all form = find (\one -> is-submit one && belongs all form one) a
 
 -- | Whether this is a button that submits its form.
 is-submit: Element -> Bool
-is-submit one = (one.name == "button" || one.name == "input") && among (kind one) ["submit", "image"]
+is-submit one = (one.name == "button" || one.name == "input") && elem (kind one) ["submit", "image"]
 
 belongs: List Element -> (form: Element) -> Element -> Bool
 belongs all form one = map (\found -> found.at) (form-of all one) == Some form.at
@@ -550,7 +549,7 @@ is-blank all form one = case (one.name, kind one) of
   _ -> value one == ""
 
 all-blank: List String -> Bool
-all-blank values = not (any (\value -> value /= "") values)
+all-blank values = all (_ == "") values
 
 -- Changes by people
 
@@ -624,7 +623,7 @@ is-text one = one.name == "textarea" || (one.name == "input" && not (is-box one)
 
 -- | Whether this is a field with a single line of text, or with a number or a date.
 is-line: Element -> Bool
-is-line one = is-text one && one.name == "input" && not (among (kind one) ["range", "color", "file"])
+is-line one = is-text one && one.name == "input" && not (elem (kind one) ["range", "color", "file"])
 
 -- Whether the value of a field is set by the server. For an `input` without a `value`, it's only
 -- known in the browser.
@@ -702,8 +701,8 @@ with-hidden: (olds: List Element) -> Screen -> Screen
 with-hidden olds screen =
   let
     news = elements screen
-    open = concat-map (\one -> map (\each -> each.at) one.around) (filter (\one -> is-field one && is-some one.change && is-some (nearest (has "phx-change") one)) news)
-    is-open = \one -> maybe False (\parent -> elem parent.at open) (head one.around)
+    open = concat-map numbers-around (filter (\one -> is-field one && is-some one.change && is-some (nearest (has "phx-change") one)) news)
+    is-open = \one -> maybe False (elem _ open) (head (numbers-around one))
     entries = foldl (\now one -> case counterpart news one olds of
       Some old | is-open one -> if can-keep old one then put one.at (Text (value old)) now else now
       None | is-open one -> now
@@ -765,7 +764,7 @@ is-recovered one = one.name == "form" && has "phx-change" one
 
 -- Only an existing option can be selected in a select field.
 can-have: (old: Element) -> (new: Element) -> Bool
-can-have old new = old.name /= "select" || is-empty (filter (\one -> not (among one (map (\(each, _) -> each) (options new)))) (content old))
+can-have old new = old.name /= "select" || all (\one -> elem one (map (\(each, _) -> each) (options new))) (content old)
 
 -- The current content of a field as if somebody had entered it.
 entry-of: Element -> Entry
@@ -829,7 +828,7 @@ place: Element -> String
 place one = case key one of
   Some name -> "#" <> name
   None -> string/join
-    [maybe "" identity (case filter-map key one.around of { nearest-key : _ -> Some nearest-key; [] -> None })
+    [maybe "" identity (head (filter-map key one.around))
     , one.name, maybe "" identity (given "name" one)
     ] " "
 

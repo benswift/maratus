@@ -19,8 +19,10 @@ import data/list (concat, length-nat)
 import data/string as string
 import effect/stm (STM)
 import effect/test (Fail, Pass)
+import text/cookie as cookie
 import text/http as http
 import text/http (WireRequest, WireResponse)
+import text/scan as scan
 import text/show (nat-to-string)
 import text/url (query-escape-text)
 
@@ -42,7 +44,7 @@ import maratus/testing/page (
   usable, with-hidden
 )
 import maratus/testing/page as seen
-import maratus/words (after, before, split, without-start)
+import maratus/words (after, before, without-start)
 
 export Site, only
 export Step, story, person, within, beside, click-nth
@@ -255,7 +257,7 @@ part-in part screen now = case part of
   Beside text ->
     let
       wanted = joined-words text
-      groups = filter (\one -> is-group one && contains wanted (text-of one.inside)) now
+      groups = filter (\one -> is-group one && scan/string-contains wanted (text-of one.inside)) now
     in case filter (\one -> not (any (\other -> is-in other.around one) groups)) groups of
       [innermost] -> Ok [innermost]
       [] -> Err ("there are no rows, items and the like with " <> quoted text)
@@ -266,13 +268,8 @@ outermost: List Element -> List Element
 outermost some = filter (\one -> not (any (is-in some) one.around)) some
 
 is-group: Element -> Bool
-is-group one = elem one.name groups || has "phx-key" one || given "role" one == Some "group"
-
-groups: List String
-groups = ["li", "tr", "article", "section", "fieldset", "form", "dialog", "details", "figure", "aside", "nav", "header", "footer"]
-
-contains: (part: String) -> String -> Bool
-contains part words = part == "" || length-nat (split part words) > 1
+is-group one = has "phx-key" one || given "role" one == Some "group" || elem one.name
+  ["li", "tr", "article", "section", "fieldset", "form", "dialog", "details", "figure", "aside", "nav", "header", "footer"]
 
 -- | A step for each link and button that somebody can click now.
 offers: (who: String) -> World -> List Step
@@ -400,7 +397,7 @@ screen-of response =
   let body = maybe "" identity (string/from-bytes (http/resp-body response))
   in case http/resp-header response "Content-Type" of
     Some kind | is-some (without-start "text/html" kind) -> seen/page body
-    _ -> seen/page ("<pre>" <> string/concat-all (map (\c -> if c == '<' then "&lt;" else if c == '&' then "&amp;" else string/pack [c]) (string/unpack body)) <> "</pre>")
+    _ -> seen/page (html-string html!{<pre>{body}</pre>})
 
 -- | The address on this site for a link, or None if it leads to another site.
 led-to: (page: String) -> (link: String) -> Option String
@@ -421,15 +418,14 @@ with-headers one request =
     jar = string/join (map (\(name, value) -> name <> "=" <> value) one.cookies) "; "
   in if jar == "" then fetched else http/req-with-header fetched "Cookie" jar
 
--- | Store the cookie in a `Set-Cookie` header, or delete it if it has expired.
+-- | Store the cookie in a `Set-Cookie` header, or delete it if it has expired. Browsers ignore an
+-- invalid one.
 with-cookie: List (String, String) -> String -> List (String, String)
-with-cookie cookies header =
-  let
-    pair = before ";" header
-    name = joined-words (before "=" pair)
-    others = filter (\(other, _) -> other /= name) cookies
-    ends = any (\part -> joined-words part == "Max-Age=0") (split ";" header)
-  in if ends then others else (name, joined-words (maybe "" identity (after "=" pair))) : others
+with-cookie cookies header = case cookie/parse-set header of
+  Err _ -> cookies
+  Ok new ->
+    let others = filter (\(name, _) -> name /= cookie/name new) cookies
+    in if cookie/max-age new < 0 then others else (cookie/name new, cookie/value new) : others
 
 -- Live pages
 
@@ -457,7 +453,7 @@ shown-again is-answer open live session =
 -- A link to a part of the page that's already open doesn't load anything.
 go-to: World -> Person -> Open -> (link: String) -> [IO, STM] Outcome
 go-to now one open link = case led-to open.address link of
-  Some address | address == open.address && contains "#" link -> Done now
+  Some address | address == open.address && scan/string-contains "#" link -> Done now
   Some address -> load now one (get address) 10
   None -> if any (\start -> is-some (without-start start link)) ["http:", "https:", "//"]
     then Done (with-person ({ ..one, tab = Other-site link }) now)
@@ -760,12 +756,12 @@ part-text open all part = if length-nat all == length-nat part then text-of open
 -- | Check that this text is on the page.
 sees: (text: String) -> Step
 sees text = judged ("sees " <> quoted text) (\open all part ->
-  if contains (joined-words text) (part-text open all part) then None else Some "it isn't there")
+  if scan/string-contains (joined-words text) (part-text open all part) then None else Some "it isn't there")
 
 -- | Check that this text isn't on the page, or not in this part of it.
 sees-no: (text: String) -> Step
 sees-no text = judged ("sees-no " <> quoted text) (\open all part ->
-  if contains (joined-words text) (part-text open all part) then Some "it's there" else None)
+  if scan/string-contains (joined-words text) (part-text open all part) then Some "it's there" else None)
 
 -- | Check that the elements that match this CSS selector have exactly these texts, in this order.
 -- For fields, these are the values. `reads ".error" []` means that there are none.
@@ -773,12 +769,9 @@ reads: (selector: String) -> (texts: List String) -> Step
 reads selector texts = judged ("reads " <> quoted selector <> " " <> listed texts) (\open _ part -> case matching selector open.screen of
   Err why -> Some why
   Ok found ->
-    let there = map (\one -> if elem one.name with-values then seen/value one else text-of one.inside)
+    let there = map (\one -> if elem one.name ["input", "textarea", "select"] then seen/value one else text-of one.inside)
           (filter (\one -> any (\other -> other.at == one.at) part) found)
     in if there == map joined-words texts then None else Some ("it's " <> listed there))
-
-with-values: List String
-with-values = ["input", "textarea", "select"]
 
 listed: List String -> String
 listed texts = "[" <> string/join (map quoted texts) ", " <> "]"
