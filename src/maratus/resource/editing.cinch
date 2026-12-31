@@ -62,13 +62,19 @@ data Editing t = {
   is-tried: Bool,
   -- | The name of the field that is focused after the response to a button, or an empty string.
   next: String,
-  -- | Whether the row doesn't exist any more.
-  is-gone: Bool,
-  -- | Whether this person can still perform the action.
-  is-allowed: Bool,
-  -- | Whether the action has been performed, and the browser is being redirected.
-  is-done: Bool,
+  standing: Standing,
 }
+
+-- | Whether the form can be saved.
+data Standing
+  | Open
+  -- | This person can't perform the action any more.
+  | Refused
+  -- | The row doesn't exist any more, or this person can't see it.
+  | Gone
+  -- | The action has been performed, and the browser is being redirected.
+  | Finished
+  deriving (Eq)
 
 -- | `starts` contains initial values for the fields of a new row, by the names of the inputs.
 editing: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> (starts: List (String, String)) -> (said: String) -> actor -> View (Editing t)
@@ -111,7 +117,7 @@ begun db about doing id starts said actor = do
     form = opened (maybe 0 (\row -> row.row.version) seen) texts |> as-picked (links-of about doing)
     state = Editing
       { seen, form, starts = filter (\(name, _) -> any (\one -> one.name == name) asked) starts, offers = [], previews = [], notice = if said == "" then Quiet else Good said
-      , is-tried = False, next = "", is-gone = False, is-allowed = True, is-done = False }
+      , is-tried = False, next = "", standing = Open }
   with-offers db actor (offered about doing) state
 
 -- | The names of the links among the inputs of an action.
@@ -186,11 +192,11 @@ happened db about doing actor event state =
       stay after
     "left" -> stay ({ ..state, form = foldl (\form name -> left (check-for about doing) name form) state.form given.targets })
     -- The button may have been pressed twice before the response arrived.
-    "save" | state.is-done || (is-none state.seen && given.version > state.form.version) -> stay state
+    "save" | state.standing == Finished || (is-none state.seen && given.version > state.form.version) -> stay state
     "save" -> do
       after <- submitted db about doing actor given state
       Ok (case after of
-        Saved address news -> Step { state = Editing { ..state, is-done = True }, messages = news, next = Go address }
+        Saved address news -> Step { state = Editing { ..state, standing = Finished }, messages = news, next = Go address }
         Again next news -> Step { state = next, messages = news, next = Stay })
     _ -> stay state
 
@@ -322,6 +328,7 @@ after-that db about doing actor press ids news state = case (press, doing.does, 
 -- | Read the row again if an action has changed it or a resource to which it's linked, and update
 -- the choices that may have changed.
 heard: Db r -> Resource actor t -> Action actor t -> actor -> List Message -> Editing t -> [IO, STM] Result Failure (Editing t)
+heard _ _ _ _ _ state | state.standing == Finished = Ok state
 heard db about doing actor messages state = do
   let
     has = \topic -> is-empty messages || any (\one -> elem topic one.topics) messages
@@ -333,18 +340,18 @@ heard db about doing actor messages state = do
 -- | Read the row again, and update the form with the values that were saved by others.
 reread: Db r -> Resource actor t -> Action actor t -> actor -> Editing t -> [IO, STM] Result Failure (Editing t)
 reread db about doing actor state = case state.seen of
-  None -> Ok ({ ..state, is-allowed = (case doing.allows actor of
-    Nothing -> False
-    _ -> True) })
+  None -> Ok ({ ..state, standing = (case doing.allows actor of
+    Nothing -> Refused
+    _ -> Open) })
   Some before -> do
     found <- one db about actor before.row.id
     case found of
-      Err NotFound -> Ok ({ ..state, is-gone = True, offers = [], previews = [], notice = Quiet })
+      Err NotFound -> Ok ({ ..state, standing = Gone, notice = Quiet })
       Err why -> Err why
       Ok seen -> do
         let
           form = merged (check-for about doing) seen.row.version (texts-of about doing seen) state.form
-          fresh = { ..state, seen = Some seen, is-allowed = elem doing.name seen.may }
+          fresh = { ..state, seen = Some seen, standing = if elem doing.name seen.may then Open else Refused }
         if same-row form state.form then Ok fresh
           else do
             previews <- previewed state.form form state.previews
@@ -367,9 +374,9 @@ show-editing about doing state =
     <div class="page">
       <nav class="trail" aria-label="Back">
         <a href={everything-address about}>{about.many}</a>
-        @if {not state.is-gone} {{map (\seen -> html!{<span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}}
+        @if {state.standing /= Gone} {{map (\seen -> html!{<span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}}
       </nav>
-      {if state.is-gone then left-over about doing state else form-node about doing back state}
+      {if state.standing == Gone then left-over about doing state else form-node about doing back state}
     </div>
   }
 
@@ -387,11 +394,11 @@ form-node about doing back state =
     {notice-part state.notice}
     @if {state.is-tried} {{problems about form}}
     @if {doing.asks /= ""} {<p>{doing.asks}</p>}
-    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.is-done then "no" else "yes"}>
+    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.standing == Finished then "no" else "yes"}>
       <div hidden><input type="hidden" name="form.version" value={form.version}></div>
       {first-button}
       {map (\one -> field-node one state) (inputs-of about doing)}
-      {if state.is-allowed then save-buttons doing label back else html!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>}}
+      {if state.standing == Refused then html!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>} else save-buttons doing label back}
     </form>
   }
 
