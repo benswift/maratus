@@ -36,7 +36,7 @@ import maratus/html/tree (Html, html-frag, html-raw, html-string)
 import maratus/id (Id, id-text)
 
 export Html, html-raw, html-string
-export HtmlChild, html-child, HtmlValue, html-value
+export HtmlChild, html-child, HtmlValue, html-value, HtmlAttrValue
 export HtmlAttr, html-attr, html-attrs, html-attrs-raw, html-el, html-text, html-frag, html-each
 
 -- | The types of expressions that are allowed between tags.
@@ -80,41 +80,51 @@ data HtmlAttr
 
 -- | The types of expressions that are allowed as the value of an attribute.
 signature HtmlValue a
-  html-value: (name: String) -> a -> HtmlAttr
+  html-value: a -> HtmlAttrValue
+
+data HtmlAttrValue
+  | Words String
+  | Truth Bool
+  | Missing
 
 -- At least two others have to come after this one. The last instance is the first one that the
 -- compiler tries, and if it was this one, checking a function with an attribute of a type that
 -- isn't known yet would take over a second.
 instance HtmlValue_Option: (inside: HtmlValue a) => HtmlValue (Option a)
-  html-value name found = maybe (Written "") (\value -> html-value name value) found
+  html-value found = maybe Missing (\value -> html-value value) found
 
 instance HtmlValue_String: HtmlValue String
-  html-value name text = Written (string/concat-all [" ", name, "=\"", html/escape text, "\""])
+  html-value text = Words text
 
 instance HtmlValue_Nat: HtmlValue Nat
-  html-value name number = html-value name (nat-to-string number)
+  html-value number = Words (nat-to-string number)
 
 instance HtmlValue_Int: HtmlValue Int
-  html-value name number = html-value name (string/from-int number)
+  html-value number = Words (string/from-int number)
 
 instance HtmlValue_I64: HtmlValue I64
-  html-value name number = html-value name (string/from-i64 number)
+  html-value number = Words (string/from-i64 number)
 
 instance HtmlValue_Id: HtmlValue (Id r)
-  html-value name id = html-value name (id-text id)
+  html-value id = Words (id-text id)
 
--- | The value of an ARIA attribute is the string `true` or `false`.
 instance HtmlValue_Bool: HtmlValue Bool
-  html-value name is-there =
-    if string-starts-with "aria-" name then html-value name (if is-there then "true" else "false")
-      else Written (if is-there then " " <> name else "")
+  html-value is-true = Truth is-true
 
 -- | An attribute with a computed value. It's omitted if the name isn't valid, or if the address
 -- would be run as a script by a browser, as in `href="javascript:…"`.
 html-attr: (inside: HtmlValue a) => (name: String) -> a -> HtmlAttr
-html-attr name value = case html-value name value of
-  Written text | is-name name && not (is-address name && is-script (string/slice-bytes text (string/byte-length name + 3) (string/byte-length text))) -> Written text
-  _ -> Written ""
+html-attr name value = case html-value value of
+  _ | not (is-name name) -> Written ""
+  Words text -> if is-address name && is-script text then Written "" else filled name text
+  -- The value of an ARIA attribute is the string `true` or `false`.
+  Truth is-true | string-starts-with "aria-" name -> filled name (if is-true then "true" else "false")
+  Truth True -> Written (" " <> name)
+  Truth False -> Written ""
+  Missing -> Written ""
+
+filled: (name: String) -> (text: String) -> HtmlAttr
+filled name text = Written (string/concat-all [" ", name, "=\"", html/escape text, "\""])
 
 -- | Several attributes as a single value.
 html-attrs: List HtmlAttr -> HtmlAttr
