@@ -4,6 +4,7 @@
 --     data-tests sqlite FOLDER
 --     data-tests postgres SOCKET DATA
 import algebra/semigroup
+import data/list (concat)
 import data/list as list
 import data/string as string
 import data/time/date (date)
@@ -65,13 +66,13 @@ common db other = do
   f <- slow db
   g <- locks db other
   h <- typed db
-  concat-map identity [a, b, c, d, e, f, g, h]
+  concat [a, b, c, d, e, f, g, h]
 
 values: Db r -> [IO, STM] List String
 values db = do
   let
     day = \year month at -> maybe [] (\known -> [Day known]) (date year month at)
-    given = concat-map identity
+    given = concat
       [[Whole (-9223372036854775808), Whole 9223372036854775807, Whole 0]
       , [Words "Zoë Ångström 日本 👩🏽‍🔬 '; DROP TABLE thing; -- \" \\ % _ $1 ?", Words "", Words "a\nb\tc"]
       , [Flag True, Flag False]
@@ -82,9 +83,6 @@ values db = do
     kinds = map kind-of given
   back <- rows db kinds (Say "SELECT " : drop 1 (concat-map (\one -> [Say ", ", Put one]) given))
   append (gives "values are unchanged after reading them again" (Ok [given]) back) (expect "all days are real" (length given == 20))
-
-length: List a -> Nat
-length list = foldl (\count _ -> count + 1) 0 list
 
 kind-of: Cell -> Kind
 kind-of cell = case cell of
@@ -101,7 +99,7 @@ columns db = do
   more <- rows db [Wholes] [Say "SELECT CAST(1 AS bigint), CAST(2 AS bigint)"]
   other <- rows db [Days] [Say "SELECT 'yesterday'"]
   none <- rows db [Wholes] [Say "SELECT id FROM thing WHERE id = ", Put (Whole (-5))]
-  concat-map identity
+  concat
     [expect "a missing column is an error" (is-fault fewer)
     , expect "an additional column is an error" (is-fault more)
     , expect "another type of value is an error" (is-fault other)
@@ -160,7 +158,7 @@ transactions db = do
   outside <- rows db [Wholes] [Say "INSERT INTO thing (name) VALUES ('outside') RETURNING id"]
   outside-count <- count-of db "outside"
   nothing <- change db [Say "UPDATE thing SET name = 'x' WHERE id = -1"]
-  concat-map identity
+  concat
     [gives "one row is changed in a transaction" (Ok 1) kept
     , gives "the change is stored" (Ok [[Whole 1]]) kept-count
     , gives "changes in the same transaction are visible" (Ok ()) inside
@@ -206,7 +204,7 @@ nested db = do
     _ <-? transaction db (\_ -> change db (add "in a part"))
     change db (add "kept"))
   failed-count <- count-of db "in a part"
-  concat-map identity
+  concat
     [gives "a transaction in another" (Ok 1) whole
     , gives "is part of it" (Ok [[Whole 1]]) whole-count
     , gives "if it fails, the outer transaction fails as well" (Err (Fault "a nested transaction failed")) given-up
@@ -231,7 +229,7 @@ failures db = do
   kept <- change db [Say "DELETE FROM booking"]
   wrong-day <- change db [Say "UPDATE thing SET flag = flag WHERE nowhere = 1"]
   after <- rows db [Wholes] [Say "SELECT CAST(1 AS bigint)"]
-  concat-map identity
+  concat
     [gives "a pair" (Ok 1) first
     , gives "a primary key" (Err (Taken "pair_pkey")) taken
     , gives "a unique index on an expression" (Err (Taken "thing_email_key")) other-case
@@ -261,7 +259,7 @@ slow db = do
     ignore found
     Ok ()))
   left <- count-of db "slow"
-  concat-map identity
+  concat
     [expect "a slow statement is cancelled" (is-busy outcome)
     , expect ("in two seconds, and not " <> string/from-u64 took <> " ms") (ge-u64 took 1500 && le-u64 took 2600)
     , expect "also in a transaction" (is-busy in-one)
@@ -281,10 +279,10 @@ locks db other = do
     Ok (theirs, took, seen))
   after <- rows other [Texts] [Say "SELECT name FROM thing WHERE code = 'locked'"]
   again <- change other (rename "theirs")
-  concat-map identity
+  concat
     [gives "a row to lock" (Ok 1) added
     , case outcome of
-        Ok (theirs, took, seen) -> concat-map identity
+        Ok (theirs, took, seen) -> concat
           [expect "a change to a locked row has to wait" (is-busy theirs)
           -- On SQLite, this is the sum of many short pauses, each of which can take longer than
           -- requested.
@@ -373,7 +371,7 @@ on-sqlite folder = do
   wrote <- files/write (folder <> "/text.db") (string/to-bytes "This is a text, and not a database. It's long enough to have a header of a hundred bytes, which it needs.")
   ignore wrote
   not-one <- with-file (folder <> "/text.db") (\_ -> Ok ()) (\_ -> ())
-  concat-map identity
+  concat
     [either (\why -> ["the file: " <> explain why]) identity outcome
     , either (\why -> ["the full disk: " <> explain why]) identity full
     , gives "migrations that were already applied" (Ok ()) again
@@ -394,7 +392,7 @@ full-disk db = do
     two)
   left <- count-of db "before"
   after <- change db (add "smaller")
-  concat-map identity
+  concat
     [gives "there's enough space at first" (Ok 1) first
     , expect "a full disk" (is-away outcome)
     , gives "undoes the transaction" (Ok [[Whole 0]]) left
@@ -411,14 +409,14 @@ on-postgres socket data-folder = do
     soaked <- soak db
     broken <- breaks data-folder db
     case nested of
-      Ok wrong -> concat-map identity [wrong, soaked, broken]
+      Ok wrong -> concat [wrong, soaked, broken]
       Err why -> ["a second connection: " <> explain why])
   again <- with-server server (\conn -> postgres/migrate migrations conn) (\_ -> ())
   after-change <- with-server server (\conn -> postgres/migrate rewritten conn) (\_ -> ())
   after-newer <- with-server server (\conn -> postgres/migrate older conn) (\_ -> ())
   nowhere <- with-server (Server { ..server, socket = socket <> "x" }) (\_ -> Ok ()) (\_ -> ())
   stranger <- with-server (Server { ..server, user = "nobody" }) (\_ -> Ok ()) (\_ -> ())
-  concat-map identity
+  concat
     [either (\why -> ["the server: " <> explain why]) identity outcome
     , gives "migrations that were already applied" (Ok ()) again
     , says "a migration that was changed" "the migration 0001-things was changed after it was run in this database. Undo the change in the file, and put it in a new migration. If nobody needs the data, you can also start with an empty database" after-change
@@ -497,7 +495,7 @@ breaks data-folder db = do
   shell (control start)
   shell "sleep 2"
   back <- rows db [Wholes] one
-  concat-map identity
+  concat
     [gives "a read after a restart" (Ok [[Whole 1]]) after-restart
     , gives "a transaction after a restart" (Ok 1) write-after-restart
     , expect "a restart during a transaction" (is-away during)

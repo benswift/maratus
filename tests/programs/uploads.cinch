@@ -2,6 +2,8 @@
 -- folder in which they're stored. The first argument is an empty folder.
 import algebra/semigroup
 import data/bytes as bytes
+import data/bytes/build as build
+import data/list (length-nat)
 import data/string as string
 import effect/process as process
 import effect/test (Check, assert, assert-eq)
@@ -9,6 +11,7 @@ import text/base64 as base64
 import text/http as http
 
 import maratus/files as files
+import maratus/scan (between)
 import maratus/testing (suite)
 import maratus/uploads (Part, fields, file-called, keep, kept, parts, picture)
 import maratus/words (without-start)
@@ -72,24 +75,9 @@ from-browser =
     , assert-eq "a boundary in quotes, and names in other cases" "a=b" (shown (parts "Multipart/Form-Data; charset=utf-8; Boundary=\"a b\"" (lines ["--a b", "content-type: text/plain", "CONTENT-DISPOSITION: Form-Data; NAME=a", "", "b", "--a b--"])))
     ]
 
-is-none: Option a -> Bool
-is-none found = maybe True (\_ -> False) found
-
-part-of: Bytes -> Nat -> Nat -> Bytes
-part-of all start size =
-  if start + size <= bytes/len all
-    then
-      let
-        out = bytes/new size
-        copied = bytes/copy-range out all 0 start size
-      in case copied of { _ -> out }
-    else bytes/new 0
-
+-- | The numbers from 0 up to the one before this.
 upto: Nat -> List Nat
-upto count = counted count []
-
-counted: Nat -> List Nat -> List Nat
-counted left found = if left == 0 then found else counted (left - 1) (left - 1 : found)
+upto count = iterate count (_ + 1) 0
 
 -- | A form that is cut off at any position is an error, unless only the line break after the two
 -- hyphens is missing.
@@ -97,11 +85,8 @@ cut-off: List Check
 cut-off =
   let
     size = bytes/len form
-    taken = filter (\count -> is-ok (parts kind (part-of form 0 count))) (upto size)
+    taken = filter (\count -> is-ok (parts kind (between form 0 count))) (upto size)
   in [assert-eq "only the last two bytes can be missing" (string/join (map string/from-nat (filter (\count -> count + 2 >= size) (upto size))) ",") (string/join (map string/from-nat taken) ",")]
-
-is-ok: Result e a -> Bool
-is-ok found = either (\_ -> False) (\_ -> True) found
 
 mistaken: List Check
 mistaken =
@@ -132,12 +117,9 @@ many: List Check
 many =
   let of-size = \count -> parts "multipart/form-data; boundary=x" (lines (append (concat-map (\_ -> ["--x", "Content-Disposition: form-data; name=a", "", "b"]) (upto count)) ["--x--"]))
   in
-    [assert-eq "1,000 parts" "1000" (either identity (\all -> string/from-nat (length all)) (of-size 1000))
+    [assert-eq "1,000 parts" "1000" (either identity (\all -> string/from-nat (length-nat all)) (of-size 1000))
     , assert-eq "one more" "This form has too many parts." (either identity (\_ -> "taken") (of-size 1001))
     ]
-
-length: List a -> Nat
-length all = foldl (\count _ -> count + 1) 0 all
 
 -- Pictures with a size of 3 by 2 pixels
 
@@ -178,7 +160,7 @@ damaged =
   let
     known = ["png", "jpg", "Use a PNG or a JPEG.", "This picture is empty."]
     is-answer = \content -> let said = answer (picture 1000 3 content) in elem said known || not (is-none (without-start "The size of this picture is " said))
-    cut = \content -> all (\count -> is-answer (part-of content 0 count)) (upto (bytes/len content))
+    cut = \content -> all (\count -> is-answer (between content 0 count)) (upto (bytes/len content))
     changed = \content -> all (\at -> all (\value -> is-answer (with-byte content at value)) [0, 1, 127, 128, 216, 255]) (upto (bytes/len content))
   in
     [assert "a PNG that's cut off" (cut png), assert "a JPEG that's cut off" (cut jpeg)
@@ -187,10 +169,7 @@ damaged =
 
 with-byte: Bytes -> Nat -> InRange 0 255 Nat -> Bytes
 with-byte content at value =
-  let
-    out = part-of content 0 (bytes/len content)
-    put = if at < bytes/len out then bytes/set out at value else ()
-  in case put of { _ -> out }
+  build/concat [between content 0 at, bytes/from-list [value], between content (at + 1) (bytes/len content)]
 
 in-folder: String -> [IO] List Check
 in-folder folder = do
@@ -211,7 +190,7 @@ in-folder folder = do
   let header = \called found -> maybe "" (\response -> maybe "" identity (http/resp-header response called)) found
   [assert-eq "the name is the same digest as with sha256sum" "ce103e02c63e55cf26e384b040ad1c03c98d45308759b0ba202021225dcd885c.png" name
   , assert-eq "the name of the same picture is the same" name (either identity identity again)
-  , assert-eq "each one is only stored once" "2" (string/from-nat (length names))
+  , assert-eq "each one is only stored once" "2" (string/from-nat (length-nat names))
   , assert "the name of another picture is different" (either identity identity other /= name)
   , assert-eq "the response" "200" (maybe "" (\response -> string/from-nat (http/resp-status response)) got)
   , assert "with the same bytes" (maybe False (\response -> bytes/content-eq (http/resp-body response) png) got)
