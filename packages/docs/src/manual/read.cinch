@@ -15,7 +15,7 @@ import text/show (nat-to-string)
 
 import maratus/addresses (is-relative, link-to, linked-file, parts)
 import maratus/build (Order, check, check-each, checked-types, prepared)
-import maratus/decode (Decoder, list, optional, or-else, required, text, whole)
+import maratus/decode (Decoder, list, optional, or-else, required, text)
 import maratus/each (each, each-ok)
 import maratus/files (absolute, under)
 import maratus/files as files
@@ -30,7 +30,7 @@ import maratus/words (after, before, replace, split, without-end)
 
 import manual/cinchdoc (
   Alias, Data-type, Declaration, Doc, Example, Kind, Listing, Loan, Module, Other, Package, Remark,
-  Signature, Source, array, cinchdoc-json, doc, from-json, object, package-json, remark
+  Signature, Source, array, cinchdoc-json, doc, from-json, known-line, object, package-json, remark
 )
 import manual/examples (run, tests)
 import manual/interface (Interface, Known, declarations, interface)
@@ -269,7 +269,7 @@ comments: Decoder (String, Comments)
 comments = (\name about found remarks -> (name, marked (Comments { about, found = table/from-pairs found, remarks }) found))
   <$> required "name" text
   <*> optional "doc" doc
-  <*> or-else [] "declarations" (list ((\key line said -> (key, Known { line, doc = said })) <$> required "key" text <*> required "line" whole <*> optional "doc" doc))
+  <*> or-else [] "declarations" (list ((\key line said -> (key, Known { line, doc = said })) <$> required "key" text <*> known-line <*> optional "doc" doc))
   <*> or-else [] "diagnostics" (list remark)
 
 -- | Documentation comments start with `-- |`. In older modules without any of them, every comment
@@ -283,7 +283,7 @@ marked comments found =
     else comments
 
 known-about: table/HashMap String Comments -> String -> String -> Known
-known-about known kind whole = maybe (Known { line = 0, doc = None }) identity (do
+known-about known kind whole = maybe (Known { line = None, doc = None }) identity (do
   comments <-? table/lookup-str (module-of whole) known
   table/lookup-str (kind <> ":" <> short whole) comments.found)
 
@@ -298,7 +298,7 @@ described known one types =
   let
     comments = table/lookup-str one.name known
     others = map (\(what, count) -> Remark
-      { line = 0, what = nat-to-string count <> " " <> what <> (if count == 1 then "" else "s") }) types.others
+      { line = None, what = nat-to-string count <> " " <> what <> (if count == 1 then "" else "s") }) types.others
   in Module
     { name = one.name, file = one.file, checked = True
     , doc = maybe None (\found -> found.about) comments
@@ -311,7 +311,7 @@ described known one types =
 -- other modules are at the end.
 by-line: String -> List Declaration -> List Declaration
 by-line name found =
-  let (own-ones, others) = partition (\one -> one.line /= 0 && module-of one.id == name) found
+  let (own-ones, others) = partition (\one -> is-some one.line && module-of one.id == name) found
   in append (sort-by (comparing (.line)) own-ones) others
 
 -- What the types name from other packages
@@ -371,8 +371,8 @@ gathered order checkout folder one needs given refused borrowed modules = do
   examples <- (if order.examples then examples-of order folder modules guides else [])
   let
     source = maybe known-source (\address -> Some (case scan/string-lines here of
-      revision : inside : _ -> Source { address, revision, inside = plain-folder inside }
-      _ -> Source { address, revision = "", inside = "" })) order.source
+      revision : inside : _ -> Source { address, revision = Some revision, inside = plain-folder inside }
+      _ -> Source { address, revision = None, inside = "" })) order.source
     others = filter (\other -> other.name /= one.name) (append needs (case library of
       Ok (first : _) -> [first]
       _ -> []))
@@ -455,7 +455,7 @@ source-of folder = do
   case (status, scan/string-lines said) of
     (0, revision : below : origin : _) ->
       let inside = plain-folder below
-      in map (\address -> Source { address, revision, inside })
+      in map (\address -> Source { address, revision = Some revision, inside })
         (on-the-web revision (if inside == "" then "" else "/" <> inside) origin)
     _ -> None
 

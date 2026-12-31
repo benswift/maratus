@@ -16,7 +16,9 @@ import maratus/site/output (Copy, File, Output, Page)
 import maratus/words (after-last, before)
 
 import manual/chapter (chapter-page, instances)
-import manual/cinchdoc (Field, Package, array, counted, is-instance, object)
+import manual/cinchdoc (
+  Field, Package, Source, array, counted, is-instance, line-json, object
+)
 import manual/manual (Chapter, Guide, Item, Lost, Manual, Text, own-chapter)
 import manual/places (is-elsewhere, module-address, place, source-address)
 import manual/prose (first-sentence)
@@ -56,7 +58,7 @@ pages files manual =
     -- There is only a page with the source code of a private module if there is a link to it.
     wanted = map (\one -> before "#" one.address) (dead known-texts)
     texts = append known-texts (map (source-page manual about) (filter (\text -> elem (source-address text.name) wanted) private))
-    lost = append manual.lost (filter-map (\one -> if is-elsewhere one.address then None else Some (Lost { at = one.page, line = 0, address = one.address }))
+    lost = append manual.lost (filter-map (\one -> if is-elsewhere one.address then None else Some (Lost { at = one.page, line = None, address = one.address }))
       (dead texts))
     refused = filter (\one -> is-some one.problem) manual.about.modules
     failed = filter (\one -> not one.passed) manual.about.examples
@@ -64,11 +66,11 @@ pages files manual =
     documented = length-nat (filter (\item -> is-some item.entry.declaration.doc) shown)
     summary = object
       [ ("schema", JNum 1), ("name", JStr manual.about.name), ("version", JStr manual.about.version)
-      , ("revision", JStr (maybe "" (\source -> source.revision) manual.about.source)), ("compiler", JStr manual.about.compiler)
+      , ("revision", JStr (maybe "" identity (do { source <-? manual.about.source; source.revision }))), ("compiler", JStr manual.about.compiler)
       , ("brief", JStr (brief-of manual))
       , ("modules", array JStr (map (\one -> one.page.name) manual.chapters)), ("names", counted (length-nat shown)), ("documented", counted documented)
       , ("refused", array (\one -> object [("module", JStr one.name), ("why", JStr (maybe "" identity one.problem))]) refused)
-      , ("broken", array (\one -> object [("at", JStr one.at), ("line", counted one.line), ("address", JStr one.address)]) lost)
+      , ("broken", array (\one -> object [("at", JStr one.at), ("line", line-json one.line), ("address", JStr one.address)]) lost)
       , ("examples", object [("passed", counted (length-nat (filter (\one -> one.passed) manual.about.examples))), ("failed", counted (length-nat failed))])
       ]
     all-texts = append texts [report-page about manual lost shown]
@@ -239,7 +241,8 @@ made-from: Package -> Html
 made-from about =
   let
     revision = case about.source of
-      Some source -> html!{<p>The source is at <a href={source.address}>revision <code>{string/slice source.revision 0 12}</code></a>.</p>}
+      Some (Source { address, revision = Some commit, .. }) -> html!{<p>The source is at <a href={address}>revision <code>{string/slice commit 0 12}</code></a>.</p>}
+      Some source -> html!{<p>The source is at <a href={source.address}>{source.address}</a>.</p>}
       None -> html!{<p>There's no public address for the source code.</p>}
   in html!{
     {revision}
@@ -256,10 +259,12 @@ lost-html manual one =
   in html!{<li>{place-html manual one.at one.line}: <code>{one.address}</code>{why}</li>}
 
 -- | The position in the source code of a module, or in another file.
-place-html: Manual -> (at: String) -> (line: Nat) -> Html
-place-html manual at line = if any (\text -> text.name == at) manual.sources && line > 0
-  then html!{<a href={source-address at <> "#L" <> nat-to-string line}><code>{at}</code>, line {line}</a>}
-  else html!{<code>{at}</code>@if {line > 0} {, line {line}}}
+place-html: Manual -> (at: String) -> (line: Option Nat) -> Html
+place-html manual at line = case line of
+  None -> html!{<code>{at}</code>}
+  Some number | any (\text -> text.name == at) manual.sources ->
+    html!{<a href={source-address at <> "#L" <> nat-to-string number}><code>{at}</code>, line {number}</a>}
+  Some number -> html!{<code>{at}</code>, line {number}}
 
 bare-html: Manual -> List Item -> Chapter -> Html
 bare-html manual bare chapter =

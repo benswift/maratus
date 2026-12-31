@@ -22,7 +22,7 @@ export Package (..), Listing (..), Source (..), Other (..), Loan (..), Example (
   package-json
 export Module (..), Declaration (..), Kind (..), kinds, is-instance, Member (..), Role (..),
   Parameter (..), Fixity (..), Remark (..), cinchdoc, cinchdoc-json
-export Doc (..), Tag (..), doc, remark, object, array, counted, from-json
+export Doc (..), Tag (..), doc, remark, known-line, object, array, counted, line-json, from-json
 
 data Package = {
   name: String,
@@ -46,7 +46,8 @@ data Listing = { name: String, file: String, exposed: Bool, problem: Option Stri
 -- | The address of the files of the package on the web, at one revision.
 data Source = {
   address: String,
-  revision: String,
+  -- | The commit, if the address was found with Git.
+  revision: Option String,
   -- | The path of the package in the repository, such as `packages/web`, or an empty string.
   inside: String,
 }
@@ -86,8 +87,8 @@ data Declaration = {
   members: List Member,
   -- | Whether there are constructors that aren't exported.
   hides: Bool,
-  -- | The line in the source of the module that contains the declaration, or 0.
-  line: Nat,
+  -- | The line in the source of the module that contains the declaration, if it's known.
+  line: Option Nat,
   doc: Option Doc,
 }
 
@@ -109,7 +110,7 @@ is-instance: Declaration -> Bool
 is-instance one = one.kind == Instance || one.kind == Named-instance
 
 -- | A name inside a declaration.
-data Member = { role: Role, name: String, scheme: String, line: Nat, doc: Option Doc }
+data Member = { role: Role, name: String, scheme: String, line: Option Nat, doc: Option Doc }
 
 data Role
   | Constructor
@@ -125,7 +126,7 @@ data Parameter = { name: String, kind: String }
 data Fixity = { sign: String, side: String, strength: Nat }
 
 -- | A problem in the comments, or a part of the module that isn't included in the manual.
-data Remark = { line: Nat, what: String }
+data Remark = { line: Option Nat, what: String }
 
 data Doc = { markdown: String, tags: List Tag, line: Nat, plain: Bool }
 
@@ -152,7 +153,7 @@ package = Package
   <$> required "name" text
   <*> required "version" text
   <*> or-else "" "compiler" text
-  <*> optional "source" (Source <$> required "address" text <*> or-else "" "revision" text <*> or-else "" "inside" text)
+  <*> optional "source" (Source <$> required "address" text <*> optional "revision" text <*> or-else "" "inside" text)
   <*> or-else [] "modules" (list listing)
   <*> or-else [] "guides" (list text)
   <*> or-else [] "others" (list (Other <$> required "name" text <*> or-else "" "version" text <*> or-else [] "modules" (list text)))
@@ -186,7 +187,7 @@ declaration = Declaration
   <*> or-else [] "typeParameters" (list (Parameter <$> required "name" text <*> or-else "Type" "kind" text))
   <*> or-else [] "children" (list member)
   <*> or-else False "hides" flag
-  <*> or-else 0 "line" whole
+  <*> known-line
   <*> optional "doc" doc
 
 member: Decoder Member
@@ -194,7 +195,7 @@ member = Member
   <$> required "kind" role
   <*> required "name" text
   <*> or-else "" "scheme" text
-  <*> or-else 0 "line" whole
+  <*> known-line
   <*> optional "doc" doc
 
 kind: Decoder Kind
@@ -210,7 +211,14 @@ role = one-of (map (\one -> (role-word one, one)) elements)
 
 remark: Decoder Remark
 remark = (\line code what -> Remark { line, what = said-of code what })
-  <$> or-else 0 "line" whole <*> or-else "" "code" text <*> or-else "" "message" text
+  <$> known-line <*> or-else "" "code" text <*> or-else "" "message" text
+
+-- | In the files, a line that isn't known is 0.
+known-line: Decoder (Option Nat)
+known-line = (\line -> if line == 0 then None else Some line) <$> or-else 0 "line" whole
+
+line-json: Option Nat -> Json
+line-json line = counted (maybe 0 identity line)
 
 -- | A message about a comment, from the code for the kind of problem in the output of the compiler.
 said-of: (code: String) -> (what: String) -> String
@@ -286,7 +294,7 @@ counted number = JNum (to-int number)
 package-json: Package -> String
 package-json one = json/print (object
   [("schema", JNum 1), ("name", JStr one.name), ("version", JStr one.version), ("compiler", JStr one.compiler)
-  , ("source", maybe-json (\from -> object [("address", JStr from.address), ("revision", JStr from.revision), ("inside", JStr from.inside)]) one.source)
+  , ("source", maybe-json (\from -> object [("address", JStr from.address), ("revision", maybe-json JStr from.revision), ("inside", JStr from.inside)]) one.source)
   , ("modules", array (\entry -> object
       [("name", JStr entry.name), ("file", JStr entry.file), ("exposed", JBool entry.exposed)
       , ("problem", maybe-json JStr entry.problem)]) one.modules)
@@ -305,7 +313,7 @@ cinchdoc-json one = json/print (object
   , ("declarations", array declaration-json one.declarations)
   , ("fixities", array (\fixity -> object
       [("op", JStr fixity.sign), ("assoc", JStr fixity.side), ("prec", counted fixity.strength)]) one.fixities)
-  , ("diagnostics", array (\found -> object [("line", counted found.line), ("message", JStr found.what)]) one.remarks)
+  , ("diagnostics", array (\found -> object [("line", line-json found.line), ("message", JStr found.what)]) one.remarks)
   ])
 
 declaration-json: Declaration -> Json
@@ -314,8 +322,8 @@ declaration-json one = object
   , ("typeParameters", array (\parameter -> object [("name", JStr parameter.name), ("kind", JStr parameter.kind)]) one.parameters)
   , ("children", array (\member -> object
       [("kind", JStr (role-word member.role)), ("name", JStr member.name), ("scheme", JStr member.scheme)
-      , ("line", counted member.line), ("doc", maybe-json doc-json member.doc)]) one.members)
-  , ("hides", JBool one.hides), ("line", counted one.line), ("doc", maybe-json doc-json one.doc)
+      , ("line", line-json member.line), ("doc", maybe-json doc-json member.doc)]) one.members)
+  , ("hides", JBool one.hides), ("line", line-json one.line), ("doc", maybe-json doc-json one.doc)
   ]
 
 doc-json: Doc -> Json
