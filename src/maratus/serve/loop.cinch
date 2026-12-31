@@ -3,10 +3,12 @@
 -- accepts it, so a slow peer doesn't delay the others.
 import data/bytes as bytes
 import data/nat as nat
-import effect/clock as clock
+import data/time/duration (Duration, from-millis, from-seconds)
+import data/time/monotonic (Monotonic, elapsed-between, saturating-add)
 import effect/file (File)
 import effect/file as file
 import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io, tvar-write)
+import effect/time (monotonic-now)
 
 import maratus/each (each)
 import maratus/scan (between)
@@ -28,8 +30,8 @@ data Bounds = {
   -- | The maximum number of queued bytes for all connections together. The same limit applies to
   -- the input that is stored for all connections.
   for-all: I64,
-  -- | The maximum time in milliseconds for which a peer can accept none of the queued output.
-  patience: I64,
+  -- | The maximum time for which a peer can accept none of the queued output.
+  patience: Duration,
 }
 
 -- | The state of the event loop.
@@ -45,9 +47,9 @@ data Loop = {
   -- | The number of new connections since the last wait.
   came: I64,
   -- | The time until which no connections are accepted, because the system had no more sockets.
-  closed-until: I64,
+  closed-until: Monotonic,
   -- | The time of the last check for peers that take too long.
-  swept: I64,
+  swept: Monotonic,
 }
 
 -- | What a socket in the table is for.
@@ -95,9 +97,9 @@ data State = {
   sent: I64,
   -- | The number of queued bytes in memory.
   waiting: I64,
-  -- | The time in milliseconds when output was last sent or added to an empty queue, or when the
-  -- phase `Lingering` started.
-  moved: I64,
+  -- | The time when output was last sent or added to an empty queue, or when the phase `Lingering`
+  -- started.
+  moved: Monotonic,
   -- | The number of bytes in stored input.
   kept: I64,
 }
@@ -160,14 +162,13 @@ helping = 1048576
 in-a-row: I64
 in-a-row = 64
 
--- | The time in milliseconds after which a connection in the phase `Lingering` is closed.
-linger-time: I64
-linger-time = 2000
+-- | The time after which a connection in the phase `Lingering` is closed.
+linger-time: Duration
+linger-time = from-seconds 2
 
--- | The time in milliseconds for which no connections are accepted after the system had no more
--- sockets.
-pause: I64
-pause = 200
+-- | The time for which no connections are accepted after the system had no more sockets.
+pause: Duration
+pause = from-millis 200
 
 -- | Listen on a port, or on any free one if it's zero, and return its number. Only connections from
 -- this computer are accepted, unless `everywhere` is true.
@@ -182,6 +183,7 @@ start port everywhere bounds = do
       empty <- sockets/table (wrapping-add-i64 2 (wrapping-shr-i64 (wrapping-sub-i64 allowed spare) 1))
       buffer <- sockets/buffer
       totals <- tvar-new-io (Totals { waiting = 0, kept = 0 })
+      now <- monotonic-now
       let added = do
             (stopper, first) <-? sockets/add empty stop (\_ -> Stop)
             (entrance, both) <-? sockets/add first listener (\_ -> Listener)
@@ -199,31 +201,26 @@ start port everywhere bounds = do
             , buffer
             , count = 0
             , came = 0
-            , closed-until = 0
-            , swept = 0
+            , closed-until = now
+            , swept = now
             }, found)
     _ -> None
 
-millis-now: [IO] I64
-millis-now = do
-  time <- clock/monotonic-ns
-  wrapping-u64-to-i64 (div-u64 time 1000000)
-
 -- | Wait for the next event, for at most this time.
 #[diverges]
-next: Loop -> (millis: I64) -> [IO, STM] (Event, Loop)
-next loop millis = do
-  (happened, after) <- step loop millis
+next: Loop -> Duration -> [IO, STM] (Event, Loop)
+next loop time = do
+  (happened, after) <- step loop time
   case happened of
     Some event -> (event, after)
-    None -> next after millis
+    None -> next after time
 
 -- | Handle the next socket with a result, or wait if there is none left.
-step: Loop -> (millis: I64) -> [IO, STM] (Option Event, Loop)
-step loop millis = do
+step: Loop -> Duration -> [IO, STM] (Option Event, Loop)
+step loop time = do
   found <- sockets/next loop.sockets
   case found of
-    None -> wait loop millis
+    None -> wait loop time
     Some (Stop, _) -> (Some Stopped, loop)
     Some (Listener, others) -> welcome loop others
     Some (Peer connection, others) -> attend (Loop { ..loop, sockets = others }) connection
@@ -234,13 +231,13 @@ connections loop = filter-map (\owner -> case owner of
   Stop -> None
   Listener -> None) (sockets/owners loop.sockets)
 
-wait: Loop -> (millis: I64) -> [IO, STM] (Option Event, Loop)
-wait loop millis = do
-  now <- millis-now
+wait: Loop -> Duration -> [IO, STM] (Option Event, Loop)
+wait loop time = do
+  now <- monotonic-now
   let
-    is-sweeping = wrapping-sub-i64 now loop.swept >= 1000
+    is-sweeping = elapsed-between loop.swept now >= from-seconds 1
     is-closed = now < loop.closed-until
-    patience = if is-closed && pause < millis then pause else millis
+    patience = if is-closed && pause < time then pause else time
   each (leave-behind now) (if is-sweeping then connections loop else [])
   if is-closed then sockets/ignore loop.entrance else sockets/watch loop.entrance Reading
   found <- sockets/wait loop.sockets patience
@@ -251,11 +248,11 @@ wait loop millis = do
     Ready sockets -> (None, Loop { ..after, sockets, came = 0 })
 
 -- | End a connection for which the peer takes too long. It's reported after the next wait.
-leave-behind: (now: I64) -> Connection -> [IO, STM] Unit
+leave-behind: (now: Monotonic) -> Connection -> [IO, STM] Unit
 leave-behind now connection = do
   state <- tvar-read-io connection.state
   let
-    waited = wrapping-sub-i64 now state.moved
+    waited = elapsed-between state.moved now
     is-late = case state.phase of
       Lingering -> waited >= linger-time
       Over -> False
@@ -269,13 +266,14 @@ welcome loop others = if loop.came >= in-a-row then (None, Loop { ..loop, socket
   case arrival of
     Nobody -> (None, Loop { ..loop, sockets = others })
     Full -> do
-      now <- millis-now
-      (None, Loop { ..loop, sockets = others, closed-until = wrapping-add-i64 now pause })
+      now <- monotonic-now
+      (None, Loop { ..loop, sockets = others, closed-until = saturating-add now pause })
     Somebody socket -> let-in (Loop { ..loop, came = wrapping-add-i64 loop.came 1 }) socket
 
 let-in: Loop -> Socket -> [IO, STM] (Option Event, Loop)
 let-in loop socket = do
-  state <- tvar-new-io (State { phase = Open, output = none-waiting, sent = 0, waiting = 0, moved = 0, kept = 0 })
+  moved <- monotonic-now
+  state <- tvar-new-io (State { phase = Open, output = none-waiting, sent = 0, waiting = 0, moved, kept = 0 })
   let connection = \place -> Connection { id = loop.count, socket, place, common = loop.common, state }
   case sockets/add loop.sockets socket (\place -> Peer (connection place)) of
     None -> do
@@ -385,7 +383,7 @@ weight output = wrapping-add-i64 (bytes/len-i64 output) around
 wait-for-turn: Connection -> State -> [IO, STM] Unit
 wait-for-turn connection state = do
   before <- tvar-read-io connection.state
-  now <- millis-now
+  now <- monotonic-now
   become connection (if has-output before then state else State { ..state, moved = now })
 
 -- | Send a range of bytes in a file, from the first index up to the second one, after the output in
@@ -415,7 +413,7 @@ give-up connection state = do
 send-more: Connection -> State -> [IO, STM] (Bool, State)
 send-more connection before = do
   (is-there, after) <- sent-from connection.socket before helping
-  now <- millis-now
+  now <- monotonic-now
   let moved = State { ..after, moved = now }
   case moved.phase of
     _ | not is-there -> ()
@@ -461,7 +459,7 @@ sent-from socket state left = case next-of state.output of
 -- | Shut down the sending direction, and wait until the peer closes the connection.
 linger: Connection -> State -> [IO, STM] Unit
 linger connection state = do
-  now <- millis-now
+  now <- monotonic-now
   become connection (State { ..state, phase = Lingering, moved = now })
   sockets/say-no-more connection.socket
 

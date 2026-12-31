@@ -16,12 +16,14 @@ import data/list as list
 import data/nat as nat
 import data/path as path
 import data/string as string
-import effect/clock as clock
+import data/time/duration (Duration, from-millis, from-seconds)
+import data/time/monotonic (Monotonic, elapsed-between, to-raw-nanos)
 import effect/file (File)
 import effect/file as file
 import effect/fs as fs
 import effect/stm (STM)
 import effect/stream/section (End)
+import effect/time (monotonic-now)
 import text/cookie as cookie
 import text/hex as hex
 import text/http (WireRequest, WireResponse)
@@ -74,8 +76,8 @@ data App s = {
   -- | The handler for requests. It's also called when a live page connects, because the address of
   -- the WebSocket is that of the page.
   answer: s -> WireRequest -> [IO, STM] Answer,
-  -- | The interval between two calls of `every`, in milliseconds.
-  pace: I64,
+  -- | The interval between two calls of `every`.
+  pace: Duration,
   -- | A function that is called at this interval, whether or not there are requests. It returns the
   -- new state, and messages for open pages.
   every: s -> [IO, STM] (s, List Message),
@@ -123,8 +125,8 @@ data Limits = {
   -- | The number of fields in an event or in a posted form, including each item of a list.
   fields: Nat,
   -- | The time without a request, or in which the browser reads nothing of a response, before the
-  -- connection is closed, in seconds.
-  idle: U64,
+  -- connection is closed.
+  idle: Duration,
 }
 
 -- | 16 kB of headers, 10 MB in a body, 1 MB in a message or a form without files, and 400
@@ -139,7 +141,7 @@ usual-limits = Limits
   , events = 400
   , news = 1000
   , fields = 1000
-  , idle = 60
+  , idle = from-seconds 60
   }
 
 -- | An application without state, for this computer only and on any free port.
@@ -156,7 +158,7 @@ app-with state answer = App
   , limits = usual-limits
   , state
   , answer
-  , pace = 1000
+  , pace = from-seconds 1
   , every = \state -> (state, [])
   }
 
@@ -170,12 +172,22 @@ data Room = {
 }
 
 data Peer
-  -- | The part of a request that has been received, the second in which the server started to wait
-  -- for it, and the second in which something was last received.
-  | Asking Connection Arriving U64 U64
+  | Asking Caller
   | Following Follower
-  -- | The topics of an event stream, and the second in which something was last sent.
-  | Listening Connection (List String) U64
+  -- | The topics of an event stream, and the time when something was last sent.
+  | Listening Connection (List String) Monotonic
+
+data Caller = {
+  connection: Connection,
+  -- | The part of a request that has been received.
+  arriving: Arriving,
+  -- | The time when the server started to wait for the request, and when something was last received.
+  begun: Monotonic,
+  heard: Monotonic,
+}
+
+new-caller: Monotonic -> Connection -> Peer
+new-caller now connection = Asking (Caller { connection, arriving = nothing-yet, begun = now, heard = now })
 
 data Follower = {
   connection: Connection,
@@ -189,13 +201,13 @@ data Follower = {
   -- | The reason for which the connection is closed once `asked` is empty. Until then, messages are
   -- still handled, because somebody may close a page immediately after saving something.
   ends: Option web-socket/Reason,
-  -- | The second in which something was last received, and the second in which the first part of an
-  -- incomplete message was received, if there is one.
-  heard: U64,
-  begun: U64,
-  -- | The number of messages since the second `counted-from`.
+  -- | The time when something was last received, and when the first part of an incomplete message
+  -- was received, if there is one.
+  heard: Monotonic,
+  begun: Monotonic,
+  -- | The number of messages since `counted-from`.
   events: Nat,
-  counted-from: U64,
+  counted-from: Monotonic,
 }
 
 -- | Answer requests until the process is stopped. `ready` is called with the port. The result is
@@ -205,43 +217,42 @@ run app ready = do
   started <- loop/start app.port app.everywhere (loop/Bounds
     { for-one = app.limits.waiting
     , for-all = app.limits.waiting-for-all
-    , patience = wrapping-u64-to-i64 (wrapping-mul-u64 app.limits.idle 1000)
+    , patience = app.limits.idle
     })
   case started of
     None -> False
     Some (connections, port) -> do
       ready port
-      turn app connections (Room { peers = table/empty, asking = none-waiting, behind = none-waiting }) 0 0
+      start <- monotonic-now
+      turn app connections (Room { peers = table/empty, asking = none-waiting, behind = none-waiting }) start start
       True
 
+-- | Handle one event. `swept` is the last call of `each-second`, and `called` that of `every`.
 #[diverges]
-turn: App s -> Loop -> Room -> (swept: U64) -> (called: I64) -> [IO, STM] Unit
+turn: App s -> Loop -> Room -> (swept: Monotonic) -> (called: Monotonic) -> [IO, STM] Unit
 turn app before room swept called = do
-  (happened, connections) <- loop/next before (if not (is-idle room) then 0 else if app.pace < 1000 then app.pace else 1000)
-  time <- clock/monotonic-ns
+  (happened, connections) <- loop/next before (if not (is-idle room) then from-seconds 0 else if app.pace < from-seconds 1 then app.pace else from-seconds 1)
+  now <- monotonic-now
   let
-    now = div-u64 time 1000000000
-    millis = maybe 0 identity (checked-u64-to-i64 (div-u64 time 1000000))
-  tidy <- if now == swept then room else each-second app now room
-  let due = wrapping-sub-i64 millis called >= app.pace
-  (state, news) <- if due then app.every app.state else (app.state, [])
+    is-new = second now /= second swept
+    is-due = elapsed-between called now >= app.pace
+  tidy <- if is-new then each-second app now room else room
+  (state, news) <- if is-due then app.every app.state else (app.state, [])
   told <- spread app now None news tidy
-  let
-    next = App { ..app, state }
-    last = if due then millis else called
+  let next = App { ..app, state }
   case happened of
     Stopped -> do
       each say-goodbye (table/to-list told.peers)
       loop/finish connections
     _ -> do
       after <- (case happened of
-        Opened connection -> with-peer connection (Some (Asking connection nothing-yet now now)) told
+        Opened connection -> with-peer connection (Some (new-caller now connection)) told
         Closed connection -> without-connection connection told
         Received connection input -> receive next now connection input told
         _ -> told)
-      begun <- clock/monotonic-ns
-      rest <- work next now (wrapping-add-u64 begun slice) after
-      turn next connections rest now last
+      begun <- monotonic-now
+      rest <- work next now begun after
+      turn next connections rest (if is-new then now else swept) (if is-due then now else called)
 
 is-idle: Room -> Bool
 is-idle room = is-none (next-of room.asking) && is-none (next-of room.behind)
@@ -265,12 +276,13 @@ without-connection connection room = case peer-at connection room of
     with-peer connection (Some (Following (Follower { ..follower, ends = Some web-socket/GoingAway }))) room
   _ -> with-peer connection None room
 
-receive: App s -> U64 -> Connection -> Bytes -> Room -> [IO, STM] Room
+receive: App s -> Monotonic -> Connection -> Bytes -> Room -> [IO, STM] Room
 receive app now connection input room = case peer-at connection room of
-  Some (Asking _ before since _) -> case with-part app.limits.headers app.limits.body before input of
-    Partly after -> do
-      may <- loop/keep connection (arriving/size after)
-      if may then with-peer connection (Some (Asking connection after (if arriving/size before == 0 then now else since) now)) room
+  Some (Asking caller) -> case with-part app.limits.headers app.limits.body caller.arriving input of
+    Partly arriving -> do
+      may <- loop/keep connection (arriving/size arriving)
+      let begun = if arriving/size caller.arriving == 0 then now else caller.begun
+      if may then with-peer connection (Some (Asking (Caller { connection, arriving, begun, heard = now }))) room
         else do
           peer <- turned-away connection 503
           with-peer connection peer room
@@ -286,34 +298,33 @@ receive app now connection input room = case peer-at connection room of
 
 -- Queues
 --
--- The time for which queued work is done before new requests are accepted again, in nanoseconds.
 
--- | The maximum time for queued work before new requests are accepted again, in nanoseconds.
-slice: U64
-slice = 1000000
+-- | The maximum time for queued work before new requests are accepted again.
+slice: Duration
+slice = from-millis 1
 
--- | Do queued work until this time, but at least one part of it: first messages from browsers, and
+-- | Do queued work for this time, but at least one part of it: first messages from browsers, and
 -- then messages for pages.
 #[diverges]
-work: App s -> (now: U64) -> (until: U64) -> Room -> [IO, STM] Room
-work app now until room = case next-of room.asking of
+work: App s -> (now: Monotonic) -> (begun: Monotonic) -> Room -> [IO, STM] Room
+work app now begun room = case next-of room.asking of
   Some (key, asking) -> do
     after <- next-message app now key (Room { ..room, asking })
-    work-on app now until after
+    work-on app now begun after
   None -> case next-of room.behind of
     Some (key, behind) -> do
       after <- next-news key (Room { ..room, behind })
-      work-on app now until after
+      work-on app now begun after
     None -> room
 
 #[diverges]
-work-on: App s -> (now: U64) -> (until: U64) -> Room -> [IO, STM] Room
-work-on app now until room = do
-  time <- clock/monotonic-ns
-  if ge-u64 time until then room else work app now until room
+work-on: App s -> (now: Monotonic) -> (begun: Monotonic) -> Room -> [IO, STM] Room
+work-on app now begun room = do
+  time <- monotonic-now
+  if elapsed-between begun time >= slice then room else work app now begun room
 
 -- | Handle the oldest message from this browser.
-next-message: App s -> U64 -> (key: Nat) -> Room -> [IO, STM] Room
+next-message: App s -> Monotonic -> (key: Nat) -> Room -> [IO, STM] Room
 next-message app now key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> case next-of follower.asked of
     None -> room
@@ -353,7 +364,7 @@ without-news follower = Follower { ..follower, news = [], news-count = 0 }
 -- | Answer a request, or start a connection that stays open. The result is `None` if the connection
 -- is closed, and also contains the messages for open pages that follow from the answer. `more` is
 -- whether more data was received after the request.
-on-request: App s -> U64 -> Connection -> WireRequest -> (more: Bool) -> [IO, STM] (Option Peer, List Message)
+on-request: App s -> Monotonic -> Connection -> WireRequest -> (more: Bool) -> [IO, STM] (Option Peer, List Message)
 on-request app now connection request more = case web-socket/accept request of
   -- U+0000 can't occur in the name of a file or in an address, and isn't allowed in a string in
   -- PostgreSQL.
@@ -392,7 +403,7 @@ data Body
 -- | Browsers wait for a response before the next request is sent. If more data was received
 -- nevertheless, the connection is closed after this response, and the next request has to be sent
 -- again.
-send-answer: U64 -> Connection -> WireRequest -> WireResponse -> Body -> (more: Bool) -> [IO, STM] Option Peer
+send-answer: Monotonic -> Connection -> WireRequest -> WireResponse -> Body -> (more: Bool) -> [IO, STM] Option Peer
 send-answer now connection request given body more = do
   let
     last = more || http/req-close request
@@ -410,12 +421,12 @@ send-answer now connection request given body more = do
       closed <- file/close source
       ignore closed
       sent)
-  if is-sent && not last then Some (Asking connection nothing-yet now now) else do
+  if is-sent && not last then Some (new-caller now connection) else do
     loop/close connection
     None
 
 -- | Send a file, or the part of it that was requested.
-send-file: U64 -> Connection -> WireRequest -> (name: String) -> WireResponse -> (more: Bool) -> [IO, STM] Option Peer
+send-file: Monotonic -> Connection -> WireRequest -> (name: String) -> WireResponse -> (more: Bool) -> [IO, STM] Option Peer
 send-file now connection request name response more = do
   about <- files/about name
   opened <- file/open (path/from-string name)
@@ -649,7 +660,7 @@ has-https app request =
 
 -- | Connect a live page. The application is called with the request again, in the same way as for
 -- the first response, so that the page only contains what the user can see now.
-connected: App s -> U64 -> Connection -> WireRequest -> (greeting: Bytes) -> [IO, STM] Option Peer
+connected: App s -> Monotonic -> Connection -> WireRequest -> (greeting: Bytes) -> [IO, STM] Option Peer
 connected app now connection request greeting =
   if not (from-our-site app request) then turned-away connection 403
   else do
@@ -689,7 +700,7 @@ note app request =
 
 -- | Process the data that was received on a live connection. The messages in it are added to the
 -- queue.
-take-in: App s -> U64 -> Follower -> Bytes -> Room -> [IO, STM] Room
+take-in: App s -> Monotonic -> Follower -> Bytes -> Room -> [IO, STM] Room
 take-in app now follower input room = do
   let (reader, inputs) = web-socket/read follower.reader input
   may <- loop/keep follower.connection (web-socket/waiting reader)
@@ -802,7 +813,7 @@ message-with parts = json/ordered-bytes (object parts)
 -- | Add messages to the queues of the pages that are subscribed to the topics, and send them to the
 -- event streams. The page from which they were sent is left out, because it has already been
 -- updated.
-spread: App s -> U64 -> (from: Option Nat) -> List Message -> Room -> [IO, STM] Room
+spread: App s -> Monotonic -> (from: Option Nat) -> List Message -> Room -> [IO, STM] Room
 spread app now from news room = fold-each (\there one ->
   fold-each (passed-on app now one (topics-of one)) there (filter (\(key, _) -> Some key /= from) (table/to-list there.peers))) room news
 
@@ -816,7 +827,7 @@ topics-of news = foldl (\known topic -> table/insert-str topic () known) table/e
 shared: Topics -> List String -> Option String
 shared named topics = find (\topic -> is-some (table/lookup-str topic named)) topics
 
-passed-on: App s -> U64 -> Message -> Topics -> Room -> (Nat, Peer) -> [IO, STM] Room
+passed-on: App s -> Monotonic -> Message -> Topics -> Room -> (Nat, Peer) -> [IO, STM] Room
 passed-on app now news named room (key, peer) = case peer of
   Following follower | is-some (shared named (live/topics follower.page)) ->
     if follower.news-count >= app.limits.news then hang-up follower.connection web-socket/GoingAway room
@@ -850,73 +861,76 @@ one-line words = replace "\r" " " (replace "\n" " " words)
 
 -- Time limits
 
--- | The maximum time between two parts of a request, in seconds.
-pause: U64
-pause = 15
+-- | The maximum time between two parts of a request.
+pause: Duration
+pause = from-seconds 15
 
--- | The maximum time for receiving a complete request or message, in seconds, when this number of
--- bytes has been received. A large file can be sent over a slow connection, at 10,000 bytes a
--- second.
-patience-with: Nat -> U64
-patience-with size = wrapping-add-u64 pause (maybe 0 wrapping-i64-to-u64 (nat/checked-to-i64 (nat/div size 10000)))
+-- | The maximum time for receiving a complete request or message, when this number of bytes has been
+-- received. A large file can be sent over a slow connection, at 10,000 bytes a second.
+patience-with: Nat -> Duration
+patience-with size = from-seconds (wrapping-add-i64 15 (maybe 0 identity (nat/checked-to-i64 (nat/div size 10000))))
 
 -- | If there are more connections than this, those without a request are closed after a few
 -- seconds, to make room for others.
 many: Nat
 many = 3000
 
--- | The maximum time without data on a live connection, in seconds. The browser sends an empty
--- message every 30 seconds, or every 60 for a page in the background.
-live-patience: U64
-live-patience = 75
+-- | The maximum time without data on a live connection. The browser sends an empty message every 30
+-- seconds, or every 60 for a page in the background.
+live-patience: Duration
+live-patience = from-seconds 75
 
--- | The interval between two writes to an event stream without messages, in seconds. Only a write
--- shows whether the browser is still connected.
-quiet: U64
-quiet = 20
+-- | The interval between two writes to an event stream without messages. Only a write shows whether
+-- the browser is still connected.
+quiet: Duration
+quiet = from-seconds 20
 
--- | The period in which the events of a page are counted, in seconds.
-counting: U64
-counting = 10
+-- | The period in which the events of a page are counted.
+counting: Duration
+counting = from-seconds 10
 
-each-second: App s -> U64 -> Room -> [IO, STM] Room
+-- | The number of the second in which a time is.
+second: Monotonic -> U64
+second time = div-u64 (wrapping-i64-to-u64 (to-raw-nanos time)) 1000000000
+
+each-second: App s -> Monotonic -> Room -> [IO, STM] Room
 each-second app now room = do
   tidy <- sweep app now room
-  if rem-u64 now 3 == 0 then spread app now None [message [soon]] tidy else tidy
+  if rem-u64 (second now) 3 == 0 then spread app now None [message [soon]] tidy else tidy
 
 -- | Close connections without data for too long, and reset the event counters.
-sweep: App s -> U64 -> Room -> [IO, STM] Room
+sweep: App s -> Monotonic -> Room -> [IO, STM] Room
 sweep app now room =
-  let idle = if table/size room.peers > many then 5 else app.limits.idle
+  let idle = if table/size room.peers > many then from-seconds 5 else app.limits.idle
   in fold-each (\there (_, peer) -> swept idle now peer there) room (table/to-list room.peers)
 
-swept: (idle: U64) -> U64 -> Peer -> Room -> [IO, STM] Room
+swept: (idle: Duration) -> Monotonic -> Peer -> Room -> [IO, STM] Room
 swept idle now peer room = case peer of
-  Asking connection so-far since heard -> do
+  Asking caller -> do
     let
-      size = arriving/size so-far
-      waited = saturating-sub-u64 now since
-      is-late = if size == 0 then gt-u64 waited idle
-        else gt-u64 waited (patience-with size) || gt-u64 (saturating-sub-u64 now heard) pause
+      size = arriving/size caller.arriving
+      waited = elapsed-between caller.begun now
+      is-late = if size == 0 then waited > idle
+        else waited > patience-with size || elapsed-between caller.heard now > pause
     if not is-late then room else do
-      loop/close connection
-      with-peer connection None room
+      loop/close caller.connection
+      with-peer caller.connection None room
   Listening connection topics wrote ->
-    if le-u64 (saturating-sub-u64 now wrote) quiet then room else do
+    if elapsed-between wrote now <= quiet then room else do
       _ <- loop/send connection (string/to-bytes ":\n\n")
       with-peer connection (Some (Listening connection topics now)) room
   Following follower ->
-    if gt-u64 (saturating-sub-u64 now follower.heard) live-patience || is-unfinished now follower then
+    if elapsed-between follower.heard now > live-patience || is-unfinished now follower then
       hang-up follower.connection web-socket/GoingAway room
-    else if ge-u64 (saturating-sub-u64 now follower.counted-from) counting then
+    else if elapsed-between follower.counted-from now >= counting then
       with-peer follower.connection (Some (Following (Follower { ..follower, events = 0, counted-from = now }))) room
     else room
 
 -- | Whether the time limit for receiving a complete message has been exceeded.
-is-unfinished: U64 -> Follower -> Bool
+is-unfinished: Monotonic -> Follower -> Bool
 is-unfinished now follower =
   let size = web-socket/waiting follower.reader
-  in size > 0 && gt-u64 (saturating-sub-u64 now follower.begun) (patience-with size)
+  in size > 0 && elapsed-between follower.begun now > patience-with size
 
 -- | Close a live connection because the server is being stopped. The page then connects to the next
 -- server.
