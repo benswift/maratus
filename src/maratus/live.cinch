@@ -10,6 +10,7 @@
 import data/json
 import effect/stm (STM)
 
+import maratus/addresses (same-site)
 import maratus/failure (
   Away, Busy, Dangling, Elsewhere, Failure, Fault, Forbidden, NotFound, Rejected, Taken, Unfit,
   Unsure, explain, is-expected, what-to-say
@@ -93,7 +94,9 @@ stay state = Ok (Step { state, messages = [], next = Stay })
 tell: (topics: List String) -> s -> Result Failure (Step s)
 tell topics state = Ok (Step { state, messages = [message topics], next = Stay })
 
--- | Go to another address of this site.
+-- | Go to another address of this site, such as `/results` or `?page=2`. This is safe with an address
+-- from outside: if it's on another site or a script such as `javascript:…`, the page stays open with
+-- a message. To lead to another site, go to an address here for which the answer is a redirect.
 go: (address: String) -> s -> Result Failure (Step s)
 go address state = Ok (Step { state, messages = [], next = Go address })
 
@@ -186,22 +189,35 @@ session view now = Session
       case outcome of
         Err why -> do
           noted why
-          let (told, next) = (case why of
-            Elsewhere address -> (None, Go address)
-            _ -> (Some why, Stay))
+          let (next, told) = (case why of
+            Elsewhere address -> checked (Go address)
+            _ -> (Stay, Some why))
           Reaction { session = session view (Open { ..now, failed = told }), messages = [], next, failed = Some why }
         Ok step -> do
           let
-            after = Open { ..now, state = step.state, failed = None }
-            mine = (case step.next of
+            (leads, told) = checked step.next
+            after = Open { ..now, state = step.state, failed = told }
+            mine = (case leads of
               Stay -> filter (is-about (followed view after)) step.messages
               _ -> [])
-          (there, next) <- if is-empty mine then (after, step.next) else caught-up view mine after
-          Reaction { session = session view there, messages = step.messages, next, failed = None }
+          (there, next) <- if is-empty mine then (after, leads) else caught-up view mine after
+          Reaction { session = session view there, messages = step.messages, next, failed = told }
   , on-news = \news -> do
       (there, next) <- caught-up view news now
       Reaction { session = session view there, messages = [], next, failed = None }
   }
+
+-- | Where to go, or why the page stays open.
+checked: Next -> (Next, Option Failure)
+checked next = case next of
+  Go address -> either (\why -> (Stay, Some why)) (\there -> (Go there, None)) (on-this-site address)
+  _ -> (next, None)
+
+-- | The address of another page, or why it can't be opened. It can come from outside, such as from
+-- `?to=` in the address of the current page, and `javascript:…` would be run as a script by the
+-- browser.
+on-this-site: (address: String) -> Result Failure String
+on-this-site address = maybe (Err (Rejected "The next page isn't on this site, so it can't be opened.")) Ok (same-site address)
 
 -- | If the last messages couldn't be handled, this is tried again every few seconds until it
 -- succeeds.
@@ -241,7 +257,9 @@ begin (Page start) = do
   case opened of
     Err why -> noted why
     Ok _ -> ()
-  opened
+  case opened of
+    Err (Elsewhere address) -> Err (either identity Elsewhere (on-this-site address))
+    _ -> opened
 
 -- | The HTML of a page, without the layout around it.
 html: Session -> Html

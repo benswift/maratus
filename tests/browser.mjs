@@ -270,6 +270,13 @@ async function noting(browser) {
   await page.until(answered);
   check("notes: events are sent for the focus, blur and keys of a field", (await page.run(notes)) === "slow by=2; focus from=field watched=w _target=watched; key from=field watched=w _target=watched key=x; window from=window key=x; blur from=field watched=xw _target=watched", await page.run(notes));
 
+  // Other addresses
+  await page.run(() => push("leave", { to: "javascript:void(document.title = 'a script was run')" }));
+  await page.until(answered);
+  await pause(200);
+  const refused = await page.run(() => `${document.title}, ${document.querySelector("#live [role=alert]")?.textContent}`);
+  check("notes: a script isn't opened as an address", refused === "Notes, The next page isn't on this site, so it can't be opened.", refused);
+
   // Fields with names that are also properties of a form
   await page.click("#id");
   await page.type("4");

@@ -124,7 +124,12 @@ run, and no state is stored for a browser that never connects.
 - `stay now`: the page is updated to this state
 - `tell ["votes"] now`: a message is also sent to all pages that are subscribed
   to this topic
-- `go "/results" now`: another address is opened in the browser
+- `go "/results" now`: another address of this site is opened in the browser
+
+An address on another site isn't opened with `go`, so you can use it with an
+address from a visitor. If you want to lead people to another site, such as for
+a payment, use an address of your own for which the [answer](#routes-and-the-layout)
+is a `redirect`.
 
 A message is only a notification that something has changed. The data is then
 read again for each page, so nobody receives data that they aren't allowed to
@@ -314,7 +319,7 @@ For checks of your own, return one of these failures:
 | `Rejected "The poll is closed."` | this message is displayed on the page | the response is this message with status 403 |
 | `Forbidden` | the message is "You can't do this." | the status is 403 |
 | `NotFound` | the message is "This doesn't exist any more." | the status is 404 |
-| `Elsewhere "/sign-in"` | this address is opened in the browser | the response is a redirect to this address |
+| `Elsewhere "/sign-in"` | this address of the site is opened in the browser | the response is a redirect to this address |
 
 If the result of `news` is one of these, the page is reloaded. After any other
 failure of `news`, there is a message on the page that it may be out of date,

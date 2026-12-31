@@ -14,7 +14,7 @@ import maratus/html
 import syntax maratus/html as html
 import maratus/live (
   Away, Elsewhere, Event, Failure, Fault, Forbidden, Message, NotFound, Page, Rejected, View, field,
-  message, page, refused, soon, stay, tell, view
+  go, message, page, refused, soon, stay, tell, view
 )
 import maratus/serve (
   Answer, App, Live as LivePage, News, Reply, Telling, posted, redirect, run, usual-limits
@@ -64,8 +64,10 @@ data Notes = { all: List String, rows: List String }
 notes: Page
 notes = page (View
   { ..view "Notes" (\_ -> Ok (Notes { all = [], rows = ["a", "b", "c"] })) show-notes
-  , event = \event now -> stay (if event.name == "turn" then { ..now, rows = reverse now.rows }
-      else { ..now, all = append now.all [as-words event] })
+  , event = \event now -> case (event.name, field "to" event) of
+      ("leave", Some address) -> go address now
+      ("turn", _) -> stay (Notes { ..now, rows = reverse now.rows })
+      _ -> stay (Notes { ..now, all = append now.all [as-words event] })
   })
 
 as-words: Event -> String
@@ -148,12 +150,15 @@ patient = page (View
 
 data Mood = { now: String, heard: Nat }
 
--- | A page on which events and messages fail if they contain the name of a failure. All other
--- events are displayed.
+-- | A page on which events and messages fail if they contain the name of a failure. With `leave`
+-- and `sign-in`, another address is opened. All other events are displayed.
 moody: Page
 moody = page (View
   { ..view "Moody" (\_ -> Ok (Mood { now = "fine", heard = 0 })) (\mood -> html!{<p id="now">{mood.now}</p><p id="heard">{mood.heard}</p>})
-  , event = \event mood -> maybe (tell ["moods"] ({ ..mood, now = event.name })) Err (failure-called event.name)
+  , event = \event mood -> case (event.name, field "to" event) of
+      ("leave", Some address) -> go address mood
+      ("sign-in", Some address) -> Err (Elsewhere address)
+      _ -> maybe (tell ["moods"] (Mood { ..mood, now = event.name })) Err (failure-called event.name)
   , news = \messages mood -> maybe (Ok ({ ..mood, heard = mood.heard + 1 })) Err (foldl (\found one -> (case one.body of
       JStr name -> failure-called name
       _ -> found)) None messages)
@@ -193,6 +198,7 @@ answer calls request = case http/req-path request of
   "/moody" -> LivePage moody layout
   "/refused" -> LivePage (maybe counter refused (failure-called (maybe "" identity (http/req-query-param request "why")))) layout
   "/none" -> LivePage (refused NotFound) layout
+  "/first" -> LivePage (refused (Elsewhere (maybe "" identity (http/req-query-param request "to")))) layout
   "/mood" -> Telling [Message { topics = ["moods"], body = JStr (maybe "" identity (http/req-query-param request "is")) }] (redirect "/")
   "/news" -> News ["calls", "counter"]
   -- A message on two topics that the page is subscribed to, and on another one

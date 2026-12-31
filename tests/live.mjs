@@ -233,6 +233,29 @@ for (const [name, leave] of [["closes the WebSocket", (one) => one.send("", { op
   const codes = await Promise.all([one, other].map(ended));
   check("a page that doesn't exist any more is reloaded", codes.join() === "4000,4000", codes.join());
 }
+// Every combination of three of these is sent as an address to go to, and the result is interpreted as
+// in a browser.
+for (const name of ["leave", "sign-in"]) {
+  const pieces = ["", "/", "\\", " ", "\t", "\n", "\0", ".", ":", "?", "@", "%2F", "http:", "https:", "javascript:", "JAVA\tscript:"];
+  const wrong = [];
+  let opened = 0, refused = 0;
+  // The number of events on a connection is limited.
+  for (const first of pieces) {
+    const one = await open("/moody");
+    for (const second of pieces) {
+      for (const third of pieces) {
+        const to = `${first}${second}${third}evil.example/a`;
+        one.send(`${name}?to=${encodeURIComponent(to)}`);
+        const { go, failed, answer } = await heard(one);
+        if (go) opened++;
+        else refused++;
+        if (go ? URL.parse(go, `${origin}/moody`)?.origin !== origin : !failed || !answer) wrong.push(JSON.stringify([to, go]));
+      }
+    }
+    one.socket.destroy();
+  }
+  check(`no address leads to another site or is a script (${name})`, !wrong.length && opened > 1000 && refused > 1000, `${opened} opened, ${refused} refused ${wrong.slice(0, 20).join(" ")}`);
+}
 for (const [why, status, words] of [
   ["away", 503, "<h1>Not available at the moment</h1>"],
   ["fault", 500, "<h1>Not working</h1>"],
@@ -251,6 +274,13 @@ for (const [why, status, words] of [
   check("the message arrives on other pages", after(watching.page.page, (await heard(watching)).news).heard === "1");
   check("the reason for a failure is on the page", away.status === 422 && texts[1].includes('role="alert">The database isn'), `${away.status} ${texts[1]}`);
   check("a redirect to another page", gone.status === 303 && gone.headers.get("location") === "/patient", gone.status);
+  const short = ({ status, headers }) => `${status} ${headers.get("location")}`;
+  for (const [to, there] of [["/a b", "/a%20b"], ["https://evil.example/", null], ["//evil.example/", null], ["javascript:alert(1)", null]]) {
+    const given = new URLSearchParams({ to });
+    const [left, first] = [await post("/moody?event=leave", { body: given }), await get(`/first?${given}`)].map(short);
+    check(`a redirect to an address from the form, ${to}`, left === `${there ? 303 : 422} ${there}`, left);
+    check(`a redirect to an address from a visitor when a page is opened, ${to}`, first === `${there ? 303 : 403} ${there}`, first);
+  }
   watching.socket.destroy();
 }
 
