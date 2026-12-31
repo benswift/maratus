@@ -5,7 +5,7 @@ import category/applicative ((<*>))
 import category/functor ((<$>))
 import data/time/offset (Offset, utc)
 
-import maratus/decode (Decoder, only, or-else, site-address, text, utc-offset)
+import maratus/decode (Decoder, only, optional, or-else, site-address, text, utc-offset)
 import maratus/html
 import syntax maratus/html as html
 import maratus/site/template (Entries, Markup, Text, Value)
@@ -17,9 +17,9 @@ export About (..), about, Sheet (..), Around (..), layout, placeholders
 data About = {
   title: String,
   description: String,
-  -- | The URL of the site, such as `https://example.org`, or an empty string.
-  address: String,
-  author: String,
+  -- | The URL of the site, such as `https://example.org`.
+  address: Option String,
+  author: Option String,
   language: String,
   -- | The UTC offset of the dates in the feeds, such as `+11:00`.
   zone: Offset,
@@ -29,10 +29,14 @@ about: Decoder About
 about = only (About
   <$> or-else "My site" "title" text
   <*> or-else "" "description" text
-  <*> or-else "" "address" site-address
-  <*> or-else "" "author" text
+  <*> optional "address" site-address
+  <*> (unless-empty <$> or-else "" "author" text)
   <*> or-else "en" "language" text
   <*> or-else utc "zone" utc-offset)
+
+-- | The settings of a new site have an empty author.
+unless-empty: String -> Option String
+unless-empty words = if words == "" then None else Some words
 
 -- | A page without its layout.
 data Sheet = {
@@ -79,7 +83,7 @@ layout around one = html!{
         </nav>
       </header>
       <main id="Content">{one.content}</main>
-      <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>
+      <footer class="page-foot"><p>{maybe around.about.title identity around.about.author}</p></footer>
     </body>
   </html>
 }
@@ -96,7 +100,7 @@ head around one =
   in html!{
     @if {description /= ""} {<meta name="description" content={description}>}
     @if {not one.is-listed} {<meta name="robots" content="noindex">}
-    @if {known.address /= ""} {<link rel="canonical" href={known.address <> one.address}>}
+    {map (\home -> html!{<link rel="canonical" href={home <> one.address}>}) known.address}
     @if {elem "/feed.xml" around.files} {
       <link rel="alternate" type="application/atom+xml" title={known.title} href="/feed.xml">
       <link rel="alternate" type="application/rss+xml" title={known.title <> " (RSS)"} href="/rss.xml">
@@ -112,7 +116,7 @@ placeholders around one =
      , ("title", Text one.title)
      , ("description", Text one.description)
      , ("language", Text known.language)
-     , ("author", Text known.author)
+     , ("author", Text (maybe "" identity known.author))
      , ("here", Text one.address)
      , ("menu", Entries ["name", "address"] (map (\(name, address) -> [name, address]) around.menu))
      , ("head", Markup (head around one))
