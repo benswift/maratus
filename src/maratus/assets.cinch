@@ -20,6 +20,7 @@ import maratus/each (each)
 import maratus/files (under)
 import maratus/files as files
 import maratus/problem (Checked, all-of, problem)
+import maratus/scan (byte, is, is-space, later, one-of, past, starts, while)
 import maratus/site/output (Copy, File, Output)
 import maratus/words (split, without-end)
 
@@ -144,7 +145,7 @@ renamed assets source at uses = case uses of
 
 -- | The relative addresses in a style sheet: `url(a.svg)`, `url("a.svg")` and `@import "a.css"`.
 uses-in: (file: String) -> String -> List Use
-uses-in file source = placed file source 0 1 (addresses-in source (string/to-bytes source) 0 [])
+uses-in file source = placed file source 0 1 (addresses-in (string/to-bytes source) 0 [])
 
 placed: String -> String -> (at: Nat) -> (line: Nat) -> List (Nat, Nat) -> List Use
 placed file source at line found = case found of
@@ -157,50 +158,34 @@ placed file source at line found = case found of
       others = placed file source from here rest
     in if is-relative written then Use { from, to, file = linked-file file plain, line = here } : others else others
 
-#[diverges]
-addresses-in: String -> Bytes -> Nat -> List (Nat, Nat) -> List (Nat, Nat)
-addresses-in source raw at found =
+addresses-in: Bytes -> (at: Nat) -> List (Nat, Nat) -> List (Nat, Nat)
+addresses-in raw at found =
   if at < bytes/len raw then
-    let one = bytes/get raw at
-    in case () of
-      _ | one == 47 && byte raw (at + 1) == 42 -> addresses-in source raw (comment-end raw (at + 2)) found
-      _ | one == 34 || one == 39 -> addresses-in source raw (until raw (at + 1) one + 1) found
-      _ | starts source at "url(" ->
-        let
-          start = skip-space raw (at + 4)
-          quote = byte raw start
-          is-quoted = quote == 34 || quote == 39
-          from = if is-quoted then start + 1 else start
-          to = if is-quoted then until raw from quote else bare-end raw from
-        in addresses-in source raw (to + 1) ((from, to) : found)
-      _ | starts source at "@import" ->
-        let
-          start = skip-space raw (at + 7)
-          quote = byte raw start
-        in if quote == 34 || quote == 39 then
-            let to = until raw (start + 1) quote
-            in addresses-in source raw (to + 1) ((start + 1, to) : found)
-          else addresses-in source raw (at + 7) found
-      _ -> addresses-in source raw (at + 1) found
+    let
+      (address, end) = address-at raw at
+      next = later (at + 1) end
+    in addresses-in raw next (maybe found (_ : found) address)
   else reverse found
 
-byte: Bytes -> Nat -> Nat
-byte raw at = if at < bytes/len raw then bytes/get raw at else 0
-
-starts: String -> Nat -> String -> Bool
-starts source at word = string/slice-bytes source at (at + string/byte-length word) == word
-
-until: Bytes -> Nat -> (mark: Nat) -> Nat
-until raw at mark = if at < bytes/len raw then (if bytes/get raw at == mark then at else until raw (at + 1) mark) else at
-
-skip-space: Bytes -> Nat -> Nat
-skip-space raw at = if at < bytes/len raw then (if is-space (bytes/get raw at) then skip-space raw (at + 1) else at) else at
-
-bare-end: Bytes -> Nat -> Nat
-bare-end raw at = if at < bytes/len raw then (if is-space (bytes/get raw at) || bytes/get raw at == 41 then at else bare-end raw (at + 1)) else at
-
-is-space: Nat -> Bool
-is-space one = one == 32 || one >= 9 && one <= 13
-
-comment-end: Bytes -> Nat -> Nat
-comment-end raw at = if at < bytes/len raw then (if bytes/get raw at == 42 && byte raw (at + 1) == 47 then at + 2 else comment-end raw (at + 1)) else at
+-- | The start and the end of an address, if one starts here, and where to go on. There are none in
+-- comments and strings.
+address-at: Bytes -> (at: Nat) -> (Option (Nat, Nat), Nat)
+address-at raw at =
+  let
+    one = byte raw at
+    quoted = \open ->
+      let end = while (_ /= byte raw open) raw (open + 1)
+      in (Some (open + 1, end), end + 1)
+  in case () of
+    _ | starts raw at "/*" -> (None, past raw (at + 2) "*/")
+    _ | one-of "\"'" one -> (None, while (_ /= one) raw (at + 1) + 1)
+    _ | starts raw at "url(" ->
+      let start = while is-space raw (at + 4)
+      in if one-of "\"'" (byte raw start) then quoted start
+        else
+          let end = while (\one -> not (is-space one || is ')' one)) raw start
+          in (Some (start, end), end + 1)
+    _ | starts raw at "@import" ->
+      let start = while is-space raw (at + 7)
+      in if one-of "\"'" (byte raw start) then quoted start else (None, at + 7)
+    _ -> (None, at + 1)

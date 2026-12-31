@@ -1,0 +1,113 @@
+-- Positions in a source text, in bytes. Nothing is read after the end of the text, and a search
+-- without a result ends there.
+import data/bytes as bytes
+import data/char as char
+import data/machine (u8-to-nat)
+import data/nat as nat
+import data/string as string
+
+export byte, byte-before, starts, between, text-between
+export while, seek, past, line-end, next-line, later
+export is, one-of, is-digit, is-upper, is-letter, is-in-word, is-blank, is-space, lower
+
+-- | The byte at a position, or 0 after the end.
+byte: Bytes -> (at: Nat) -> Nat
+byte raw at = if at < bytes/len raw then bytes/get raw at else 0
+
+-- | The byte before a position, or 0 at the start.
+byte-before: Bytes -> (at: Nat) -> Nat
+byte-before raw at = if at > 0 then byte raw (at - 1) else 0
+
+-- | Whether this text is at a position.
+starts: Bytes -> (at: Nat) -> (mark: String) -> Bool
+starts raw at mark = same raw at mark (string/byte-length mark)
+
+-- Whether the first bytes are the same, as many as `size`
+same: Bytes -> (at: Nat) -> (mark: String) -> (size: Nat) -> Bool
+same raw at mark size =
+  if size > 0 then byte raw (at + (size - 1)) == letter mark (size - 1) && same raw at mark (size - 1) else True
+
+letter: String -> (at: Nat) -> Nat
+letter text at = if at <= 9223372036854775807 then u8-to-nat (string/get-u8-at text (nat/to-i64 at)) else 0
+
+-- | A copy of the bytes from one index up to another, or an empty one if the range isn't valid.
+between: Bytes -> (from: Nat) -> (to: Nat) -> Bytes
+between whole from to =
+  if from <= to && to <= bytes/len whole then
+    let
+      wanted = to - from
+      copy = bytes/new wanted
+      _ = if wanted <= bytes/len copy && from + wanted <= bytes/len whole then bytes/copy-range copy whole 0 from wanted else ()
+    in copy
+  else bytes/new 0
+
+-- | The text between two positions, or an empty one if one of them is within a character.
+text-between: Bytes -> (start: Nat) -> (stop: Nat) -> String
+text-between raw start stop =
+  if start <= stop && stop <= bytes/len raw then maybe "" identity (string/from-bytes-range raw start stop) else ""
+
+-- | The first position from here on with a byte that fails the test.
+while: (Nat -> Bool) -> Bytes -> Nat -> Nat
+while holds raw at = if at < bytes/len raw && holds (bytes/get raw at) then while holds raw (at + 1) else at
+
+-- | The next position of this text.
+seek: Bytes -> (at: Nat) -> (mark: String) -> Nat
+seek raw at mark =
+  let found = maybe None (\from -> nat/checked-from-i64 (bytes/find-substring-from raw from (string/to-bytes mark))) (nat/checked-to-i64 at)
+  in maybe (bytes/len raw) identity found
+
+-- | The position after the next occurrence of this text.
+past: Bytes -> (at: Nat) -> (mark: String) -> Nat
+past raw at mark =
+  let found = seek raw at mark
+  in if found < bytes/len raw then found + string/byte-length mark else found
+
+-- | The end of a line, before its `\n` or `\r\n`.
+line-end: Bytes -> (at: Nat) -> Nat
+line-end raw at =
+  let end = while (_ /= 10) raw at
+  in if end > at && byte raw end == 10 && byte raw (end - 1) == 13 then end - 1 else end
+
+next-line: Bytes -> (at: Nat) -> Nat
+next-line raw at =
+  let end = while (_ /= 10) raw at
+  in if end < bytes/len raw then end + 1 else end
+
+-- | The later one of two positions. In a loop, `later (at + 1) end` is a position after `at`, also
+-- for the compiler, whatever `end` is.
+later: (floor: Nat) -> Nat -> { place: Nat | floor <= place }
+later floor at = if floor <= at then at else floor
+
+-- | Whether a byte is this ASCII character.
+#[inline(always)]
+is: Char -> Nat -> Bool
+is one byte = byte == char/code one
+
+one-of: (chars: String) -> Nat -> Bool
+one-of chars byte = is-among chars (string/byte-length chars) byte
+
+is-among: (chars: String) -> (size: Nat) -> Nat -> Bool
+is-among chars size byte = if size > 0 then letter chars (size - 1) == byte || is-among chars (size - 1) byte else False
+
+is-digit: Nat -> Bool
+is-digit byte = byte >= 48 && byte <= 57
+
+is-upper: Nat -> Bool
+is-upper byte = byte >= 65 && byte <= 90
+
+is-letter: Nat -> Bool
+is-letter byte = is-upper byte || byte >= 97 && byte <= 122
+
+-- | A letter, a digit, `_`, or a byte of a character that isn't in ASCII.
+is-in-word: Nat -> Bool
+is-in-word byte = is-letter byte || is-digit byte || byte == 95 || byte >= 128
+
+-- | A space, a tab or a carriage return.
+is-blank: Nat -> Bool
+is-blank byte = byte == 32 || byte == 9 || byte == 13
+
+is-space: Nat -> Bool
+is-space byte = byte == 32 || byte >= 9 && byte <= 13
+
+lower: Nat -> Nat
+lower byte = if is-upper byte then byte + 32 else byte

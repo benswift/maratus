@@ -21,6 +21,7 @@ import maratus/markdown/tree (
   Strong, Struck, Table, Target, Text, Use
 )
 import maratus/problem (Checked, Problem, all-of, both, problem)
+import maratus/scan (byte, is, is-in-word, is-space, is-upper, later, one-of, seek, starts, while)
 import maratus/words (after, before, replace, split, whole-number)
 import maratus/yaml (Content, Field, Fields, Flag, Value, Whole, Words)
 import maratus/yaml as yaml
@@ -96,60 +97,57 @@ found-from source raw at found =
       one = bytes/get raw at
       before-it = if at == 0 then 10 else byte raw (nat/saturating-sub at 1)
       tag = case () of
-        _ | before-it == 92 -> None
-        _ | one == 60 -> tag-at source raw at
-        _ | one == 123 -> expression-at source raw at
-        _ | one == 105 && before-it == 10 -> import-at source raw at
+        _ | is '\\' before-it -> None
+        _ | is '<' one -> tag-at source raw at
+        _ | is '{' one -> expression-at source raw at
+        _ | is 'i' one && is '\n' before-it -> import-at source raw at
         _ -> None
       end = maybe 0 (\one -> one.to) tag
       next = later (at + 1) end
     in found-from source raw next (maybe found (_ : found) tag)
   else reverse found
 
--- | The later one of two positions.
-later: (floor: Nat) -> Nat -> { place: Nat | floor <= place }
-later floor at = if floor <= at then at else floor
-
 tag-at: String -> Bytes -> Nat -> Option Found
 tag-at source raw at = case () of
-  _ | is-capital (byte raw (at + 1)) ->
+  _ | is-upper (byte raw (at + 1)) ->
     let
       end = while in-name raw (at + 1)
       name = string/slice-bytes source (at + 1) end
       (given, close) = given-from source raw end []
       broken = Found { from = at, to = end, tag = RawBroken ("<" <> name <> " isn't a valid tag. Write it as <" <> name <> " name=\"value\" />, or with \\< if it isn't a tag") }
     in Some (case () of
-      _ | byte raw close == 62 -> Found { from = at, to = close + 1, tag = RawOpens name given }
-      _ | byte raw close == 47 && byte raw (close + 1) == 62 -> Found { from = at, to = close + 2, tag = RawSingle name given }
+      _ | starts raw close ">" -> Found { from = at, to = close + 1, tag = RawOpens name given }
+      _ | starts raw close "/>" -> Found { from = at, to = close + 2, tag = RawSingle name given }
       _ -> broken)
-  _ | byte raw (at + 1) == 47 && is-capital (byte raw (at + 2)) ->
+  _ | starts raw at "</" && is-upper (byte raw (at + 2)) ->
     let
       end = while in-name raw (at + 2)
       close = while is-space raw end
-    in if byte raw close == 62 then Some (Found { from = at, to = close + 1, tag = RawCloses (string/slice-bytes source (at + 2) end) }) else None
+    in if starts raw close ">" then Some (Found { from = at, to = close + 1, tag = RawCloses (string/slice-bytes source (at + 2) end) }) else None
   _ -> None
 
 expression-at: String -> Bytes -> Nat -> Option Found
 expression-at source raw at = case () of
-  _ | starts source at "{\" \"}" -> Some (Found { from = at, to = at + 5, tag = RawSpace })
-  _ | starts source at "{/*" -> case after-mark source (at + 3) "*/}" of
-    Some end -> Some (Found { from = at, to = end, tag = RawSays (scan/string-strip (string/slice-bytes source (at + 3) (nat/saturating-sub end 3))) })
-    None -> None
+  _ | starts raw at "{\" \"}" -> Some (Found { from = at, to = at + 5, tag = RawSpace })
+  _ | starts raw at "{/*" ->
+    let end = seek raw (at + 3) "*/}"
+    in if end < bytes/len raw then Some (Found { from = at, to = end + 3, tag = RawSays (scan/string-strip (string/slice-bytes source (at + 3) end)) })
+      else None
   _ -> None
 
 -- | `import Picture from "../Picture.astro";`, on one or several lines
 import-at: String -> Bytes -> Nat -> Option Found
 import-at source raw at =
-  if not (starts source at "import ") then None
+  if not (starts raw at "import ") then None
   else
     let
       quote = while in-names raw (at + 7)
-      close = quote-end raw (quote + 1) (byte raw quote)
-      semicolon = if byte raw (close + 1) == 59 then close + 2 else close + 1
+      close = while (_ /= byte raw quote) raw (quote + 1)
+      semicolon = if is ';' (byte raw (close + 1)) then close + 2 else close + 1
       end = while is-gap raw semicolon
       names = scan/string-strip (string/slice-bytes source (at + 7) quote)
-      is-one = is-quote (byte raw quote) && byte raw close == byte raw quote
-        && (names == "" || scan/string-ends-with "from" names) && (byte raw end == 10 || byte raw end == 13 || end >= bytes/len raw)
+      is-one = one-of "\"'" (byte raw quote) && byte raw close == byte raw quote
+        && (names == "" || scan/string-ends-with "from" names) && (one-of "\r\n" (byte raw end) || end >= bytes/len raw)
     in if is-one then Some (Found { from = at, to = end, tag = RawDropped }) else None
 
 -- | Attributes in the forms `name`, `name="value"`, `name='value'`, `name=value`, `name={value}`,
@@ -177,13 +175,13 @@ given-at source raw at =
     -- Up to a mark that has to be there, and past it
     up-to = \close make -> if close < bytes/len raw then Some (named (text at end) (make (text (value + 1) close)), close + 1) else None
   in case () of
-    _ | one == 35 || one == 46 ->
+    _ | one-of "#." one ->
       if short == at + 1 then None
-        else Some (named (if one == 35 then "id" else "class") (Plain (Words (text (at + 1) short))), short)
+        else Some (named (if is '#' one then "id" else "class") (Plain (Words (text (at + 1) short))), short)
     _ | end == at -> None
-    _ | byte raw end /= 61 -> Some (named (text at end) (Plain (Flag True)), end)
-    _ | is-quote open -> up-to (quote-end raw (value + 1) open) (\words -> Plain (Words (html/unescape words)))
-    _ | open == 123 -> up-to (braces-end raw (value + 1) 0) Braces
+    _ | not (is '=' (byte raw end)) -> Some (named (text at end) (Plain (Flag True)), end)
+    _ | one-of "\"'" open -> up-to (while (_ /= open) raw (value + 1)) (\words -> Plain (Words (html/unescape words)))
+    _ | is '{' open -> up-to (braces-end raw (value + 1) 0) Braces
     _ ->
       let close = while in-bare raw value
       in if close == value then None else Some (named (text at end) (Plain (bare (text value close))), close)
@@ -255,64 +253,32 @@ with-value place one =
         Ok value -> Ok (Field { name = one.name, value })
         Err mistake -> Err ("the value of " <> one.name <> " has to be plain data. " <> mistake.what)
 
-byte: Bytes -> Nat -> Nat
-byte raw at = if at < bytes/len raw then bytes/get raw at else 0
-
-starts: String -> Nat -> String -> Bool
-starts source at word = string/slice-bytes source at (at + string/byte-length word) == word
-
-after-mark: String -> Nat -> String -> Option Nat
-after-mark source at mark = case nat/checked-to-i64 at of
-  None -> None
-  Some start -> case nat/checked-from-i64 (string/find-substring-from source start (string/to-bytes mark)) of
-    Some found -> Some (found + string/byte-length mark)
-    None -> None
-
-is-capital: Nat -> Bool
-is-capital one = one >= 65 && one <= 90
-
-is-quote: Nat -> Bool
-is-quote one = one == 34 || one == 39
-
-is-space: Nat -> Bool
-is-space one = one == 32 || one >= 9 && one <= 13
-
 is-gap: Nat -> Bool
-is-gap one = one == 32 || one == 9
+is-gap one = one-of " \t" one
 
--- Letters, digits and `-`, `.`, `:`, `_`, or a byte of a letter that isn't in ASCII
 in-name: Nat -> Bool
-in-name one = one >= 97 && one <= 122 || is-capital one || one >= 48 && one <= 58 || one == 45 || one == 46 || one == 95 || one >= 128
+in-name one = is-in-word one || one-of "-.:" one
 
 -- Names, commas, stars and braces, before the quote of an import
 in-names: Nat -> Bool
-in-names one = in-name one || is-space one || one == 44 || one == 42 || one == 36 || one == 123 || one == 125
+in-names one = in-name one || is-space one || one-of ",*${}" one
 
 -- An unquoted value, an ID or a class
 in-bare: Nat -> Bool
-in-bare one = not (is-space one || is-quote one || one == 125 || one == 62 || one == 60 || one == 61 || one == 96)
-
--- | The first position from here on with a byte that fails the test, or the end.
-while: (holds: Nat -> Bool) -> Bytes -> (at: Nat) -> Nat
-while holds raw at =
-  if at < bytes/len raw && holds (bytes/get raw at) then while holds raw (at + 1) else at
-
-quote-end: Bytes -> (at: Nat) -> (quote: Nat) -> Nat
-quote-end raw at quote =
-  if at < bytes/len raw && bytes/get raw at /= quote then quote-end raw (at + 1) quote else at
+in-bare one = not (is-space one || one-of "\"'}><=`" one)
 
 -- | The position of the closing brace, skipping strings and nested braces.
 braces-end: Bytes -> (at: Nat) -> (depth: Nat) -> Nat
 braces-end raw at depth = if at < bytes/len raw then
     let one = bytes/get raw at
     in case () of
-      _ | is-quote one || one == 96 ->
+      _ | one-of "\"'`" one ->
         let
-          close = quote-end raw (at + 1) one
+          close = while (_ /= one) raw (at + 1)
           next = later (at + 1) close
         in braces-end raw (next + 1) depth
-      _ | one == 123 -> braces-end raw (at + 1) (depth + 1)
-      _ | one == 125 -> if depth == 0 then at else braces-end raw (at + 1) (nat/saturating-sub depth 1)
+      _ | is '{' one -> braces-end raw (at + 1) (depth + 1)
+      _ | is '}' one -> if depth == 0 then at else braces-end raw (at + 1) (nat/saturating-sub depth 1)
       _ -> braces-end raw (at + 1) depth
   else bytes/len raw
 
