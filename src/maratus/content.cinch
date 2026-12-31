@@ -1,7 +1,7 @@
 -- Folders of Markdown files as typed values. A file can start with frontmatter in YAML, between two
 -- lines of `---`, which is converted to a value with a decoder from `maratus/decode`.
 import algebra/semigroup
-import data/nat as nat
+import data/bytes as bytes
 import data/string as string
 import text/scan as scan
 
@@ -14,6 +14,7 @@ import maratus/markdown (read, usual)
 import maratus/markdown as markdown
 import maratus/markdown/tree (Document)
 import maratus/problem (Checked, all-of, both, in-file, problem)
+import maratus/scan (later, next-line, text-between)
 import maratus/words (split, without-end)
 import maratus/yaml (Fields, Nothing, Value)
 import maratus/yaml as yaml
@@ -90,13 +91,14 @@ source file = do
     Some whole ->
       let
         size = string/byte-length whole
-        first = line-end whole 0
-      in if trimmed (string/slice-bytes whole 0 first) /= "---" then
+        raw = string/to-bytes whole
+        first = next-line raw 0
+      in if not (is-rule raw 0 first) then
           Ok (Source { front = Value { line = 1, content = Nothing }, text = whole, line = 1 })
-        else case closing whole (first + 1) 2 of
+        else case closing raw first 2 of
           None -> Err [problem file 1 "the frontmatter isn't closed. Add another line with --- after it"]
           Some (from, to, line) -> do
-            front <- yaml/read 2 (string/slice-bytes whole (first + 1) from)
+            front <- yaml/read 2 (string/slice-bytes whole first from)
             case front of
               Err mistake -> Err [problem file mistake.at mistake.what]
               Ok value -> case value.content of
@@ -112,26 +114,19 @@ is-late whole = elem (string/slice-bytes whole 0 1) [" ", "\t", "\n", "\r"]
     "---" : next : _ -> scan/string-contains ":" next
     _ -> False)
 
-trimmed: String -> String
-trimmed line = scan/string-rstrip line
-
--- | The position of the end of a line.
-line-end: String -> Nat -> Nat
-line-end whole from =
-  let size = string/byte-length whole
-  in case (nat/checked-to-i64 from, nat/checked-to-i64 size) of
-    (Some start, Some end) -> maybe size identity (nat/checked-from-i64 (string/find-byte-from whole start end 10))
-    _ -> size
+-- | Whether this line is `---`.
+is-rule: Bytes -> (from: Nat) -> (to: Nat) -> Bool
+is-rule raw from to = scan/string-rstrip (text-between raw from to) == "---"
 
 -- | The next line of `---`: its position, the position of the line after it, and its number.
-#[diverges]
-closing: String -> Nat -> Nat -> Option (Nat, Nat, Nat)
-closing whole from line =
-  if from >= string/byte-length whole then None
-    else
-      let end = line-end whole from
-      in if trimmed (string/slice-bytes whole from end) == "---" then Some (from, end + 1, line)
-        else closing whole (end + 1) (line + 1)
+closing: Bytes -> (from: Nat) -> (line: Nat) -> Option (Nat, Nat, Nat)
+closing raw from line =
+  if from < bytes/len raw then
+    let
+      next = next-line raw from
+      to = later (from + 1) next
+    in if is-rule raw from to then Some (from, to, line) else closing raw to (line + 1)
+  else None
 
 -- | The default address of a file: `/posts/hello/` for `posts/hello`, and `/posts/` for
 -- `posts/index`.
