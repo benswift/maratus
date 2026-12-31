@@ -1,17 +1,53 @@
 # Slides
 
-A Markdown file with a name that ends in `.deck.mdx` is a slide deck. It's
-displayed in the browser with [Reveal](https://revealjs.com/), and there are
-speaker notes, timers and a whiteboard. Everything for a deck is bundled with
-Maratus, so Node and npm aren't required, and neither is a network connection
-for a talk from your own computer.
+With this package, a Markdown file with a name that ends in `.deck.mdx` is a
+slide deck. It's displayed in the browser with [Reveal](https://revealjs.com/),
+and there are speaker notes, timers and a whiteboard. The scripts, styles and
+fonts are part of the package, so Node and npm aren't required, and neither is a
+network connection for a talk from your own computer.
+
+## Adding slides to a site
+
+A [site with a program](../../../guides/site-with-a-program.md) is required. You
+can create one like this, or run `maratus new --code` in the folder of an
+existing site:
 
 ```sh
-maratus new lectures
+maratus new lectures --code
 cd lectures
 ```
 
-```mdx title="content/sourdough.deck.mdx"
+Add the package to the dependencies, and the folder with the slides to the
+folders that are watched by `maratus dev`:
+
+```diff title="package.toml"
+ [dependencies]
+ "benswift/maratus" = "0.1.0"
++"benswift/maratus-slides" = "0.1.0"
+…
+ site = "src/main.cinch"
++watches = ["talks"]
+```
+
+`decks` returns the slide decks in a folder as articles. The last argument is
+the start of their URLs:
+
+```diff title="src/main.cinch"
+-import maratus/articles (Articles, articles)
++import maratus/articles (Articles, articles, together)
+…
+ import maratus/site/pages (pages)
++
++import slides (decks)
+…
+-content setting = articles setting "content"
++content setting = do
++  texts <- articles setting "content"
++  talks <- decks setting "talks" "/talks/"
++  together [texts, talks]
+```
+
+```mdx title="talks/sourdough.deck.mdx"
 ---
 title: Why sourdough rises
 description: What lives in a jar of flour and water
@@ -39,15 +75,17 @@ Flour, water and salt. Nobody adds the yeast.
 maratus dev
 ```
 
-This deck is at `http://localhost:4000/sourdough/`. Like any other page, it's in
-the lists and under the tags of the site. The
-[frontmatter](static-site.md#pages) is also the same, but the default for
-`title` is the first heading. Feeds contain the description of a deck, without
-the slides.
+This deck is at `http://localhost:4000/talks/sourdough/`. Like any other page,
+it's in the menu, the lists and the feeds of the site. The
+[frontmatter](../../../guides/static-site.md#pages) is also the same, but the
+default for `title` is the first heading. Feeds contain the description of a
+deck, without the slides.
 
 The slides are separated by lines with `---`. The URL contains the number of the
-current slide, or the ID if the slide has one, so `/sourdough/#/3` is a link to
-the third slide. Write links and images as in any other Markdown file.
+current slide, or the ID if the slide has one, so `/talks/sourdough/#/3` is a
+link to the third slide. Images and other decks are linked by the path of the
+file, as in any other Markdown file. For a link between a deck and a page of the
+site, write the URL, such as `/posts/hello/`.
 
 ## Slide layout
 
@@ -63,21 +101,21 @@ The layout of a slide depends on the content:
 
 Headings, images, tables and code start at the left margin, and text is
 indented. The bullets and numbers of a list are in the column beside the text,
-and so is the title of a [callout](markdown.md#callouts).
+and so is the title of a [callout](../../../guides/markdown.md#callouts).
 
 ## Slide features
 
 The next example is a deck with one feature on each slide. This is the image for
 it:
 
-```svg title="content/jar.svg"
+```svg title="talks/jar.svg"
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90">
   <path fill="#e9c46a" d="M0 0h160v90H0z" />
   <path fill="none" stroke="#264653" stroke-width="4" d="M62 20h36M66 20v12q-10 6-10 16v24q0 6 6 6h36q6 0 6-6V48q0-10-10-16V20" />
 </svg>
 ```
 
-````mdx title="content/everything.deck.mdx"
+````mdx title="talks/everything.deck.mdx"
 {/* _id: start */}
 
 # What a slide can have
@@ -161,7 +199,7 @@ One sentence to take home
 
 {/* _if: long */}
 
-## Only at /everything/?long
+## Only at /talks/everything/?long
 
 [Back to the start](#start)
 ````
@@ -206,8 +244,8 @@ behind the text, so that it's readable on any image.
 
 Speaker notes are written in a code block with the language `notes`, and can
 contain Markdown. For people who read the slides later, there is a version with
-the notes beside them at an address such as `/everything/?showNotes=true`. A
-block with the language `comment` is a note for the authors, and isn't part of
+the notes beside them at an address such as `/talks/everything/?showNotes=true`.
+A block with the language `comment` is a note for the authors, and isn't part of
 the page.
 
 `<Timer minutes={5} />` is a countdown with a button for starting it. On a slide
@@ -221,13 +259,13 @@ corner.
 Use `{/* @include _parts/thanks.mdx */}` to insert the slides from another file.
 There are no pages for files and folders with names that start with `_`:
 
-```mdx title="content/_parts/thanks.mdx"
+```mdx title="talks/_parts/thanks.mdx"
 ## Thank you
 
 edda@example.org
 ```
 
-```mdx title="content/short.deck.mdx"
+```mdx title="talks/short.deck.mdx"
 # A short one
 
 ---
@@ -257,11 +295,15 @@ because there is no other way to copy a slide in a script.
 
 ## Checking for overflow
 
+The command `maratus slides` is part of the package. It's available in every
+project with this dependency, and is compiled when you run it for the first
+time.
+
 With `maratus slides check`, every slide of the finished site is opened in
 Chrome, and content that doesn't fit is reported, such as this long line of
 code:
 
-````mdx title="content/prices.deck.mdx"
+````mdx title="talks/prices.deck.mdx"
 ## What flour costs
 
 ```sh
@@ -275,13 +317,13 @@ maratus slides check
 ```
 
 ```text
-/prices/#/1 (What flour costs): a block of code extends … px too far to the right
-/prices/: 1 slide, and one thing doesn't fit
+/talks/prices/#/1 (What flour costs): a block of code extends … px too far to the right
+/talks/prices/: 1 slide, and one thing doesn't fit
 ```
 
 To check a single deck, add the name, as in `maratus slides check short`. For
 the current version in `maratus dev`, add the URL, as in
-`maratus slides check http://localhost:4000/short/`.
+`maratus slides check http://localhost:4000/talks/short/`.
 
 ## Exporting to PDF
 
@@ -316,7 +358,7 @@ Use `maratus slides text` to convert a deck to plain Markdown, for people who
 prefer to read it or as input for another program:
 
 ```sh
-maratus slides text content/short.deck.mdx
+maratus slides text talks/short.deck.mdx
 ```
 
 ```text
@@ -362,8 +404,8 @@ layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), so yours take
 precedence regardless of specificity. The exceptions are the rules for elements
 of Reveal itself, such as the progress bar and the list of shortcuts. The
 colours are the same as in the default theme for pages. The custom properties
-for slides are at the top of [look.css](../client/decks/look.css), and those for
-the whiteboard are in [board.js](../client/decks/board.js).
+for slides are at the top of [look.css](../client/player/look.css), and those for
+the whiteboard are in [board.js](../client/player/board.js).
 
 The colour scheme of the slides is that of the system where they're displayed.
 For slides that are always dark, set `color-scheme: dark` in `:root`. The files
@@ -375,26 +417,24 @@ a `style` attribute, `position: absolute` is relative to the edges of the slide.
 In `deck.css`, `grid-area: auto` is also required in a rule with
 `position: absolute`.
 
-## In a site with a program
+## Custom HTML
 
-Decks are also supported in a [site with a program](site-with-a-program.md), and
-are included in the result of `articles`. To change the HTML document around the
-slides, run `maratus new --html`. It's returned by this function in
-`src/layout.cinch`:
+For components of your own, or additional fields in the frontmatter, use
+`decks-with`, which has the same two arguments in front as
+[`articles-with`](../../../guides/site-with-a-program.md#custom-frontmatter).
 
-```cinch
-slides: Around -> Sheet -> Html
-slides around one =
-  let shown = player "/player/"
-  in decks/page (decks/Page
-    { title = whole-title around one, language = around.about.language, description = ""
-    , head = [shown.styles, shown.look, own-styles "/deck.css" around.files, head around one, shown.script]
-    }) one.content
-```
+To write the HTML document around the slides yourself, create the pages from
+these functions, as in the source of `decks-with` in
+[slides](../src/slides.cinch):
 
-`player` from [maratus/decks/player](../src/maratus/decks/player.cinch) returns
-the styles and scripts of a deck. The colours and fonts are in `shown.look`, so
-leave this out to write a theme from scratch. If there is a content security
-policy for the site, `speaker-script` from
-[maratus/decks](../src/maratus/decks.cinch) is required in `script-src` for the
+| Function | Result |
+| --- | --- |
+| `folder` from [slides/read](../src/slides/read.cinch) | the decks in a folder, with frontmatter of your own |
+| `sections` from [slides/deck](../src/slides/deck.cinch) | the HTML of the slides |
+| `page` from the same module | an HTML document with these slides, and with your own elements in the head |
+| `player` from [slides/player](../src/slides/player.cinch) | the elements for the styles and scripts, and their files |
+
+The colours and fonts are in the field `look` of the player, so leave this out
+to write a theme from scratch. If there is a content security policy for the
+site, `speaker-script` from `slides/deck` is required in `script-src` for the
 speaker notes, and `'self'` in `font-src` for the fonts.

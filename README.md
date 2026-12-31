@@ -4,7 +4,6 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
 [peacock spiders](https://en.wikipedia.org/wiki/Maratus). It includes:
 
 - static sites from a folder of Markdown files, without any code
-- slide decks in Markdown
 - custom types, layouts and pages for a site, with a Cinch program
 - live pages that are connected to the server by a WebSocket and updated when
   data changes, without custom JavaScript
@@ -70,8 +69,15 @@ you save a file.
 9. [Accounts](guides/accounts.md)
 10. [Testing](guides/testing.md)
 11. [JavaScript and WebAssembly](guides/javascript.md)
-12. [Slides](guides/decks.md)
-13. [Imports](guides/imports.md)
+12. [Imports](guides/imports.md)
+
+## Packages
+
+Features that aren't required on most sites are in packages of their own, which
+you add to the dependencies of a project:
+
+- [slides](packages/slides/README.md): slide decks in Markdown, with speaker
+  notes, a whiteboard, and export to PDF
 
 ## Examples
 
@@ -101,5 +107,5 @@ other test suites and the layout of the repository are described in
 
 [Apache License 2.0 with LLVM exceptions](LICENSE), the same as Cinch.
 Third-party licences are kept alongside the vendored files in
-[vendor](vendor/README.md), [client/decks](client/decks/README.md) and
-`packages/docs/vendor`.
+[vendor](vendor/README.md), `packages/docs/vendor` and
+[packages/slides](packages/slides/client/player/README.md).

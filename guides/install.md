@@ -58,9 +58,11 @@ Add `--release` to `maratus build` or `maratus test` for an optimised program,
 which takes a minute or two to compile. An optimised application is in
 `build/release`, and can be started with `maratus serve --release`.
 
-There are further commands for [slides](decks.md) (`maratus slides`),
-[databases](databases.md) (`maratus schema` and `maratus postgres`), and manuals
-of Cinch packages (`maratus docs`).
+There are further commands for [databases](databases.md) (`maratus schema` and
+`maratus postgres`), and manuals of Cinch packages (`maratus docs`). Others are
+part of packages, such as `maratus slides` in the package for
+[slides](../packages/slides/README.md), and are available in the projects that
+depend on the package.
 
 ## package.toml
 
@@ -87,8 +89,14 @@ The dependency on Maratus is resolved to the checkout of the `maratus` command,
 or to the one in `MARATUS_HOME` if that's set. A version is also enough for
 these dependencies:
 
-- `"cinch/postgres"` and `"benswift/sqlite"`, which are bundled with Maratus
+- `"cinch/postgres"`, `"benswift/sqlite"` and `"benswift/maratus-slides"`, which
+  are bundled with Maratus
 - the other packages in the repository of the compiler, such as `"cinch/cli"`
 
 Packages aren't downloaded, so a path is required for any other dependency, as
 in `"somebody/shapes" = { path = "../shapes" }`.
+
+A package can also contain a command. If the name of the package ends in
+`/maratus-lint` and there is a `main` in its `[maratus]` table, for example, this
+program is the command `maratus lint` in every project that depends on the
+package. It's compiled when it's used for the first time.

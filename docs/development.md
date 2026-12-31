@@ -4,6 +4,7 @@
 mise run test                 # the tests of the framework, two minutes with 24 cores
 mise run test browser         # one of them
 mise run test:guides          # the commands and files in the guides, three minutes
+mise run test:slides          # the package for slides, one minute
 mise run test:docs            # the manuals, one minute
 mise run test:admin           # the example, on SQLite and PostgreSQL, three minutes
 mise run test:plugin          # Cinch as WebAssembly
@@ -22,6 +23,7 @@ the browsers, set `CHROME` and `FIREFOX` to the paths of the programs. Use
 - `packages/schema/`: the generator of the Cinch module with the types for the
   tables and SQL statements of a project
 - `packages/docs/`: the generator of documentation sites for packages
+- `packages/slides/`: the package for slide decks
 - `packages/vite-plugin-cinch/`: a Vite plugin for importing Cinch modules as
   WebAssembly
 - `packages/accounts/`: the tables and SQL statements of `maratus/accounts`.

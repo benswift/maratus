@@ -19,7 +19,7 @@
 // After that, there are the checks below, with the project from the guide. A guide can also
 // continue with the project of another one.
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
@@ -30,6 +30,9 @@ if (!whichChrome()) {
   process.exit(77);
 }
 const framework = resolve(import.meta.dirname, "..");
+const texts = (name) => globSync(`{.,packages/*}/${name}`, { cwd: framework }).map((file) => join(framework, file));
+/** The files of the guides, including those of packages, by name. */
+const guides = new Map(texts("guides/*.md").map((file) => [basename(file, ".md"), file]));
 const env = { ...process.env, PATH: `${dirname(resolve(command))}:${process.env.PATH}` };
 
 /** The code blocks in a guide, with the line number of each. */
@@ -176,7 +179,7 @@ const isIn = (parts) => (text) => {
 
 /** Follow the instructions in a guide, and return the errors. */
 async function follow(name, home) {
-  const file = join(framework, "guides", `${name}.md`);
+  const file = guides.get(name);
   const wrong = deadLinks(file);
   let folder = home,
     said = "",
@@ -311,12 +314,12 @@ const checks = {
     const missing = parts.filter((one) => !page.includes(one));
     expect("everything shows", !missing.length, missing);
   },
-  async decks({ server, expect }) {
+  async slides({ server, expect }) {
     // The last file in the guide
     await served(`${server.address}/deck.css`);
-    const first = await open(`${server.address}/sourdough/#/3`);
+    const first = await open(`${server.address}/talks/sourdough/#/3`);
     await first.until(shows, { given: [".present h2", "It comes with the flour"] });
-    const page = await open(`${server.address}/everything/#/start`);
+    const page = await open(`${server.address}/talks/everything/#/start`);
     await page.until(() => document.querySelector(".reveal.ready .present h1"));
     expect("it has the font of deck.css", await page.run(() => getComputedStyle(document.querySelector(".present h1")).fontFamily.startsWith("Georgia")));
     const count = () => document.querySelectorAll(".slides > section").length;
@@ -329,12 +332,12 @@ const checks = {
     await page.press("ArrowRight");
     await page.until(() => document.querySelector(".present .fragment.visible"));
     expect("a step is displayed before the next slide", await page.run(isAt, 3));
-    const whole = await open(`${server.address}/everything/?long#/start`);
+    const whole = await open(`${server.address}/talks/everything/?long#/start`);
     expect("there's one more slide with ?long", (await whole.run(count)) === 11, await whole.run(count));
-    const short = await open(`${server.address}/short/#/2`);
+    const short = await open(`${server.address}/talks/short/#/2`);
     await short.until(shows, { given: [".present h2", "Thank you"] });
-    const front = await open(`${server.address}/`);
-    await front.until(() => document.querySelector('a[href="/sourdough/"]'));
+    const front = await open(`${server.address}/talks/`);
+    await front.until(() => document.querySelector('main a[href="/talks/sourdough/"]') && document.querySelector('nav a[href="/talks/"]'));
     const problems = [first, page, whole, short, front].flatMap((one) => one.problems);
     expect("there are no errors in the console", !problems.length, problems);
   },
@@ -398,14 +401,12 @@ const checks = {
   },
 };
 
-const names = wanted.length
-  ? wanted
-  : readdirSync(join(framework, "guides")).map((name) => name.replace(/\.md$/, ""));
+const names = wanted.length ? wanted : [...guides.keys()];
 const waiting = new Set(names);
 for (const name of names) if (goesOn[name]) waiting.add(goesOn[name].split("/")[0]);
 const finished = new Set();
 let failed = 0;
-for (const one of deadLinks(join(framework, "README.md"))) {
+for (const one of texts("README.md").flatMap(deadLinks)) {
   console.log(one);
   failed++;
 }

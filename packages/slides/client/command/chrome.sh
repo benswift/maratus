@@ -6,7 +6,7 @@
 #     chrome.sh [OPTION]...
 #
 # The exit status is 127 if Chrome wasn't found. This script is included in programs that import
-# maratus/chrome.
+# slides/chrome.
 set -eu
 export TMPDIR="${TMPDIR:-/tmp}"
 

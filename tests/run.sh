@@ -1,16 +1,17 @@
 #!/bin/sh
 # Build and run the tests of the framework: tests/run.sh [NAME]... With RELEASE=1, the test programs
-# are releases. The names are parts, system, arriving, markdown, decks, highlight, form, uploads,
+# are releases. The names are parts, system, arriving, markdown, highlight, form, uploads,
 # accounts, signing-in, passkeys, story, fields, connection, assets, live, floods, downloads, site,
-# code, messages, browser, slides, data, refuse and schema. Without a name, all of these are run.
-# `pages` stands for all tests with connections or browsers, and `programs` for the others. guides
-# is the test of the instructions in the guides, and is only run if it's named. For data,
-# signing-in, schema and guides, separate PostgreSQL servers are started. Chrome is required for
-# browser, passkeys, decks, fields, slides and guides, and can be set with CHROME. browser,
-# passkeys, decks and fields are also run in Firefox if it's installed. JOBS is the number of
-# programs that are compiled in parallel. By default, this is one for each processor and for each 3
-# GB of memory, but at most 12. With fewer than 12, tests with measurements, a browser or their own
-# compilation run one after the other.
+# code, messages, browser, data, refuse and schema. Without a name, all of these are run. `pages`
+# stands for all tests with connections or browsers, and `programs` for the others. `slides` stands
+# for the tests of packages/slides: decks, talks and printing. guides is the test of the
+# instructions in the guides. These are only run if they're named. For data, signing-in, schema and
+# guides, separate PostgreSQL servers are started. Chrome is required for browser, passkeys, decks,
+# fields, printing and guides, and can be set with CHROME. browser, passkeys, decks and fields are
+# also run in Firefox if it's installed. JOBS is the number of programs that are compiled in
+# parallel. By default, this is one for each processor and for each 3 GB of memory, but at most 12.
+# With fewer than 12, tests with measurements, a browser or their own compilation run one after the
+# other.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
@@ -62,12 +63,10 @@ alone() {
 run() {
     case "$1" in
         command) sh tools/build.sh command/main.cinch bin/maratus ;;
-        maratus-slides) sh tools/build.sh command/slides.cinch bin/maratus-slides ;;
         parts) program parts && "$bin/parts" ;;
         system) program system && uv run tests/system.py "$bin/system" ;;
         arriving) program arriving && "$bin/arriving" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
-        decks) program decks && "$bin/decks" && alone node tests/decks.mjs "$bin/decks" "$bin/talks" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
@@ -86,11 +85,13 @@ run() {
         code) built command && alone uv run tests/site.py bin/maratus code ;;
         messages) built command && alone uv run tests/messages.py bin/maratus ;;
         browser) built command && built counter && alone node tests/browser.mjs bin/maratus "$bin/counter" ;;
-        slides) built command && built maratus-slides && alone uv run tests/slides.py bin/maratus ;;
         data) built command && alone sh tests/both.sh data ;;
         refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
         schema) built command && alone node tests/schema.mjs bin/maratus ;;
-        guides) built command && built maratus-slides && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
+        decks) built command && alone sh -c "cd packages/slides && maratus test decks && uv run tests/writing.py build/tests/decks && node tests/decks.mjs build/tests/decks '$bin/talks'" ;;
+        talks) built command && alone uv run packages/slides/tests/site.py bin/maratus ;;
+        printing) built command && alone uv run packages/slides/tests/command.py bin/maratus ;;
+        guides) built command && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
@@ -116,16 +117,17 @@ start() {
 }
 
 programs="parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema"
-pages="decks fields live floods downloads browser passkeys slides"
+pages="fields live floods downloads browser passkeys"
+slides="decks talks printing"
 # shellcheck disable=SC2086 # one word for each part
 case "$*" in
     '') set -- $programs $pages ;;
     programs) set -- $programs ;;
     pages) set -- $pages ;;
+    slides) set -- $slides ;;
 esac
-rm -f "$bin/command.result" "$bin/maratus-slides.result" "$bin/counter.result"
-case " $* " in *" site "* | *" code "* | *" messages "* | *" signing-in "* | *" browser "* | *" passkeys "* | *" slides "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
-case " $* " in *" slides "* | *" guides "*) start maratus-slides ;; esac
+rm -f "$bin/command.result" "$bin/counter.result"
+case " $* " in *" site "* | *" code "* | *" messages "* | *" signing-in "* | *" browser "* | *" passkeys "* | *" decks "* | *" talks "* | *" printing "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they're built in parallel.
 for name in "$@"; do start "$name"; done
@@ -137,7 +139,7 @@ done
 if [ "${RELEASE:-}" = 1 ]; then
     # A program is ended by a write to a constant, which is only noticed in the tests if that code
     # is run.
-    set -- "$@" counter maratus maratus-slides
+    set -- "$@" counter maratus
     for name; do
         shift
         program=${MARATUS_CACHE:-build}/$name/$name.ll

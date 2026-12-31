@@ -5,9 +5,9 @@
 # ///
 """Test `maratus slides`: check slides for content that doesn't fit, print them, and extract the text.
 
-    tests/slides.py COMMAND
+    tests/command.py COMMAND
 
-COMMAND is maratus, with maratus-slides in the same folder. Without Chrome, the exit status is 77."""
+COMMAND is maratus. Without Chrome, the exit status is 77."""
 
 from __future__ import annotations
 
@@ -27,44 +27,20 @@ from PIL import Image, ImageChops, ImageDraw
 from pypdf import PdfReader
 from pypdfium2 import PdfDocument
 
-COMMAND = str(Path(sys.argv[1]).resolve())
-failures = 0
-
-
-def check(name: str, ok: object, more: object = "") -> None:
-    global failures
-    failures += not ok
-    print(("ok   " if ok else "FAIL ") + name, "" if ok else more, flush=True)
-
-
-def write(file: Path, text: str) -> None:
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(text, encoding="utf-8")
+import project
+from project import COMMAND, check, finish, new_site, write
 
 
 class Site:
-    """A folder of Markdown, and the files that are left by Chrome in a separate temporary folder."""
+    """A site with slides, and the files that are left by Chrome in a separate temporary folder."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.left = folder / "temporary"
         self.left.mkdir(parents=True)
 
-    def environment(self, **more: str) -> dict[str, str]:
-        return {**os.environ, "TMPDIR": str(self.left), **more}
-
     def run(self, *words: str, **environment: str) -> tuple[int, str]:
-        done = subprocess.run(
-            [COMMAND, *words],
-            cwd=self.folder,
-            env=self.environment(**environment),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        return done.returncode, done.stdout
+        return project.run(self.folder, *words, **{"TMPDIR": str(self.left), **environment})
 
 
 SAID = "something that has to be said here"
@@ -200,7 +176,7 @@ Pass the jar around.
 
 ## Three things
 
-- [flour](../index.md)
+- [flour](/)
 
 <p class="fragment">and water</p>
 
@@ -237,22 +213,21 @@ JARS = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><path fi
 
 
 def make_site(home: Path) -> Site:
-    site = Site(home / "lectures")
-    content = site.folder / "content"
+    site = Site(new_site(home, "lectures", "/"))
+    talks = site.folder / "talks"
     write(
         site.folder / "site.toml",
         'title = "My site"\naddress = "https://bread.example.org"\n',
     )
-    write(content / "index.md", "# Lectures\n")
     write(
         site.folder / "public/deck.css",
         f":root {{ --paper: rgb{PAPER}; --accent: rgb(11, 93, 122) }}",
     )
-    write(content / "full.deck.mdx", FULL)
-    write(content / "jars.svg", JARS)
-    write(content / "2026/bread.deck.mdx", GOOD)
+    write(talks / "full.deck.mdx", FULL)
+    write(talks / "jars.svg", JARS)
+    write(talks / "2026/bread.deck.mdx", GOOD)
     write(
-        content / "2026/new.deck.mdx",
+        talks / "2026/new.deck.mdx",
         "---\ntitle: New\ndraft: true\n---\n\n# Not finished\n",
     )
     # As large as a photo from a phone, and as difficult to compress without a loss of quality
@@ -260,10 +235,10 @@ def make_site(home: Path) -> Site:
     noise = Image.merge("RGB", [Image.effect_noise(size, 12) for _ in range(3)])
     ImageChops.overlay(
         Image.linear_gradient("L").resize(size).convert("RGB"), noise
-    ).save(content / "2026/photo.png")
+    ).save(talks / "2026/photo.png")
     jar = Image.new("RGBA", (600, 600))
     ImageDraw.Draw(jar).ellipse((50, 50, 550, 550), fill=(181, 101, 29, 128))
-    jar.save(content / "2026/jar.png")
+    jar.save(talks / "2026/jar.png")
     return site
 
 
@@ -279,6 +254,18 @@ def writing(site: Site) -> None:
         return (site.folder / f"decks/text/{name}.md").read_text(encoding="utf-8")
 
     whole = expected("oven")
+    first = subprocess.run(
+        [COMMAND, "slides", "text", "decks/text/oven.deck.mdx"],
+        cwd=site.folder,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check(
+        "text: the first call, for which the command is compiled",
+        (first.stdout, first.stderr) == (whole, "compiling maratus-slides\n"),
+        first,
+    )
     for name, options, said in (
         ("everything", [], whole),
         (
@@ -609,80 +596,69 @@ def moving(site: Site) -> None:
         )
 
 
-def mistakes(site: Site, home: Path) -> None:
-    empty = Site(home / "empty")
-    write(empty.folder / "dist/index.html", "<h1>No slides</h1>")
+def mistakes(site: Site) -> None:
+    write(site.folder / "empty/index.html", "<h1>No slides</h1>")
     decks = "/2026/bread/, /full/"
-    for where, words, code, said in (
+    for words, code, said in (
         (
-            site,
             ["check", "breed"],
             1,
             f"There are no slides at breed in dist, but at {decks}\n",
         ),
         (
-            site,
             ["check", "2026/new"],
             1,
             f"There are no slides at 2026/new in dist, but at {decks}\n",
         ),
         (
-            site,
             ["check", "--out", "site"],
             1,
             "There's no finished site in site. To build it, run `maratus build`\n",
         ),
-        (empty, ["check"], 1, "There are no slides in dist\n"),
+        (["check", "--out", "empty"], 1, "There are no slides in empty\n"),
         (
-            site,
             ["print"],
             64,
             f"An address is missing: maratus slides print ADDRESS. There are slides at {decks}\n",
         ),
         (
-            site,
             ["print", "full", "a.pdf", "b.pdf"],
             64,
             "There are too many arguments: maratus slides print ADDRESS FILE\n",
         ),
         (
-            site,
-            ["print", "full", "content/full.deck.mdx"],
+            ["print", "full", "talks/full.deck.mdx"],
             64,
-            "content/full.deck.mdx would be the name of the PDF, and has to end in .pdf\n",
+            "talks/full.deck.mdx would be the name of the PDF, and has to end in .pdf\n",
         ),
         (
-            site,
             ["print", "full", "--paper"],
             64,
             "There's no option --paper here, only --notes, --handout, --out FOLDER\n",
         ),
         (
-            site,
             [],
             64,
             "A command is missing: maratus slides check, maratus slides print or maratus slides text\n",
         ),
         (
-            site,
             ["text"],
             64,
             "A file is missing: maratus slides text FILE, such as talk.deck.mdx\n",
         ),
         (
-            site,
             ["check", "http://127.0.0.1:9/full/"],
             1,
             "http://127.0.0.1:9/full/: net::ERR_",
         ),
     ):
-        got = where.run("slides", *words)
+        got = site.run("slides", *words)
         check(
             f"slides {' '.join(words)}: the error message",
             got[0] == code and got[1].startswith(said),
             got,
         )
-    far = empty.folder / "a-folder-with-a-long-name" / "and-another-one-in-it"
+    far = site.folder / "empty/a-folder-with-a-long-name/and-another-one-in-it"
     far.mkdir(parents=True)
     got = site.run("slides", "check", "bread", TMPDIR=str(far))
     check(
@@ -772,16 +748,16 @@ def is_there(process: int) -> bool:
 
 def interrupted(site: Site) -> None:
     """If the command is cancelled, neither a browser nor any files of it are left."""
-    slow = Site(site.folder.parent / "slow")
-    (slow.folder / "dist").symlink_to(site.folder / "dist")
+    slow = site.folder.parent / "slow"
+    slow.mkdir()
     for name, stop in (
         ("Ctrl-C", lambda group: os.killpg(group, signal.SIGINT)),
         ("a kill", lambda group: os.kill(children(group)[0], signal.SIGKILL)),
     ):
         running = subprocess.Popen(
             [COMMAND, "slides", "check"],
-            cwd=slow.folder,
-            env=slow.environment(),
+            cwd=site.folder,
+            env={**os.environ, "TMPDIR": str(slow)},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -793,17 +769,17 @@ def interrupted(site: Site) -> None:
         # otherwise the second.
         time.sleep(0.3)
         below = children(running.pid)
-        had = [one.name for one in slow.left.iterdir()]
+        had = [one.name for one in slow.iterdir()]
         stop(running.pid)
         running.wait(10)
         end = time.monotonic() + 20
         while (
-            any(map(is_there, below)) or any(slow.left.iterdir())
+            any(map(is_there, below)) or any(slow.iterdir())
         ) and time.monotonic() < end:
             time.sleep(0.02)
         left = [
             [one for one in below if is_there(one)],
-            [one.name for one in slow.left.iterdir()],
+            [one.name for one in slow.iterdir()],
         ]
         check(
             f"{name}: no files are left",
@@ -816,8 +792,8 @@ def main() -> None:
     # Chrome only uses a folder for temporary files if its path is short.
     with tempfile.TemporaryDirectory(prefix="slides-", dir="/tmp") as folder:
         home = Path(folder)
-        writing(Site(home / "text"))
         site = make_site(home)
+        writing(site)
         code, said = site.run("build")
         check("build: it works", code == 0, said)
         if "There's no Chrome" in site.run("slides", "check", "full")[1]:
@@ -834,10 +810,10 @@ def main() -> None:
                 while_developing,
                 interrupted,
                 moving,
+                mistakes,
             ]
             for done in [
-                *(pool.submit(part, site) for part in parts),
-                pool.submit(mistakes, site, home),
+                pool.submit(part, site) for part in parts
             ]:
                 done.result()
         check(
@@ -848,5 +824,4 @@ def main() -> None:
 
 
 main()
-print(f"{failures} FAILED" if failures else "all passed")
-sys.exit(1 if failures else 0)
+finish()

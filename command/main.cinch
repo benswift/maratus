@@ -17,7 +17,9 @@ import maratus/files as files
 import maratus/problem (Checked, Problem, describe, problem)
 import maratus/process as process
 import maratus/program (problems-setting, serving)
-import maratus/project (Package, framework, inputs, manifest-name, packages, watched)
+import maratus/project (
+  Package, framework, inputs, manifest-name, package-for, packages, watched
+)
 import maratus/serve/sockets (free-port)
 import maratus/site (Setting, Site, made-by, program-with, site)
 import maratus/site/output (Copy, Output)
@@ -65,8 +67,8 @@ usage = """
     maratus check         check the project for errors
     maratus test          run the tests
 
-  There are more commands: maratus slides for slide decks, maratus schema and maratus postgres
-  for databases, and maratus docs for package manuals. For details, add --help to a command.
+  There are more commands: maratus schema and maratus postgres for databases, and maratus docs
+  for package manuals. For details, add --help to a command.
   """
 
 -- | The help texts of the commands in this program.
@@ -145,13 +147,46 @@ helps =
     """)
   ]
 
--- | Run any other command, which is a separate program with a separate `--help`.
+-- | Run any other command, which is a separate program with a separate `--help`. It can be part of a
+-- package on which the project depends.
 other: String -> List String -> [IO] Int
 other name words = do
+  brought <- from-a-package name
+  case brought of
+    Some (Err problems) -> failed problems
+    Some (Ok program) -> do
+      child <- process/start "" (program : words)
+      maybe-waited False child
+    None -> installed name words
+
+-- | Compile the program for a command, if it's in a package on which the current project depends. The
+-- name of the package has to end in `maratus-NAME`. The output of the command can be redirected to a
+-- file, so the messages of the build are written to standard error.
+from-a-package: (command: String) -> [IO] Option (Checked String)
+from-a-package command = do
+  coded <- files/exists manifest-name
+  found <- (if coded then project-here else Err [])
+  let
+    name = "maratus-" <> command
+    program-in = \one -> if last-part one.name == name then map (\program -> (one.folder, program)) one.main else None
+  case map (\project -> (project.folder, find-map program-in (drop 1 project.needs))) found of
+    Ok (here, Some (folder, program)) -> do
+      let output = under here ("build/commands/" <> name)
+      made <- build-unless (Meanwhile { wait = \_ -> (), begin = \_ -> complain ("compiling " <> name), give-up = \_ -> False })
+        (Order { project = folder, program, output, work = output <> ".work", release = False, linked = True, optional = False })
+      Some (maybe (Err []) (map (\_ -> output)) made)
+    _ -> None
+
+-- | Run the program for a command that's installed.
+installed: String -> List String -> [IO] Int
+installed name words = do
   program <- program-of name
   (known, _) <- process/output-of ["sh", "-c", "command -v \"$0\"", program]
   if known /= 0 then do
-      complain ("There's no command called " <> name <> ". For a list, run `maratus help`")
+      package <- package-for name
+      complain (case package of
+        Some one -> string/concat-all ["The command ", name, " is part of the package ", one, ". Add it to the dependencies in package.toml, as in \"", one, "\" = \"0.1.0\""]
+        None -> "There's no command called " <> name <> ". For a list, run `maratus help`")
       misused
     else do
       child <- process/start "" (program : words)

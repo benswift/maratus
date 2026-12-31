@@ -4,7 +4,8 @@
 
 - **Static sites** from a folder of Markdown, with an optional Cinch program for
   changing the layout, adding pages and validating the content.
-- **Slides** in Markdown, with speaker notes, a whiteboard and timers.
+- **Slides** in Markdown, in a separate package, with speaker notes, a
+  whiteboard and timers.
 - **Live pages** over a WebSocket, tested in Chrome and Firefox. The tests
   include a model of the protocol, in which every order of the messages is
   checked.

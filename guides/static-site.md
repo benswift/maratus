@@ -23,7 +23,6 @@ There is a page for each Markdown file in `content`:
 | `content/about.md` | `/about/` |
 | `content/posts/hello.md` | `/posts/hello/` |
 | `content/posts/index.md` | `/posts/` |
-| `content/talk.deck.mdx` | `/talk/`, a deck of [slides](decks.md) |
 
 Files and folders with names that start with `_` are skipped.
 
@@ -201,9 +200,7 @@ The template language is that of [Go](https://pkg.go.dev/text/template),
 including conditions. With
 `{{if eq .address $.here}}aria-current="page"{{end}}`, for example, the menu
 entry of the current page is marked. Inside `{{range …}}`, a `$` prefix is
-required for the values of the page, as in `{{$.title}}`. `layout.html` isn't
-used for slides. Put the styles for those in
-[`public/deck.css`](decks.md#custom-styles).
+required for the values of the page, as in `{{$.title}}`.
 
 ```sh
 maratus build

@@ -8,10 +8,10 @@ layout of the repository, the [guides](guides/install.md) for its use, and
 - run `mise run setup` once, and `. ./env.sh` in each shell, to add `maratus`,
   the compiler and Clang to the `PATH`
 - before a commit, run `mise run lint`, `mise run test` and
-  `mise run test:guides`, and also `test:docs`, `test:admin` or `test:plugin` if
-  they're affected by the change. For a single part, use `mise run test NAME`.
-  Never run the tests twice at once in a checkout, or change a file while
-  they're running
+  `mise run test:guides`, and also `test:docs`, `test:slides`, `test:admin` or
+  `test:plugin` if they're affected by the change. For a single part, use
+  `mise run test NAME`. Never run the tests twice at once in a checkout, or
+  change a file while they're running
 - use invented people and temporary databases in tests. PostgreSQL is only
   available through a Unix socket under `.local`
 - before new work, move to the newest Cinch with `mise run newest`, in a

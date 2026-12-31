@@ -204,7 +204,8 @@ One of these bugs is a crash without a useful message, in a loop where a record
 is updated and the initial record consists only of constants ([issue
 426](https://github.com/iand675/cinch/issues/426)). As a workaround, create the
 initial record in a function that isn't inlined and has one of the fields as a
-parameter. This example is from `maratus slides check`:
+parameter. This example is from the command `maratus slides` in the package for
+slides:
 
 ```cinch
 #[inline(never)]

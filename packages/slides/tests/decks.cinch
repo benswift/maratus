@@ -1,6 +1,9 @@
 -- Parse the decks in `tests/decks`, and create QR codes. With the argument `build` or `serve`, this
--- is the site with these decks for `tests/decks.mjs`.
+-- is the site with these decks for `tests/decks.mjs`. With `many`, Markdown from standard input is
+-- converted for `tests/writing.py`: documents that are separated by zero bytes, to HTML or, with
+-- `source`, back to Markdown.
 import algebra/semigroup
+import data/bytes/build as build
 import data/list (iterate, length-nat)
 import data/string as string
 import effect/stm (STM)
@@ -11,15 +14,14 @@ import text/sha256 as sha256
 
 import maratus/content (Entry)
 import maratus/content/links (Places, beside, link-files)
-import maratus/decks (Page, folder, page, sections, speaker-script)
-import maratus/decks/player (Player, player)
-import maratus/decks/slides (slides)
 import maratus/decode (Decoder, only, required, text)
+import maratus/each (each)
 import maratus/html
 import syntax maratus/html as html
+import maratus/markdown as markdown
 import maratus/markdown/components (usual)
+import maratus/markdown/html as markdown-html
 import maratus/problem (Checked, all-of, describe)
-import maratus/qr (Grid, dark-ones, grid)
 import maratus/program (serving)
 import maratus/site (Output, Setting, program-with, site)
 import maratus/site as website
@@ -28,11 +30,23 @@ import maratus/terminal (arguments, option, understood)
 import maratus/testing (suite)
 import maratus/words (after, before, split)
 
+import slides/deck (Page, folder, page, sections, speaker-script)
+import slides/markdown (document)
+import slides/player (Player, player)
+import slides/qr (Grid, dark-ones, grid)
+import slides/slide (slides)
+
 main: [IO, STM] Int
 main = do
   words <- arguments
   case words of
     [] -> checks
+    "many" : options -> do
+      given <- input []
+      let texts = split "\u{0}" (maybe "" identity (string/from-bytes given))
+      made <- each (converted options) texts
+      _ <- ioWrite (string/to-bytes (scan/join "\u{0}" made))
+      0
     "serve" : rest -> do
       asked <- understood (("out", "FOLDER") : serving) rest
       show-folder (maybe "dist" identity (option "out" asked)) asked
@@ -63,6 +77,22 @@ about shown deck = Page
 policy: String
 policy = string/concat-all
   ["default-src 'none'; frame-src 'self'; img-src 'self' blob: data:; media-src blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' ", speaker-script]
+
+#[diverges]
+input: List Bytes -> [IO] Bytes
+input found = do
+  next <- ioRead 65536
+  case next of
+    None -> build/concat (reverse found)
+    Some chunk -> input (chunk : found)
+
+converted: (options: List String) -> (text: String) -> [IO] String
+converted options text = do
+  read <- markdown/read (markdown/Options
+    { first-line = 1, smart = False, components = False, additions = not (elem "commonmark" options) }) text
+  case read of
+    Ok found -> if elem "source" options then document found else html-string (markdown-html/document found)
+    Err problems -> scan/join "\n" (map describe problems)
 
 checks: [IO] Int
 checks = do

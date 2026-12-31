@@ -30,12 +30,11 @@ content: Setting -> [IO] Checked (Articles Unit)
 content setting = articles setting "content"
 ```
 
-`articles` returns an `Article` for each Markdown file and slide deck, with the
-address, title, HTML and frontmatter. `Checked` is a `Result` with a list of
-problems in the `Err`. `pages` from
-[maratus/site/pages](../src/maratus/site/pages.cinch) creates the files of the
-site from these articles: a page for each of them, the lists for folders and
-tags, the menu, the sitemap and the feeds.
+`articles` returns an `Article` for each Markdown file, with the address, title,
+HTML and frontmatter. `Checked` is a `Result` with a list of problems in the
+`Err`. `pages` from [maratus/site/pages](../src/maratus/site/pages.cinch)
+creates the files of the site from these articles: a page for each of them, the
+lists for folders and tags, the menu, the sitemap and the feeds.
 
 The commands stay the same. If the source of the program has changed, it's
 compiled first, which takes several seconds. After an edit to a Markdown file,
@@ -114,7 +113,12 @@ dist: 7 pages and 1 other file, … changed, 0 removed, in … ms
 
 Like any other page, it's in the menu and the sitemap. The description, the date
 and the tags are fields of [`Article`](../src/maratus/articles.cinch), and can
-be set with a record update.
+be set with a record update. For a page without the layout of the site, put the
+complete HTML document into the field `document`. The page is still in the menu
+and the lists.
+
+To combine articles from several folders, use `together`. A package can also
+return articles, such as the one for [slides](../packages/slides/README.md).
 
 `content` is called for every build. Other sources of data, such as a database,
 can also be read there. `setting.drafts` is true if drafts are included, and
@@ -310,9 +314,9 @@ Maratus aren't applied to them. Import your copy in place of the original:
  import recipes (more, with-time)
 ```
 
-In `src/layout.cinch`, `layout` returns the HTML document around each page, and
-`slides` the one around a slide deck. If there is a `layout.html`, it's used in
-place of `layout`. Replace the footer like this:
+In `src/layout.cinch`, `layout` returns the HTML document around each page. If
+there is a `layout.html`, it's used in place of `layout`. Replace the footer
+like this:
 
 ```diff title="src/layout.cinch"
 -      <footer class="page-foot"><p>{if around.about.author == "" then around.about.title else around.about.author}</p></footer>

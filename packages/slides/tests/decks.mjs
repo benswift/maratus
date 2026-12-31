@@ -3,14 +3,14 @@
 //
 //     node tests/decks.mjs PROGRAM FOLDER
 //
-// PROGRAM is the compiled tests/programs/decks.cinch. With it, a site with the decks in
+// PROGRAM is the compiled tests/decks.cinch. With it, a site with the decks in
 // tests/decks/talks is generated in FOLDER and served.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { chrome, whichChrome } from "./tools/chrome.mjs";
-import { firefox, whichFirefox } from "./tools/firefox.mjs";
+import { chrome, whichChrome } from "../../../tests/tools/chrome.mjs";
+import { firefox, whichFirefox } from "../../../tests/tools/firefox.mjs";
 
 const [program, folder] = process.argv.slice(2).map((file) => resolve(file));
 if (!whichChrome()) {
@@ -704,27 +704,27 @@ const filesIn = (place) =>
     .filter((one) => one.isFile() && !/\.(md|d\.ts)$/.test(one.name))
     .map((one) => join(one.parentPath, one.name));
 const [version] = readdirSync(join(folder, "site/player"));
-const [source, inSite] = [join(cwd, "client/decks"), join(folder, "site/player", version)];
+const [source, inSite] = [join(cwd, "client/player"), join(folder, "site/player", version)];
 const wanted = filesIn(source).map((file) => relative(source, file));
 const different = wanted.filter((name) => {
   const file = join(inSite, name);
   return !existsSync(file) || !readFileSync(file).equals(readFileSync(join(source, name)));
 });
 tell(
-  "all files of client/decks are part of the site, including fonts and licences",
+  "all files of client/player are part of the site, including fonts and licences",
   wanted.length > 20 && filesIn(inSite).length === wanted.length && different.length === 0,
   different,
 );
-// Each deck is part of a site, but the colours are defined separately for decks and sites.
+// Each deck is part of a site, but the colours are defined separately for slides and pages.
 const coloursIn = (file) =>
   new Map(
-    readFileSync(join(cwd, "client", file), "utf8")
+    readFileSync(join(cwd, file), "utf8")
       .matchAll(
         /^ +(--[a-z]+): (light-dark\(oklch.*\));$|^ +:?(?:is\()?(\.hl-.*?)\)? \{\s+color: (.*);$/gm,
       )
       .map(([, name, value, code, colour]) => [name ?? code, value ?? colour]),
   );
-const [ofPages, ofSlides] = ["theme.css", "decks/look.css"].map(coloursIn);
+const [ofPages, ofSlides] = ["../../client/theme.css", "client/player/look.css"].map(coloursIn);
 const others = [...ofSlides].filter(([name, colour]) => ofPages.get(name) !== colour);
 tell("the colours of slides and pages are the same", ofSlides.size === 19 && others.length === 0, [
   ofSlides.size,

@@ -6,8 +6,8 @@
 
     tests/site.py COMMAND [plain|code]
 
-`plain` is for folders with Markdown, including one with slides. `code` is for a site with a
-program, which takes longer because of the compiler."""
+`plain` is for folders with Markdown. `code` is for a site with a program, which takes longer because
+of the compiler."""
 
 from __future__ import annotations
 
@@ -418,7 +418,7 @@ tags: [first]
 
     code, said = run(site)
     check("the commands", code == 0 and re.findall(r"^  maratus (\w+)", said, re.M) == ["new", "dev", "build", "serve", "check", "test"], said)
-    helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test", "slides", "schema", "postgres", "docs")}
+    helps = {name: run(site, name, "--help") for name in ("new", "dev", "build", "serve", "check", "test", "schema", "postgres", "docs")}
     check("help", all(code == 0 and said.startswith(f"maratus {name}") for name, (code, said) in helps.items()), helps)
     wrong = {
         ("build", "--nonsense"): "There's no option --nonsense here, only --out FOLDER, --drafts",
@@ -431,6 +431,7 @@ tags: [first]
         ("new",): "A name is missing: ",
         ("test", "--fast"): "There's no option --fast here, only --release",
         ("nothing",): "There's no command called nothing",
+        ("slides", "check"): 'The command slides is part of the package benswift/maratus-slides. Add it to the dependencies in package.toml, as in "benswift/maratus-slides" = "0.1.0"',
     }
     found = {words: run(site, *words) for words in wrong}
     check("invalid arguments", all(found[words][0] == 64 and found[words][1].startswith(said) for words, said in wrong.items()), found)
@@ -472,90 +473,30 @@ def own_layout(site: Path) -> None:
     (site / "layout.html").unlink()
 
 
-def slides(home: Path) -> None:
+def quiet(home: Path) -> None:
+    """Pages that aren't listed, and a site without an index.md."""
     run(home, "new", "lectures")
     site = home / "lectures"
-    talks = site / "content/talks"
-    picture = '<svg xmlns="http://www.w3.org/2000/svg"/>'
-    write(site / "site.toml", 'title = "Lectures"\naddress = "https://example.org"\nlanguage = "en-AU"\n')
-    write(site / "public/favicon.svg", picture)
-    code, said = run(site, "build")
     dist = site / "dist"
-    check("slides: no files for slides if there are none", code == 0 and not any(name.startswith("player/") for name in names(dist)), names(dist))
-    write(talks / "bread.deck.mdx", """---
-date: 2026-03-14
-description: How it rises
-tags: [first]
----
-
-{/* _class: impact */}
-
-![bg](it's%20bread.svg)
-
-# Bread & *butter*
-
----
-
-{/* @include _parts/end.mdx */}
-""")
-    write(talks / "it's bread.svg", picture)
-    write(talks / "_parts/end.mdx", "## The end\n\n[Hello](../../posts/hello.md)\n\n![A loaf](loaf.svg)\n\n---\n\n## Once more\n")
-    write(talks / "_parts/loaf.svg", picture)
-    write(site / "content/posts/about.md", "[slides](../talks/bread.deck.mdx#/2)\n")
-    code, said = run(site, "build")
-    made = names(dist)
-    page = (dist / "talks/bread/index.html").read_text() if code == 0 else said
-    check("slides: a page", all(one in page for one in ('<html lang="en-AU">', "<title>Bread &amp; butter · Lectures</title>", '<meta name="description" content="How it rises">', '<link rel="canonical" href="https://example.org/talks/bread/">', 'href="/favicon.svg"', '<section class="impact">')) and page.count("<section") == 3, page)
-    check("slides: pictures and links", "url(&#39;/talks/it%27s%20bread.svg&#39;)" in page and 'src="/talks/_parts/loaf.svg"' in page and 'href="/posts/hello/"' in page and {"talks/it's bread.svg", "talks/_parts/loaf.svg"} <= made, page)
-    loaded = set(re.findall(r'(?:href|src)="/(player/[^"]+)"', page))
-    look = next(name for name in loaded if name.endswith("/look.css"))
-    fonts = {str(Path(look).parent / name) for name in re.findall(r'url\("\./([^"]+)"\)', (dist / look).read_text())}
-    check("slides: the scripts and styles", len(loaded) == 13 and len(fonts) == 6 and loaded | fonts <= made, (loaded, fonts, made))
-    check("slides: no page for an included file, and no sources", not any(name.endswith(".mdx") or "end" in name for name in made) and "talks/_parts/index.html" not in made, made)
-    check("slides: in lists", all("/talks/bread/" in (dist / name).read_text() for name in ("index.html", "talks/index.html", "tags/first/index.html", "sitemap.xml")))
-    check("slides: a link to one", 'href="/talks/bread/#/2"' in (dist / "posts/about/index.html").read_text())
-    entry = next((one for one in xml.parse(dist / "feed.xml").getroot().findall(ATOM + "entry") if one.findtext(ATOM + "title") == "Bread & butter"), None)
-    check("slides: only the description is in the feed", entry is not None and entry.findtext(ATOM + "summary") == "How it rises" and entry.find(ATOM + "content") is None)
-    check("slides: only the default theme", "/deck.css" not in re.findall(r'href="([^"]+)"', page))
-    write(site / "public/deck.css", ":root { --accent: teal; }\n")
+    write(site / "site.toml", 'title = "Lectures"\naddress = "https://example.org"\nlanguage = "en-AU"\n')
     # In a separate folder, with a title and a tag that are only used there
-    for name, words in (("plan.md", "Text.\n"), ("slides.deck.mdx", "# Slides\n")):
-        write(site / "content/quiet" / name, f"---\ntitle: Unseen\ndate: 2026-12-01\ntags: [unseen]\nunlisted: true\n---\n\n{words}")
-    write(site / "content/posts/about.md", "[slides](../talks/bread.deck.mdx#/2) and [a plan](../quiet/plan.md)\n")
+    for name in ("plan.md", "index.md"):
+        write(site / "content/quiet" / name, "---\ntitle: Unseen\ndate: 2026-12-01\ntags: [unseen]\nunlisted: true\n---\n\nText.\n")
+    write(site / "content/posts/about.md", "[a plan](../quiet/plan.md)\n")
     code, said = run(site, "build")
-    quiet = {"quiet/plan/index.html", "quiet/index.html"}
-    check("unlisted: the pages exist, and are excluded from search engines", code == 0 and all('<meta name="robots" content="noindex">' in (dist / name).read_text() for name in quiet), said)
-    others = {name: (dist / name).read_text() for name in names(dist) - quiet - {"posts/about/index.html"} if name.endswith((".html", ".xml"))}
-    check("unlisted: they aren't in the menu, lists, tags, feeds or the sitemap", len(others) > 8 and not any("nseen" in name + text or "/quiet/" in text for name, text in others.items()), sorted(others))
+    unlisted = {"quiet/plan/index.html", "quiet/index.html"}
+    check("unlisted: the pages exist, and are excluded from search engines", code == 0 and all('<meta name="robots" content="noindex">' in (dist / name).read_text() for name in unlisted), said)
+    others = {name: (dist / name).read_text() for name in names(dist) - unlisted - {"posts/about/index.html"} if name.endswith((".html", ".xml"))}
+    check("unlisted: they aren't in the menu, lists, tags, feeds or the sitemap", len(others) > 6 and not any("nseen" in name + text or "/quiet/" in text for name, text in others.items()), sorted(others))
     check("unlisted: the other pages aren't excluded", [name for name, text in others.items() if "noindex" in text] == ["404.html"])
-    styles = re.findall(r'rel="stylesheet" href="([^"]+)"', (dist / "talks/bread/index.html").read_text())
-    check("slides: the style sheet of the site is last", len(styles) == 3 and styles[1].endswith("/look.css") and styles[2] == "/deck.css", styles)
-    mistakes = {
-        "the same address twice": ("bread.md", "Text.\n", r"content/talks/bread\.md: the address /talks/bread/ is the same as that of content/talks/bread\.deck\.mdx"),
-        "a mistake on a slide": ("bad.deck.mdx", "# A\n\n---\n\n{/* _klass: b */}\n", r"content/talks/bad\.deck\.mdx:5: there's no directive _klass"),
-        "a missing part": ("bad.deck.mdx", "# A\n\n{/* @include _parts/nope.mdx */}\n", r"content/talks/bad\.deck\.mdx:3: there's no file content/talks/_parts/nope\.mdx"),
-        "a missing background": ("bad.deck.mdx", "![bg](nope.avif)\n", r"content/talks/bad\.deck\.mdx:1: there's no file content/talks/nope\.avif"),
-        "an unknown field": ("bad.deck.mdx", "---\ntheme: a\n---\n", r"content/talks/bad\.deck\.mdx:2: there's no field \"theme\""),
-    }
-    for name, (file, words, pattern) in mistakes.items():
-        write(talks / file, words)
-        code, said = run(site, "check")
-        check("slides: mistake: " + name, code == 1 and re.search(pattern, said), said)
-        (talks / file).unlink()
-
+    write(site / "content/posts/about/index.md", "Text.\n")
+    code, said = run(site, "check")
+    check("the same address twice", code == 1 and "content/posts/about.md: the address /posts/about/ is the same as that of content/posts/about/index.md. Rename one of the files\n" in said, said)
+    (site / "content/posts/about/index.md").unlink()
     (site / "content/index.md").unlink()
     code, said = run(site, "build")
     start = (dist / "index.html").read_text() if code == 0 else said
-    check("slides: without an index.md, all pages are listed on the front page", all(one in start for one in ("<h1>Lectures</h1>", 'href="/talks/bread/"', 'href="/posts/about/"')) and start.count("<title>Lectures</title>") == 1, start)
-
-    server = Server(site, "dev")
-    server.listen()
-    time.sleep(0.3)
-    at = time.monotonic()
-    write(talks / "_parts/end.mdx", "## The real end\n")
-    found = server.next("changed", at)
-    check("slides: dev: a change in a part", found and "/talks/bread/" in found[0] and "The real end" in server.get("/talks/bread/")[2], found)
-    server.stop()
+    check("without an index.md, all pages are listed on the front page", all(one in start for one in ("<h1>Lectures</h1>", 'href="/posts/hello/"', 'href="/posts/about/"')) and start.count("<title>Lectures</title>") == 1, start)
 
 
 CRASH = """import maratus/memory (word-at)
@@ -620,11 +561,14 @@ make setting = do
 
 content: Setting -> [IO] Checked (Articles More)
 content setting = do
-  found <-? articles-with more shows setting "content"
+  first <- articles-with more shows setting "content"
+  second <- articles-with more shows setting "notes"
+  found <-? together [first, second]
   let
     extra = Article { ..article "/extra/" "Extra" html!{<p>No file makes this.</p>}, more = Neither }
     later = Article { ..extra, address = "/later/", title = "Later", is-draft = True }
-  Ok ({ ..found, all = extra : later : found.all })
+    whole = Article { ..extra, address = "/whole/", title = "Whole", description = "By itself", date = find-map (\\one -> one.date) found.all, document = Some html!{<!doctype html><title>All</title>} }
+  Ok ({ ..found, all = extra : later : whole : found.all })
 """
 
 
@@ -637,7 +581,7 @@ def club(home: Path) -> None:
     write(site / "src/main.cinch", main[: main.index("main: [IO] Int\n")] + CLUB)
     edit(
         site / "src/main.cinch",
-        ("import maratus/articles (Articles, articles)\n", "import maratus/articles (Article, Articles, article, articles-with)\nimport maratus/html\nimport syntax maratus/html as html\n"),
+        ("import maratus/articles (Articles, articles)\n", "import maratus/articles (Article, Articles, article, articles-with, together)\nimport maratus/html\nimport syntax maratus/html as html\n"),
         ("import maratus/site (Setting,", "import maratus/site (Copy, Output, Setting,"),
         ("import pages (pages)", "import more (More, Neither, more, shows)\nimport pages (pages)"),
     )
@@ -662,6 +606,7 @@ def club(home: Path) -> None:
         write(site / f"content/walks/{name}.md", f"---\n{lines}\n---\n\nWords. ![A hill](/same.txt)\n")
     write(site / "content/walks/index.md", "---\nlength: 0\nunlisted: true\n---\n\n# All walks\n\nThey start at nine.\n")
     write(site / "content/talks/moss.mdx", '---\nplace: Hall\ndescription: Green\n---\n\n<Loud>\nHello [ridge](../walks/ridge.md)\n</Loud>\n')
+    write(site / "notes/more/bush.md", "Leaves.\n")
     status, said = run(site, "build")
     check("types: a build", status == 0, said)
     page = lambda name: (site / "dist" / name / "index.html").read_text()  # noqa: E731
@@ -675,6 +620,17 @@ def club(home: Path) -> None:
     check("types: tags and feeds", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
     places = (site / "dist/sitemap.xml").read_text()
     check("types: another page, in the menu and the sitemap", re.search(r"<h1>Extra</h1>.*<p>No file", page("extra"), re.S) and '<li><a href="/extra/" aria-current="page">Extra</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
+    check("types: a document of its own", page("whole") == "<!doctype html><title>All</title>", page("whole"))
+    entry = next((one for one in xml.parse(site / "dist/feed.xml").getroot().findall(ATOM + "entry") if one.findtext(ATOM + "title") == "Whole"), None)
+    check("types: it's in the menu, the lists and the sitemap", '<li><a href="/whole/">Whole</a></li>' in page("walks") and "<p>By itself</p>" in page(".") and "https://example.org/whole/" in places, page("."))
+    check("types: only its description is in the feed", entry is not None and entry.findtext(ATOM + "summary") == "By itself" and entry.find(ATOM + "content") is None)
+    check("types: a second folder", "<p>Leaves.</p>" in page("more/bush") and '<li><a href="/more/">More</a></li>' in page("walks"), page("walks"))
+    write(site / "content/walks/steep.md", "---\nlength: far\n---\n")
+    write(site / "notes/late.md", "---\ndate: later\n---\n")
+    status, said = run(site, "check")
+    check("types: the errors in both folders", status == 1 and "content/walks/steep.md:2: " in said and "notes/late.md:2: " in said and said.count("\n") == 2, said)
+    (site / "content/walks/steep.md").unlink()
+    (site / "notes/late.md").unlink()
     status, said = run(site, "build", "--drafts", "--out", "with-drafts")
     check("types: a draft without a file", not (site / "dist/later").exists() and (site / "with-drafts/later/index.html").exists(), said)
     check("types: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> <b>1 km<' in (site / "with-drafts/walks/index.html").read_text(), said)
@@ -700,13 +656,11 @@ def everything(site: Path) -> None:
         "für dich.md": ":::tip\nHello\n:::\n",
         "quiet.md": "---\nunlisted: true\ntags: [none]\n---\n\nQuiet.\n",
         "later.md": "---\ndraft: true\n---\n\nLater.\n",
-        "talk.deck.mdx": "---\ndate: 2026-12-03\n---\n\n# A talk\n\n---\n\nWords.\n",
     }
     for name, text in files.items():
         write(site / "content" / name, text)
     write(site / "public/favicon.svg", files["notes/deep/er/dot.svg"])
     write(site / "public/site.css", ":root { --accent: teal; }\n")
-    write(site / "public/deck.css", ":root { --accent: teal; }\n")
 
 
 # Markup with all elements of the syntax, and an error at the end. It's expanded into a single line
@@ -963,7 +917,7 @@ make setting = do
 
 with tempfile.TemporaryDirectory(prefix="maratus-site-") as place:
     kind = sys.argv[2] if len(sys.argv) > 2 else "plain"
-    for test in (code,) if kind == "code" else (plain, slides):
+    for test in (code,) if kind == "code" else (plain, quiet):
         test(Path(place))
 print(f"{failures} FAILED" if failures else "all passed")
 sys.exit(1 if failures else 0)

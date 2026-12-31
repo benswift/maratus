@@ -1,0 +1,107 @@
+-- Slide decks for a site with a program. Each file in a folder with a name that ends in `.deck.mdx`
+-- is a deck. The decks are added to the articles of the site, so they're also in the menu, the lists
+-- and the feeds:
+--
+--     content setting = do
+--       texts <- articles setting "content"
+--       talks <- decks setting "talks" "/talks/"
+--       together [texts, talks]
+--
+-- For a site with other rules, use `slides/read` and `slides/deck`, on which this module is based.
+import algebra/semigroup
+import category/applicative (pure, (<*>))
+import category/functor ((<$>))
+
+import maratus/articles (Article, Articles, Front, front, title-from)
+import maratus/assets (as-they-are)
+import maratus/content (Entry, address-of)
+import maratus/content/links (Places, beside, link-files)
+import maratus/decode (Decoder, only, or-else, site-address, text)
+import maratus/decode/file (from-file)
+import maratus/html
+import syntax maratus/html as html
+import maratus/markdown/components (usual)
+import maratus/markdown/links (targets)
+import maratus/markdown/tree (Heading, Use, plain-text)
+import maratus/problem (Checked, all-of, problem)
+import maratus/site (Setting)
+import maratus/site/output (From)
+import maratus/site/output as output
+import maratus/theme (icon, own-styles)
+import maratus/words (without-start)
+
+import slides/deck (Page, page, sections)
+import slides/player (player)
+import slides/read (folder)
+
+export decks, decks-with
+
+-- | All decks in a folder and its subfolders, as articles for `maratus/site/pages`. Their addresses
+-- start with `at`, so with `/talks/`, `bread.deck.mdx` is displayed at `/talks/bread/`. The
+-- frontmatter is the same as for articles, and the styles in `public/deck.css` are used in addition
+-- to the default theme.
+decks: Setting -> (folder: String) -> (at: String) -> [IO] Checked (Articles Unit)
+decks setting place at = decks-with (pure ()) usual setting place at
+
+-- | The same with additional fields in the frontmatter, and with components, as for `articles-with`.
+decks-with: (more: Decoder a) -> (shows: Use -> Html -> Checked Html) -> Setting -> (folder: String) -> (at: String) -> [IO] Checked (Articles a)
+decks-with more shows setting place at = do
+  site <-? from-file about "site.toml"
+  entries <-? folder (only (front more)) place
+  others <- beside place at
+  public <- as-they-are "public"
+  let
+    address = \one -> address-of (maybe at identity (without-start "/" at) <> one.name)
+    shown = filter (\one -> setting.drafts || not one.front.is-draft) entries
+    places = Places
+      { pages = map (\one -> (one.file, address one)) shown, others
+      , drafts = filter-map (\one -> if setting.drafts || not one.front.is-draft then None else Some one.file) entries }
+    head = Head { site, files = map output/address-of public }
+  _ <-? (if is-empty entries then Err [problem place 0 ("there are no slides here. Start with " <> place <> "/first.deck.mdx")] else Ok ())
+  linked <-? link-files places shown
+  all <-? all-of (map (\one -> shown-as head shows (address one) one) linked.entries)
+  Ok (Articles
+    { all
+    , files = concat-map identity
+        [ linked.used
+        , if is-empty all then [] else (player "/player/").outputs
+        , map (\one -> From (address one) one.file (map (\target -> (target.address, target.line)) (targets one.body))) linked.entries ] })
+
+-- | The settings in `site.toml` for slides. There can be others, which are ignored.
+data About = { title: String, language: String, address: String }
+
+about: Decoder About
+about = About <$> or-else "My site" "title" text <*> or-else "en" "language" text <*> or-else "" "address" site-address
+
+-- | The data for the head of every page: the settings, and the addresses of the files in `public`.
+data Head = { site: About, files: List String }
+
+shown-as: Head -> (shows: Use -> Html -> Checked Html) -> (address: String) -> Entry (Front a) -> Checked (Article a)
+shown-as head shows address one = do
+  slides <-? sections shows one
+  let
+    said = one.front
+    title = maybe (maybe (title-from address) identity (first-heading one)) identity said.title
+    known = head.site
+    shown = player "/player/"
+  Ok (Article
+    { file = one.file, address, title
+    , description = said.description, date = said.date, updated = said.updated, tags = said.tags
+    , is-draft = said.is-draft, in-menu = said.in-menu && not said.is-unlisted, is-listed = not said.is-unlisted
+    , more = said.more, heading = html!{<h1>{title}</h1>}, text = slides
+    , document = Some (page (Page
+        { title = if title == known.title then title else title <> " · " <> known.title
+        , language = known.language, description = said.description
+        , head =
+            [ shown.styles, shown.look, own-styles "/deck.css" head.files
+            , html!{
+                @if {said.is-unlisted} {<meta name="robots" content="noindex">}
+                @if {known.address /= ""} {<link rel="canonical" href={known.address <> address}>}
+              }
+            , icon head.files, shown.script ] }) slides) })
+
+-- | The first heading, which can be below a picture or a comment.
+first-heading: Entry a -> Option String
+first-heading one = find-map (\node -> case node.block of
+  Heading _ _ content -> Some (plain-text content)
+  _ -> None) one.body.content

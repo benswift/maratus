@@ -51,36 +51,47 @@ file-name address =
   let inner = string/slice-bytes address 1 (string/byte-length address)
   in if scan/string-ends-with "/" address then inner <> "index.html" else inner
 
--- | Remove repeated copies of the same file to the same address. There can be one for each article
--- that shows a picture.
+-- | Remove files that are in the list more than once, with the same address and content. The same
+-- picture can be in several articles, and the same script on several kinds of pages.
 distinct: List Output -> List Output
 distinct outputs =
-  let (_, kept) = foldl (\(copied, kept) output -> case output of
-        Copy address from | table/lookup-str address copied == Some from -> (copied, kept)
-        Copy address from -> (table/insert-str address from copied, output : kept)
-        _ -> (copied, output : kept)) (table/empty, []) outputs
+  let (_, kept) = foldl (\(seen, kept) output ->
+        if maybe False (is-same-file output) (table/lookup-str (address-of output) seen) then (seen, kept)
+          else (table/insert-str (address-of output) output seen, output : kept)) (table/empty, []) outputs
   in reverse kept
+
+is-same-file: Output -> Output -> Bool
+is-same-file one other = case (one, other) of
+  (Copy _ from, Copy _ again) -> from == again
+  (File _ content, File _ again) -> content == again
+  _ -> False
 
 -- | Addresses that are invalid, or that are used more than once. `From` isn't included, because the
 -- address is that of a page.
 faults: List Output -> List Problem
-faults outputs = reverse (faults-in outputs table/empty [])
+faults outputs = reverse (faults-in (sources outputs) outputs table/empty [])
+
+-- | The address and the source file of each page.
+sources: List Output -> List (String, String)
+sources outputs = filter-map (\output -> case output of
+  From address file _ -> Some (address, file)
+  _ -> None) outputs
 
 -- The table contains the output at each address, or `None` if a problem has already been reported
 -- for it.
-faults-in: List Output -> table/HashMap String (Option Output) -> List Problem -> List Problem
-faults-in outputs seen found = case outputs of
+faults-in: (files: List (String, String)) -> List Output -> table/HashMap String (Option Output) -> List Problem -> List Problem
+faults-in files outputs seen found = case outputs of
   [] -> found
-  From _ _ _ : rest -> faults-in rest seen found
+  From _ _ _ : rest -> faults-in files rest seen found
   output : rest ->
     let
       address = decoded (address-of output)
       name = file-name address
     in case (mistake-in output address, table/lookup-str name seen) of
-      (Some what, _) -> faults-in rest seen (problem "" 0 what : found)
-      (_, None) -> faults-in rest (table/insert-str name (Some output) seen) found
-      (_, Some None) -> faults-in rest seen found
-      (_, Some (Some other)) -> faults-in rest (table/insert-str name None seen) (problem "" 0 (shared address other output) : found)
+      (Some what, _) -> faults-in files rest seen (problem "" 0 what : found)
+      (_, None) -> faults-in files rest (table/insert-str name (Some output) seen) found
+      (_, Some None) -> faults-in files rest seen found
+      (_, Some (Some other)) -> faults-in files rest (table/insert-str name None seen) (shared files address other output : found)
 
 -- | The reason why the decoded address of an output is invalid.
 mistake-in: Output -> (address: String) -> Option String
@@ -91,10 +102,14 @@ mistake-in output address = case () of
     Some (string/concat-all ["the address \"", address, "\" of a page has to end with a slash or with .html"])
   _ -> None
 
-shared: (address: String) -> Output -> Output -> String
-shared address one other = case (one, other) of
-  (Page _ _, Page _ _) -> "there are two pages with the address " <> address
-  _ -> string/concat-all ["the address ", address, " is used twice: for ", shown one, " and for ", shown other]
+shared: (files: List (String, String)) -> (address: String) -> Output -> Output -> Problem
+shared files address one other =
+  let from = filter-map (\(at, file) -> if decoded at == address then Some file else None) files
+  in case (one, other, from) of
+    (Page _ _, Page _ _, first : second : _) ->
+      problem second 0 (string/concat-all ["the address ", address, " is the same as that of ", first, ". Rename one of the files"])
+    (Page _ _, Page _ _, _) -> problem "" 0 ("there are two pages with the address " <> address)
+    _ -> problem "" 0 (string/concat-all ["the address ", address, " is used twice: for ", shown one, " and for ", shown other])
 
 shown: Output -> String
 shown output = case output of
