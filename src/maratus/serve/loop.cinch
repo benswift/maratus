@@ -2,7 +2,6 @@
 -- handled before the next call. Input is returned as it arrives. Output is queued until the peer
 -- accepts it, so a slow peer doesn't delay the others.
 import data/bytes as bytes
-import data/hash-map as table
 import data/nat as nat
 import effect/clock as clock
 import effect/file (File)
@@ -13,7 +12,8 @@ import maratus/each (each)
 import maratus/scan (between)
 import maratus/serve/queue (Queue, and-last, in-front, in-order, next-of, none-waiting)
 import maratus/serve/sockets (
-  Buffer, End, Full, Input, Nobody, Reading, Socket, Somebody, Table, Writing
+  Buffer, End, Failed, Full, Input, Nobody, Place, Quiet, Reading, Ready, Silence, Socket, Somebody,
+  Table, Writing
 )
 import maratus/serve/sockets as sockets
 
@@ -35,19 +35,13 @@ data Bounds = {
 -- | The state of the event loop.
 data Loop = {
   common: Common,
+  sockets: Table Owner,
   listener: Socket,
+  -- | The place of the listener.
+  entrance: Place,
   buffer: Buffer,
-  -- | The connections, by their index in the table.
-  connected: table/HashMap Nat Connection,
   -- | The total number of connections so far.
   count: Nat,
-  -- | The first index in the table that has never been used, and the size of the table.
-  used: I64,
-  places: I64,
-  -- | Lower indices that are free again.
-  vacant: List I64,
-  -- | The next index to check for results of the last wait.
-  at: I64,
   -- | The number of new connections since the last wait.
   came: I64,
   -- | The time until which no connections are accepted, because the system had no more sockets.
@@ -56,10 +50,16 @@ data Loop = {
   swept: I64,
 }
 
+-- | What a socket in the table is for.
+data Owner
+  -- | It becomes readable when the program should stop.
+  | Stop
+  | Listener
+  | Peer Connection
+
 -- | The data for sending output, which is shared by all connections.
 data Common = {
   bounds: Bounds,
-  sockets: Table,
   totals: TVar Totals,
 }
 
@@ -75,7 +75,7 @@ data Totals = {
 data Connection = {
   id: Nat,
   socket: Socket,
-  place: I64,
+  place: Place,
   common: Common,
   state: TVar State,
 }
@@ -169,17 +169,6 @@ linger-time = 2000
 pause: I64
 pause = 200
 
--- | The index in the table for the socket that becomes readable when the program should stop.
-for-stop: I64
-for-stop = 0
-
-for-listener: I64
-for-listener = 1
-
--- | The first index for connections.
-first-place: I64
-first-place = 2
-
 -- | Listen on a port, or on any free one if it's zero, and return its number. Only connections from
 -- this computer are accepted, unless `everywhere` is true.
 start: (port: I64) -> (everywhere: Bool) -> Bounds -> [IO, STM] Option (Loop, I64)
@@ -189,26 +178,30 @@ start port everywhere bounds = do
   case (stopping, listening) of
     (Some stop, Some (listener, found)) -> do
       allowed <- sockets/files-allowed (wrapping-add-i64 (wrapping-mul-i64 most 2) spare)
-      let places = wrapping-add-i64 first-place (wrapping-shr-i64 (wrapping-sub-i64 allowed spare) 1)
-      all-sockets <- sockets/table places
+      -- There are two places for the other sockets.
+      empty <- sockets/table (wrapping-add-i64 2 (wrapping-shr-i64 (wrapping-sub-i64 allowed spare) 1))
       buffer <- sockets/buffer
       totals <- tvar-new-io (Totals { waiting = 0, kept = 0 })
-      sockets/watch all-sockets for-stop stop Reading
-      sockets/watch all-sockets for-listener listener Reading
-      Some (Loop
-        { common = Common { bounds, sockets = all-sockets, totals }
-        , listener
-        , buffer
-        , connected = table/empty
-        , count = 0
-        , used = first-place
-        , places
-        , vacant = []
-        , at = first-place
-        , came = 0
-        , closed-until = 0
-        , swept = 0
-        }, found)
+      let added = do
+            (stopper, first) <-? sockets/add empty stop (\_ -> Stop)
+            (entrance, both) <-? sockets/add first listener (\_ -> Listener)
+            Some (stopper, entrance, both)
+      case added of
+        None -> None
+        Some (stopper, entrance, both) -> do
+          sockets/watch stopper Reading
+          sockets/watch entrance Reading
+          Some (Loop
+            { common = Common { bounds, totals }
+            , sockets = both
+            , listener
+            , entrance
+            , buffer
+            , count = 0
+            , came = 0
+            , closed-until = 0
+            , swept = 0
+            }, found)
     _ -> None
 
 millis-now: [IO] I64
@@ -225,22 +218,21 @@ next loop millis = do
     Some event -> (event, after)
     None -> next after millis
 
--- | Handle the next index with a result, or wait if there is none left.
+-- | Handle the next socket with a result, or wait if there is none left.
 step: Loop -> (millis: I64) -> [IO, STM] (Option Event, Loop)
 step loop millis = do
-  place <- sockets/next-with-signs loop.common.sockets loop.at loop.used
-  let after = Loop { ..loop, at = wrapping-add-i64 place 1 }
-  case table/lookup-nat (key place) loop.connected of
-    _ | place >= loop.used -> wait loop millis
-    _ | place == for-stop -> (Some Stopped, after)
-    _ | place == for-listener -> welcome loop
-    Some connection -> attend after connection
-    None -> do
-      sockets/ignore loop.common.sockets place
-      (None, after)
+  found <- sockets/next loop.sockets
+  case found of
+    None -> wait loop millis
+    Some (Stop, _) -> (Some Stopped, loop)
+    Some (Listener, others) -> welcome loop others
+    Some (Peer connection, others) -> attend (Loop { ..loop, sockets = others }) connection
 
-key: (place: I64) -> Nat
-key place = maybe 0 identity (nat/checked-from-i64 place)
+connections: Loop -> List Connection
+connections loop = filter-map (\owner -> case owner of
+  Peer connection -> Some connection
+  Stop -> None
+  Listener -> None) (sockets/owners loop.sockets)
 
 wait: Loop -> (millis: I64) -> [IO, STM] (Option Event, Loop)
 wait loop millis = do
@@ -249,19 +241,18 @@ wait loop millis = do
     is-sweeping = wrapping-sub-i64 now loop.swept >= 1000
     is-closed = now < loop.closed-until
     patience = if is-closed && pause < millis then pause else millis
-  each (leave-behind now) (if is-sweeping then table/to-list loop.connected else [])
-  if is-closed then sockets/ignore loop.common.sockets for-listener
-    else sockets/watch loop.common.sockets for-listener loop.listener Reading
-  found <- sockets/wait loop.common.sockets loop.used patience
+  each (leave-behind now) (if is-sweeping then connections loop else [])
+  if is-closed then sockets/ignore loop.entrance else sockets/watch loop.entrance Reading
+  found <- sockets/wait loop.sockets patience
   let after = if is-sweeping then Loop { ..loop, swept = now } else loop
   case found of
-    None -> (Some Stopped, after)
-    Some 0 -> (Some Tick, after)
-    Some _ -> (None, Loop { ..after, at = 0, came = 0 })
+    Failed -> (Some Stopped, after)
+    Quiet -> (Some Tick, after)
+    Ready sockets -> (None, Loop { ..after, sockets, came = 0 })
 
 -- | End a connection for which the peer takes too long. It's reported after the next wait.
-leave-behind: (now: I64) -> (Nat, Connection) -> [IO, STM] Unit
-leave-behind now (_, connection) = do
+leave-behind: (now: I64) -> Connection -> [IO, STM] Unit
+leave-behind now connection = do
   state <- tvar-read-io connection.state
   let
     waited = wrapping-sub-i64 now state.moved
@@ -271,30 +262,28 @@ leave-behind now (_, connection) = do
       _ -> has-output state && waited >= connection.common.bounds.patience
   if is-late then give-up connection state else ()
 
--- | Accept the next connection.
-welcome: Loop -> [IO, STM] (Option Event, Loop)
-welcome loop = if loop.came >= in-a-row then (None, Loop { ..loop, at = first-place }) else do
+-- | Accept the next connection. After the last one, only the other sockets are left.
+welcome: Loop -> (others: Table Owner) -> [IO, STM] (Option Event, Loop)
+welcome loop others = if loop.came >= in-a-row then (None, Loop { ..loop, sockets = others }) else do
   arrival <- sockets/arrival loop.listener
-  let after = Loop { ..loop, came = wrapping-add-i64 loop.came 1 }
   case arrival of
-    Nobody -> (None, Loop { ..loop, at = first-place })
+    Nobody -> (None, Loop { ..loop, sockets = others })
     Full -> do
       now <- millis-now
-      (None, Loop { ..loop, at = first-place, closed-until = wrapping-add-i64 now pause })
-    Somebody socket -> case loop.vacant of
-      place : rest -> let-in (Loop { ..after, vacant = rest }) socket place
-      [] | loop.used < loop.places -> let-in (Loop { ..after, used = wrapping-add-i64 loop.used 1 }) socket loop.used
-      [] -> do
-        sockets/shut socket
-        (None, after)
+      (None, Loop { ..loop, sockets = others, closed-until = wrapping-add-i64 now pause })
+    Somebody socket -> let-in (Loop { ..loop, came = wrapping-add-i64 loop.came 1 }) socket
 
-let-in: Loop -> Socket -> (place: I64) -> [IO, STM] (Option Event, Loop)
-let-in loop socket place = do
+let-in: Loop -> Socket -> [IO, STM] (Option Event, Loop)
+let-in loop socket = do
   state <- tvar-new-io (State { phase = Open, output = none-waiting, sent = 0, waiting = 0, moved = 0, kept = 0 })
-  let connection = Connection { id = loop.count, socket, place, common = loop.common, state }
-  sockets/watch loop.common.sockets place socket Reading
-  (Some (Opened connection), Loop
-    { ..loop, connected = table/insert-nat (key place) connection loop.connected, count = loop.count + 1 })
+  let connection = \place -> Connection { id = loop.count, socket, place, common = loop.common, state }
+  case sockets/add loop.sockets socket (\place -> Peer (connection place)) of
+    None -> do
+      sockets/shut socket
+      (None, loop)
+    Some (place, sockets) -> do
+      sockets/watch place Reading
+      (Some (Opened (connection place)), Loop { ..loop, sockets, count = loop.count + 1 })
 
 -- | Handle the result for a connection: send more output, or read the input that has arrived.
 -- Nothing is read while output is queued, so a peer that doesn't accept responses can't send
@@ -321,19 +310,10 @@ has-output state = case next-of state.output of
 
 without: Connection -> State -> Loop -> [IO, STM] (Option Event, Loop)
 without connection state loop = do
-  release connection state
-  (Some (Closed connection), Loop
-    { ..loop
-    , connected = table/delete-nat (key connection.place) loop.connected
-    , vacant = connection.place : loop.vacant
-    })
-
--- | Free all resources of a connection.
-release: Connection -> State -> [IO, STM] Unit
-release connection state = do
   end connection state
-  sockets/ignore connection.common.sockets connection.place
+  sockets <- sockets/remove loop.sockets connection.place
   sockets/shut connection.socket
+  (Some (Closed connection), Loop { ..loop, sockets })
 
 -- | Drop the output of a connection that's over.
 end: Connection -> State -> [IO, STM] Unit
@@ -358,7 +338,7 @@ become connection after = do
     { waiting = wrapping-add-i64 totals.waiting (wrapping-sub-i64 after.waiting before.waiting)
     , kept = wrapping-add-i64 totals.kept (wrapping-sub-i64 (counted after.kept) (counted before.kept))
     }))
-  sockets/watch connection.common.sockets connection.place connection.socket (if has-output after then Writing else Reading)
+  sockets/watch connection.place (if has-output after then Writing else Reading)
 
 counted: (size: I64) -> I64
 counted size = if size > small then size else 0
@@ -519,15 +499,16 @@ close connection = do
 -- | Close all connections, after sending the output that the peers accept immediately.
 finish: Loop -> [IO, STM] Unit
 finish loop = do
-  each finished (table/to-list loop.connected)
+  each finished (connections loop)
   sockets/shut loop.listener
   sockets/let-go loop.buffer
-  sockets/forget loop.common.sockets
+  sockets/forget loop.sockets
 
-finished: (Nat, Connection) -> [IO, STM] Unit
-finished (_, connection) = do
+finished: Connection -> [IO, STM] Unit
+finished connection = do
   state <- tvar-read-io connection.state
   (_, after) <- (case state.phase of
     Over -> (False, state)
     _ -> send-more connection state)
-  release connection after
+  end connection after
+  sockets/shut connection.socket

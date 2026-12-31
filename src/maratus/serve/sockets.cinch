@@ -1,5 +1,6 @@
 -- Sockets, and waiting for events on any of them. `wait` is the only function that blocks.
 import data/bytes as bytes
+import data/hash-map as hash-map
 import foreign/managed (with-alive)
 import prim/sys/io as sys
 
@@ -11,7 +12,8 @@ import maratus/signals (on-ending, on-signal)
 export Socket, listen, free-port, Arrival (..), arrival, Input (..), receive, push, say-no-more,
   hang-up, shut
 export Buffer, buffer, let-go, files-allowed, asked-to-stop
-export Table, Wish (..), table, forget, watch, ignore, wait, next-with-signs
+export Table, Place, table, forget, add, remove, owners
+export Wish (..), watch, ignore, Waited (..), wait, next
 
 data Socket
   | Socket I64
@@ -236,51 +238,113 @@ prim stop-address: I64 -> [IO] I64
     ret i64 %address
   } uses (maratus_serve_stop: I32 -> Unit)
 
--- | A table of sockets for `poll`. The system reads the table, and sets the result at each index
--- where something has happened.
-data Table
-  | Table I64
+-- | A table of sockets for `poll`, with an owner for each of them. The system reads the records in the
+-- table, and sets the result in each one for which something has happened.
+data Table a = {
+  -- | The address of the first record, and the one after the last record.
+  start: I64,
+  end: I64,
+  -- | The first record that has never been used, and earlier ones that are free again.
+  new: Record,
+  vacant: List Record,
+  -- | The owners by the numbers of the records.
+  owned: hash-map/HashMap Nat a,
+  -- | The next record to check for a result of the last wait.
+  at: Record,
+}
+
+-- | The number of a record, and its address.
+data Record = { number: Nat, address: I64 }
+
+-- | A socket in a table.
+data Place = { record: Record, socket: Socket }
+
+-- | An empty table for at most this many sockets.
+table: (most: I64) -> [IO] Table a
+table most = do
+  start <- zeroed (wrapping-mul-i64 most record-size)
+  let first = Record { number = 0, address = start }
+  Table { start, end = wrapping-add-i64 start (wrapping-mul-i64 most record-size), new = first, vacant = [], owned = hash-map/empty, at = first }
+
+record-size: I64
+record-size = 8
+
+after: Record -> Record
+after record = Record { number = record.number + 1, address = wrapping-add-i64 record.address record-size }
+
+forget: Table a -> [IO] Unit
+forget all = free all.start
+
+-- | Add a socket, if there is space left. The owner can contain the place. No event is awaited until
+-- `watch` is called.
+add: Table a -> Socket -> (owner: Place -> a) -> Option (Place, Table a)
+add all socket owner = map (\(record, rest) ->
+  let place = Place { record, socket }
+  in (place, Table { ..rest, owned = hash-map/insert-nat record.number (owner place) rest.owned })) (space-in all)
+
+space-in: Table a -> Option (Record, Table a)
+space-in all = case all.vacant of
+  record : vacant -> Some (record, Table { ..all, vacant })
+  [] | all.new.address < all.end -> Some (all.new, Table { ..all, new = after all.new })
+  [] -> None
+
+remove: Table a -> Place -> [IO] Table a
+remove all place = do
+  ignore place
+  Table { ..all, vacant = place.record : all.vacant, owned = hash-map/delete-nat place.record.number all.owned }
+
+owners: Table a -> List a
+owners all = hash-map/values all.owned
 
 -- | The event to wait for on a socket.
 data Wish
   | Reading
   | Writing
 
-table: (places: I64) -> [IO] Table
-table places = do
-  made <- zeroed (wrapping-mul-i64 places 8)
-  Table made
+watch: Place -> Wish -> [IO] Unit
+watch place wish = case place.socket of
+  Socket descriptor -> fill place.record descriptor wish
 
-forget: Table -> [IO] Unit
-forget (Table records) = free records
+-- | Wait for nothing on this socket.
+ignore: Place -> [IO] Unit
+ignore place = fill place.record (-1) Reading
 
--- | Set the socket and the event at this index.
-watch: Table -> (place: I64) -> Socket -> Wish -> [IO] Unit
-watch (Table records) place (Socket descriptor) wish = do
-  let record = wrapping-add-i64 records (wrapping-mul-i64 place 8)
-  _ <- set-int record 0 descriptor
-  _ <- set-int record 4 (case wish of
+fill: Record -> (descriptor: I64) -> Wish -> [IO] Unit
+fill record descriptor wish = do
+  _ <- set-int record.address 0 descriptor
+  _ <- set-int record.address 4 (case wish of
     Reading -> 1
     Writing -> 4)
   ()
 
--- | Clear this index.
-ignore: Table -> (place: I64) -> [IO] Unit
-ignore records place = watch records place (Socket (-1)) Reading
+data Waited a
+  | Quiet
+  -- | There is a result for at least one socket.
+  | Ready (Table a)
+  | Failed
 
--- | Wait for events at the first `places` indices, for at most this time, and return the number of
--- indices with a result. `None` is an error.
-wait: Table -> (places: I64) -> (millis: I64) -> [IO] Option I64
-wait (Table records) places millis = do
-  found <- poll records places (wrapping-i64-to-i32 millis)
-  if 0 <= found then Some (i32-to-i64 found) else do
-    error <- last-error ()
-    -- The wait was interrupted by a signal.
-    if error == 4 then Some 0 else None
+-- | Wait for an event on any of the sockets, for at most this time.
+wait: Table a -> (millis: I64) -> [IO] Waited a
+wait all millis = do
+  let count = wrapping-shr-i64 (wrapping-sub-i64 all.new.address all.start) 3
+  found <- poll all.start count (wrapping-i64-to-i32 millis)
+  if found > 0 then Ready (Table { ..all, at = Record { number = 0, address = all.start } })
+    else if found == 0 then Quiet
+    else do
+      error <- last-error ()
+      -- The wait was interrupted by a signal.
+      if error == 4 then Quiet else Failed
 
--- | The first index from this one on with a result, or `end` if there is none.
-next-with-signs: Table -> (from: I64) -> (end: I64) -> [IO] I64
-next-with-signs (Table records) from end = if from >= end then end else do
-  record <- int-at records (wrapping-add-i64 (wrapping-mul-i64 from 8) 4)
-  if wrapping-shr-u32 (wrapping-i64-to-u32 record) 16 /= 0 then from
-    else next-with-signs (Table records) (wrapping-add-i64 from 1) end
+-- | The owner of the next socket with a result of the last wait, or `None` if there is none left.
+next: Table a -> [IO] Option (a, Table a)
+next all = do
+  found <- next-with-signs all.new.number all.at.number all.at.address
+  map (\owner -> (owner, Table { ..all, at = after found })) (hash-map/lookup-nat found.number all.owned)
+
+-- | The first record from this one on with a result, or the one with the number `end`.
+next-with-signs: (end: Nat) -> (number: Nat) -> (address: I64) -> [IO] Record
+next-with-signs end number address = if number < end then do
+    signs <- int-at address 4
+    if wrapping-shr-u32 (wrapping-i64-to-u32 signs) 16 /= 0 then Record { number, address }
+      else next-with-signs end (number + 1) (wrapping-add-i64 address record-size)
+  else Record { number, address }
