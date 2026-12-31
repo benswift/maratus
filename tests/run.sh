@@ -5,7 +5,8 @@
 # code, messages, browser, data, refuse and schema. Without a name, all of these are run. `pages`
 # stands for all tests with connections or browsers, and `programs` for the others. `slides` stands
 # for the tests of packages/slides: decks, talks and printing. guides is the test of the
-# instructions in the guides. These are only run if they're named. For data, signing-in, schema and
+# instructions in the guides. These are only run if they're named. With `command` or `counter`, a
+# program is built that other tests also use. For data, signing-in, schema and
 # guides, separate PostgreSQL servers are started. Chrome is required for browser, passkeys, decks,
 # fields, printing and guides, and can be set with CHROME. browser, passkeys, decks and fields are
 # also run in Firefox if it's installed. JOBS is the number of programs that are compiled in
@@ -102,10 +103,13 @@ built() {
     grep -q passed "$bin/$1.result" || { cat "$bin/$1.log" && return 1; }
 }
 
-# Run a test in the background, with a log and a result. The exit status 77 means that the test
-# isn't possible on this computer.
+# Run a test in the background, with a log and a result, unless it's been started already. The exit
+# status 77 means that the test isn't possible on this computer.
 begun=$(date +%s)
+started=
 start() {
+    case " $started " in *" $1 "*) return ;; esac
+    started="$started $1"
     {
         result=passed
         run "$1" >"$bin/$1.log" 2>&1 || { [ $? = 77 ] && result=skipped || result=failed; }
@@ -119,13 +123,17 @@ start() {
 programs="parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema"
 pages="fields live floods downloads browser passkeys"
 slides="decks talks printing"
+[ $# -gt 0 ] || set -- programs pages
 # shellcheck disable=SC2086 # one word for each part
-case "$*" in
-    '') set -- $programs $pages ;;
-    programs) set -- $programs ;;
-    pages) set -- $pages ;;
-    slides) set -- $slides ;;
-esac
+for name; do
+    shift
+    case "$name" in
+        programs) set -- "$@" $programs ;;
+        pages) set -- "$@" $pages ;;
+        slides) set -- "$@" $slides ;;
+        *) set -- "$@" "$name" ;;
+    esac
+done
 rm -f "$bin/command.result" "$bin/counter.result"
 case " $* " in *" site "* | *" code "* | *" messages "* | *" signing-in "* | *" browser "* | *" passkeys "* | *" decks "* | *" talks "* | *" printing "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
