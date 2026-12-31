@@ -209,5 +209,6 @@ used for slides. Put the styles for those in
 maratus build
 ```
 
-For custom frontmatter fields, or for pages that aren't generated from Markdown,
-add [a program](site-with-a-program.md).
+For custom frontmatter fields, for pages that aren't generated from Markdown, or
+for changes to the HTML of articles and lists, add [a
+program](site-with-a-program.md). `layout.html` can still be used with it.

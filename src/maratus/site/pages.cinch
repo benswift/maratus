@@ -1,27 +1,64 @@
--- The pages of the site: the articles, and the lists with links to them.
+-- All files of a site with articles: the page of each article, lists of them for each folder and tag,
+-- feeds, a sitemap, and the files in `public`. The title of the site and other settings are in
+-- `site.toml`. The layout is in `layout.html`, or in the module `layout` if there is no such file.
 import algebra/semigroup
 import data/list (concat, nub, sort)
 import data/time/date-time (DateTime, date-part)
 
 import maratus/addresses (link-to)
-import maratus/articles (Article, folders, inside, stories)
+import maratus/articles (Article, Articles, folders, inside, menu, newest, stories)
+import maratus/assets (as-they-are)
+import maratus/decode/file (from-file)
 import maratus/feed (Feed, atom, rss)
+import maratus/files as files
 import maratus/html
 import syntax maratus/html as html
 import maratus/markdown/headings (slug)
-import maratus/site (File, Output)
+import maratus/problem (Checked)
+import maratus/site (File, Output, Page, Setting, address-of)
+import maratus/site/template (filled)
 import maratus/sitemap (sitemap)
-import maratus/theme (shown-date)
+import maratus/theme (shown-date, style-files)
 
-import layout (About, Sheet)
+import maratus/site/layout (About, Around, Sheet, about, layout, placeholders)
 
--- | An article or a slide deck from `content`. For frontmatter with custom fields, replace `Unit` with
--- their type, and `articles` in `main.cinch` with `articles-with`.
-type Text = Article Unit
+export pages
 
--- | All pages of the site with this title. `all` is the list of the articles, newest first.
-pages: (title: String) -> List Text -> List Sheet
-pages title all =
+-- | The files of a site with these articles. The argument of `site` is the result for a function that
+-- returns the articles. Drafts are only included if they are in the setting:
+--
+--     main = program (site (pages (\setting -> articles setting "content")))
+pages: (content: Setting -> [IO] Checked (Articles a)) -> Setting -> [IO] Checked (List Output)
+pages content setting = do
+  known <-? from-file about "site.toml"
+  found <-? content setting
+  public <- as-they-are "public"
+  own-layout <- files/read-text "layout.html"
+  let
+    all = newest (filter (\one -> setting.drafts || not one.is-draft) found.all)
+    made = sheets known.title all
+    others = append public (feeds known all made)
+    around = Around { about = known, menu = menu all, files = map address-of others }
+  finished <-? maybe (Ok (map (with-layout around) made)) (with-own-layout around made) own-layout
+  Ok (concat [others, style-files others, found.files, finished])
+
+with-layout: Around -> Sheet -> Output
+with-layout around one = Page one.address (layout around one)
+
+-- | The pages with the layout in `layout.html`, whose content is `source`. This layout isn't used
+-- for slides.
+with-own-layout: Around -> List Sheet -> (source: String) -> Checked (List Output)
+with-own-layout around made source = do
+  let
+    decks = filter (\one -> one.is-deck) made
+    texts = filter (\one -> not one.is-deck) made
+  whole <-? filled "layout.html" source (map (placeholders around) texts)
+  Ok (append (map (with-layout around) decks) (map (\(one, page) -> Page one.address page) (zip texts whole)))
+
+-- | All pages of a site with this title, without the layout. `all` is the list of the articles,
+-- starting with the newest.
+sheets: (title: String) -> List (Article a) -> List Sheet
+sheets title all =
   let
     listed = filter (\one -> one.is-listed) all
     tags = sort (nub (concat-map (\one -> one.tags) listed))
@@ -46,14 +83,14 @@ missing = Sheet
 
 -- | The page of an article. On the index page of a folder, the articles in it are listed as well.
 -- For a slide deck, there are only the slides.
-article-page: List Text -> Text -> Sheet
+article-page: List (Article a) -> Article a -> Sheet
 article-page listed one = Sheet
   { address = one.address, title = one.title, description = one.description
   , is-listed = one.is-listed, is-deck = one.is-deck
   , content = if one.is-deck then one.text else html!{
       <article>
         {one.heading}
-        {about one}
+        {details one}
         <div class="text">{one.text}</div>
       </article>
       {if one.address == "/" then latest listed else links (inside one.address listed)}
@@ -61,8 +98,8 @@ article-page listed one = Sheet
   }
 
 -- | The dates and tags of an article.
-about: Text -> Html
-about one =
+details: Article a -> Html
+details one =
   let
     changed = map (\time -> html!{, changed {day time}}) one.updated
     written = map (\time -> html!{{day time}{changed}}) one.date
@@ -86,17 +123,17 @@ day time = shown-date (date-part time)
 draft: Bool -> Html
 draft is-draft = html!{@if {is-draft} { <span class="draft">draft</span>}}
 
-latest: List Text -> Html
+latest: List (Article a) -> Html
 latest listed = case take 10 (filter (\one -> is-some one.date) listed) of
   [] -> html!{}
   newest -> html!{<section aria-labelledby="latest"><h2 id="latest">Latest</h2>{links newest}</section>}
 
-links: List Text -> Html
+links: List (Article a) -> Html
 links all = html!{
   @if {not (is-empty all)} {<ul class="stories" role="list">{map link all}</ul>}
 }
 
-link: Text -> Html
+link: Article a -> Html
 link one = html!{
   <li>
     <span><a href={one.address}>{one.title}</a>{draft one.is-draft}</span>
@@ -117,12 +154,12 @@ tag-address tag = "/tags/" <> link-to (slug tag) <> "/"
 
 -- | The sitemap, and the feeds if an article has a date. The `address` in `site.toml` is required
 -- for both.
-feeds: About -> List Text -> List Sheet -> List Output
-feeds known all sheets =
+feeds: About -> List (Article a) -> List Sheet -> List Output
+feeds known all made =
   let
     feed = Feed
       { title = known.title, description = known.description, home = known.address, author = known.author
       , language = known.language, zone = known.zone, stories = stories all }
-    listed = filter-map (\one -> if one.is-listed then Some one.address else None) sheets
+    listed = filter-map (\one -> if one.is-listed then Some one.address else None) made
   in if known.address == "" then [] else File "/sitemap.xml" (sitemap known.address listed)
     : (if is-empty feed.stories then [] else [File "/feed.xml" (atom "/feed.xml" feed), File "/rss.xml" (rss "/rss.xml" feed)])

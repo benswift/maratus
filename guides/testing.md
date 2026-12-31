@@ -160,8 +160,10 @@ The argument of `suite` is a list of tests. A test consists of a name and a list
 of checks from Cinch's module `effect/test`:
 
 ```cinch
-  suite
-    [("a tag has a page", [assert-eq "its address" "/tags/open-source/" (tag-address "Open source")])
+      in suite
+        [ ("the front page links to the latest articles", [assert "a link" (links-from "/")])
+        , ("a tag has a page with its articles", [assert "a link" (links-from "/tags/open-source/")])
+        ]
 ```
 
 ## Databases

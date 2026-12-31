@@ -1,11 +1,11 @@
--- The layout of a site with a `layout.html` in place of a program. It's HTML with the parts of a
--- page in double braces, and all other features of Go's templates can be used as well:
+-- Layouts in HTML files, such as the `layout.html` of a site, with placeholders for the values of a
+-- page. All other features of Go's templates can be used as well:
 --
 --     <title>{{.title}}</title>
 --     {{range .menu}}<a href="{{.address}}">{{.name}}</a>{{end}}
 --     <main>{{.content}}</main>
 import algebra/semigroup
-import data/list (length-nat)
+import data/list (length-nat, nub)
 import data/nat as nat
 import data/string as string
 import text/html-template as template
@@ -17,55 +17,60 @@ import maratus/html (Html, html-raw, html-string)
 import maratus/problem (Checked, Problem, problem)
 import maratus/words (after, before, natural-number, pieces, replace, split, without-start)
 
-import layout (Around, Sheet, head, layout)
+export Value (..), filled
 
-export own-layout
+-- | The value for a placeholder.
+data Value
+  -- | A string, in which the special characters of HTML are escaped.
+  | Text String
+  -- | HTML, which is inserted unchanged.
+  | Markup Html
+  -- | The entries for a `{{range …}}`: the names of the values in each entry, and then the values.
+  | Entries (List String) (List (List String))
 
--- | Insert these pages into the layout from this file, whose content is `source`. There is a
--- separate layout for slides.
-own-layout: (file: String) -> Around -> List Sheet -> (source: String) -> Checked (List Html)
-own-layout file around sheets source = do
+-- | Insert the values of each page into the layout from `file`, whose content is `source`. A page is
+-- a list of names and values. The names have to be the same for all pages, and one of them is
+-- `content`, which is required in every layout.
+filled: (file: String) -> (source: String) -> (pages: List (List (String, Value))) -> Checked (List Html)
+filled file source pages = case pages of
+  [] -> Ok []
+  first : _ -> do
+    ready <-? parsed file source (names-of first)
+    -- An error usually affects most pages, so only the first one is reported.
+    each-ok (one-filled file ready) pages
+
+parsed: (file: String) -> (source: String) -> (known: List String) -> Checked template/HtmlTemplate
+parsed file source known = do
   let
     used = names-in source
-    wrong = filter-map (\(line, name) -> if elem name names then None
-      else Some (problem file line (string/concat-all ["there's no {{.", name, "}} here. There are ", scan/join ", " names]))) used
+    wrong = filter-map (\(line, name) -> if elem name known then None
+      else Some (problem file line (string/concat-all ["there's no {{.", name, "}} here. There are ", scan/join ", " known]))) used
     missing = if any (\(_, name) -> name == "content") used then []
       else [problem file 0 "there's no {{.content}}, the place for the text of a page"]
   _ <-? (case append (unclosed file source) (append wrong missing) of
     [] -> Ok ()
     found -> Err found)
-  ready <-? map-err (problem-in file) (template/parse (template/missing-key (template/new file) MissingKeyError) source)
-  -- An error usually affects most pages, so only the first one is reported.
-  each-ok (\one -> if one.is-deck then Ok (layout around one) else filled file ready (parts around one)) sheets
+  map-err (problem-in file) (template/parse (template/missing-key (template/new file) MissingKeyError) source)
 
--- | The value for each name.
-parts: Around -> Sheet -> List (String, template/Value)
-parts around one =
-  let known = around.about
-  in [("site", words known.title)
-     , ("title", words one.title)
-     , ("description", words one.description)
-     , ("language", words known.language)
-     , ("author", words known.author)
-     , ("here", words one.address)
-     , ("menu", template/list (map (\(name, address) -> template/map [("name", words name), ("address", words address)]) around.menu))
-     , ("head", as-html (head around one))
-     , ("content", as-html one.content)]
+-- | The names of all placeholders, including those in entries.
+names-of: List (String, Value) -> List String
+names-of page = nub (concat-map (\(name, value) -> case value of
+  Entries inner _ -> name : inner
+  _ -> [name]) page)
 
--- | Each entry of the menu consists of a name and an address.
-names: List String
-names = ["site", "title", "description", "language", "author", "here", "menu", "name", "address", "head", "content"]
-
-words: String -> template/Value
-words text = template/from-template (TvString text)
-
-as-html: Html -> template/Value
-as-html content = template/safe-html (html-string content)
-
-filled: (file: String) -> template/HtmlTemplate -> List (String, template/Value) -> Checked Html
-filled file ready known = case template/execute ready (template/map known) of
+one-filled: (file: String) -> template/HtmlTemplate -> List (String, Value) -> Checked Html
+one-filled file ready page = case template/execute ready (template/map (map (\(name, value) -> (name, given value)) page)) of
   Err mistake -> Err (problem-in file mistake)
   Ok made -> Ok (html-raw (maybe "" identity (string/from-bytes made)))
+
+given: Value -> template/Value
+given value = case value of
+  Text words -> as-text words
+  Markup content -> template/safe-html (html-string content)
+  Entries names entries -> template/list (map (\entry -> template/map (zip names (map as-text entry))) entries)
+
+as-text: String -> template/Value
+as-text words = template/from-template (TvString words)
 
 -- | The library's message starts with `template: layout.html:3: `, or contains no line number.
 problem-in: (file: String) -> template/Error -> List Problem

@@ -61,7 +61,8 @@ distinct outputs =
         _ -> (copied, output : kept)) (table/empty, []) outputs
   in reverse kept
 
--- | Addresses that are invalid, or that are used more than once.
+-- | Addresses that are invalid, or that are used more than once. `From` isn't included, because the
+-- address is that of a page.
 faults: List Output -> List Problem
 faults outputs = reverse (faults-in outputs table/empty [])
 
@@ -70,15 +71,25 @@ faults outputs = reverse (faults-in outputs table/empty [])
 faults-in: List Output -> table/HashMap String (Option Output) -> List Problem -> List Problem
 faults-in outputs seen found = case outputs of
   [] -> found
+  From _ _ _ : rest -> faults-in rest seen found
   output : rest ->
     let
       address = decoded (address-of output)
       name = file-name address
-    in if not (is-safe address) then faults-in rest seen (problem "" 0 ("\"" <> address <> "\" isn't a valid address on a site") : found)
-      else case table/lookup-str name seen of
-        None -> faults-in rest (table/insert-str name (Some output) seen) found
-        Some None -> faults-in rest seen found
-        Some (Some other) -> faults-in rest (table/insert-str name None seen) (problem "" 0 (shared address other output) : found)
+    in case (mistake-in output address, table/lookup-str name seen) of
+      (Some what, _) -> faults-in rest seen (problem "" 0 what : found)
+      (_, None) -> faults-in rest (table/insert-str name (Some output) seen) found
+      (_, Some None) -> faults-in rest seen found
+      (_, Some (Some other)) -> faults-in rest (table/insert-str name None seen) (problem "" 0 (shared address other output) : found)
+
+-- | The reason why the decoded address of an output is invalid.
+mistake-in: Output -> (address: String) -> Option String
+mistake-in output address = case () of
+  _ | not (scan/string-starts-with "/" address) -> Some (string/concat-all ["the address \"", address, "\" has to start with a slash"])
+  _ | not (is-safe address) -> Some (string/concat-all ["\"", address, "\" isn't a valid address on a site"])
+  _ | is-page output && not (scan/string-ends-with "/" address) && not (scan/string-ends-with ".html" address) ->
+    Some (string/concat-all ["the address \"", address, "\" of a page has to end with a slash or with .html"])
+  _ -> None
 
 shared: (address: String) -> Output -> Output -> String
 shared address one other = case (one, other) of

@@ -610,27 +610,44 @@ def edit(file: Path, *changes: tuple[str, str]) -> None:
     write(file, text)
 
 
+CLUB = """main: [IO] Int
+main = program (site make)
+
+make: Setting -> [IO] Checked (List Output)
+make setting = do
+  made <-? pages content setting
+  Ok (append [Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"] made)
+
+content: Setting -> [IO] Checked (Articles More)
+content setting = do
+  found <-? articles-with more shows setting "content"
+  let
+    extra = Article { ..article "/extra/" "Extra" html!{<p>No file makes this.</p>}, more = Neither }
+    later = Article { ..extra, address = "/later/", title = "Later", is-draft = True }
+  Ok ({ ..found, all = extra : later : found.all })
+"""
+
+
 def club(home: Path) -> None:
-    """A site with a program, additional fields in the frontmatter, and additional pages."""
-    run(home, "new", "club", "--code")
+    """A site with the HTML in the program, additional fields in the frontmatter, and an additional page."""
+    run(home, "new", "club", "--html")
     site = home / "club"
     write(site / "src/more.cinch", MORE)
+    main = (site / "src/main.cinch").read_text()
+    write(site / "src/main.cinch", main[: main.index("main: [IO] Int\n")] + CLUB)
     edit(
         site / "src/main.cinch",
-        ("import maratus/articles (articles, menu)", "import maratus/articles (articles-with, menu)"),
-        ("import maratus/site (Output,", "import maratus/site (Copy, Output,"),
-        ("import pages (feeds, pages)", "import more (more, shows)\nimport pages (feeds, pages)"),
-        ("articles setting", "articles-with more shows setting"),
-        ("menu = menu found.all", 'menu = ("First", "/extra/") : menu found.all'),
-        ("    [files\n", '    [[Copy "/same.txt" "public/same.txt", Copy "/other.txt" "site.toml"]\n    , files\n'),
+        ("import maratus/articles (Articles, articles)\n", "import maratus/articles (Article, Articles, article, articles-with)\nimport maratus/html\nimport syntax maratus/html as html\n"),
+        ("import maratus/site (Setting,", "import maratus/site (Copy, Output, Setting,"),
+        ("import pages (pages)", "import more (More, Neither, more, shows)\nimport pages (pages)"),
     )
+    pages = site / "src/pages.cinch"
+    write(pages, pages.read_text().replace("Article a", "Article More").replace("Articles a", "Articles More"))
     edit(
-        site / "src/pages.cinch",
-        ("import layout (About, Sheet)", "import layout (About, Sheet)\nimport more (More, said)"),
-        ("type Text = Article Unit", "type Text = Article More"),
-        ("  {about one}\n", "  {about one}{said one.more}\n"),
+        pages,
+        ("placeholders)\n", "placeholders)\nimport more (More, said)\n"),
+        ("  {details one}\n", "  {details one}{said one.more}\n"),
         ("{one.title}</a>{draft one.is-draft}", "{one.title}</a>{draft one.is-draft} {said one.more}"),
-        (", [missing] ]", ', [page "/extra/" "Extra" (html!{<p>No file makes this.</p>}), missing] ]'),
     )
     write(site / "site.toml", 'title = "Club"\naddress = "https://example.org"\n')
     write(site / "public/same.txt", "same")
@@ -657,8 +674,9 @@ def club(home: Path) -> None:
     check("types: a component of the site", '<strong><p>Hello <a href="/walks/ridge/">ridge</a></p>' in page("talks/moss"), page("talks/moss"))
     check("types: tags and feeds", "/walks/ridge/" in page("tags/hills") and "https://example.org/walks/ridge/" in (site / "dist/feed.xml").read_text())
     places = (site / "dist/sitemap.xml").read_text()
-    check("types: another page, in the menu and the sitemap", "<h1>Extra</h1><p>No file" in page("extra") and '<li><a href="/extra/" aria-current="page">First</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
+    check("types: another page, in the menu and the sitemap", re.search(r"<h1>Extra</h1>.*<p>No file", page("extra"), re.S) and '<li><a href="/extra/" aria-current="page">Extra</a></li>' in page("extra") and "https://example.org/extra/" in places and "secret" not in places, page("extra"))
     status, said = run(site, "build", "--drafts", "--out", "with-drafts")
+    check("types: a draft without a file", not (site / "dist/later").exists() and (site / "with-drafts/later/index.html").exists(), said)
     check("types: a draft is marked in the list", '<a href="/walks/draft/">Draft</a> <span class="draft">draft</span> <b>1 km<' in (site / "with-drafts/walks/index.html").read_text(), said)
     mistakes = {
         "a wrong value": ("content/walks/steep.md", "---\nlength: far\n---\n", 'content/walks/steep.md:2: "length" should be a number'),
@@ -760,11 +778,20 @@ def code(home: Path) -> None:
     everything(home / "same")
     status, said = run(home / "same", "build", "--drafts", "--out", "before")
     check("a site before a program is added", status == 0, said)
+    write(home / "same/layout.html", LAYOUT)
+    status, said = run(home / "same", "build", "--drafts", "--out", "own-before")
+    check("the same with a layout of its own", status == 0, said)
     status, said = run(home / "same", "new", "--code")
     check("adding a program", status == 0 and "the same as before" in said, said)
     status, said = run(home / "same", "new", "--code")
     check("an existing program isn't replaced", status == 1 and said == "package.toml already exists\n", said)
-    run(home, "new", "shelf", "--code")
+    shutil.copytree(home / "same", home / "same-html")
+    status, said = run(home / "same-html", "new", "--html")
+    check("adding the HTML to a program", status == 0 and "replace `import maratus/site/pages` with `import pages`" in said and "The layout is still in layout.html" in said, said)
+    edit(home / "same-html/src/main.cinch", ("import maratus/site/pages", "import pages"))
+    status, said = run(home / "same-html", "new", "--html")
+    check("a copy of the HTML isn't replaced", status == 1 and said == "src/layout.cinch already exists\n", said)
+    run(home, "new", "shelf", "--html")
     site = home / "shelf"
     status, said = run(site, "check", CINCH_HOME="", PATH="/usr/bin:/bin")
     check("no compiler", status == 1 and "there's no Cinch compiler. Set CINCH_HOME" in said, said)
@@ -772,8 +799,14 @@ def code(home: Path) -> None:
     around = (site / "src/layout.cinch").read_text()
     edit(
         site / "src/main.cinch",
-        ("import maratus/site (Output,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (Copy, File, Output,"),
-        ("    [files\n", '    [[Copy "/notes.txt" "elsewhere/notes.txt", File "/sitemap-index.xml" (sitemap-index "https://example.org" ["/a&b.xml"])]\n    , files\n'),
+        ("import maratus/site (Setting,", "import maratus/sitemap (sitemap-index)\nimport maratus/site (Copy, File, Output, Setting,"),
+        ("main = program (site (pages content))\n", """main = program (site make)
+
+make: Setting -> [IO] Checked (List Output)
+make setting = do
+  made <-? pages content setting
+  Ok (append [Copy "/notes.txt" "elsewhere/notes.txt", File "/sitemap-index.xml" (sitemap-index "https://example.org" ["/a&b.xml"])] made)
+"""),
     )
     manifest = site / "package.toml"
     write(manifest, manifest.read_text() + 'watches = ["elsewhere"]\n')
@@ -798,7 +831,7 @@ def code(home: Path) -> None:
         write(home / "crashed/tests/crash.cinch", CRASH)
         crashed = pool.submit(run, home / "crashed", "test", "crash")
         changed = pool.submit(club, home)
-        same = pool.submit(run, home / "same", "build", "--drafts")
+        same = {name: pool.submit(run, home / name, "build", "--drafts", "--out", "own") for name in ("same", "same-html")}
         run(home, "new", "lunch", "--live")
         # Packages that are part of the compiler can be added, including Cinch's own web package.
         manifest = home / "lunch/package.toml"
@@ -848,10 +881,13 @@ def code(home: Path) -> None:
             (site / f"content/posts/{name}.md").unlink()
         status, said = tested.result()
         check("its tests", status == 0 and "2 passed" in said, said)
-        status, said = same.result()
-        before, after = ({name: (home / "same" / folder / name).read_bytes() for name in names(home / "same" / folder)} for folder in ("before", "dist"))
-        different = [name for name in before.keys() | after.keys() if before.get(name) != after.get(name)]
-        check("the program makes the same site as the command", status == 0 and len(after) > 20 and not different, (said, different))
+        files = lambda folder: {name: (folder / name).read_bytes() for name in names(folder)}  # noqa: E731
+        for name, one in same.items():
+            (home / name / "layout.html").unlink()
+            for how, (status, said), before, after in (("its own layout", one.result(), "own-before", "own"), ("the default layout", run(home / name, "build", "--drafts"), "before", "dist")):
+                before, after = files(home / "same" / before), files(home / name / after)
+                different = [name for name in before.keys() | after.keys() if before.get(name) != after.get(name)]
+                check(f"the program makes the same site as the command, with {how} ({name})", status == 0 and len(after) > 20 and not different, (said, different))
         changed.result()
         status, said = crashed.result()
         check("a test that crashes", status == 139 and "before\n" in said and said.endswith("The program crashed\n"), said)

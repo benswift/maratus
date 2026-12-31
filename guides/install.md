@@ -29,7 +29,7 @@ your project.
 
 ## Creating a project
 
-Use `maratus new` to create a project in any folder, from one of five templates:
+Use `maratus new` to create a project in any folder:
 
 ```sh
 maratus new garden              # a static site from a folder of Markdown

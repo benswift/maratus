@@ -377,9 +377,10 @@ In `deck.css`, `grid-area: auto` is also required in a rule with
 
 ## In a site with a program
 
-Decks are also supported in a [site with a program](site-with-a-program.md).
-They're included in the result of `articles`, and this function in
-`src/layout.cinch` returns the HTML document around the slides:
+Decks are also supported in a [site with a program](site-with-a-program.md), and
+are included in the result of `articles`. To change the HTML document around the
+slides, run `maratus new --html`. It's returned by this function in
+`src/layout.cinch`:
 
 ```cinch
 slides: Around -> Sheet -> Html

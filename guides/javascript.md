@@ -216,7 +216,9 @@ example, the output folder is `place`, and the addresses of the files start with
 
 `outputs built` returns the files for the site. `script "site.ts" built` returns
 the tags for the head of a page, including those for the styles and imports of
-the script. If the script isn't in the manifest, the build fails.
+the script. If the script isn't in the manifest, the build fails. To add these
+tags to every page, [change the HTML](site-with-a-program.md#changing-the-html)
+in `src/layout.cinch`.
 
 Components of Svelte and Vue can also be rendered to HTML during the build, so
 that they're visible before any script has run. Write the HTML to a file, such

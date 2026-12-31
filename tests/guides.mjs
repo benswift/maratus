@@ -383,17 +383,18 @@ const checks = {
     expect(
       "it's in the list, and under its tag",
       ["recipes/", "tags/breakfast/"].every((name) =>
-        /<a href="\/recipes\/pancakes\/">Pancakes<\/a><\/span>\s*<p>20 minutes, easy<\/p>/.test(page(name)),
+        /<a href="\/recipes\/pancakes\/">Pancakes<\/a><\/span>\s*<time.*<\/time>\s*<p>20 minutes, easy<\/p>/.test(page(name)),
       ),
       page("recipes/"),
     );
     expect(
       "the new layout, with all entries in the menu",
-      page("").replace(/>\s+</g, "><").includes('<nav aria-label="Site"><ul><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li><li><a href="/cups/">Cups</a></li></ul></nav>') &&
+      page("").replace(/>\s+</g, "><").includes('<nav aria-label="Site"><ul><li><a href="/cups/">Cups</a></li><li><a href="/posts/">Posts</a></li><li><a href="/recipes/">Recipes</a></li></ul></nav>') &&
         page("").includes('<footer class="page-foot"><p>Cooked and written by Edda</p></footer>'),
       page(""),
     );
     expect("a page from other data", page("cups/").includes("<tr><td>Sugar</td><td>200</td></tr>"), page("cups/"));
+    expect("a redirect", page("pancakes/").includes('content="0;url=/recipes/pancakes/"'), page("pancakes/"));
   },
 };
 
