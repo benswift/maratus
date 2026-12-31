@@ -25,7 +25,8 @@ data Test = {
   input: String,
   arguments: List String,
   stdin: String,
-  expected: Expected,
+  -- | What should happen, or an error in the block.
+  expected: Result String Expected,
 }
 
 data Expected
@@ -40,18 +41,21 @@ test info content = case scan/string-words info of
   "cinch" : "test" : options ->
     let
       found = sections (scan/string-lines content) "input" [] []
-      part = \name -> lookup name found
-      exit = maybe 0 identity (natural-number (scan/string-strip (maybe "" identity (part "exit"))))
+      part = \name -> maybe "" identity (lookup name found)
     in Some (Test
       { name = maybe "" identity (find-map (without-start "name=") options)
-      , input = maybe "" identity (part "input")
-      , arguments = scan/string-words (maybe "" identity (part "args"))
-      , stdin = maybe "" identity (part "stdin")
-      , expected = case part "error" of
-          Some words -> Fails (scan/string-strip words)
-          None -> Ends (part "expect") exit
+      , input = part "input", arguments = scan/string-words (part "args"), stdin = part "stdin"
+      , expected = expected found
       })
   _ -> None
+
+expected: List (String, String) -> Result String Expected
+expected found = case (find (\(name, _) -> not (elem name ["input", "args", "stdin", "expect", "error", "exit"])) found, lookup "error" found) of
+  (Some (name, _), _) -> Err ("There's no section \"" <> name <> "\"")
+  (None, Some words) -> Ok (Fails (scan/string-strip words))
+  (None, None) -> case natural-number (scan/string-strip (maybe "0" identity (lookup "exit" found))) of
+    Some status -> Ok (Ends (lookup "expect" found) status)
+    None -> Err "The section \"exit\" should be a number"
 
 sections: List String -> (name: String) -> List String -> List (String, String) -> List (String, String)
 sections lines name here found =
@@ -81,29 +85,34 @@ named at found = case found of
 -- | Compile an example as a part of the package, and run it.
 run: (package-folder: String) -> (work: String) -> (owner: String) -> Test -> [IO] Example
 run package-folder work owner one = do
+  result <- attempt package-folder work one
+  case result of
+    Ok _ -> Example { owner, name = one.name, passed = True, said = "" }
+    Err why -> Example { owner, name = one.name, passed = False, said = why }
+
+attempt: (package-folder: String) -> (work: String) -> Test -> [IO] Result String Unit
+attempt package-folder work one = do
+  wanted <-? one.expected
   let
     program = under work "example.cinch"
     output = under work "example"
-    result = \passed said -> Example { owner, name = one.name, passed, said }
+    start = \errors -> append
+      ["sh", "-c", "cd \"$0\" && if command -v timeout >/dev/null; then set -- timeout 60 \"$@\"; fi && exec \"$@\" <stdin " <> errors, work, output] one.arguments
   _ <- to-file program one.input
   _ <- to-file (under work "stdin") one.stdin
   made <- build (Order { project = package-folder, program, output, work = under work "example.work", release = False, linked = True, optional = True })
-  case (made, one.expected) of
-    (Err problems, Fails words) | any (\problem -> scan/string-contains words problem.what) problems -> result True ""
-    (Err problems, _) -> result False (scan/join "\n" (map describe problems))
-    (Ok _, expected) -> do
-      let start = \errors -> append
-            ["sh", "-c", "cd \"$0\" && if command -v timeout >/dev/null; then set -- timeout 60 \"$@\"; fi && exec \"$@\" <stdin " <> errors, work, output] one.arguments
-      case expected of
-        Ends wanted status -> do
-          (ended, said) <- process/output-of (start "2>errors")
-          let same = maybe True (\words -> scan/string-strip words == scan/string-strip said) wanted
-          if ended == status && same then result True ""
-            else result False ("the exit status is " <> nat-to-string ended <> ", and the output is\n" <> said)
-        Fails words -> do
-          (ended, said) <- process/output-of (start "2>&1")
-          if ended /= 0 && scan/string-contains words said then result True ""
-            else result False ("the error \"" <> words <> "\" was expected. The exit status is " <> nat-to-string ended <> ", and the output is\n" <> said)
+  case (made, wanted) of
+    (Err problems, Fails words) | any (\problem -> scan/string-contains words problem.what) problems -> Ok ()
+    (Err problems, _) -> Err (scan/join "\n" (map describe problems))
+    (Ok _, Ends output status) -> do
+      (ended, said) <- process/output-of (start "2>errors")
+      let same = maybe True (\words -> scan/string-strip words == scan/string-strip said) output
+      if ended == status && same then Ok ()
+        else Err ("the exit status is " <> nat-to-string ended <> ", and the output is\n" <> said)
+    (Ok _, Fails words) -> do
+      (ended, said) <- process/output-of (start "2>&1")
+      if ended /= 0 && scan/string-contains words said then Ok ()
+        else Err ("the error \"" <> words <> "\" was expected. The exit status is " <> nat-to-string ended <> ", and the output is\n" <> said)
 
 to-file: String -> String -> [IO] Bool
 to-file name words = do

@@ -51,7 +51,8 @@ async function reading() {
   check("an error in a module, with the position", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: this is a String, and an Int is needed here"), problems["shapes/broken"]);
   check("a module that depends on it is also left out", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
   same("the other modules are included", [problems.shapes, problems["shapes/round"], problems["shapes/plain"]], [null, null, null]);
-  same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "square", true], ["shapes.corner", "wrong", false]]);
+  same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "square", true], ["shapes.corner", "wrong", false], ["shapes.described", "misspelt", false]]);
+  same("a section with a misspelt name is an error", about.examples[2].said, 'There\'s no section "expected"');
   const names = files(data);
   check("no files outside the package are read", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
   check("the path of the package isn't on any page", !names.some((name) => readFileSync(join(data, name), "utf8").includes(folder)));
@@ -93,7 +94,7 @@ async function making() {
   const made = await docs("pages", data, "--out", out);
   check("the pages are generated", made.status === 0, made.said);
   const manual = json(join(out, "manual.json"));
-  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 18, 16, { passed: 1, failed: 1 }]);
+  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 18, 16, { passed: 1, failed: 2 }]);
   same("and also the modules with errors", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
   same("there are no broken links", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
