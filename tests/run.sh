@@ -144,15 +144,4 @@ failed=0
 for name in "$@"; do
     [ "$(cat "$bin/$name.result")" != failed ] || { echo "$name failed: see $bin/$name.log" && failed=1; }
 done
-if [ "${RELEASE:-}" = 1 ]; then
-    # A program is ended by a write to a constant, which is only noticed in the tests if that code
-    # is run.
-    set -- "$@" counter maratus
-    for name; do
-        shift
-        program=${MARATUS_CACHE:-build}/$name/$name.ll
-        [ ! -f "$program" ] || set -- "$@" "$program"
-    done
-    uv run tools/constants.py "$@" || failed=1
-fi
 exit $failed

@@ -200,22 +200,8 @@ optimised programs. With `maratus test --release`, the tests are compiled in the
 same way as an application with `maratus build --release`. This takes about
 twice as long.
 
-One of these bugs is a crash without a useful message, in a loop where a record
-is updated and the initial record consists only of constants ([issue
-426](https://github.com/iand675/cinch/issues/426)). As a workaround, create the
-initial record in a function that isn't inlined and has one of the fields as a
-parameter. This example is from the highlighter for code blocks:
-
-```cinch
-#[inline(never)]
-initial: (depth: Nat) -> State
-initial depth = State { found = [], last = Nothing, first = True, depth, binds = False, bindings = None, heredoc = None }
-```
-
 The LLVM code of a program is in `build/release/work/program.ll` after a release
-build, and that of a test in `build/tests/NAME.work/program.ll`. Use
-[constants.py](../tools/constants.py) to list the functions in such a file where
-a record like this is passed on.
+build, and that of a test in `build/tests/NAME.work/program.ll`.
 
 ## Model checking
 
