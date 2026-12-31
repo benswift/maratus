@@ -68,7 +68,8 @@ src/schema.cinch: 1 table and 4 statements
 This is done with a temporary database, without a connection to yours. When the
 program starts, new migrations are run on your own database. If an earlier
 migration has changed, the program ends with an error, so add a new migration
-for every change to a table.
+for every change to a table. As long as nobody needs the data, you can also
+change the migration, delete `build/data.db` and start again.
 
 ## Queries
 
