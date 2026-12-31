@@ -46,10 +46,11 @@ instead of "the application stores its data in SQLite".
 - the packages in `upstream/` are fetched in `mise run setup`. Never edit them.
   Put a change in a patch in `upstream/patches`
 - the patches in `upstream/patches/seed` are for programs that are linked with a
-  library, and the reason for each is at the top of the file. If a patch can't
-  be applied to a newer Cinch, there is a message during the setup, and programs
-  are built without a library. Correct the patch, or remove it if it's no longer
-  necessary
+  library, apart from `10-constants`, without which releases can crash. The
+  reason for each is at the top of the file. If a patch can't be applied to a
+  newer Cinch, there is a message during the setup, and programs are built
+  without a library and without any of the patches. Correct the patch, or remove
+  it if it's no longer necessary
 - after the error "treats an argument differently from another linked object's",
   remove the folder `.local/library` to build without the library. The program
   would have crashed, because of a bug in how generic functions are copied by
