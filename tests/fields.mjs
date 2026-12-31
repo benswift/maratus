@@ -512,8 +512,12 @@ const takeEarly = (steps, selectors, put) => {
   });
 };
 
-/** The content of a page after all responses, with one more event. */
+/**
+ * The content of a page after all responses, with one more event. The button for it is only clicked
+ * after the other responses, because it's moved by them if there are more fields above it.
+ */
 const settled = async (page) => {
+  await page.until(isAnswered);
   await take(page, nothing);
   await page.until(isAnswered);
   return page.run(() => described());
