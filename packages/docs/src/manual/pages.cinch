@@ -1,7 +1,7 @@
 -- All pages of a manual, generated from the data without any further input.
 import algebra/semigroup
 import data/json (Json, JNum, JStr)
-import data/list (length-nat, sort-by)
+import data/list (concat, length-nat, sort-by)
 import data/string as string
 import text/json as json
 import text/scan as scan
@@ -15,8 +15,8 @@ import maratus/site/links (broken)
 import maratus/site/output (Copy, File, Output, Page)
 import maratus/words (after-last, before)
 
-import manual/chapter (between-commas, chapter-page, instances)
-import manual/cinchdoc (Field, Package, array, is-instance, object)
+import manual/chapter (chapter-page, instances)
+import manual/cinchdoc (Field, Package, array, counted, is-instance, object)
 import manual/manual (Chapter, Guide, Item, Lost, Manual, Text, own-chapter)
 import manual/places (is-elsewhere, module-address, place, source-address)
 import manual/prose (first-sentence)
@@ -42,7 +42,7 @@ pages files manual =
     about = around manual
     known = instances manual
     (usual, private) = partition (\text -> is-public manual text || is-some (error-in manual text)) manual.sources
-    known-texts = concat-map identity
+    known-texts = concat
       [ [first-page about manual]
       , map (guide-page about) (filter (\one -> one.address /= "/index.html") manual.guides)
       , map (chapter-page manual about known) manual.chapters
@@ -52,7 +52,7 @@ pages files manual =
     others = append (map (\(address, content) -> File address content) files)
       (File "/search-index.js" (string/to-bytes (search-index manual)) : map (\(name, from) -> Copy ("/files/" <> link-to name) from) manual.pictures)
     -- The report also exists, although its content isn't known yet at this point.
-    dead = \pages -> broken (concat-map identity [pages, others, [Page "/report.html" (html-raw "<p id=\"Examples\"></p>"), File "/manual.json" (string/to-bytes "")]])
+    dead = \pages -> broken (concat [pages, others, [Page "/report.html" (html-raw "<p id=\"Examples\"></p>"), File "/manual.json" (string/to-bytes "")]])
     -- There is only a page with the source code of a private module if there is a link to it.
     wanted = map (\one -> before "#" one.address) (dead known-texts)
     texts = append known-texts (map (source-page manual about) (filter (\text -> elem (source-address text.name) wanted) private))
@@ -73,11 +73,8 @@ pages files manual =
       ]
     all-texts = append texts [report-page about manual lost shown]
   in Result
-    { outputs = concat-map identity [map with-relative all-texts, others, [File "/manual.json" (string/to-bytes (json/print summary))]]
+    { outputs = concat [map with-relative all-texts, others, [File "/manual.json" (string/to-bytes (json/print summary))]]
     , brief = brief-of manual, summary, faults = length-nat refused + length-nat lost + length-nat failed }
-
-counted: Nat -> Json
-counted count = JNum (to-int count)
 
 with-relative: Output -> Output
 with-relative output = case output of
@@ -171,10 +168,7 @@ source-page manual about text =
     })
 
 line-numbers: Nat -> Nat -> String
-line-numbers from count = scan/join "\n" (map (\at -> let digits = nat-to-string at in string/concat-all ["<a id=\"L", digits, "\" href=\"#L", digits, "\">", digits, "</a>"]) (counted-from from count))
-
-counted-from: Nat -> Nat -> List Nat
-counted-from from count = if count == 0 then [] else from : counted-from (from + 1) (count - 1)
+line-numbers from count = scan/join "\n" (map (\at -> let digits = nat-to-string at in string/concat-all ["<a id=\"L", digits, "\" href=\"#L", digits, "\">", digits, "</a>"]) (iterate count (_ + 1) from))
 
 -- All names
 
@@ -189,9 +183,7 @@ names-page about manual =
           else Some (part.member.name, here <> part.anchor, chapter.page.name, text.brief)) item.parts
       in if is-instance one then [] else (one.name, here <> item.entry.anchor, chapter.page.name, item.text.brief) : inside)
       (own-chapter manual.places chapter)) manual.chapters
-    in-order = sort-by (\(a, _, _, _) (b, _, _, _) ->
-      let order = string/compare (scan/string-downcase-ascii a) (scan/string-downcase-ascii b)
-      in if order < 0 then LT else if order == 0 then EQ else GT) found
+    in-order = sort-by (comparing (\(name, _, _, _) -> scan/string-downcase-ascii name)) found
   in sheet about (Sheet
     { address = "/names.html", title = "All names", brief = "", names = []
     , content = html!{
@@ -276,6 +268,6 @@ bare-html manual bare chapter =
     here = filter (\item -> place manual.places item.entry.declaration.id == Some (start <> item.entry.anchor)) bare
   in html!{
     @if {not (is-empty here)} {
-      <li><code>{chapter.page.name}</code>: {between-commas (map (\item -> html!{<a href={start <> item.entry.anchor}>{item.entry.declaration.name}</a>}) here)}</li>
+      <li><code>{chapter.page.name}</code>: {intersperse (html-text ", ") (map (\item -> html!{<a href={start <> item.entry.anchor}>{item.entry.declaration.name}</a>}) here)}</li>
     }
   }
