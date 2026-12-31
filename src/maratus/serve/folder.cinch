@@ -18,7 +18,7 @@ import maratus/files (under)
 import maratus/files as files
 import maratus/media (content-type)
 import maratus/serve (Answer, FromFile, Reply)
-import maratus/site/output (file-name, is-safe)
+import maratus/site/output (Inside, decoded-in, file-in, inside)
 import maratus/words (split)
 
 export from-folder, files-first, with-file, wanted
@@ -48,12 +48,15 @@ files-first folder request otherwise = do
     Some answer -> answer
     None -> otherwise ()
 
-file-at: (folder: String) -> (address: String) -> WireRequest -> [IO] Option Answer
-file-at folder address request = if any is-hidden (split "/" address) || address == "/404.html" then None else do
-  let file = under folder (file-name address)
+file-at: (folder: String) -> Inside -> WireRequest -> [IO] Option Answer
+file-at folder place request = do
+  let
+    address = decoded-in place
+    file = file-in folder place
   there <- files/about file
-  index <- files/about (under folder (file-name (address <> "/")))
+  index <- files/about (under file "index.html")
   case (there, index) of
+    _ | any is-hidden (split "/" address) || address == "/404.html" -> None
     (Some known, _) ->
       let version = string/concat-all ["\"", nat-to-string known.changed, "-", nat-to-string known.size, "\""]
       in if http/req-header request "If-None-Match" == Some version
@@ -81,10 +84,10 @@ is-hidden: String -> Bool
 is-hidden part = scan/string-starts-with "." part && part /= ".well-known"
 
 -- | The decoded path of a request, if it's valid for a site.
-wanted: WireRequest -> Result WireResponse String
+wanted: WireRequest -> Result WireResponse Inside
 wanted request =
   if not (elem (http/req-method request) ["GET", "HEAD"]) then
       Err (http/resp-with-header (http/response-text 405 "Only GET and HEAD requests are possible here") "Allow" "GET, HEAD")
-    else case uri/decode (http/req-raw-path request) of
-      Ok address | is-safe address -> Ok address
-      _ -> Err (http/response-text 400 "Bad request")
+    else maybe (Err (http/response-text 400 "Bad request")) Ok (do
+      address <-? to-option (uri/decode (http/req-raw-path request))
+      inside address)
