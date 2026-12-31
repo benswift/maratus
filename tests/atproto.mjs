@@ -110,6 +110,8 @@ const edda = browser();
   check("the time of the last use", (await other.get("/account")).text, /edda\.atproto\.org, added .*, last used <time/);
   check("the address of the redirect again", short(await other.get(back)), "303 http://localhost" + `:${new URL(server.address).port}${back}`);
   check("signing in again after a redirect to another site", short(await through(browser(), "edda.atproto.org", { to: "https://example.org" })), "303 /");
+  // The tokens of the previous attempts are still being revoked, with the value until now.
+  await revoked();
   network.renew();
   check("after the server requires another value in signatures", short(await through(browser(), "edda.atproto.org")), "303 /");
 
