@@ -54,29 +54,29 @@ data Plugin = { name: String, allow: List String }
 manifest-name: String
 manifest-name = "package.toml"
 
--- | The package in a folder, followed by all of its direct and indirect dependencies, without
--- duplicates.
-packages: (folder: String) -> [IO] Checked (List Package)
+-- | The package in a folder, and all of its direct and indirect dependencies, without duplicates.
+packages: (folder: String) -> [IO] Checked (Package, List Package)
 packages folder = packages-with False folder
 
 -- | The same, with the `[optional-dependencies]` of the package if `optional` is true. These are
 -- only required for some modules, and have to be listed in the manifest of a project that uses
 -- these modules.
-packages-with: (optional: Bool) -> (folder: String) -> [IO] Checked (List Package)
+packages-with: (optional: Bool) -> (folder: String) -> [IO] Checked (Package, List Package)
 packages-with optional folder = do
-  found <- absolute folder
-  gathered optional [found] table/empty []
+  top <- absolute folder
+  (itself, needs) <-? package optional top
+  others <-? gathered needs (table/insert-str top () table/empty) []
+  Ok (itself, others)
 
+-- The packages in these folders, and those that they need
 #[diverges]
-gathered: Bool -> List String -> table/HashMap String Unit -> List Package -> [IO] Checked (List Package)
-gathered optional waiting seen found = case waiting of
+gathered: List String -> table/HashMap String Unit -> List Package -> [IO] Checked (List Package)
+gathered waiting seen found = case waiting of
   [] -> Ok (reverse found)
-  folder : rest | is-some (table/lookup-str folder seen) -> gathered optional rest seen found
+  folder : rest | is-some (table/lookup-str folder seen) -> gathered rest seen found
   folder : rest -> do
-    read <- package (optional && is-empty found) folder
-    case read of
-      Err problems -> Err problems
-      Ok (one, needs) -> gathered optional (append rest needs) (table/insert-str folder () seen) (one : found)
+    (one, needs) <-? package False folder
+    gathered (append rest needs) (table/insert-str folder () seen) (one : found)
 
 -- | The folder and the version of Maratus: the folder in MARATUS_HOME, or the one of the running
 -- command.
