@@ -241,7 +241,8 @@ accounts.
 
 An atproto account is identified by its permanent ID, so people can still sign
 in after they have changed their handle. The application only finds out who
-somebody is. It can't read or post anything, and no access token is stored.
+somebody is. It can't read or post anything. The access token isn't stored, and
+it's revoked after the sign-in if the server of the account supports that.
 
 Requests to other servers are sent by a separate process of the same program,
 because no other request can be handled while a function is waiting. It ends

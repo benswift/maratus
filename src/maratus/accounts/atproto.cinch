@@ -5,8 +5,8 @@
 -- An atproto account has a permanent ID, the DID, and a name that can change, the handle. It's on a
 -- server that anybody can run. In the first step here, `ask`, this server is found for a handle,
 -- and it's informed about the attempt. The person then signs in there, and is redirected back with
--- a code. In the second step, `check`, the server confirms for this code which account it was. The
--- access that this app also gets in the second step isn't used or stored.
+-- a code. In the second step, `exchange` and `check`, the server confirms for this code which account
+-- it was. The tokens in the same response aren't used or stored, and they're revoked at the end.
 --
 -- For an application with this way of signing in, import `start` from here instead of from
 -- `maratus/accounts`. The settings are in the field `atproto` of `Accounts`.
@@ -88,10 +88,17 @@ carry-on db digest = do
           _ <-? move db digest one.step step patience next
           Ok ()
         _ | one.step == account-attempt-step.checking -> do
-          outcome <- check attempt
+          given <- exchange attempt
+          outcome <- (case given of
+            Ok tokens -> check attempt tokens
+            Err why -> Err why)
           let (step, next) = ended account-attempt-step.proved outcome
-          _ <-? move db digest one.step step patience next
-          Ok ()
+          moved <- move db digest one.step step patience next
+          -- The person can continue already, and doesn't have to wait for this.
+          case given of
+            Ok tokens -> revoke attempt tokens
+            Err _ -> ()
+          map (\_ -> ()) moved
         _ -> Ok ()
     [] -> Ok ()
 
@@ -123,18 +130,20 @@ ask attempt = do
       secret <- random/bytes 32
       let
         verifier = as-text secret
+        pushes-at = text-in "pushed_authorization_request_endpoint" metadata
         form =
           [("client_id", client-id attempt.origin), ("redirect_uri", return-address attempt.origin)
           , ("response_type", "code"), ("scope", "atproto"), ("state", as-text state)
           , ("code_challenge", as-text (sha256-bytes (string/to-bytes verifier))), ("code_challenge_method", "S256")
           , ("login_hint", attempt.called)
           ]
-      pushed <-? post use key (text-in "pushed_authorization_request_endpoint" metadata) form
+      answer <- post use key pushes-at form
+      pushed <-? accepted pushes-at answer
       case text-in "request_uri" pushed of
         "" -> unusable (issuer <> " has accepted a request without a request_uri")
         request -> Ok (Attempt
           { ..attempt, did, issuer, state = as-text state, verifier, key = as-text (private-key-bytes key)
-          , tokens-at = text-in "token_endpoint" metadata
+          , tokens-at = text-in "token_endpoint" metadata, revokes-at = text-in "revocation_endpoint" metadata
           , page = string/concat-all [text-in "authorization_endpoint" metadata, "?client_id=", encode (client-id attempt.origin), "&request_uri=", encode request]
           })
 
@@ -230,25 +239,37 @@ missing-in issuer metadata =
 
 -- The second step
 
--- | Exchange the code for the confirmation that it belongs to the account that was found in the
--- first step.
-check: Attempt -> [IO] Result String Attempt
-check attempt = do
-  found <- client attempt.settings.near
-  case (found, to-option (private-key (maybe (bytes/new 0) identity (from-text attempt.key)))) of
-    (Some use, Some key) -> do
-      given <-? post use key attempt.tokens-at
-        [("grant_type", "authorization_code"), ("code", attempt.code), ("redirect_uri", return-address attempt.origin)
-        , ("client_id", client-id attempt.origin), ("code_verifier", attempt.verifier)
-        ]
-      case () of
-        _ | text-in "sub" given /= attempt.did -> do
-          log (string/concat-all ["The server ", attempt.issuer, " has confirmed another account than ", attempt.did])
-          Err ("You've signed in with another account there, and not with " <> attempt.called <> ".")
-        _ | not (elem "atproto" (split " " (text-in "scope" given))) -> unusable (attempt.issuer <> " has left out the scope atproto")
-        _ | scan/string-downcase-ascii (text-in "token_type" given) /= "dpop" -> unusable (attempt.issuer <> " has another type of token")
-        _ -> Ok attempt
-    _ -> Err no-answer
+-- | Exchange the code for tokens. The account to which they belong is in the same response.
+exchange: Attempt -> [IO] Result String Json
+exchange attempt = do
+  answer <- post-again attempt attempt.tokens-at
+    [("grant_type", "authorization_code"), ("code", attempt.code), ("redirect_uri", return-address attempt.origin)
+    , ("client_id", client-id attempt.origin), ("code_verifier", attempt.verifier)
+    ]
+  accepted attempt.tokens-at answer
+
+-- | Check that this is the account that was found in the first step.
+check: Attempt -> (tokens: Json) -> [IO] Result String Attempt
+check attempt tokens = case () of
+  _ | text-in "sub" tokens /= attempt.did -> do
+    log (string/concat-all ["The server ", attempt.issuer, " has confirmed another account than ", attempt.did])
+    Err ("You've signed in with another account there, and not with " <> attempt.called <> ".")
+  _ | not (elem "atproto" (split " " (text-in "scope" tokens))) -> unusable (attempt.issuer <> " has left out the scope atproto")
+  _ | scan/string-downcase-ascii (text-in "token_type" tokens) /= "dpop" -> unusable (attempt.issuer <> " has another type of token")
+  _ -> Ok attempt
+
+-- | Revoke the tokens, if this is supported by the server. The access token is revoked together with
+-- the refresh token, but this isn't guaranteed the other way round:
+-- https://www.rfc-editor.org/rfc/rfc7009#section-2.1
+revoke: Attempt -> (tokens: Json) -> [IO] Unit
+revoke attempt tokens = case filter (\one -> one /= "") [text-in "refresh_token" tokens, text-in "access_token" tokens] of
+  token : _ | attempt.revokes-at /= "" -> do
+    answer <- post-again attempt attempt.revokes-at [("token", token), ("client_id", client-id attempt.origin)]
+    case answer of
+      Some one | http/status one /= 200 -> log (string/concat-all
+        ["A token of an atproto account couldn't be revoked: the status of ", attempt.revokes-at, " is ", string/from-nat (http/status one)])
+      _ -> ()
+  _ -> ()
 
 -- Requests
 
@@ -266,18 +287,25 @@ then-parsed answer = case answer of
   Some one | http/status one == 200 -> parsed (http/body one)
   _ -> None
 
--- | Send a form that is signed with the key of the attempt, and return the JSON object in the
--- response. Servers can require a value of their own in the signature, which is in the response to
--- the first request.
-post: Client -> PrivateKey -> (address: String) -> List (String, String) -> [IO] Result String Json
+-- | Send a form that is signed with the key of the attempt. Servers can require a value of their own
+-- in the signature, which is in the response to the first request.
+post: Client -> PrivateKey -> (address: String) -> List (String, String) -> [IO] Option http/Response
 post use key address form = do
   first <- post-once use key address form ""
   case first of
-    Some one | maybe False (\why -> text-in "error" why == "use_dpop_nonce") (parsed (http/body one)) && is-some (http/header one "DPoP-Nonce") -> do
-      second <- post-once use key address form (maybe "" identity (http/header one "DPoP-Nonce"))
-      accepted address second
-    _ -> accepted address first
+    Some one | maybe False (\why -> text-in "error" why == "use_dpop_nonce") (parsed (http/body one)) && is-some (http/header one "DPoP-Nonce") ->
+      post-once use key address form (maybe "" identity (http/header one "DPoP-Nonce"))
+    _ -> first
 
+-- | The same in the second step, with the key from the first one.
+post-again: Attempt -> (address: String) -> List (String, String) -> [IO] Option http/Response
+post-again attempt address form = do
+  found <- client attempt.settings.near
+  case (found, to-option (private-key (maybe (bytes/new 0) identity (from-text attempt.key)))) of
+    (Some use, Some key) -> post use key address form
+    _ -> None
+
+-- | The JSON object in a response, if the request was accepted.
 accepted: (address: String) -> Option http/Response -> [IO] Result String Json
 accepted address answer = case answer of
   None -> Err no-answer

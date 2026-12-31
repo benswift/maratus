@@ -31,7 +31,7 @@ function certificates(folder) {
  * by the last part of the path, such as `token`. `problems` is a list of all mistakes in requests.
  */
 export async function atproto(folder, people) {
-  const wrong = {}, problems = [], pushed = new Map(), codes = new Map(), used = new Set();
+  const wrong = {}, problems = [], pushed = new Map(), codes = new Map(), tokens = new Map(), used = new Set();
   let count = 0, nonce = text(randomBytes(9)), origin;
   const mistake = (what) => (problems.push(what), { status: 400, json: { error: "invalid_request", error_description: what } });
 
@@ -68,6 +68,7 @@ export async function atproto(folder, people) {
     if (path === "/.well-known/oauth-authorization-server") return {
       json: {
         issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, pushed_authorization_request_endpoint: `${origin}/par`,
+        revocation_endpoint: `${origin}/revoke`,
         response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none", "private_key_jwt"], scopes_supported: ["atproto", "transition:generic"], dpop_signing_alg_values_supported: ["ES256"],
         authorization_response_iss_parameter_supported: true, require_pushed_authorization_requests: true, client_id_metadata_document_supported: true,
@@ -93,7 +94,22 @@ export async function atproto(folder, people) {
       if (known.key !== key) return mistake("the key is another one");
       if (known.client_id !== form.get("client_id") || known.redirect_uri !== form.get("redirect_uri") || form.get("grant_type") !== "authorization_code") return mistake("the request for a token is wrong");
       if (known.code_challenge !== digest(form.get("code_verifier"))) return mistake("the verifier is wrong");
-      return { json: { access_token: "secret", token_type: "DPoP", expires_in: 300, sub: known.did, scope: "atproto" } };
+      const access = text(randomBytes(9)), refresh = text(randomBytes(9)), given = { access_token: access, token_type: "DPoP", expires_in: 300, sub: known.did, scope: "atproto" };
+      tokens.set(access, { ...known, all: [access] });
+      // Other applications don't have the grant type for this in their metadata.
+      if (new URL(known.client_id).origin === "http://localhost") {
+        tokens.set(refresh, { ...known, all: [access, refresh] });
+        given.refresh_token = refresh;
+      }
+      return { json: given };
+    }
+    if (path === "/revoke") {
+      const key = signer(request, path), known = tokens.get(form.get("token"));
+      if (typeof key !== "string") return key;
+      if (!known) return mistake("the token isn't valid");
+      if (known.key !== key || known.client_id !== form.get("client_id")) return mistake("the token belongs to another application");
+      for (const token of known.all) tokens.delete(token);
+      return { json: {} };
     }
     return { status: 404, json: {} };
   }
@@ -103,7 +119,7 @@ export async function atproto(folder, people) {
     for await (const data of request.setEncoding("utf8")) body += data;
     const url = new URL(request.url, origin), name = url.pathname.split("/").pop();
     const usual = { status: 200, headers: {}, ...answer(request, url, new URLSearchParams(body)) };
-    if (["par", "token"].includes(name)) usual.headers["DPoP-Nonce"] = nonce;
+    if (["par", "token", "revoke"].includes(name)) usual.headers["DPoP-Nonce"] = nonce;
     const { status, headers, json, wait = 0 } = wrong[url.pathname.startsWith("/plc/") ? "plc" : name]?.(usual) ?? usual;
     setTimeout(() => response.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify(json)), wait);
   });
@@ -112,6 +128,8 @@ export async function atproto(folder, people) {
 
   return {
     origin, wrong, problems,
+    /** The tokens that haven't been revoked yet. */
+    tokens,
     /** The file with the authority that has signed the certificate, and one with another. */
     trusted: `${folder}/trusted.pem`, unknown: `${folder}/unknown.pem`,
     /** From now on, another value is required in signatures. */

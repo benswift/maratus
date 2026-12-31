@@ -46,6 +46,12 @@ async function wait(visitor) {
   throw new Error("still waiting");
 }
 
+/** Whether all tokens are revoked. This can happen up to a few seconds after somebody has signed in. */
+async function revoked() {
+  for (let time = 0; network.tokens.size && time < 200; time++) await pause(50);
+  return network.tokens.size === 0;
+}
+
 /** Enter a handle. The result is the response after the first step. */
 async function begin(visitor, called, { at = "/sign-in/atproto", ...form } = {}) {
   const sent = await visitor.post(at, { called, ...form });
@@ -98,6 +104,7 @@ const edda = browser();
   check("coming back", short(await other.get(back)), "303 /sign-in/atproto");
   const done = await wait(other);
   check("signing in", short(done), "303 /?a=1&b=2");
+  check("the tokens, which aren't used", await revoked(), true);
   check("its cookies", done.cookies.join("\n"), /^session=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=1209600\nsession-recent=[0-9a-f]{64}; .*\nattempt=; .*Max-Age=0$/);
   check("Edda is signed in", await other.who(), "Edda");
   check("the time of the last use", (await other.get("/account")).text, /edda\.atproto\.org, added .*, last used <time/);
@@ -193,6 +200,10 @@ const edda = browser();
     for (const one of Object.keys(change)) delete wrong[one];
   }
 
+  check("all tokens until now are revoked", await revoked(), true);
+  // The last process has to end as well before others are counted below.
+  await pause(500);
+
   // Nobody else has to wait for a slow server.
   wrong.plc = (usual) => ({ ...usual, wait: 3000 });
   const slow = browser(), sent = await slow.post("/sign-in/atproto", { called: "edda.atproto.org" }), waiting = await slow.get("/sign-in/atproto");
@@ -218,7 +229,33 @@ const edda = browser();
   await pause(4000);
   check("after that", (await begin(browser(), "ada.atproto.org")).to, /^https:\/\/localhost/);
 }
-check("mistakes in the requests", network.problems.join(), "the code isn't valid");
+
+// Servers on which tokens can't be revoked, or only slowly
+
+{
+  const signIn = async (name) => {
+    const visitor = browser(), before = performance.now();
+    check(name, short(await through(visitor, "edda.atproto.org")), "303 /");
+    check(`${name}: somebody is signed in`, await visitor.who(), "Edda");
+    check(`${name}: without a wait`, performance.now() - before < 6000, true);
+  };
+  wrong["oauth-authorization-server"] = (usual) => ({ ...usual, json: { ...usual.json, revocation_endpoint: undefined } });
+  await signIn("no address for revoking tokens");
+  delete wrong["oauth-authorization-server"];
+  check("the tokens are still valid", network.tokens.size, 2);
+  network.tokens.clear();
+
+  // The response to the first request only contains the value that is required in signatures.
+  wrong.revoke = (usual) => (usual.status === 200 ? { ...usual, wait: 9000 } : usual);
+  await signIn("tokens that are revoked slowly");
+  check("they're revoked", await revoked(), true);
+  wrong.revoke = (usual) => (usual.status === 200 ? { ...usual, status: 503 } : usual);
+  await signIn("an error instead");
+  const logged = /A token of an atproto account couldn't be revoked: the status of https:\/\/localhost:\d+\/revoke is 503/;
+  for (let time = 0; !logged.test(server.output()) && time < 200; time++) await pause(50);
+  check("the error is in the log", logged.test(server.output()), true);
+  delete wrong.revoke;
+}
 
 // The metadata, removing the account, and signing up
 
@@ -228,6 +265,7 @@ check("mistakes in the requests", network.problems.join(), "the code isn't valid
     "https://lunch.example.org/sign-in/atproto/client.json Lunch https://lunch.example.org/sign-in/atproto/return");
   const over = await through(site, "edda.atproto.org");
   check("signing in over HTTPS", short(over), "303 /");
+  check("its token is revoked", await revoked(), true);
   check("the cookies over HTTPS", over.cookies.map((one) => one.replace(/=.*?;/, ";")).join("\n"), /^(__Host-[\w-]+; Secure; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+\n?){3}$/);
   const remove = `/account/atproto/${encodeURIComponent(people["edda.atproto.org"])}/remove`;
   check("removing the only way to sign in", short(await edda.post(remove)), /^(422 This is the only way|303 \/sign-in)/);
@@ -259,6 +297,7 @@ check("mistakes in the requests", network.problems.join(), "the code isn't valid
   check("a private address", short(await begin(browser(), "edda.atproto.org")), notFound("edda.atproto.org"));
 }
 
+check("mistakes in the requests", network.problems.join(), "the code isn't valid");
 await server.stop();
 network.stop();
 console.log(failed ? `${failed} FAILED` : "all passed");
