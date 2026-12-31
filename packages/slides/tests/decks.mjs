@@ -108,10 +108,10 @@ const isAt = (wanted) => location.hash === `#/${wanted}`;
 
 /**
  * The picture that was saved from a page. In Chrome, a file only has the final name once it's
- * complete.
+ * complete, and a picture is encoded while there's nothing else to do, so it can take a while.
  */
 async function saved({ saves }) {
-  const end = performance.now() + 5000;
+  const end = performance.now() + 20_000;
   for (;;) {
     const name = readdirSync(saves).find((one) => one.endsWith(".png"));
     if (name) {

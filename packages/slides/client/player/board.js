@@ -216,7 +216,8 @@ export function board(deck) {
     // of the file.
     link.download = `${name}-${new Date().toLocaleString("sv").replaceAll(/[-:]/g, "").replace(" ", "-")}.png`;
     link.click();
-    URL.revokeObjectURL(link.href);
+    // In some versions of Safari and Firefox, nothing is saved if the address is revoked immediately.
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
   };
 
   // Drawing
