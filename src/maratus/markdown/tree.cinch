@@ -9,7 +9,8 @@ import maratus/yaml (Value)
 
 export Document (..), Node (..), Block (..), Item (..), Alignment (..), Note (..)
 export Inline (..), Target (..), Mark (..), Use (..)
-export plain-text, all-nodes, each-block, carry-blocks, each-inline, in-document
+export plain-text, all-blocks, blocks-in, inlines-in, each-block, carry-blocks, each-inline,
+  in-document
 
 -- | A parsed document. It can be changed with functions from `Document` to `Document`, and
 -- converted to HTML with `markdown/html`.
@@ -175,12 +176,36 @@ inline-within change inline = change (case inline of
   ComponentText use -> ComponentText (Use { ..use, label = concat-map (inline-within change) use.label })
   _ -> inline)
 
--- | The blocks of the text, followed by those of the footnotes.
-all-nodes: Document -> List Node
-all-nodes document = append document.content (concat-map note-content document.notes)
+-- | Every block of the text, followed by those of the footnotes.
+all-blocks: Document -> List Node
+all-blocks document = append (blocks-in document.content) (concat-map (\(Note { content, .. }) -> blocks-in content) document.notes)
 
-note-content: Note -> List Node
-note-content note = note.content
+-- | These blocks and all those inside of them, in the order of the source.
+blocks-in: List Node -> List Node
+blocks-in nodes = concat-map (\(Node { line, block }) -> Node { line, block } : (case block of
+  Quote content -> blocks-in content
+  Items _ _ items -> concat-map (\(Item { content, .. }) -> blocks-in content) items
+  Component use -> blocks-in use.content
+  _ -> [])) nodes
+
+-- | Every inline element in the text of a block, in the order of the source. Those in the
+-- alternative text of a picture are left out, because only their words are displayed.
+inlines-in: Block -> List Inline
+inlines-in block = case block of
+  Paragraph content -> concat-map with-inner content
+  Heading _ _ content -> concat-map with-inner content
+  Table _ rows -> concat-map (concat-map (concat-map with-inner)) rows
+  Component use -> concat-map with-inner use.label
+  _ -> []
+
+with-inner: Inline -> List Inline
+with-inner inline = inline : (case inline of
+  Emphasis content -> concat-map with-inner content
+  Strong content -> concat-map with-inner content
+  Struck content -> concat-map with-inner content
+  Link _ content -> concat-map with-inner content
+  ComponentText use -> concat-map with-inner use.label
+  _ -> [])
 
 -- | Apply a function to the text and to each footnote.
 in-document: (List Node -> List Node) -> Document -> Document
