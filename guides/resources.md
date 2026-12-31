@@ -243,7 +243,7 @@ without a required column. `gaps` returns a list of these errors. Pass it to
 +import maratus/program (asked, finished, report, start)
 +import maratus/resource/pages (gaps)
  import maratus/serve (app)
- import maratus/terminal (option)
+ import maratus/terminal (With, option)
  
  import schema (migrations)
 -import site (answer)
@@ -252,7 +252,7 @@ without a required column. `gaps` returns a list of these errors. Pass it to
  main: [IO, STM] Int
  main = do
 +  report (gaps sections)
-   words <- asked [("database", "FILE")]
+   words <- asked [With "database" "FILE"]
 ```
 
 ```sh fails

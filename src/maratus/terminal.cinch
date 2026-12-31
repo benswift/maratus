@@ -14,8 +14,8 @@ import maratus/problem (Problem, describe)
 import maratus/process (leave)
 import maratus/words (after, before, without-start)
 
-export say, complain, complain-of, log, arguments, Words (..), Known, understood, misused, option,
-  has
+export say, complain, complain-of, log, arguments, Words (..), Known (..), understood, misused,
+  option, has
 
 -- | Print a line to standard output.
 say: String -> [IO] Unit
@@ -70,46 +70,54 @@ arguments = do
 -- | Parsed arguments, as in `build pages --port 4000 --drafts`.
 data Words = { plain: List String, options: List (String, String) }
 
--- | The names of the options with a placeholder for the value, as in `("port", "NUMBER")`, or with
--- an empty string if there is no value.
-type Known = List (String, String)
+-- | An option that a program has.
+data Known
+  -- | An option without a value, such as `--drafts`.
+  | Flag String
+  -- | An option with a value, and a placeholder for it: `With "port" "NUMBER"` is `--port NUMBER`.
+  | With String String
+
+name-of: Known -> String
+name-of one = case one of
+  Flag name -> name
+  With name _ -> name
 
 -- | Parse the arguments, or return an error message.
-sorted: Known -> List String -> Result String Words
+sorted: List Known -> List String -> Result String Words
 sorted known words = sorted-from known words [] []
 
-sorted-from: Known -> List String -> List String -> List (String, String) -> Result String Words
+sorted-from: List Known -> List String -> List String -> List (String, String) -> Result String Words
 sorted-from known words plain options = case words of
   [] -> Ok (Words { plain = reverse plain, options = reverse options })
   word : rest -> case without-start "--" word of
     None -> sorted-from known rest (word : plain) options
     Some text ->
       let name = before "=" text
-      in case (lookup name known, after "=" text, rest) of
+      in case (find (\one -> name-of one == name) known, after "=" text, rest) of
         (None, _, _) -> Err ("There's no option --" <> name <> " here" <> (if is-empty known then "" else ", only " <> listed known))
-        (Some "", None, _) -> sorted-from known rest plain ((name, "") : options)
-        (Some "", Some _, _) -> Err ("--" <> name <> " is used without a value")
-        (Some _, Some value, _) -> sorted-from known rest plain ((name, value) : options)
-        (Some _, None, value : others) | not (scan/string-starts-with "--" value) -> sorted-from known others plain ((name, value) : options)
-        (Some what, None, _) -> Err ("A value is missing: --" <> name <> " " <> what)
+        (Some (Flag _), None, _) -> sorted-from known rest plain ((name, "") : options)
+        (Some (Flag _), Some _, _) -> Err ("--" <> name <> " is used without a value")
+        (Some (With _ _), Some value, _) -> sorted-from known rest plain ((name, value) : options)
+        (Some (With _ _), None, value : others) | not (scan/string-starts-with "--" value) -> sorted-from known others plain ((name, value) : options)
+        (Some (With _ what), None, _) -> Err ("A value is missing: --" <> name <> " " <> what)
 
-listed: Known -> String
-listed known = scan/join ", " (map (\(name, value) -> if value == "" then "--" <> name else "--" <> name <> " " <> value) known)
+listed: List Known -> String
+listed known = scan/join ", " (map (\one -> case one of
+  Flag name -> "--" <> name
+  With name what -> "--" <> name <> " " <> what) known)
 
 -- | The same, but the program ends here after printing an error message, or after printing a list
 -- of the options for `--help`.
-understood: Known -> List String -> [IO] Words
+understood: List Known -> List String -> [IO] Words
 understood known words =
   if elem "--help" words then do
       say (if is-empty known then "There are no options here" else "Options: " <> listed known)
       leave 0
-      Words { plain = [], options = [] }
     else case sorted known words of
       Ok asked -> asked
       Err what -> do
         complain what
         leave 64
-        Words { plain = [], options = [] }
 
 -- | The exit code for invalid arguments.
 misused: Int
