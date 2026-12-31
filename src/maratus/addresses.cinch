@@ -3,11 +3,13 @@ import algebra/semigroup
 import data/bytes as bytes
 import data/list (length-nat)
 import data/nat as nat
+import data/option as option
 import data/string as string
 import text/html as html
 import text/scan as scan
 import text/uri as uri
 
+import maratus/scan (byte, is, is-letter, is-space, later, one-of, past, starts, while)
 import maratus/words (all-bytes, before, split)
 
 export is-relative, is-local, same-site, is-near, parts, linked-file, absolute, relative, decoded,
@@ -169,44 +171,53 @@ data Attribute = { tag: String, name: String, from: Nat, to: Nat }
 -- | The attributes that contain an address or an ID, in order. There are none in comments, or in
 -- the content of scripts and styles.
 attributes: String -> List Attribute
-attributes source = in-text source (string/to-bytes source) 0 []
+attributes source = from-here source (string/to-bytes source) Text 0 []
 
-#[diverges]
-in-text: String -> Bytes -> Nat -> List Attribute -> List Attribute
-in-text source raw at found = case next-byte source at 60 of
-  None -> reverse found
-  Some open ->
-    let first = byte raw (open + 1)
-    in case () of
-      _ | first == 33 && byte raw (open + 2) == 45 && byte raw (open + 3) == 45 -> in-text source raw (after-mark source (open + 4) "-->") found
-      _ | is-letter first ->
-        let end = word-end raw (open + 1)
-        in in-tag source raw (open + 1, end) end found
-      _ -> in-text source raw (open + 1) found
+data Place
+  | Text
+  -- | In a tag, after its name, which is between these two offsets.
+  | Tag (Nat, Nat)
 
--- | The attributes in a tag, starting after its name, which is between these two offsets.
-#[diverges]
-in-tag: String -> Bytes -> (Nat, Nat) -> Nat -> List Attribute -> List Attribute
-in-tag source raw tag at found =
-  let start = skip-between raw at
+from-here: String -> Bytes -> Place -> (at: Nat) -> List Attribute -> List Attribute
+from-here source raw place at found =
+  if at < bytes/len raw then
+    let
+      (next, end, all) = case place of
+        Text -> in-text source raw at found
+        Tag name -> in-tag source raw name at found
+      there = later (at + 1) end
+    in from-here source raw next there all
+  else reverse found
+
+-- | What starts with the next `<`, and the offset after that.
+in-text: String -> Bytes -> (at: Nat) -> List Attribute -> (Place, Nat, List Attribute)
+in-text source raw at found =
+  let open = option/from (bytes/len raw) (next-byte source at 60)
   in case () of
-    _ | start >= bytes/len raw -> reverse found
-    _ | byte raw start == 62 -> in-text source raw (after-content source tag (start + 1)) found
+    _ | starts raw open "<!--" -> (Text, past raw (open + 4) "-->", found)
+    _ | is-letter (byte raw (open + 1)) ->
+      let end = word-end raw (open + 1)
+      in (Tag (open + 1, end), end, found)
+    _ -> (Text, open + 1, found)
+
+-- | The next attribute in a tag, or the end of the tag.
+in-tag: String -> Bytes -> (tag: (Nat, Nat)) -> (at: Nat) -> List Attribute -> (Place, Nat, List Attribute)
+in-tag source raw tag at found =
+  let
+    start = while (\one -> is-space one || is '/' one) raw at
+    end = if is '=' (byte raw start) then start + 1 else name-end raw start
+    sign = while is-space raw end
+    open = while is-space raw (sign + 1)
+    quote = byte raw open
+  in case () of
+    _ | is '>' (byte raw start) -> (Text, after-content source raw tag (start + 1), found)
+    _ | not (is '=' (byte raw sign)) -> (Tag tag, sign, found)
+    _ | one-of "\"'" quote ->
+      let close = option/from (bytes/len raw) (next-byte source (open + 1) (if is '"' quote then 34 else 39))
+      in (Tag tag, close + 1, with-value source tag (start, end) (open + 1) close found)
     _ ->
-      let
-        end = if byte raw start == 61 then start + 1 else name-end raw start
-        sign = skip-space raw end
-      in if byte raw sign /= 61 then in-tag source raw tag sign found
-        else
-          let
-            open = skip-space raw (sign + 1)
-            quote = byte raw open
-          in if quote == 34 || quote == 39 then
-              let close = maybe (bytes/len raw) identity (next-byte source (open + 1) (if quote == 34 then 34 else 39))
-              in in-tag source raw tag (close + 1) (with-value source tag (start, end) (open + 1) close found)
-            else
-              let close = bare-end raw open
-              in in-tag source raw tag (if close == open then open + 1 else close) (with-value source tag (start, end) open close found)
+      let close = while (\one -> not (is-space one || is '>' one)) raw open
+      in (Tag tag, if close == open then open + 1 else close, with-value source tag (start, end) open close found)
 
 -- | Add an attribute if it contains an address or an ID. There are thousands of attributes on a
 -- page, such as the classes of highlighted code, and only a few of these. Most of the others can be
@@ -235,65 +246,25 @@ word-between source (start, end) = scan/string-downcase-ascii (string/slice-byte
 
 -- | The offset at which text or tags continue after a tag. The content of a script or a style isn't
 -- HTML.
-after-content: String -> (tag: (Nat, Nat)) -> Nat -> Nat
-after-content source (start, end) at =
+after-content: String -> Bytes -> (tag: (Nat, Nat)) -> (at: Nat) -> Nat
+after-content source raw (start, end) at =
   let size = nat/saturating-sub end start
   in if size /= 5 && size /= 6 then at
     else
       let tag = word-between source (start, end)
-      in if tag == "script" || tag == "style" then after-mark source at ("</" <> tag) else at
-
-byte: Bytes -> Nat -> Nat
-byte raw at = if at < bytes/len raw then bytes/get raw at else 0
+      in if tag == "script" || tag == "style" then past raw at ("</" <> tag) else at
 
 next-byte: String -> Nat -> U8 -> Option Nat
 next-byte source at wanted = case (nat/checked-to-i64 at, nat/checked-to-i64 (string/byte-length source)) of
   (Some start, Some end) | start < end -> nat/checked-from-i64 (string/find-byte-from source start end wanted)
   _ -> None
 
-after-mark: String -> Nat -> String -> Nat
-after-mark source at mark =
-  let size = string/byte-length source
-  in case nat/checked-to-i64 at of
-    None -> size
-    Some start -> case nat/checked-from-i64 (string/find-substring-from source start (string/to-bytes mark)) of
-      Some found -> found + string/byte-length mark
-      None -> size
-
-is-letter: Nat -> Bool
-is-letter one = one >= 97 && one <= 122 || one >= 65 && one <= 90
-
-is-space: Nat -> Bool
-is-space one = one == 32 || one >= 9 && one <= 13
-
+-- Most bytes in a name are letters, which come after `>`.
 word-end: Bytes -> Nat -> Nat
-word-end raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if one <= 62 && (is-space one || one == 47 || one == 62) then at else word-end raw (at + 1)
-  else at
+word-end raw at = while (\one -> one > 62 || not (is-space one || one-of "/>" one)) raw at
 
 name-end: Bytes -> Nat -> Nat
-name-end raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if one <= 62 && (is-space one || one == 47 || one >= 61) then at else name-end raw (at + 1)
-  else at
-
-bare-end: Bytes -> Nat -> Nat
-bare-end raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if is-space one || one == 62 then at else bare-end raw (at + 1)
-  else at
-
-skip-space: Bytes -> Nat -> Nat
-skip-space raw at = if at < bytes/len raw then
-    if is-space (bytes/get raw at) then skip-space raw (at + 1) else at
-  else at
-
-skip-between: Bytes -> Nat -> Nat
-skip-between raw at = if at < bytes/len raw then
-    let one = bytes/get raw at
-    in if is-space one || one == 47 then skip-between raw (at + 1) else at
-  else at
+name-end raw at = while (\one -> one > 62 || not (is-space one || one-of "/=>" one)) raw at
 
 is-address: Attribute -> Bool
 is-address one = elem one.name ["href", "src", "poster", "srcset", "imagesrcset"]
