@@ -22,54 +22,55 @@ export on-postgres, explore-data
 -- so rows that are added in one test also exist in the following ones.
 on-postgres: Migrations -> (forall (r: Region). Db r -> [IO, STM] List Test) -> [IO, STM] List Test
 on-postgres migrations tests = do
-  outcome <- (do
-    found <- server ()
-    case found of
-      Err why -> Err why
-      Ok (socket, name) -> do
-        made <- remade socket name ""
-        case made of
-          Err why -> Err why
-          Ok _ -> with-database (socket <> "?database=" <> name) migrations (\db -> tests db))
+  outcome <- on-new migrations tests
   case outcome of
     Ok all -> all
     Err why -> [("PostgreSQL opens a database", [assert (explain why) False])]
+
+-- | Call a function with a new database.
+on-new: Migrations -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
+on-new migrations act = do
+  (socket, name) <-? server
+  _ <-? remade socket name ""
+  with-database (address socket name) migrations act
 
 -- | `explore` for a site with a database. The migrations are run in one database, which is copied
 -- for each attempt. Rows can be added in the function before the site is returned.
 explore-data: (name: String) -> Exploration -> Migrations -> (forall (r: Region). Db r -> [IO, STM] Site) -> [IO, STM] Test
 explore-data name plan migrations site = do
-  ready <- (do
-    found <- server ()
-    case found of
+  ready <- with-tables migrations
+  explore name plan (\run -> do
+    ran <- (case ready of
       Err why -> Err why
-      Ok (socket, base) -> do
-        made <- remade socket (base <> "_empty") ""
-        case made of
-          Err why -> Err why
-          Ok _ -> do
-            filled <- with-database (socket <> "?database=" <> base <> "_empty") migrations (\_ -> ())
-            case filled of
-              Err why -> Err why
-              Ok _ -> Ok (socket, base))
-  explore name plan (\run -> case ready of
-    Err why -> broken (explain why)
-    Ok (socket, base) -> do
-      let copy = base <> "_copy"
-      made <- remade socket copy (" TEMPLATE " <> base <> "_empty")
-      ran <- (case made of
-        Err why -> Err why
-        Ok _ -> with-database (socket <> "?database=" <> copy) migrations (\db -> do
-          open <- site db
-          run open))
-      case ran of
-        Ok outcome -> outcome
-        Err why -> broken (explain why))
+      Ok here -> on-copy here migrations (\db -> do
+        open <- site db
+        run open))
+    case ran of
+      Ok outcome -> outcome
+      Err why -> broken (explain why))
+
+-- | Create a database that only has the tables, and return the server and the name for its copies.
+with-tables: Migrations -> [IO, STM] Result Failure (String, String)
+with-tables migrations = do
+  (socket, name) <-? server
+  _ <-? remade socket (name <> "_empty") ""
+  _ <-? with-database (address socket (name <> "_empty")) migrations (\_ -> ())
+  Ok (socket, name)
+
+-- | Call a function with a new copy of the database from `with-tables`.
+on-copy: (String, String) -> Migrations -> (forall (r: Region). Db r -> [IO, STM] a) -> [IO, STM] Result Failure a
+on-copy (socket, name) migrations act = do
+  let copy = name <> "_copy"
+  _ <-? remade socket copy (" TEMPLATE " <> name <> "_empty")
+  with-database (address socket copy) migrations act
+
+address: (socket: String) -> (database: String) -> String
+address socket database = socket <> "?database=" <> database
 
 -- | The path of the server's socket, and a name for databases that isn't used by any other program
 -- at the same time.
-server: Unit -> [IO] Result Failure (String, String)
-server _ = do
+server: [IO] Result Failure (String, String)
+server = do
   found <- process/itself
   socket <- env/lookup "POSTGRES_SOCKET"
   let
@@ -83,12 +84,7 @@ server _ = do
 remade: (socket: String) -> (name: String) -> (more: String) -> [IO, STM] Result Failure Unit
 remade socket name more = with-server (Server { socket, user = "admin", password = "", database = "postgres" })
   (\conn -> do
-    dropped <- simple-exec conn ("DROP DATABASE IF EXISTS " <> name)
-    case dropped of
-      Err why -> Err why
-      Ok _ -> do
-        made <- simple-exec conn ("CREATE DATABASE " <> name <> more)
-        case made of
-          Err why -> Err why
-          Ok _ -> Ok ())
+    _ <-? simple-exec conn ("DROP DATABASE IF EXISTS " <> name)
+    _ <-? simple-exec conn ("CREATE DATABASE " <> name <> more)
+    Ok ())
   (\_ -> ())
