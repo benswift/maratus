@@ -48,6 +48,9 @@ if [ -n "$library" ]; then
 fi
 
 sh tools/native.sh "$clang" "$work/native" "$work/native.a"
+# The option for the compiler, which is also in check.sh, library.sh and src/maratus/build.cinch:
+# workaround: closure-with-old-layout
+# workaround: closure-passed-as-its-word
 "$CINCH_HOME/seed/target/release/cinch" build "$root/main.cinch" --no-specialise-arguments \
     --native-object "$work/native.a" -o "$work/$name" "$@"
 mkdir -p "$(dirname "$output")"
