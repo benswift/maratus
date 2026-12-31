@@ -21,10 +21,10 @@ import maratus/accounts/passkey (domain, id-in)
 import maratus/accounts/password (shortest)
 import maratus/accounts/schema (Account, account-attempt-step, account-token-kind)
 import maratus/accounts/store (
-  Atproto, AtprotoAccountsRow, PasskeysRow, PersonRow, Tokens, about, add, attempt-of,
-  begin-attempt, choose-password, end, finish, follow, has-mailbox, holder-of, link, remove-atproto,
-  remove-passkey, remove-password, returned, sent-away, start-over, tidy, to-add-passkey,
-  to-sign-in, unless-known, ways, with-passkey, with-password
+  Atproto, AtprotoAccountsRow, Confirmed, PasskeysRow, PersonRow, Tokens, about, add, attempt-of,
+  begin-attempt, choose-password, confirmed, end, finish, follow, has-mailbox, holder-of, link,
+  person-of, remove-atproto, remove-passkey, remove-password, returned, sent-away, start-over, tidy,
+  to-add-passkey, to-sign-in, unless-known, ways, with-passkey, with-password
 )
 import maratus/addresses (is-local, is-near)
 import maratus/data (Db, Failure, Id, NotFound, Rejected, id-from, id-text)
@@ -91,22 +91,22 @@ answer-to asked path = case (http/req-method asked.request, path) of
   ("POST", ["sign-in", token]) -> following asked token
   ("POST", ["sign-out"]) -> signing-out asked
   ("GET", ["account"]) -> do
-    person <-? recent asked
-    account-page asked person 200 (done-text (asked-for asked "did")) (asked-for asked "gone") ""
-  ("POST", ["account", "passkeys"]) -> changed asked "passkey" (\person origin -> do
-    _ <-? add asked.db origin person.id (given asked "answer")
+    who <-? recent asked
+    account-page asked who 200 (done-text (asked-for asked "did")) (asked-for asked "gone") ""
+  ("POST", ["account", "passkeys"]) -> changed asked "passkey" (\who origin -> do
+    _ <-? add asked.db origin who (given asked "answer")
     Ok asked.tokens)
   ("POST", ["account", "passkeys", "options"]) -> do
-    person <-? recent asked
-    with-origin asked (\origin -> options (to-add-passkey asked.db origin person))
-  ("POST", ["account", "passkeys", id, "remove"]) -> changed asked ("no-passkey&gone=" <> encode id) (\person _ -> remove-passkey asked.db asked.days person.id id)
-  ("POST", ["account", "password"]) -> changed asked "password" (\person origin -> choose-password asked.db (domain origin) asked.days person (given asked "password"))
-  ("POST", ["account", "password", "remove"]) -> changed asked "no-password" (\person _ -> remove-password asked.db asked.days person.id)
+    who <-? recent asked
+    with-origin asked (\origin -> options (to-add-passkey asked.db origin who))
+  ("POST", ["account", "passkeys", id, "remove"]) -> changed asked ("no-passkey&gone=" <> encode id) (\who _ -> remove-passkey asked.db asked.days who id)
+  ("POST", ["account", "password"]) -> changed asked "password" (\who origin -> choose-password asked.db (domain origin) asked.days who (given asked "password"))
+  ("POST", ["account", "password", "remove"]) -> changed asked "no-password" (\who _ -> remove-password asked.db asked.days who)
   ("POST", ["account", "atproto"]) -> do
-    person <-? recent asked
-    asking asked (Some person)
-  ("POST", ["account", "atproto", did, "remove"]) -> changed asked "no-atproto" (\person _ -> remove-atproto asked.db asked.days person.id did)
-  ("POST", ["account", "others"]) -> changed asked "others" (\person _ -> start-over asked.db asked.days person.id)
+    who <-? recent asked
+    asking asked (Some who)
+  ("POST", ["account", "atproto", did, "remove"]) -> changed asked "no-atproto" (\who _ -> remove-atproto asked.db asked.days who did)
+  ("POST", ["account", "others"]) -> changed asked "others" (\who _ -> start-over asked.db asked.days who)
   ("GET", ["account", "links", id]) -> invitation asked id
   ("POST", ["account", "links", id]) -> inviting asked id
   ("GET", _) | path == [".well-known", "change-password"] -> Ok (Reply (redirect "/account"))
@@ -152,12 +152,10 @@ needs-https = "To sign in, open this page with https://, so that nobody else can
 
 -- | The person, if they have signed in within the last twenty minutes. Otherwise, they're
 -- redirected to the page for signing in.
-recent: Asked r -> [IO, STM] Result Failure PersonRow
+recent: Asked r -> [IO, STM] Result Failure Confirmed
 recent asked = do
-  lately <-? holder-of asked.db account-token-kind.recent asked.tokens.recent
-  case asked.holder of
-    Some account | lately == Some account -> about asked.db account
-    _ -> Err (Elsewhere (sign-in-first asked.request))
+  found <-? confirmed asked.db asked.holder asked.tokens
+  maybe (Err (Elsewhere (sign-in-first asked.request))) (\who -> Ok who) found
 
 -- | Whether this is an address for which somebody has to sign in again.
 is-guarded: (address: String) -> Bool
@@ -304,26 +302,26 @@ called-field called = html!{
   </div>
 }
 
--- | Start an attempt to sign in, or to add an atproto account to the account of `person`.
-asking: Asked r -> (person: Option PersonRow) -> [IO, STM] Result Failure Answer
-asking asked person = with-origin asked (\origin -> case asked.atproto of
+-- | Start an attempt to sign in, or to add an atproto account to the account of `who`.
+asking: Asked r -> (who: Option Confirmed) -> [IO, STM] Result Failure Answer
+asking asked who = with-origin asked (\origin -> case asked.atproto of
   None -> Err NotFound
   Some offered -> do
     let
       entered = given asked "called"
-      failed = \why -> not-signed-in asked person why (Entered { ..nothing-yet, called = entered })
+      failed = \why -> not-signed-in asked who why (Entered { ..nothing-yet, called = entered })
     case at/handle-in entered of
       None -> failed "This isn't a complete handle. It has at least one dot, as in ada.bsky.social."
       Some called -> do
-        begun <- begin-attempt asked.db (map (\one -> one.id) person) (at/begun offered.settings called origin (wanted-in (given asked "to")))
+        begun <- begin-attempt asked.db who (at/begun offered.settings called origin (wanted-in (given asked "to")))
         case begun of
           Ok token -> Ok (Reply (http/resp-with-header (redirect "/sign-in/atproto") "Set-Cookie" (cookie-line origin "attempt" token 900)))
           Err (Rejected why) -> failed why
           Err why -> Err why)
 
 -- | The page from which the attempt was started, with an error message.
-not-signed-in: Asked r -> (person: Option PersonRow) -> (why: String) -> Entered -> [IO, STM] Result Failure Answer
-not-signed-in asked person why entered = case person of
+not-signed-in: Asked r -> (who: Option Confirmed) -> (why: String) -> Entered -> [IO, STM] Result Failure Answer
+not-signed-in asked who why entered = case who of
   Some one -> account-page asked one 422 (Bad why) nothing-yet.unknown entered.called
   None -> Ok (sign-in-page asked 422 (Bad why) entered)
 
@@ -340,10 +338,10 @@ attempt-page asked = with-origin asked (\origin -> do
       let
         attempt = at/from-details one.details
         failed = \why -> do
-          person <-? (case one.account-id of
+          who <-? (case one.account-id of
             Some _ -> map Some (recent asked)
             None -> Ok None)
-          not-signed-in asked person why (Entered { ..nothing-yet, called = attempt.called, to = attempt.to })
+          not-signed-in asked who why (Entered { ..nothing-yet, called = attempt.called, to = attempt.to })
       case () of
         _ | one.step == account-attempt-step.failed -> failed attempt.problem
         _ | one.step == account-attempt-step.proved -> do
@@ -466,14 +464,14 @@ invited asked id = do
 
 -- | Change something in the account, set the cookies with the new tokens, and redirect to the page
 -- of the account. `doing` identifies the message that is displayed there.
-changed: Asked r -> (doing: String) -> (PersonRow -> (origin: String) -> [IO, STM] Result Failure Tokens) -> [IO, STM] Result Failure Answer
+changed: Asked r -> (doing: String) -> (Confirmed -> (origin: String) -> [IO, STM] Result Failure Tokens) -> [IO, STM] Result Failure Answer
 changed asked doing change = with-origin asked (\origin -> do
-  person <-? recent asked
-  outcome <- change person origin
+  who <-? recent asked
+  outcome <- change who origin
   case outcome of
-    Ok tokens -> Ok (Telling [news-for person.id] (with-tokens asked.days origin tokens (redirect ("/account?did=" <> doing))))
+    Ok tokens -> Ok (Telling [news-for (person-of who).id] (with-tokens asked.days origin tokens (redirect ("/account?did=" <> doing))))
     -- The passkey has already been created in the browser, although it isn't in the account.
-    Err (Rejected why) -> account-page asked person 422 (Bad why) (id-in (given asked "answer")) ""
+    Err (Rejected why) -> account-page asked who 422 (Bad why) (id-in (given asked "answer")) ""
     Err why -> Err why)
 
 done-text: (did: String) -> Notice
@@ -490,8 +488,9 @@ done-text did = case did of
 
 -- | `gone` is the ID of a passkey that can be removed from the browser, unless it belongs to an
 -- account. `called` is a handle that somebody has entered.
-account-page: Asked r -> PersonRow -> (status: Nat) -> Notice -> (gone: String) -> (called: String) -> [IO, STM] Result Failure Answer
-account-page asked person status notice gone called = do
+account-page: Asked r -> Confirmed -> (status: Nat) -> Notice -> (gone: String) -> (called: String) -> [IO, STM] Result Failure Answer
+account-page asked who status notice gone called = do
+  let person = person-of who
   has <-? ways asked.db person.id
   unknown <-? unless-known asked.db gone
   Ok (with-page asked status "Your account" notice html!{

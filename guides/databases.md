@@ -181,7 +181,7 @@ and are then committed together or not at all:
 ```cinch
   transaction db (\_ -> do
     _ <-? run db (set-password (SetPasswordParams { account = person.id, hash }))
-    start-over db days person.id)
+    start-over db days who)
 ```
 
 Everything that's done with `db` in this function, or in a function that's

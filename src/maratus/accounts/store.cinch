@@ -26,6 +26,7 @@ import maratus/terminal (log)
 export Account, PersonRow (..), PasskeysRow (..), AtprotoAccountsRow (..), AttemptAtRow (..)
 export has-mailbox, holder-of, about, account-called, first-email, is-unused
 export Tokens (..), begin, end, start-over, tidy, link, follow
+export Confirmed, confirmed, person-of
 export to-sign-in, with-passkey, unless-known, with-password
 export Ways (..), ways, to-add-passkey, add, choose-password, remove-passkey, remove-password,
   remove-atproto
@@ -134,12 +135,29 @@ end db tokens = do
   gone <-? take db account-token-kind.session tokens.session
   Ok (maybe None identity gone)
 
+-- | Somebody who has signed in within the last twenty minutes. Every function that changes how
+-- people sign in takes one of these, and only `confirmed` returns them.
+data Confirmed
+  | Confirmed PersonRow
+
+person-of: Confirmed -> PersonRow
+person-of (Confirmed person) = person
+
+-- | The person with these tokens, or `None` if they have to sign in again first. `holder` is the
+-- account of the current session.
+confirmed: Db r -> (holder: Option (Id Account)) -> Tokens -> [IO, STM] Result Failure (Option Confirmed)
+confirmed db holder tokens = do
+  lately <-? holder-of db account-token-kind.recent tokens.recent
+  case lately of
+    Some account | holder == lately -> map (\person -> Some (Confirmed person)) (about db account)
+    _ -> Ok None
+
 -- | Invalidate all sessions and links of an account, and return new tokens for this browser. Copies
 -- of its previous tokens are therefore also invalid.
-start-over: Db r -> (days: I64) -> Id Account -> [IO, STM] Result Failure Tokens
-start-over db days account = transaction db (\_ -> do
-  _ <-? run db (end-tokens account)
-  begin db days (Tokens { session = "", recent = "" }) account)
+start-over: Db r -> (days: I64) -> Confirmed -> [IO, STM] Result Failure Tokens
+start-over db days (Confirmed person) = transaction db (\_ -> do
+  _ <-? run db (end-tokens person.id)
+  begin db days (Tokens { session = "", recent = "" }) person.id)
 
 -- | Create a link, and return its token. It can be used once within three days. Older links of the
 -- account become invalid.
@@ -205,8 +223,8 @@ unless-known db id = do
 
 -- | The options for a new passkey. All passkeys of an account have the same user handle, because
 -- they're grouped by it in password managers.
-to-add-passkey: Db r -> (origin: String) -> PersonRow -> [IO, STM] Result Failure Json
-to-add-passkey db origin person = do
+to-add-passkey: Db r -> (origin: String) -> Confirmed -> [IO, STM] Result Failure Json
+to-add-passkey db origin (Confirmed person) = do
   known <-? query db (passkeys person.id)
   bytes <- random/bytes 32
   fresh <- random/bytes 32
@@ -217,14 +235,14 @@ to-add-passkey db origin person = do
   Ok (to-make origin challenge whose (if has-mailbox person then person.email else person.name) person.name (map (\one -> one.id) known))
 
 -- | Add the passkey that was created in the browser with these options.
-add: Db r -> (origin: String) -> Id Account -> (answer: String) -> [IO, STM] Result Failure Unit
-add db origin account answer = do
+add: Db r -> (origin: String) -> Confirmed -> (answer: String) -> [IO, STM] Result Failure Unit
+add db origin (Confirmed person) answer = do
   one <-? understood (made origin answer)
   asked <-? take db account-token-kind.challenge one.challenge
   time <- now
-  added <- (if asked /= Some (Some account) then Err too-late else run db (add-passkey (AddPasskeyParams
+  added <- (if asked /= Some (Some person.id) then Err too-late else run db (add-passkey (AddPasskeyParams
     { id = one.id
-    , account
+    , account = person.id
     , user-handle = one.person
     , public-key = one.key
     , signatures = maybe 0 identity (nat/checked-to-i64 one.count)
@@ -307,14 +325,15 @@ begin-try db email = do
       _ -> Ok None)
 
 -- | Set a new password for an account, and call `start-over`. `site` is the host name.
-choose-password: Db r -> (site: String) -> (days: I64) -> PersonRow -> (password: String) -> [IO, STM] Result Failure Tokens
-choose-password db site days person password = do
+choose-password: Db r -> (site: String) -> (days: I64) -> Confirmed -> (password: String) -> [IO, STM] Result Failure Tokens
+choose-password db site days who password = do
+  let person = person-of who
   _ <-? maybe (Ok ()) (\why -> Err (Rejected why)) (weakness [person.name, person.email, site] password)
   _ <-? count-try db
   hash <-? hashed password
   transaction db (\_ -> do
     _ <-? run db (set-password (SetPasswordParams { account = person.id, hash }))
-    start-over db days person.id)
+    start-over db days who)
 
 -- Atproto accounts
 
@@ -345,13 +364,13 @@ for-step = 30
 
 -- | Start an attempt to sign in, or to add an atproto account to this account, and return the token
 -- for the browser.
-begin-attempt: Db r -> Option (Id Account) -> attempts/Attempt -> [IO, STM] Result Failure String
-begin-attempt db account attempt = do
+begin-attempt: Db r -> Option Confirmed -> attempts/Attempt -> [IO, STM] Result Failure String
+begin-attempt db who attempt = do
   token <- random/hex 32
   time <- now
   let digest = digest-of token
   _ <-? run db (add-attempt (AddAttemptParams
-    { digest, step = account-attempt-step.asking, account, details = attempts/as-details attempt, ends = after for-step time }))
+    { digest, step = account-attempt-step.asking, account = map (\one -> (person-of one).id) who, details = attempts/as-details attempt, ends = after for-step time }))
   _ <-? continue db digest
   Ok token
 
@@ -454,22 +473,23 @@ ways db account = do
   others <-? query db (atproto-accounts account)
   Ok (Ways { passkeys = known, has-password = count > 0, atproto = others })
 
-remove-passkey: Db r -> (days: I64) -> Id Account -> (id: String) -> [IO, STM] Result Failure Tokens
-remove-passkey db days account id = without-one db days account (forget-passkey (ForgetPasskeyParams { id, account }))
+remove-passkey: Db r -> (days: I64) -> Confirmed -> (id: String) -> [IO, STM] Result Failure Tokens
+remove-passkey db days who id = without-one db days who (\account -> forget-passkey (ForgetPasskeyParams { id, account }))
 
-remove-password: Db r -> (days: I64) -> Id Account -> [IO, STM] Result Failure Tokens
-remove-password db days account = without-one db days account (forget-password account)
+remove-password: Db r -> (days: I64) -> Confirmed -> [IO, STM] Result Failure Tokens
+remove-password db days who = without-one db days who forget-password
 
-remove-atproto: Db r -> (days: I64) -> Id Account -> (did: String) -> [IO, STM] Result Failure Tokens
-remove-atproto db days account did = without-one db days account (forget-atproto (ForgetAtprotoParams { did, account }))
+remove-atproto: Db r -> (days: I64) -> Confirmed -> (did: String) -> [IO, STM] Result Failure Tokens
+remove-atproto db days who did = without-one db days who (\account -> forget-atproto (ForgetAtprotoParams { did, account }))
 
 -- | Remove a way to sign in, unless it's the last one, and call `start-over`, because the person
 -- may have lost a device on which they're still signed in.
-without-one: Db r -> (days: I64) -> Id Account -> Command I64 -> [IO, STM] Result Failure Tokens
-without-one db days account removes = transaction db (\_ -> do
-  gone <-? run db removes
+without-one: Db r -> (days: I64) -> Confirmed -> (Id Account -> Command I64) -> [IO, STM] Result Failure Tokens
+without-one db days who removing = transaction db (\_ -> do
+  let account = (person-of who).id
+  gone <-? run db (removing account)
   left <-? ways db account
   case () of
     _ | gone == 0 -> Err NotFound
     _ | is-empty left.passkeys && not left.has-password && is-empty left.atproto -> Err (Rejected "This is the only way to sign in to your account. Add another one first.")
-    _ -> start-over db days account)
+    _ -> start-over db days who)
