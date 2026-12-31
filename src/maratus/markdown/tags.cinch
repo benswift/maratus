@@ -7,6 +7,7 @@ import algebra/semigroup
 import data/bytes as bytes
 import data/hash-map as table
 import data/list (length-nat)
+import data/list as list
 import data/nat as nat
 import data/string as string
 import text/html as html
@@ -351,22 +352,20 @@ line-of tags line = case tags of
   [] -> line
   tag : rest -> if tag.marked < line then tag.extra + line-of rest line else line
 
-#[diverges]
 in-nodes: Tags -> (Nat -> Nat) -> List Node -> Checked (List Node)
 in-nodes tags line nodes = do
-  pieces <-? all-of (map (in-node tags line) nodes)
+  pieces <-? all-of (list/map (\node -> in-node tags line node) nodes)
   nested
     (\tag name given content closed -> Node { line = tag.line, block = Component (Use { name, label = [], given, closed, content }) })
     (\tag text -> Node { line = tag.line, block = Comment text })
     (concat-map identity pieces)
 
-#[diverges]
 in-node: Tags -> (Nat -> Nat) -> Node -> Checked (List (Piece Node))
-in-node tags line node =
+in-node tags line (Node { line = marked, block }) =
   let
-    here = line node.line
+    here = line marked
     as-block = \block -> [Inside (Node { line = here, block })]
-  in case node.block of
+  in case block of
     Paragraph content -> do
       found <-? in-text tags line content
       paragraph here found
@@ -374,7 +373,7 @@ in-node tags line node =
     Code info code -> Ok (as-block (Code (restored tags info) (restored tags code)))
     Quote content -> map (\inside -> as-block (Quote inside)) (in-nodes tags line content)
     Items first tight items -> map (\inside -> as-block (Items first tight inside))
-      (all-of (map (\item -> map (\content -> Item { ..item, content }) (in-nodes tags line item.content)) items))
+      (all-of (list/map (\(Item { task, content }) -> map (\content -> Item { task, content }) (in-nodes tags line content)) items))
     HtmlBlock source -> Ok (if is-closed-off source then as-block (HtmlBlock (restored tags source))
       else map (\piece -> case piece of
         Inside text -> Inside (Node { line = here, block = HtmlBlock text })
@@ -475,21 +474,18 @@ without-blanks pieces = case pieces of
   piece : rest | is-blank piece -> without-blanks rest
   _ -> pieces
 
-#[diverges]
 in-inlines: Tags -> (Nat -> Nat) -> List Inline -> Checked (List Inline)
 in-inlines tags line content = do
   found <-? in-text tags line content
   text-of found
 
-#[diverges]
 in-text: Tags -> (Nat -> Nat) -> List Inline -> Checked (List (Piece Inline))
-in-text tags line content = map (concat-map identity) (all-of (map (in-inline tags line) content))
+in-text tags line content = map (concat-map identity) (all-of (list/map (\inline -> in-inline tags line inline) content))
 
-#[diverges]
 in-inline: Tags -> (Nat -> Nat) -> Inline -> Checked (List (Piece Inline))
 in-inline tags line inline =
   let
-    within = \make content -> map (\inside -> [Inside (make inside)]) (in-inlines tags line content)
+    within = \make -> map (\inside -> [Inside (make inside)])
     leads = \target -> Target { address = restored tags target.address, title = restored tags target.title, line = line target.line }
   in case inline of
     Text text -> Ok (concat-map (\piece -> case piece of
@@ -500,11 +496,11 @@ in-inline tags line inline =
         _ -> [Tagged tag]) (at-marks tags text))
     CodeText code -> Ok [Inside (CodeText (restored tags code))]
     HtmlInline source -> Ok [Inside (HtmlInline (restored tags source))]
-    Emphasis content -> within Emphasis content
-    Strong content -> within Strong content
-    Struck content -> within Struck content
-    Link target content -> within (Link (leads target)) content
-    Image target content -> within (Image (leads target)) content
+    Emphasis content -> within Emphasis (in-inlines tags line content)
+    Strong content -> within Strong (in-inlines tags line content)
+    Struck content -> within Struck (in-inlines tags line content)
+    Link target content -> within (Link (leads target)) (in-inlines tags line content)
+    Image target content -> within (Image (leads target)) (in-inlines tags line content)
     _ -> Ok [Inside inline]
 
 -- | The text between the placeholders, and the tags.

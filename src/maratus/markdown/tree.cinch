@@ -1,6 +1,7 @@
 -- A Markdown document as a tree. It's parsed with `maratus/markdown`, and converted to HTML with
 -- `maratus/markdown/html`. You can customise the pages of a site with functions that change the
 -- tree in between.
+import data/list as list
 import data/string as string
 
 import maratus/html (Html)
@@ -127,34 +128,29 @@ each-block change nodes =
   in changed
 
 -- | The same with a state that is passed from each block to the next, such as a counter.
---
--- These three functions terminate, because each step is for a part of the node.
--- workaround: tree-in-a-list-of-records
-#[diverges]
 carry-blocks: (s -> Node -> (s, List Node)) -> s -> List Node -> (s, List Node)
 carry-blocks change start nodes =
-  let (end, changed) = map-accum (carry-into change) start nodes
-  in (end, concat-map identity changed)
+  let (end, done) = list/foldl (\(before, done) (Node { line, block }) ->
+        let
+          (inside, changed) = carry-within change before block
+          (after, shown) = change inside (Node { line, block = changed })
+        in (after, foldl (flip (:)) done shown)) (start, []) nodes
+  in (end, reverse done)
 
-#[diverges]
-carry-into: (s -> Node -> (s, List Node)) -> s -> Node -> (s, List Node)
-carry-into change before node = case node.block of
+carry-within: (s -> Node -> (s, List Node)) -> s -> Block -> (s, Block)
+carry-within change before block = case block of
   Quote content ->
     let (after, inside) = carry-blocks change before content
-    in change after (Node { line = node.line, block = Quote inside })
+    in (after, Quote inside)
   Items first tight items ->
-    let (after, inside) = map-accum (carry-item change) before items
-    in change after (Node { line = node.line, block = Items first tight inside })
+    let (after, done) = list/foldl (\(before, done) (Item { task, content }) ->
+          let (after, inside) = carry-blocks change before content
+          in (after, Item { task, content = inside } : done)) (before, []) items
+    in (after, Items first tight (reverse done))
   Component use ->
-    let (after, content) = carry-blocks change before use.content
-    in change after (Node { line = node.line, block = Component (Use { ..use, content }) })
-  _ -> change before node
-
-#[diverges]
-carry-item: (s -> Node -> (s, List Node)) -> s -> Item -> (s, Item)
-carry-item change before item =
-  let (after, content) = carry-blocks change before item.content
-  in (after, Item { task = item.task, content })
+    let (after, inside) = carry-blocks change before use.content
+    in (after, Component (Use { ..use, content = inside }))
+  _ -> (before, block)
 
 -- | Change each inline element, starting with the innermost. The result for an element can be
 -- several elements, or none.
