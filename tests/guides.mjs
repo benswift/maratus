@@ -129,6 +129,7 @@ async function serve(line, folder) {
   process.once("exit", stop);
   const gone = new Promise((done) => child.once("exit", done));
   const server = { said: "", stop: () => (stop(), gone) };
+  let late;
   server.address = await new Promise((done, fail) => {
     for (const stream of [child.stdout, child.stderr])
       stream.setEncoding("utf8").on("data", (data) => {
@@ -138,11 +139,11 @@ async function serve(line, folder) {
       });
     child.once("exit", () => fail(new Error(`${line} ended: ${server.said}`)));
     // After an error in the program, `dev` waits until it's corrected.
-    setTimeout(() => {
+    late = setTimeout(() => {
       stop();
       fail(new Error(`no address from ${line} after 4 minutes: ${server.said}`));
-    }, 240_000).unref();
-  });
+    }, 240_000);
+  }).finally(() => clearTimeout(late));
   return server;
 }
 
