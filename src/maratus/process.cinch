@@ -18,7 +18,8 @@ import maratus/memory (
 import maratus/signals (on-ending)
 import maratus/words (without-end)
 
-export Child, start, stop, ended, pause, itself, leave, output-of, output-unless, outputs-of
+export Child, start, start-aside, stop, ended, pause, itself, leave, output-of, output-unless,
+  outputs-of
 
 -- | A program that was started.
 data Child = {
@@ -162,6 +163,35 @@ prim pass-on-address: I64 -> [IO] I64
     %address = ptrtoint ptr @maratus_process_pass_on to i64
     ret i64 %address
   } uses (maratus_process_pass_on: I32 -> Unit)
+
+-- | Start a program that ends by itself, and don't wait for it. The result is `False` if it can't be
+-- started, or if 16 programs that were started with this function are still running.
+start-aside: List String -> [IO] Bool
+start-aside words = do
+  places <- kept 24 (wrapping-mul-i64 8 most-aside)
+  at <- vacancy places most-aside
+  if at < 0 then False else do
+      child <- start "" words
+      case child of
+        None -> False
+        Some one -> do
+          _ <- set-word places at (wrapping-i32-to-i64 one.number)
+          True
+
+most-aside: I64
+most-aside = 16
+
+-- | The offset of a free place among the first `first` ones, or a negative number. The system keeps
+-- an entry for each program that has ended until its exit status is read, which is also done here.
+vacancy: (places: I64) -> (first: I64) -> [IO] I64
+vacancy places first = if first > 0 then do
+    let at = wrapping-mul-i64 8 (wrapping-sub-i64 first 1)
+    number <- word-at places at
+    outcome <- (if number == 0 then Some 0 else ended (Child { number = wrapping-i64-to-i32 number, group = False }))
+    _ <- (if is-some outcome then set-word places at 0 else 0)
+    others <- vacancy places (wrapping-sub-i64 first 1)
+    if is-some outcome then at else others
+  else -1
 
 -- | Send a signal to a program to end it, and wait until it has ended. After three seconds, it's
 -- killed.
