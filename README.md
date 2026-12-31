@@ -12,7 +12,7 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
   statements
 - lists and forms that are generated from a declaration of the labels,
   relationships and permissions of a table
-- accounts with passkeys, passwords and single-use links
+- accounts with passkeys, passwords, atproto (Bluesky) logins and single-use links
 
 Maratus is experimental, and there is no release yet. Cinch changes daily, so
 each version of Maratus is pinned to a single revision of the compiler, and

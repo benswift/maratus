@@ -1,7 +1,8 @@
 # Accounts
 
-People sign in with a passkey, a password, or a single-use link. The pages for
-this are part of Maratus, the sessions are stored in the database of the
+People sign in with a passkey, a password, or a single-use link, and optionally
+with an [atproto account](#atproto-accounts) such as one of Bluesky. The pages
+for this are part of Maratus, the sessions are stored in the database of the
 application, and the current user is passed to your code.
 
 ```sh
@@ -193,6 +194,65 @@ Match a public page before the call of `signed-in`:
 If a public page depends on who is looking at it, `who members db request`
 returns the person, or `None`.
 
+## Atproto accounts
+
+People can also sign in with an account in the
+[AT Protocol](https://atproto.com), such as one of Bluesky. They enter their
+handle, and then sign in on the server of that account. To add this, set
+`atproto` in `src/members.cinch`. The string is the name of your application,
+which is displayed to people when they sign in. In `src/main.cinch`, import
+another version of `start`:
+
+```diff title="src/members.cinch"
+-import maratus/accounts (Accounts, accounts, link-button)
++import maratus/accounts (Accounts, accounts, atproto, link-button)
+…
+-members = Accounts { ..accounts member, may-invite = is-admin }
++members = Accounts { ..accounts member, may-invite = is-admin, atproto = Some (atproto "Canteen") }
+```
+
+```diff title="src/main.cinch"
+-import maratus/accounts (start)
++import maratus/accounts/atproto (start)
+```
+
+There is then a form for the handle at `/sign-in`, and a section at `/account`
+where people add their atproto account. Until somebody has added it, they can't
+sign in with it.
+
+To create an account for everybody who signs in for the first time, pass a
+statement that returns the ID of the new account to `open-to-all`:
+
+```sql skip
+-- name: join
+-- open: account
+INSERT INTO account (name, email) VALUES (:name, :email) RETURNING id;
+```
+
+```cinch skip
+everyone: Atproto
+everyone = atproto "Canteen" |> open-to-all (\one -> join (JoinParams { name = one.name, email = one.email }))
+```
+
+`one.name` is the handle, and `one.did` is the permanent ID of the atproto
+account. The email address isn't known, so `one.email` is a placeholder that
+ends with `.invalid`. It isn't displayed at `/account`, but in your own list of
+accounts.
+
+An atproto account is identified by its permanent ID, so people can still sign
+in after they have changed their handle. The application only finds out who
+somebody is. It can't read or post anything, and no access token is stored.
+
+Requests to other servers are sent by a separate process of the same program,
+because no other request can be handled while a function is waiting. It ends
+after 20 seconds at the latest, and at most 16 of them run at the same time.
+
+During development, `http://localhost:4000` works without any registration if
+the server of the account supports it, which is optional in the specification.
+On a server, the metadata of the application is at
+`/sign-in/atproto/client.json`. It has to be publicly available over HTTPS, so
+don't put the site behind another login.
+
 ## Tests
 
 In a [story](testing.md#stories), people sign in with a link as they do in a
@@ -336,5 +396,11 @@ domain, people need a new link.
   seconds, because no other request can be handled while a password is hashed.
   Somebody who guesses can therefore block passwords for others, but not
   passkeys or links.
+- **Atproto accounts**: the OAuth profile of the specification is implemented,
+  with pushed requests, PKCE and DPoP. A handle is only accepted if it's also in
+  the public document of the account. Requests are only sent to public addresses
+  over HTTPS. The handles that people enter are sent to the DNS service of
+  Cloudflare, or to another one with the same API, which is in the field
+  `settings` of `Atproto`.
 - **Unknown email addresses**: the response is the same as for a wrong password,
   after the same time.
