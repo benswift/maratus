@@ -1,0 +1,196 @@
+-- Attempts to sign in with an atproto account: their state, and the description of this application
+-- for the servers of these accounts. The steps are in `maratus/accounts/atproto`.
+--
+-- Other servers can be slow, and no other request is handled while a function is running. The steps
+-- with requests to them are therefore run by a separate process of the same program, with a time
+-- limit. The state between the steps is stored in the database.
+import algebra/semigroup
+import data/json (JBool, JStr, Json)
+import data/list (last)
+import data/string as string
+import text/json as json
+import text/parse (Failed, Parsed)
+import text/scan as scan
+import text/uri (encode)
+
+import maratus/json (listed, object, text-in)
+import maratus/memory (set-word, shared, word-at)
+import maratus/process (itself, start-aside)
+import maratus/terminal (arguments)
+import maratus/words (after, all-bytes, replace, split, without-start)
+
+export Settings (..), usual, Attempt (..), begun, failed-with, as-details, from-details, parsed
+export handle-in, is-host, no-answer, client-id, return-address, client-metadata
+export setting, allow, continue
+
+-- | The services with which an account is found.
+data Settings = {
+  -- | The address of a DNS service with JSON over HTTPS. It receives the handles of the people who
+  -- sign in.
+  dns: String,
+  -- | The address of the directory for DIDs that start with `did:plc:`.
+  directory: String,
+  -- | Whether servers on this computer can be used, which is only for tests.
+  near: Bool,
+}
+
+usual: Settings
+usual = Settings { dns = "https://cloudflare-dns.com/dns-query", directory = "https://plc.directory", near = False }
+
+-- | Everything that is known about an attempt to sign in.
+data Attempt = {
+  -- | The handle that somebody has entered.
+  called: String,
+  -- | The origin of this application.
+  origin: String,
+  -- | The address to which the person is redirected at the end.
+  to: String,
+  settings: Settings,
+  did: String,
+  -- | The server on which the person signs in, and its address for the second step.
+  issuer: String,
+  tokens-at: String,
+  -- | The address to which the person is redirected for signing in.
+  page: String,
+  -- | A random value that is returned with the code. It's how the response is matched to this
+  -- attempt.
+  state: String,
+  -- | A random value of which the server first only receives the digest. The code can't be used
+  -- without it.
+  verifier: String,
+  -- | The private key with which the requests of this attempt are signed.
+  key: String,
+  -- | Whether the person was redirected there already.
+  gone: Bool,
+  code: String,
+  -- | A message for the person if the attempt has failed.
+  problem: String,
+}
+
+begun: Settings -> (called: String) -> (origin: String) -> (to: String) -> Attempt
+begun settings called origin to = Attempt
+  { called, origin, to, settings, did = "", issuer = "", tokens-at = "", page = "", state = "", verifier = "", key = "", gone = False, code = "", problem = "" }
+
+failed-with: (problem: String) -> Attempt -> Attempt
+failed-with problem attempt = Attempt { ..attempt, problem }
+
+as-details: Attempt -> String
+as-details attempt = json/print (object (map (\(name, text) -> (name, JStr text))
+  [("called", attempt.called), ("origin", attempt.origin), ("to", attempt.to)
+  , ("dns", attempt.settings.dns), ("directory", attempt.settings.directory), ("near", if attempt.settings.near then "yes" else "")
+  , ("did", attempt.did), ("issuer", attempt.issuer), ("tokens-at", attempt.tokens-at), ("page", attempt.page)
+  , ("state", attempt.state), ("verifier", attempt.verifier), ("key", attempt.key), ("gone", if attempt.gone then "yes" else ""), ("code", attempt.code), ("problem", attempt.problem)
+  ]))
+
+from-details: String -> Attempt
+from-details details =
+  let
+    all = maybe (JBool False) identity (parsed (string/to-bytes details))
+    text = \name -> text-in name all
+  in Attempt
+    { called = text "called", origin = text "origin", to = text "to"
+    , settings = Settings { dns = text "dns", directory = text "directory", near = text "near" == "yes" }
+    , did = text "did", issuer = text "issuer", tokens-at = text "tokens-at", page = text "page"
+    , state = text "state", verifier = text "verifier", key = text "key", gone = text "gone" == "yes", code = text "code", problem = text "problem"
+    }
+
+parsed: Bytes -> Option Json
+parsed text = case json/parse-json "a response" text of
+  Parsed value _ -> Some value
+  Failed _ -> None
+
+-- | The handle that somebody has entered, in lower case, or `None` if it can't be one.
+handle-in: String -> Option String
+handle-in text =
+  let
+    plain = scan/string-downcase-ascii (replace " " "" text)
+    called = maybe plain identity (without-start "@" plain)
+    reserved = [".alt", ".arpa", ".example", ".internal", ".invalid", ".local", ".localhost", ".onion", ".test"]
+  in if is-host called && not (any (\end -> scan/string-ends-with end called) reserved) then Some called else None
+
+-- | Whether this is a complete domain name, such as `example.org`, in lower case.
+is-host: String -> Bool
+is-host name =
+  let labels = split "." name
+  in string/byte-length name <= 253 && not (is-empty (drop 1 labels)) && all is-label labels
+    && not (starts-with-digit (maybe "" identity (last labels)))
+
+is-label: String -> Bool
+is-label label =
+  label /= "" && string/byte-length label <= 63 && all-bytes is-name-byte label && not (scan/string-starts-with "-" label)
+  && not (scan/string-ends-with "-" label)
+
+is-name-byte: Nat -> Bool
+is-name-byte one = (one >= 97 && one <= 122) || (one >= 48 && one <= 57) || one == 45
+
+starts-with-digit: String -> Bool
+starts-with-digit text = all-bytes (\one -> one >= 48 && one <= 57) (string/slice text 0 1)
+
+-- | The message if a server has responded wrongly or not at all. The details are logged.
+no-answer: String
+no-answer = "The server of your account didn't respond as expected. Try again, or sign in another way."
+
+-- The application as a client of these servers
+
+return-path: String
+return-path = "/sign-in/atproto/return"
+
+metadata-path: String
+metadata-path = "/sign-in/atproto/client.json"
+
+-- | The ID of this application is the address of its metadata. For a server on this computer, which
+-- others can't reach, there is a special ID in the specification.
+client-id: (origin: String) -> String
+client-id origin = if scan/string-starts-with "https://" origin then origin <> metadata-path else
+  string/concat-all ["http://localhost?redirect_uri=", encode (return-address origin), "&scope=atproto"]
+
+-- | With the special ID, the IP address has to be used here instead of `localhost`.
+return-address: (origin: String) -> String
+return-address origin = if scan/string-starts-with "https://" origin then origin <> return-path else
+  let
+    host = maybe "" identity (after "://" origin)
+    port = maybe "" (\one -> ":" <> one) (after ":" (maybe host identity (after "]" host)))
+  in string/concat-all ["http://127.0.0.1", port, return-path]
+
+client-metadata: (name: String) -> (origin: String) -> Json
+client-metadata name origin = object
+  [("client_id", JStr (client-id origin))
+  , ("client_name", JStr name)
+  , ("client_uri", JStr origin)
+  , ("application_type", JStr "web")
+  , ("redirect_uris", listed [JStr (return-address origin)])
+  , ("grant_types", listed [JStr "authorization_code"])
+  , ("response_types", listed [JStr "code"])
+  , ("scope", JStr "atproto")
+  , ("token_endpoint_auth_method", JStr "none")
+  , ("dpop_bound_access_tokens", JBool True)
+  ]
+
+-- The separate process
+
+-- | The environment variable with the digest of the attempt.
+setting: String
+setting = "MARATUS_ATTEMPT"
+
+-- | Allow that this program is started again for the steps of an attempt. Without `start` in
+-- `maratus/accounts/atproto`, the attempt would be ignored there, and the program would do
+-- something else.
+allow: [IO] Unit
+allow = do
+  place <- shared 32
+  _ <- set-word place 0 1
+  ()
+
+-- | Start this program again, with the same arguments, for the next step of the attempt with this
+-- digest. The result is `None` if it isn't allowed, and `Some False` if there are too many already.
+continue: (digest: String) -> [IO] Option Bool
+continue digest = do
+  place <- shared 32
+  allowed <- word-at place 0
+  program <- itself
+  words <- arguments
+  case program of
+    Some path | allowed == 1 -> do
+      begun <- start-aside ("env" : (setting <> "=" <> digest) : path : words)
+      Some begun
+    _ -> None

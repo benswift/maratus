@@ -16,13 +16,15 @@ import text/time/iso as iso
 import text/time/strtime (broken-down-from-timestamp-utc, strftime)
 import text/uri (encode)
 
+import maratus/accounts/attempt as at
 import maratus/accounts/passkey (domain, id-in)
 import maratus/accounts/password (shortest)
-import maratus/accounts/schema (Account, account-token-kind)
+import maratus/accounts/schema (Account, account-attempt-step, account-token-kind)
 import maratus/accounts/store (
-  PasskeysRow, PersonRow, Tokens, about, add, choose-password, end, follow, holder-of, link,
-  remove-passkey, remove-password, start-over, tidy, to-add-passkey, to-sign-in, unless-known, ways,
-  with-passkey, with-password
+  Atproto, AtprotoAccountsRow, PasskeysRow, PersonRow, Tokens, about, add, attempt-of,
+  begin-attempt, choose-password, end, finish, follow, has-mailbox, holder-of, link, remove-atproto,
+  remove-passkey, remove-password, returned, sent-away, start-over, tidy, to-add-passkey,
+  to-sign-in, unless-known, ways, with-passkey, with-password
 )
 import maratus/addresses (is-local, is-near)
 import maratus/data (Db, Failure, Id, NotFound, Rejected, id-from, id-text)
@@ -50,6 +52,8 @@ data Asked (r: Region) = {
   holder: Option (Id Account),
   -- | Whether this person can create links for others.
   may-invite: Bool,
+  -- | The settings for signing in with an atproto account, if that's possible.
+  atproto: Option Atproto,
 }
 
 -- | Whether this is the address of one of these pages.
@@ -74,15 +78,21 @@ answer-to: Asked r -> (path: List String) -> [IO, STM] Result Failure Answer
 answer-to asked path = case (http/req-method asked.request, path) of
   ("GET", ["sign-in"]) ->
     let to = wanted-in (asked-for asked "to")
-    in Ok (if is-some asked.holder && not (is-guarded to) then Reply (redirect to) else sign-in-page asked 200 Quiet "")
+    in Ok (if is-some asked.holder && not (is-guarded to) then Reply (redirect to) else sign-in-page asked 200 Quiet nothing-yet)
   ("POST", ["sign-in"]) -> signing-in asked
   ("POST", ["sign-in", "options"]) -> with-origin asked (\origin -> options (to-sign-in asked.db origin))
+  ("POST", ["sign-in", "atproto"]) -> asking asked None
+  ("GET", ["sign-in", "atproto"]) -> attempt-page asked
+  ("GET", ["sign-in", "atproto", "return"]) -> coming-back asked
+  ("GET", ["sign-in", "atproto", "client.json"]) -> case (asked.atproto, origin-of asked.request) of
+    (Some offered, Some origin) -> options (Ok (at/client-metadata offered.name origin))
+    _ -> Err NotFound
   ("GET", ["sign-in", token]) -> link-page asked token
   ("POST", ["sign-in", token]) -> following asked token
   ("POST", ["sign-out"]) -> signing-out asked
   ("GET", ["account"]) -> do
     person <-? recent asked
-    account-page asked person 200 (done-text (asked-for asked "did")) (asked-for asked "gone")
+    account-page asked person 200 (done-text (asked-for asked "did")) (asked-for asked "gone") ""
   ("POST", ["account", "passkeys"]) -> changed asked "passkey" (\person origin -> do
     _ <-? add asked.db origin person.id (given asked "answer")
     Ok asked.tokens)
@@ -92,6 +102,10 @@ answer-to asked path = case (http/req-method asked.request, path) of
   ("POST", ["account", "passkeys", id, "remove"]) -> changed asked ("no-passkey&gone=" <> encode id) (\person _ -> remove-passkey asked.db asked.days person.id id)
   ("POST", ["account", "password"]) -> changed asked "password" (\person origin -> choose-password asked.db (domain origin) asked.days person (given asked "password"))
   ("POST", ["account", "password", "remove"]) -> changed asked "no-password" (\person _ -> remove-password asked.db asked.days person.id)
+  ("POST", ["account", "atproto"]) -> do
+    person <-? recent asked
+    asking asked (Some person)
+  ("POST", ["account", "atproto", did, "remove"]) -> changed asked "no-atproto" (\person _ -> remove-atproto asked.db asked.days person.id did)
   ("POST", ["account", "others"]) -> changed asked "others" (\person _ -> start-over asked.db asked.days person.id)
   ("GET", ["account", "links", id]) -> invitation asked id
   ("POST", ["account", "links", id]) -> inviting asked id
@@ -178,25 +192,28 @@ options found = map (\one -> Reply (http/resp-with-header (http/response-bytes 2
 -- accepted by browsers over HTTPS and from this exact host, so it can't be set by another site. It
 -- isn't accepted from `http://localhost`.
 tokens-in: WireRequest -> Tokens
-tokens-in request =
-  let
-    value = \name -> maybe "" cookie/value (http/req-cookie request name)
-    token = \name -> case value ("__Host-" <> name) of
-      "" | is-near (http/req-host request) -> value name
-      found -> found
-  in Tokens { session = token "session", recent = token "session-recent" }
+tokens-in request = Tokens { session = token-in request "session", recent = token-in request "session-recent" }
+
+token-in: WireRequest -> (name: String) -> String
+token-in request name =
+  let value = \one -> maybe "" cookie/value (http/req-cookie request one)
+  in case value ("__Host-" <> name) of
+    "" | is-near (http/req-host request) -> value name
+    found -> found
 
 -- | Set the cookies with these tokens. For an empty string, the cookie is deleted.
 with-tokens: (days: I64) -> (origin: String) -> Tokens -> WireResponse -> WireResponse
 with-tokens days origin tokens response =
-  let
-    is-safe = scan/string-starts-with "https://" origin
-    line = \name token seconds -> string/concat-all
-      [ if is-safe then "__Host-" else "", name, "=", token, if is-safe then "; Secure" else ""
-      , "; Path=/; HttpOnly; SameSite=Lax; Max-Age=", string/from-i64 (if token == "" then 0 else seconds)
-      ]
-    session = http/resp-with-header response "Set-Cookie" (line "session" tokens.session (wrapping-mul-i64 days 86400))
-  in http/resp-add-header session "Set-Cookie" (line "session-recent" tokens.recent 1200)
+  let session = http/resp-with-header response "Set-Cookie" (cookie-line origin "session" tokens.session (wrapping-mul-i64 days 86400))
+  in http/resp-add-header session "Set-Cookie" (cookie-line origin "session-recent" tokens.recent 1200)
+
+cookie-line: (origin: String) -> (name: String) -> (token: String) -> (seconds: I64) -> String
+cookie-line origin name token seconds =
+  let is-safe = scan/string-starts-with "https://" origin
+  in string/concat-all
+    [ if is-safe then "__Host-" else "", name, "=", token, if is-safe then "; Secure" else ""
+    , "; Path=/; HttpOnly; SameSite=Lax; Max-Age=", string/from-i64 (if token == "" then 0 else seconds)
+    ]
 
 -- | Redirect somebody who has just signed in.
 signed-in-as: (days: I64) -> (origin: String) -> Tokens -> (to: String) -> Answer
@@ -216,19 +233,31 @@ signing-in asked = with-origin asked (\origin -> do
     else with-password asked.db asked.days asked.tokens (given asked "email") (given asked "password"))
   case outcome of
     Ok tokens -> Ok (signed-in-as asked.days origin tokens (wanted-in (given asked "to")))
-    Err (Rejected why) -> Ok (sign-in-page asked 422 (Bad why) "")
-    Err NotFound -> Ok (sign-in-page asked 404 (Bad "This passkey isn't in your account any more. Use another one, or a password.") (id-in answer))
+    Err (Rejected why) -> Ok (sign-in-page asked 422 (Bad why) nothing-yet)
+    Err NotFound -> Ok (sign-in-page asked 404 (Bad "This passkey isn't in your account any more. Use another one, or a password.") (Entered { ..nothing-yet, unknown = id-in answer }))
     Err why -> Err why)
 
--- | `unknown` is the ID of a passkey that can be removed from the browser.
-sign-in-page: Asked r -> (status: Nat) -> Notice -> (unknown: String) -> Answer
-sign-in-page asked status notice unknown =
-  let to = wanted-in (case given asked "to" of
-        "" -> asked-for asked "to"
-        posted -> posted)
+-- | What is already known when the page for signing in is displayed.
+data Entered = {
+  -- | The ID of a passkey that can be removed from the browser.
+  unknown: String,
+  -- | The handle of an atproto account.
+  called: String,
+  -- | The address to which the person is redirected afterwards, if it isn't in the request.
+  to: String,
+}
+
+nothing-yet: Entered
+nothing-yet = Entered { unknown = "", called = "", to = "" }
+
+sign-in-page: Asked r -> (status: Nat) -> Notice -> Entered -> Answer
+sign-in-page asked status notice entered =
+  let to = wanted-in (case filter (_ /= "") [entered.to, given asked "to", asked-for asked "to"] of
+        one : _ -> one
+        [] -> "")
   in with-page asked status "Sign in" notice html!{
     @if {is-some asked.holder && is-guarded to} {<p>Sign in again to see or change how you do that.</p>}
-    <form method="post" action="/sign-in" data-passkey="/sign-in/options" data-unknown={unknown} data-needs-script>
+    <form method="post" action="/sign-in" data-passkey="/sign-in/options" data-unknown={entered.unknown} data-needs-script>
       <input type="hidden" name="to" value={to}>
       <input type="hidden" name="answer">
       <button class="main">Sign in with a passkey</button>
@@ -249,8 +278,118 @@ sign-in-page asked status notice unknown =
       </div>
       <p class="buttons"><button>Sign in</button></p>
     </form>
+    @if {is-some asked.atproto} {
+      <form method="post" action="/sign-in/atproto" class="edit">
+        <input type="hidden" name="to" value={to}>
+        {called-field entered.called}
+        <p class="buttons"><button>Sign in with atproto</button></p>
+      </form>
+    }
     <p class="quiet">If you can't sign in, ask for a link. It can be used once, and then you can add a passkey or a password.</p>
   }
+
+-- Atproto accounts
+
+called-help: String
+called-help = "Such as ada.bsky.social. You sign in on the server of that account."
+
+called-field: (called: String) -> Html
+called-field called = html!{
+  <div class="field">
+    <div class="name"><label for="called">Bluesky or other atproto handle</label></div>
+    <div class="value">
+      <input id="called" name="called" value={called} autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="called-help" required>
+      <p class="help" id="called-help">{called-help}</p>
+    </div>
+  </div>
+}
+
+-- | Start an attempt to sign in, or to add an atproto account to the account of `person`.
+asking: Asked r -> (person: Option PersonRow) -> [IO, STM] Result Failure Answer
+asking asked person = with-origin asked (\origin -> case asked.atproto of
+  None -> Err NotFound
+  Some offered -> do
+    let
+      entered = given asked "called"
+      failed = \why -> not-signed-in asked person why (Entered { ..nothing-yet, called = entered })
+    case at/handle-in entered of
+      None -> failed "This isn't a complete handle. It has at least one dot, as in ada.bsky.social."
+      Some called -> do
+        begun <- begin-attempt asked.db (map (\one -> one.id) person) (at/begun offered.settings called origin (wanted-in (given asked "to")))
+        case begun of
+          Ok token -> Ok (Reply (http/resp-with-header (redirect "/sign-in/atproto") "Set-Cookie" (cookie-line origin "attempt" token 900)))
+          Err (Rejected why) -> failed why
+          Err why -> Err why)
+
+-- | The page from which the attempt was started, with an error message.
+not-signed-in: Asked r -> (person: Option PersonRow) -> (why: String) -> Entered -> [IO, STM] Result Failure Answer
+not-signed-in asked person why entered = case person of
+  Some one -> account-page asked one 422 (Bad why) nothing-yet.unknown entered.called
+  None -> Ok (sign-in-page asked 422 (Bad why) entered)
+
+-- | The page for the attempt that belongs to this browser. It's loaded again every second while the
+-- separate process is waiting for a response. After that, the person is redirected.
+attempt-page: Asked r -> [IO, STM] Result Failure Answer
+attempt-page asked = with-origin asked (\origin -> do
+  let token = token-in asked.request "attempt"
+  found <-? attempt-of asked.db token
+  case (asked.atproto, found) of
+    (None, _) -> Err NotFound
+    (_, None) -> Ok (sign-in-page asked 422 (Bad "That took too long. Try again.") nothing-yet)
+    (Some offered, Some one) -> do
+      let
+        attempt = at/from-details one.details
+        failed = \why -> do
+          person <-? (case one.account-id of
+            Some _ -> map Some (recent asked)
+            None -> Ok None)
+          not-signed-in asked person why (Entered { ..nothing-yet, called = attempt.called, to = attempt.to })
+      case () of
+        _ | one.step == account-attempt-step.failed -> failed attempt.problem
+        _ | one.step == account-attempt-step.proved -> do
+          outcome <- finish asked.db offered asked.days asked.tokens asked.holder token one
+          case outcome of
+            Ok tokens -> Ok (without-attempt origin (signed-in-as asked.days origin tokens (if is-some one.account-id then "/account?did=atproto" else wanted-in attempt.to)))
+            Err (Rejected why) -> failed why
+            Err why -> Err why
+        -- They have come back with the button of the browser.
+        _ | one.step == account-attempt-step.away && attempt.gone -> Ok (Reply (redirect (if is-some one.account-id then "/account" else "/sign-in?to=" <> encode attempt.to)))
+        _ | one.step == account-attempt-step.away -> do
+          _ <-? sent-away asked.db token attempt
+          Ok (Reply (redirect attempt.page))
+        _ -> Ok (with-header "Refresh" "1" (with-page asked 200 "Signing in" Quiet html!{
+          <p role="status">Waiting for the server of {attempt.called}…</p>
+          <p><a href="/sign-in/atproto">Check again</a></p>
+        })))
+
+with-header: (name: String) -> (value: String) -> Answer -> Answer
+with-header name value given-answer = case given-answer of
+  Reply response -> Reply (http/resp-with-header response name value)
+  other -> other
+
+without-attempt: (origin: String) -> Answer -> Answer
+without-attempt origin given-answer = case given-answer of
+  Reply response -> Reply (http/resp-add-header response "Set-Cookie" (cookie-line origin "attempt" "" 0))
+  other -> other
+
+-- | The address to which people are redirected by the server of their atproto account.
+coming-back: Asked r -> [IO, STM] Result Failure Answer
+coming-back asked = do
+  let
+    token = token-in asked.request "attempt"
+    host = http/req-host asked.request
+  case () of
+    _ | is-none asked.atproto -> Err NotFound
+    -- With a server on this computer, the redirect has to be to this IP address, but the person was
+    -- probably at `localhost`, which has other cookies.
+    _ | token == "" && scan/string-starts-with "127.0.0.1" host ->
+      Ok (Reply (redirect (string/concat-all ["http://localhost", string/slice host 9 (string/length host), http/req-request-uri asked.request])))
+    _ -> do
+      outcome <- returned asked.db token (asked-for asked "state") (asked-for asked "iss") (asked-for asked "code") (asked-for asked "error")
+      case outcome of
+        Ok _ -> Ok (Reply (redirect "/sign-in/atproto"))
+        Err (Rejected why) -> Ok (sign-in-page asked 422 (Bad why) nothing-yet)
+        Err why -> Err why
 
 signing-out: Asked r -> [IO, STM] Result Failure Answer
 signing-out asked = do
@@ -283,7 +422,7 @@ following asked token = with-origin asked (\origin -> do
     None -> Ok (dead-link asked)
     Some (tokens, account) -> do
       has <-? ways asked.db account
-      Ok (signed-in-as asked.days origin tokens (if is-empty has.passkeys && not has.has-password then "/account?did=link" else "/")))
+      Ok (signed-in-as asked.days origin tokens (if is-empty has.passkeys && not has.has-password && is-empty has.atproto then "/account?did=link" else "/")))
 
 dead-link: Asked r -> Answer
 dead-link asked = with-page asked 404 "This link isn't valid any more" Quiet html!{
@@ -334,7 +473,7 @@ changed asked doing change = with-origin asked (\origin -> do
   case outcome of
     Ok tokens -> Ok (Telling [news-for person.id] (with-tokens asked.days origin tokens (redirect ("/account?did=" <> doing))))
     -- The passkey has already been created in the browser, although it isn't in the account.
-    Err (Rejected why) -> account-page asked person 422 (Bad why) (id-in (given asked "answer"))
+    Err (Rejected why) -> account-page asked person 422 (Bad why) (id-in (given asked "answer")) ""
     Err why -> Err why)
 
 done-text: (did: String) -> Notice
@@ -344,17 +483,19 @@ done-text did = case did of
   "no-passkey" -> Good "The passkey is removed, and you're signed out everywhere else."
   "password" -> Good "The new password is saved, and you're signed out everywhere else."
   "no-password" -> Good "The password is removed, and you're signed out everywhere else."
+  "atproto" -> Good "You can sign in with this atproto account from now on."
+  "no-atproto" -> Good "The atproto account is removed, and you're signed out everywhere else."
   "others" -> Good "You're signed out everywhere else."
   _ -> Quiet
 
 -- | `gone` is the ID of a passkey that can be removed from the browser, unless it belongs to an
--- account.
-account-page: Asked r -> PersonRow -> (status: Nat) -> Notice -> (gone: String) -> [IO, STM] Result Failure Answer
-account-page asked person status notice gone = do
+-- account. `called` is a handle that somebody has entered.
+account-page: Asked r -> PersonRow -> (status: Nat) -> Notice -> (gone: String) -> (called: String) -> [IO, STM] Result Failure Answer
+account-page asked person status notice gone called = do
   has <-? ways asked.db person.id
   unknown <-? unless-known asked.db gone
   Ok (with-page asked status "Your account" notice html!{
-    <p>{person.name}, {person.email}</p>
+    <p>{person.name}{if has-mailbox person then ", " <> person.email else ""}</p>
     <section class="linked">
       <h2>Passkeys</h2>
       <div class="text">
@@ -370,7 +511,21 @@ account-page asked person status notice gone = do
         </form>
       </div>
     </section>
-    <section class="linked">
+    @if {is-some asked.atproto || not (is-empty has.atproto)} {
+      <section class="linked">
+        <h2>Atproto accounts</h2>
+        <div class="text">
+          @if {not (is-empty has.atproto)} {<form method="post"><ul role="list">{map atproto-item has.atproto}</ul></form>}
+          @if {is-some asked.atproto} {
+            <form method="post" action="/account/atproto">
+              <p class="buttons"><label for="called">Bluesky or other atproto handle</label> <input id="called" name="called" value={called} autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="called-help" required> <button>Add</button></p>
+              <p class="help" id="called-help">{called-help}</p>
+            </form>
+          }
+        </div>
+      </section>
+    }
+    @if {has-mailbox person || has.has-password} {<section class="linked">
       <h2>Password</h2>
       <div class="text">
         <form method="post" action="/account/password">
@@ -381,7 +536,7 @@ account-page asked person status notice gone = do
         </form>
         @if {has.has-password} {<form method="post" action="/account/password/remove"><button>Remove the password</button></form>}
       </div>
-    </section>
+    </section>}
     <section class="linked">
       <h2>Other devices</h2>
       <form method="post" action="/account/others"><button>Sign out everywhere else</button></form>
@@ -396,6 +551,14 @@ passkey-item one = html!{
   </li>
 }
 
+atproto-item: AtprotoAccountsRow -> Html
+atproto-item one = html!{
+  <li>
+    <span id={"atproto-" <> one.did}>{one.name}, added {shown-day one.added-at}{maybe html!{, never used} (\used -> html!{, last used {shown-day used}}) one.used-at}</span>
+    <button formaction={string/concat-all ["/account/atproto/", encode one.did, "/remove"]} aria-describedby={"atproto-" <> one.did}>Remove</button>
+  </li>
+}
+
 -- | If possible, it's displayed in the time zone of the browser.
 shown-day: Timestamp -> Html
 shown-day moment = html!{<time datetime={iso/timestamp-to-string moment}>{maybe "" identity (to-option (strftime "%-d %B %Y" (broken-down-from-timestamp-utc moment)))}</time>}
@@ -407,7 +570,7 @@ known-to-us: PersonRow -> List PasskeysRow -> String
 known-to-us person known = case known of
   one : _ -> json/print (object
     [ ("userId", JStr one.user-handle)
-    , ("name", JStr person.email)
+    , ("name", JStr (if has-mailbox person then person.email else person.name))
     , ("displayName", JStr person.name)
     , ("allAcceptedCredentialIds", listed (map (\each -> JStr each.id) known))
     ])

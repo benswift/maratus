@@ -54,10 +54,10 @@ SELECT id, name, email FROM account WHERE id = :account AND active;
 -- open: account
 SELECT email FROM account WHERE active ORDER BY id LIMIT 1;
 
--- The number of passkeys, passwords and sessions of all accounts
+-- The number of passkeys, passwords, atproto accounts and sessions of all accounts
 -- name: count-ways
--- open: account_token, account_passkey, account_password
-SELECT (SELECT count(*) FROM account_passkey) + (SELECT count(*) FROM account_password)
+-- open: account_token, account_passkey, account_password, account_atproto
+SELECT (SELECT count(*) FROM account_passkey) + (SELECT count(*) FROM account_password) + (SELECT count(*) FROM account_atproto)
     + (SELECT count(*) FROM account_token WHERE kind = 'session' AND ends_at > :now) AS ways;
 
 -- Passkeys
@@ -115,3 +115,49 @@ UPDATE account_password SET failures = 0, next_at = :now WHERE account_id = :acc
 -- name: forget-password
 -- open: account_password
 DELETE FROM account_password WHERE account_id = :account;
+
+-- Atproto accounts
+
+-- name: atproto-accounts
+-- open: account_atproto
+SELECT did, name, added_at, used_at FROM account_atproto WHERE account_id = :account ORDER BY added_at, did;
+
+-- name: known-atproto
+-- open: account, account_atproto
+SELECT account_atproto.account_id, account.active
+FROM account_atproto JOIN account ON account.id = account_atproto.account_id
+WHERE account_atproto.did = :did;
+
+-- name: add-atproto
+-- open: account_atproto
+INSERT INTO account_atproto (did, account_id, name, added_at) VALUES (:did, :account, :name, :now);
+
+-- name: use-atproto
+-- open: account_atproto
+UPDATE account_atproto SET name = :name, used_at = :now WHERE did = :did;
+
+-- name: forget-atproto
+-- open: account_atproto
+DELETE FROM account_atproto WHERE did = :did AND account_id = :account;
+
+-- name: add-attempt
+-- open: account_attempt
+INSERT INTO account_attempt (digest, step, account_id, details, ends_at) VALUES (:digest, :step, :account, :details, :ends);
+
+-- name: attempt-at
+-- open: account_attempt
+SELECT step, account_id, details FROM account_attempt WHERE digest = :digest AND ends_at > :now;
+
+-- Nothing is changed if the attempt isn't at the step `was` any more.
+-- name: move-attempt
+-- open: account_attempt
+UPDATE account_attempt SET step = :step, details = :details, ends_at = :ends WHERE digest = :digest AND step = :was;
+
+-- There is a row for the first call, and none for another one at the same time.
+-- name: take-attempt
+-- open: account_attempt
+DELETE FROM account_attempt WHERE digest = :digest RETURNING digest;
+
+-- name: forget-attempts
+-- open: account_attempt
+DELETE FROM account_attempt WHERE digest IN (SELECT digest FROM account_attempt WHERE ends_at <= :now LIMIT 100);

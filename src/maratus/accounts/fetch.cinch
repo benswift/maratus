@@ -1,0 +1,115 @@
+-- Requests to servers whose addresses come from people, such as the server of an atproto account.
+--
+-- Only `https://` is used. Without further checks, somebody could enter an address of the network
+-- in which this server is running, and other services there would receive requests. The library
+-- only checks the text of an address, and a public name can refer to a private address as well. The
+-- name is therefore looked up here first, and the connection is made to the address that was found,
+-- after the check. Redirects aren't followed.
+import algebra/semigroup
+import crypto/tls (config-client-default, config-with-roots, config-with-server-name)
+import crypto/x509 (CertPool, cert-pool-append-pem, cert-pool-len, cert-pool-new)
+import data/ip-addr (IpAddr, V4Addr, V6Addr, ip-to-string)
+import data/path as path
+import data/string as string
+import effect/env as env
+import effect/fs as fs
+import effect/http as http
+import effect/resolv as resolv
+import effect/tls (IoNet)
+import net/http/client/policy (
+  Url, parse-url, redirect-off, retry-policy-none, ssrf-default, ssrf-policy-allow-loopback
+)
+import text/scan as scan
+
+import maratus/accounts/attempt (is-host)
+import maratus/terminal (log)
+
+export Client, client, send, origin-in
+
+-- | The settings for requests: the certificates of the authorities that are trusted, and whether
+-- servers on this computer can be used as well.
+data Client = { roots: CertPool, near: Bool }
+
+-- | The certificates are read from the file in the environment variable `SSL_CERT_FILE`, or from
+-- the usual files of the system.
+client: (near: Bool) -> [IO] Option Client
+client near = do
+  named <- env/lookup "SSL_CERT_FILE"
+  found <- first-roots (case named of
+    Ok (Some file) -> [file]
+    _ -> ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"])
+  case found of
+    Some roots -> Some (Client { roots, near })
+    None -> do
+      log "There are no certificates of authorities on this computer, so no server can be trusted. Install the package ca-certificates, or set SSL_CERT_FILE"
+      None
+
+first-roots: (files: List String) -> [IO] Option CertPool
+first-roots files = case files of
+  [] -> None
+  file : rest -> do
+    content <- fs/read (path/from-string file)
+    case content of
+      Ok pem ->
+        let (pool, _) = cert-pool-append-pem cert-pool-new pem
+        in if cert-pool-len pool > 0 then Some pool else first-roots rest
+      Err _ -> first-roots rest
+
+-- | Send a request, and return the response with any status. If there is none, the reason is
+-- logged.
+send: Client -> (method: String) -> (address: String) -> List (String, String) -> Option Bytes -> [IO] Option http/Response
+send use method address headers body = case parse-url address of
+  Some url | url.scheme == "https" && (is-host url.host || use.near) -> do
+    found <- resolv/resolve-addresses url.host
+    case found of
+      Ok (first : rest) -> send-to use method url headers body (take 4 (first : rest))
+      _ -> do
+        log ("No address was found for " <> url.host)
+        None
+  _ -> do
+    log ("This isn't a public address with https://: " <> address)
+    None
+
+-- | Try these IP addresses one after the other. IPv6 may not work on this computer, for example.
+send-to: Client -> (method: String) -> Url -> List (String, String) -> Option Bytes -> List IpAddr -> [IO] Option http/Response
+send-to use method url headers body addresses = case addresses of
+  [] -> None
+  address : rest -> do
+    let
+      port = string/from-nat (u16-to-nat url.port)
+      place = string/concat-all ["https://", literal address, ":", port, url.path, url.query]
+      host = if port == "443" then url.host else url.host <> ":" <> port
+    answer <- http/send-url (options-for use url.host) method place (("Host", host) : headers) body
+    case answer of
+      Ok response -> Some response
+      Err (http/TlsError (IoNet _)) | not (is-empty rest) -> send-to use method url headers body rest
+      Err why -> do
+        log (string/concat-all ["The request to ", url.host, " has failed: ", http/render-error why])
+        None
+
+literal: IpAddr -> String
+literal address = case address of
+  V4Addr _ -> ip-to-string address
+  V6Addr _ -> "[" <> ip-to-string address <> "]"
+
+-- | The certificate has to be valid for `host`. All responses here are short documents.
+options-for: Client -> (host: String) -> http/ClientOptions
+options-for use host =
+  let secure = config-with-server-name host (config-with-roots use.roots config-client-default)
+  in http/options-default
+    |> http/options-with-tls secure
+    |> http/options-with-redirect (redirect-off ())
+    |> http/options-with-retry (retry-policy-none ())
+    |> http/options-with-ssrf (if use.near then ssrf-policy-allow-loopback () else ssrf-default ())
+    |> http/options-with-max-bytes 65536
+
+-- | The origin of an address, if this is an `https://` address without a path, such as
+-- `https://example.org`.
+origin-in: (near: Bool) -> (address: String) -> Option String
+origin-in near address = case parse-url address of
+  Some url | url.scheme == "https" && url.query == "" && (is-host (scan/string-downcase-ascii url.host) || (near && url.host == "localhost")) ->
+    let
+      port = string/from-nat (u16-to-nat url.port)
+      origin = "https://" <> url.host <> (if port == "443" then "" else ":" <> port)
+    in if elem address [origin, origin <> "/"] then Some origin else None
+  _ -> None

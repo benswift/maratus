@@ -6,6 +6,9 @@
 -- A test can't wait for two weeks, so with `/later/60`, all times in the database are moved back by
 -- a minute. `/active/3/no` and `/email/3/ada@example.org` are changes that would be made by an
 -- admin on another page. `/tokens` is the number of tokens.
+--
+-- With `--atproto https://localhost:PORT`, people can sign in with an atproto account of the
+-- simulated server at this address. With `--open` as well, an account is created for everybody.
 import algebra/semigroup
 import data/list (length-nat)
 import data/string as string
@@ -14,7 +17,10 @@ import effect/stm (STM)
 import text/http as http
 import text/http (WireRequest)
 
-import maratus/accounts (Accounts, accounts, signed-in, start, visited)
+import maratus/accounts (
+  Accounts, Atproto, Settings, accounts, atproto, open-to-all, signed-in, visited
+)
+import maratus/accounts/atproto (start)
 import maratus/data (Db, Failure, Id, id-from, query, run)
 import maratus/data/open (with-database)
 import maratus/each (each-ok)
@@ -23,22 +29,27 @@ import syntax maratus/html as html
 import maratus/live (NotFound, message, refused, view)
 import maratus/program (asked, finished)
 import maratus/serve (Answer, Live, Reply, Telling, answered, app)
-import maratus/terminal (option)
+import maratus/terminal (Words, has, option)
 import maratus/words (split, whole-number)
 
 import schema
 
 main: [IO, STM] Int
 main = do
-  words <- asked [("database", "sqlite:FILE|postgres:SOCKET")]
-  outcome <- with-database (maybe "sqlite:build/accounts.db" identity (option "database" words)) migrations (\db -> start words db (app (answer db)))
+  words <- asked [("database", "sqlite:FILE|postgres:SOCKET"), ("atproto", "ORIGIN"), ("strict", ""), ("open", "")]
+  outcome <- with-database (maybe "sqlite:build/accounts.db" identity (option "database" words)) migrations (\db -> start words db (app (answer (members words) db)))
   finished outcome
 
-members: Accounts MemberRow
-members = Accounts { ..accounts member, may-invite = \me -> me.role == account-role.admin }
+members: Words -> Accounts MemberRow
+members words =
+  let
+    simulated = \origin -> Atproto { ..atproto "Lunch", settings = Settings { dns = origin <> "/dns", directory = origin <> "/plc", near = not (has "strict" words) } }
+    joining = \one -> join (JoinParams { name = one.name, email = one.email })
+    offered = map (\origin -> if has "open" words then open-to-all joining (simulated origin) else simulated origin) (option "atproto" words)
+  in Accounts { ..accounts member, may-invite = \me -> me.role == account-role.admin, atproto = offered }
 
-answer: Db r -> WireRequest -> [IO, STM] Answer
-answer db request = case split "/" (http/req-path request) of
+answer: Accounts MemberRow -> Db r -> WireRequest -> [IO, STM] Answer
+answer known db request = case split "/" (http/req-path request) of
   ["", "later", seconds] -> do
     outcome <- older db (maybe 0 identity (whole-number seconds))
     done [] outcome
@@ -51,7 +62,7 @@ answer db request = case split "/" (http/req-path request) of
   ["", "email", id, email] -> do
     outcome <- run db (set-email (SetEmailParams { id = maybe (Id 0) identity (id-from id), email }))
     done ["accounts:" <> id] outcome
-  _ -> signed-in members db layout request (\visit me -> case http/req-path request of
+  _ -> signed-in known db layout request (\visit me -> case http/req-path request of
     "/" -> Live (visited visit (\one -> view "Hello" (\_ -> Ok one) show-member)) (layout (Some me))
     _ -> Live (refused NotFound) (layout (Some me)))
 

@@ -72,7 +72,7 @@ run() {
         form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
         accounts) program accounts && node tests/accounts.mjs "$bin/accounts" ;;
-        signing-in) built command && alone sh tests/both.sh accounts node ../signing-in.mjs ;;
+        signing-in) built command && alone sh -c "sh tests/both.sh accounts node ../signing-in.mjs && sh tests/both.sh accounts node ../atproto.mjs" ;;
         passkeys) built command && alone node tests/passkeys.mjs bin/maratus ;;
         story) program story && "$bin/story" ;;
         fields) program fields && alone node tests/fields.mjs "$bin/fields" ;;

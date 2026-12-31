@@ -1,4 +1,5 @@
--- User accounts. People sign in with a passkey, a password, or a link that works once.
+-- User accounts. People sign in with a passkey, a password, an atproto account, or a link that
+-- works once.
 --
 -- The tables for accounts are part of the application's own database, and there is a statement in
 -- the application for looking up a person. The pages at `/sign-in` and `/account` are provided by
@@ -19,14 +20,16 @@ import text/http (WireRequest)
 import text/http as http
 import text/uri (encode)
 
+import maratus/accounts/attempt (Settings)
+import maratus/accounts/attempt as at
 import maratus/accounts/pages (
   Asked, is-own, origin-of, sign-in-first, signed-in-as, tokens-in, wanted-in
 )
 import maratus/accounts/pages as pages
 import maratus/accounts/schema (Account, account-token-kind)
-import maratus/accounts/store (account-called, first-email, holder-of, is-unused)
+import maratus/accounts/store (Atproto, Newcomer, account-called, first-email, holder-of, is-unused)
 import maratus/accounts/store as store
-import maratus/data (Db, Failure, Id, Lookup, Rejected, explain, id-text, query)
+import maratus/data (Command, Db, Failure, Id, Lookup, Rejected, explain, id-text, query)
 import maratus/html
 import syntax maratus/html as html
 import maratus/program as program
@@ -37,6 +40,7 @@ import maratus/terminal (Words, complain, misused, option, say)
 import maratus/words (split, without-end)
 
 export Accounts (..), accounts, signed-in, who
+export Atproto (..), Newcomer (..), Settings (..), atproto, open-to-all
 export begin, Link (..), link, link-button
 export start
 export Visit (..), visited
@@ -52,12 +56,28 @@ data Accounts person = {
   -- | Who can create links for other people. Anybody with a link can sign in with it, so these
   -- people can sign in to any account.
   may-invite: person -> Bool,
+  -- | Whether people can also sign in with an atproto account, such as one of Bluesky, and how.
+  atproto: Option Atproto,
 }
 
 -- | Accounts with this statement for looking up a person. Sessions last for two weeks, and nobody
 -- can create links on a page. Links can still be created with the command `link` of the program.
 accounts: (find: Id a -> Lookup person) -> Accounts person
-accounts find = Accounts { find = \number -> find (Id number), days = 14, may-invite = \_ -> False }
+accounts find = Accounts { find = \number -> find (Id number), days = 14, may-invite = \_ -> False, atproto = None }
+
+-- | Signing in with an atproto account, for people who have added it to their account here. `name`
+-- is the name of this application, which is displayed to them on the server of the account. In
+-- `main`, `start` has to be imported from `maratus/accounts/atproto`.
+atproto: (name: String) -> Atproto
+atproto name = Atproto { name, newcomer = None, settings = at/usual }
+
+-- | The same, but an account is created for everybody who signs in for the first time. `create`
+-- returns the ID of the new account.
+open-to-all: (create: Newcomer -> Command (List (Id a))) -> Atproto -> Atproto
+open-to-all create settings = Atproto { ..settings, newcomer = Some (\one -> map (map number-of) (create one)) }
+
+number-of: Id a -> I64
+number-of id = case id of Id number -> number
 
 -- | The answer for somebody who is signed in. Everybody else is redirected to the page for signing
 -- in. The arguments of the function are the visit for live pages, and the current row of the
@@ -79,6 +99,7 @@ signed-in known db layout request use = do
           { db, request, around = layout person, days = known.days, tokens
           , holder = map (\(account, _) -> account) holder
           , may-invite = maybe False known.may-invite person
+          , atproto = known.atproto
           }) path
         None -> Reply (redirect (sign-in-first request))
         Some (account, me) -> use (Visit

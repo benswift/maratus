@@ -65,3 +65,31 @@ CREATE TABLE account_password (
     failures INTEGER NOT NULL DEFAULT 0,
     next_at INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
+
+-- The atproto accounts with which people sign in, such as those of Bluesky.
+CREATE TABLE account_atproto (
+    -- The permanent ID of the atproto account
+    did TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+    -- The handle at the last use. It can change, and then belong to somebody else.
+    name TEXT NOT NULL,
+    added_at INTEGER NOT NULL,
+    used_at INTEGER
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX account_atproto_account_id_idx ON account_atproto (account_id);
+
+-- Unfinished attempts to sign in with an atproto account. They're deleted after ten minutes.
+CREATE TABLE account_attempt (
+    -- The SHA-256 digest of a random token that is only stored in the browser
+    digest TEXT PRIMARY KEY,
+    step TEXT NOT NULL CONSTRAINT account_attempt_step_check CHECK (step IN ('asking', 'away', 'checking', 'proved', 'failed')),
+    -- The account to which the atproto account will be added, or NULL for signing in
+    account_id INTEGER REFERENCES account (id) ON DELETE CASCADE,
+    -- Everything else that is required for the next step, as JSON
+    details TEXT NOT NULL,
+    ends_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX account_attempt_account_id_idx ON account_attempt (account_id);
+CREATE INDEX account_attempt_ends_at_idx ON account_attempt (ends_at);

@@ -1,5 +1,5 @@
 -- The accounts in the database: sessions, links and challenges that can only be used once,
--- passkeys, and passwords. The tables are in `packages/accounts/migrations`.
+-- passkeys, passwords, and atproto accounts. The tables are in `packages/accounts/migrations`.
 --
 -- Tokens are random, and only the digest of a token is stored in the database. If a failure is
 -- relevant for the person, it's a `Rejected` with a message.
@@ -11,8 +11,9 @@ import data/string as string
 import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-micros)
 import effect/random as random
 import effect/stm (STM)
-import text/scan (string-downcase-ascii)
+import text/scan (string-downcase-ascii, string-ends-with)
 
+import maratus/accounts/attempt as attempts
 import maratus/accounts/passkey (as-text, challenge-for, is-signed, made, shown, to-make, to-show)
 import maratus/accounts/password (fits, hashed, nobodys, weakness)
 import maratus/accounts/schema
@@ -22,11 +23,14 @@ import maratus/data (
 import maratus/data/table (Choice)
 import maratus/terminal (log)
 
-export Account, PersonRow (..), PasskeysRow (..)
-export holder-of, about, account-called, first-email, is-unused
+export Account, PersonRow (..), PasskeysRow (..), AtprotoAccountsRow (..), AttemptAtRow (..)
+export has-mailbox, holder-of, about, account-called, first-email, is-unused
 export Tokens (..), begin, end, start-over, tidy, link, follow
 export to-sign-in, with-passkey, unless-known, with-password
-export Ways (..), ways, to-add-passkey, add, choose-password, remove-passkey, remove-password
+export Ways (..), ways, to-add-passkey, add, choose-password, remove-passkey, remove-password,
+  remove-atproto
+export Atproto (..), Newcomer (..), begin-attempt, attempt-of, sent-away, returned, move, patience,
+  finish
 
 -- Tokens
 
@@ -50,6 +54,8 @@ tidy db = do
   time <- now
   gone <- run db (forget-tokens time)
   ignore gone
+  attempts <- run db (forget-attempts time)
+  ignore attempts
 
 -- | The account to which a token belongs, if it's still valid.
 holder-of: Db r -> Choice AccountTokenKind -> (token: String) -> [IO, STM] Result Failure (Option (Id Account))
@@ -70,6 +76,11 @@ take db kind token = do
 
 about: Db r -> Id Account -> [IO, STM] Result Failure PersonRow
 about db account = query-one db (about-account account)
+
+-- | Whether messages can be sent to the email address of an account. It can end with `.invalid` if
+-- the person has registered with an atproto account, because there is no email address then.
+has-mailbox: PersonRow -> Bool
+has-mailbox person = not (string-ends-with ".invalid" person.email)
 
 -- | The active account with this email address, in upper or lower case.
 account-called: Db r -> (email: String) -> [IO, STM] Result Failure (Option PersonRow)
@@ -203,7 +214,7 @@ to-add-passkey db origin person = do
     whose = maybe (as-text fresh) (\one -> one.user-handle) (head known)
     challenge = challenge-for bytes whose
   _ <-? keep db account-token-kind.challenge (Some person.id) patience challenge
-  Ok (to-make origin challenge whose person.email person.name (map (\one -> one.id) known))
+  Ok (to-make origin challenge whose (if has-mailbox person then person.email else person.name) person.name (map (\one -> one.id) known))
 
 -- | Add the passkey that was created in the browser with these options.
 add: Db r -> (origin: String) -> Id Account -> (answer: String) -> [IO, STM] Result Failure Unit
@@ -305,22 +316,152 @@ choose-password db site days person password = do
     _ <-? run db (set-password (SetPasswordParams { account = person.id, hash }))
     start-over db days person.id)
 
+-- Atproto accounts
+
+-- | The settings for signing in with an atproto account.
+data Atproto = {
+  -- | The name of the application, which is displayed on the server where people sign in.
+  name: String,
+  -- | How to create an account for somebody who has none. With `None`, people first have to add
+  -- their atproto account on the page of an existing account.
+  newcomer: Option (Newcomer -> Command (List I64)),
+  settings: attempts/Settings,
+}
+
+-- | Somebody who has signed in with an atproto account for the first time.
+data Newcomer = {
+  -- | The permanent ID of the atproto account.
+  did: String,
+  -- | The handle, such as `ada.example.org`.
+  name: String,
+  -- | A placeholder, because the email address isn't known. It ends with `.invalid`, so nothing
+  -- can be sent to it.
+  email: String,
+}
+
+-- | The time in seconds for a step that's done by the separate process. It ends earlier than that.
+for-step: I64
+for-step = 30
+
+-- | Start an attempt to sign in, or to add an atproto account to this account, and return the token
+-- for the browser.
+begin-attempt: Db r -> Option (Id Account) -> attempts/Attempt -> [IO, STM] Result Failure String
+begin-attempt db account attempt = do
+  token <- random/hex 32
+  time <- now
+  let digest = digest-of token
+  _ <-? run db (add-attempt (AddAttemptParams
+    { digest, step = account-attempt-step.asking, account, details = attempts/as-details attempt, ends = after for-step time }))
+  _ <-? continue db digest
+  Ok token
+
+continue: Db r -> (digest: String) -> [IO, STM] Result Failure Unit
+continue db digest = do
+  begun <- attempts/continue digest
+  case begun of
+    Some True -> Ok ()
+    Some False -> do
+      _ <-? run db (take-attempt digest)
+      Err (Rejected "Many people are signing in at the moment. Try again in a few seconds.")
+    None -> Err (Fault "For signing in with atproto accounts, `start` has to be imported from maratus/accounts/atproto in src/main.cinch")
+
+-- | The attempt to which a token belongs, unless it has taken too long.
+attempt-of: Db r -> (token: String) -> [IO, STM] Result Failure (Option AttemptAtRow)
+attempt-of db token = if token == "" then Ok None else do
+  time <- now
+  found <-? query db (attempt-at (AttemptAtParams { digest = digest-of token, now = time }))
+  Ok (head found)
+
+-- | Store the next step of an attempt. The result is `False` if somebody else was faster.
+move: Db r -> (digest: String) -> (was: Choice AccountAttemptStep) -> (step: Choice AccountAttemptStep) -> (seconds: I64) -> attempts/Attempt -> [IO, STM] Result Failure Bool
+move db digest was step seconds attempt = do
+  time <- now
+  count <-? run db (move-attempt (MoveAttemptParams { step, details = attempts/as-details attempt, ends = after seconds time, digest, was }))
+  Ok (count == 1)
+
+-- | Note that the person is being redirected to the server of their account.
+sent-away: Db r -> (token: String) -> attempts/Attempt -> [IO, STM] Result Failure Unit
+sent-away db token attempt = do
+  _ <-? move db (digest-of token) account-attempt-step.away account-attempt-step.away patience (attempts/Attempt { ..attempt, gone = True })
+  Ok ()
+
+-- | Continue after the person has come back from that server. `state` and `issuer` are compared with
+-- the attempt, because anybody can create a link to this address. If they're wrong, the attempt
+-- isn't changed.
+returned: Db r -> (token: String) -> (state: String) -> (issuer: String) -> (code: String) -> (error: String) -> [IO, STM] Result Failure Unit
+returned db token state issuer code error = do
+  found <-? attempt-of db token
+  case found of
+    None -> Err too-late
+    Some one -> do
+      let
+        attempt = attempts/from-details one.details
+        digest = digest-of token
+        is-ours = one.step == account-attempt-step.away && state == attempt.state && state /= "" && issuer == attempt.issuer
+      case () of
+        _ | not is-ours -> Err (Rejected "That didn't work. Try again.")
+        _ | error /= "" || code == "" -> do
+          if error == "access_denied" then () else log ("The server " <> attempt.issuer <> " has returned an error: " <> error)
+          let why = if error == "access_denied" then "You've cancelled signing in with " <> attempt.called <> "." else attempts/no-answer
+          _ <-? move db digest one.step account-attempt-step.failed patience (attempts/failed-with why attempt)
+          Ok ()
+        _ -> do
+          is-first <-? move db digest one.step account-attempt-step.checking for-step (attempts/Attempt { ..attempt, code })
+          if is-first then continue db digest else Ok ()
+
+-- | Sign in after an attempt has succeeded, or add the atproto account to the one for which the
+-- attempt was started. `holder` is the account of the current session.
+finish: Db r -> Atproto -> (days: I64) -> (before: Tokens) -> (holder: Option (Id Account)) -> (token: String) -> AttemptAtRow -> [IO, STM] Result Failure Tokens
+finish db offered days before holder token one = do
+  time <- now
+  let attempt = attempts/from-details one.details
+  outcome <- transaction db (\_ -> do
+    taken <-? run db (take-attempt (digest-of token))
+    known <-? query db (known-atproto attempt.did)
+    case (taken, one.account-id, head known) of
+      ([], _, _) -> Err too-late
+      (_, Some account, _) | holder /= Some account -> Err (Rejected "You've signed out in the meantime, so nothing has changed.")
+      (_, Some account, None) -> do
+        _ <-? run db (add-atproto (AddAtprotoParams { did = attempt.did, account, name = attempt.called, now = time }))
+        Ok before
+      (_, Some account, Some owner) ->
+        Err (Rejected (attempt.called <> (if owner.account-id == account then " has already been added." else " belongs to another account here.")))
+      (_, None, Some owner) | not owner.active -> Err (Rejected "Your account isn't active at the moment.")
+      (_, None, Some owner) -> do
+        _ <-? run db (use-atproto (UseAtprotoParams { name = attempt.called, now = Some time, did = attempt.did }))
+        begin db days before owner.account-id
+      (_, None, None) -> case offered.newcomer of
+        None -> Err (Rejected ("No account here belongs to " <> attempt.called <> " yet. Sign in another way first, and add it on the page of your account."))
+        Some create -> do
+          made <-? run db (create (Newcomer { did = attempt.did, name = attempt.called, email = attempt.did <> "@atproto.invalid" }))
+          case made of
+            number : _ -> do
+              person <-? about db (Id number)
+              _ <-? run db (add-atproto (AddAtprotoParams { did = attempt.did, account = person.id, name = attempt.called, now = time }))
+              begin db days before person.id
+            [] -> Err (Rejected "You can't create an account here."))
+  outcome
+
 -- The ways to sign in
 
 -- | The ways to sign in to an account without a link.
-data Ways = { passkeys: List PasskeysRow, has-password: Bool }
+data Ways = { passkeys: List PasskeysRow, has-password: Bool, atproto: List AtprotoAccountsRow }
 
 ways: Db r -> Id Account -> [IO, STM] Result Failure Ways
 ways db account = do
   known <-? query db (passkeys account)
   count <-? query-one db (count-passwords account)
-  Ok (Ways { passkeys = known, has-password = count > 0 })
+  others <-? query db (atproto-accounts account)
+  Ok (Ways { passkeys = known, has-password = count > 0, atproto = others })
 
 remove-passkey: Db r -> (days: I64) -> Id Account -> (id: String) -> [IO, STM] Result Failure Tokens
 remove-passkey db days account id = without-one db days account (forget-passkey (ForgetPasskeyParams { id, account }))
 
 remove-password: Db r -> (days: I64) -> Id Account -> [IO, STM] Result Failure Tokens
 remove-password db days account = without-one db days account (forget-password account)
+
+remove-atproto: Db r -> (days: I64) -> Id Account -> (did: String) -> [IO, STM] Result Failure Tokens
+remove-atproto db days account did = without-one db days account (forget-atproto (ForgetAtprotoParams { did, account }))
 
 -- | Remove a way to sign in, unless it's the last one, and call `start-over`, because the person
 -- may have lost a device on which they're still signed in.
@@ -330,5 +471,5 @@ without-one db days account removes = transaction db (\_ -> do
   left <-? ways db account
   case () of
     _ | gone == 0 -> Err NotFound
-    _ | is-empty left.passkeys && not left.has-password -> Err (Rejected "This is the only way to sign in to your account. Add another one first.")
+    _ | is-empty left.passkeys && not left.has-password && is-empty left.atproto -> Err (Rejected "This is the only way to sign in to your account. Add another one first.")
     _ -> start-over db days account)

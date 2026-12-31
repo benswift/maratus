@@ -25,3 +25,7 @@ SELECT account_id, next_at FROM account_password;
 -- name: move-password
 -- open: account_password
 UPDATE account_password SET next_at = :next WHERE account_id = :account;
+
+-- name: join
+-- open: account
+INSERT INTO account (name, email) VALUES (:name, :email) RETURNING id;

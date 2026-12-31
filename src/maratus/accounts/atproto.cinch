@@ -1,0 +1,316 @@
+-- Signing in with an atproto account, such as one of Bluesky. The specifications:
+-- https://atproto.com/specs/oauth, https://atproto.com/specs/handle and
+-- https://atproto.com/specs/did
+--
+-- An atproto account has a permanent ID, the DID, and a name that can change, the handle. It's on a
+-- server that anybody can run. In the first step here, `ask`, this server is found for a handle,
+-- and it's informed about the attempt. The person then signs in there, and is redirected back with
+-- a code. In the second step, `check`, the server confirms for this code which account it was. The
+-- access that this app also gets in the second step isn't used or stored.
+--
+-- For an application with this way of signing in, import `start` from here instead of from
+-- `maratus/accounts`. The settings are in the field `atproto` of `Accounts`.
+import algebra/semigroup
+import crypto/ecdsa as ecdsa
+import crypto/p256 (
+  PrivateKey, p256-public-key-of, private-key, private-key-bytes, public-key-coordinates
+)
+import data/bytes (sha256-bytes)
+import data/bytes as bytes
+import data/json (JBool, JNum, JStr, Json)
+import data/nat as nat
+import data/string as string
+import data/time/timestamp (to-unix-micros)
+import effect/crypto (p256-generate)
+import effect/env as env
+import effect/http as http
+import effect/random as random
+import effect/stm (STM)
+import text/json as json
+import text/scan as scan
+import text/uri (encode)
+
+import maratus/accounts as accounts
+import maratus/accounts/attempt (
+  Attempt, Settings, allow, client-id, failed-with, from-details, handle-in, is-host, no-answer,
+  parsed, return-address, setting
+)
+import maratus/accounts/fetch (Client, client, origin-in, send)
+import maratus/accounts/passkey (as-text, from-text)
+import maratus/accounts/schema (AttemptAtParams, account-attempt-step, attempt-at)
+import maratus/accounts/store (move, patience)
+import maratus/data (Db, Failure, explain, now, query)
+import maratus/json (object, objects-in, text-in, texts-in, within)
+import maratus/serve (App)
+import maratus/terminal (Words, complain, log)
+import maratus/words (all-bytes, pieces, replace, split, without-start)
+
+export start
+
+-- | The same as `start` in `maratus/accounts`, for an application in which people can sign in with an
+-- atproto account.
+start: Words -> Db r -> App s -> [IO, STM] Int
+start words db app = do
+  attempt <- env/lookup setting
+  case attempt of
+    -- This is the separate process for a step.
+    Ok (Some digest) -> do
+      _ <- end-after 20
+      outcome <- carry-on db digest
+      case outcome of
+        Ok _ -> 0
+        Err why -> do
+          complain (explain why)
+          1
+    _ -> do
+      allow
+      accounts/start words db app
+
+-- | The time in seconds after which this process is ended by the system.
+foreign import ccall "alarm" end-after: (seconds: I32) -> [IO] I32
+
+-- | Do the next step of the attempt with this digest.
+carry-on: Db r -> (digest: String) -> [IO, STM] Result Failure Unit
+carry-on db digest = do
+  time <- now
+  found <-? query db (attempt-at (AttemptAtParams { digest, now = time }))
+  case found of
+    one : _ -> do
+      let
+        attempt = from-details one.details
+        ended = \step outcome -> case outcome of
+          Ok next -> (step, next)
+          Err why -> (account-attempt-step.failed, failed-with why attempt)
+      case () of
+        _ | one.step == account-attempt-step.asking -> do
+          outcome <- ask attempt
+          let (step, next) = ended account-attempt-step.away outcome
+          _ <-? move db digest one.step step patience next
+          Ok ()
+        _ | one.step == account-attempt-step.checking -> do
+          outcome <- check attempt
+          let (step, next) = ended account-attempt-step.proved outcome
+          _ <-? move db digest one.step step patience next
+          Ok ()
+        _ -> Ok ()
+    [] -> Ok ()
+
+not-found: (called: String) -> String
+not-found called = "There's no account with the handle " <> called <> ". Check the spelling, or try again in a few minutes if you've only just changed it."
+
+-- The first step
+
+-- | Find the server of an account, and inform it about the attempt.
+ask: Attempt -> [IO] Result String Attempt
+ask attempt = do
+  found <- client attempt.settings.near
+  case found of
+    None -> Err no-answer
+    Some use -> do
+      did <-? did-of use attempt.settings attempt.called
+      document <-? document-of use attempt.settings did
+      server <-? server-in attempt.settings.near did attempt.called document
+      about <-? details-at use (server <> "/.well-known/oauth-protected-resource")
+      issuer <-? (case texts-in "authorization_servers" about of
+        [one] -> or-unusable "the server for signing in isn't an origin" (origin-in attempt.settings.near one)
+        _ -> unusable (server <> " doesn't name one server for signing in"))
+      metadata <-? details-at use (issuer <> "/.well-known/oauth-authorization-server")
+      _ <-? (case missing-in issuer metadata of
+        Some why -> unusable (issuer <> ": " <> why)
+        None -> Ok ())
+      key <- p256-generate
+      state <- random/bytes 32
+      secret <- random/bytes 32
+      let
+        verifier = as-text secret
+        form =
+          [("client_id", client-id attempt.origin), ("redirect_uri", return-address attempt.origin)
+          , ("response_type", "code"), ("scope", "atproto"), ("state", as-text state)
+          , ("code_challenge", as-text (sha256-bytes (string/to-bytes verifier))), ("code_challenge_method", "S256")
+          , ("login_hint", attempt.called)
+          ]
+      pushed <-? post use key (text-in "pushed_authorization_request_endpoint" metadata) form
+      case text-in "request_uri" pushed of
+        "" -> unusable (issuer <> " has accepted a request without a request_uri")
+        request -> Ok (Attempt
+          { ..attempt, did, issuer, state = as-text state, verifier, key = as-text (private-key-bytes key)
+          , tokens-at = text-in "token_endpoint" metadata
+          , page = string/concat-all [text-in "authorization_endpoint" metadata, "?client_id=", encode (client-id attempt.origin), "&request_uri=", encode request]
+          })
+
+-- | Log what's wrong with a response, and return the message for the person.
+unusable: (why: String) -> [IO] Result String a
+unusable why = do
+  log ("Signing in with an atproto account has failed: " <> why)
+  Err no-answer
+
+or-unusable: (why: String) -> Option a -> [IO] Result String a
+or-unusable why found = case found of
+  Some one -> Ok one
+  None -> unusable why
+
+-- | The DID of a handle. It's in a DNS record, or in a file on the website with the same name. If
+-- there is both, the record is used.
+did-of: Client -> Settings -> (called: String) -> [IO] Result String String
+did-of use settings called = do
+  answer <- send use "GET" (string/concat-all [settings.dns, "?name=_atproto.", called, "&type=TXT"]) [("Accept", "application/dns-json")] None
+  let records = maybe [] dids-in (then-parsed answer)
+  case records of
+    [did] | is-did settings.near did -> Ok did
+    [] -> do
+      file <- send use "GET" (string/concat-all ["https://", called, "/.well-known/atproto-did"]) [] None
+      let text = maybe "" (\one -> if http/status one == 200 then maybe "" identity (head (pieces (maybe "" identity (string/from-bytes (http/body one))))) else "") file
+      if is-did settings.near text then Ok text else Err (not-found called)
+    _ -> do
+      log ("There are several or invalid DIDs in the DNS records of " <> called)
+      Err (not-found called)
+
+-- | The different DIDs in the response of the DNS service. A record is a string in quotation marks,
+-- and longer ones are divided into several.
+dids-in: Json -> List String
+dids-in answer = foldl (\found text -> case without-start "did=" (replace "\"" "" (replace "\" \"" "" text)) of
+  Some did | not (elem did found) -> did : found
+  _ -> found) [] (filter-map (\one -> case within "type" one of
+    -- The number for TXT
+    Some (JNum 16) -> Some (text-in "data" one)
+    _ -> None) (objects-in "Answer" answer))
+
+is-did: (near: Bool) -> String -> Bool
+is-did near did = case (without-start "did:plc:" did, without-start "did:web:" did) of
+  (Some id, _) -> string/byte-length id == 24 && all-bytes (\one -> (one >= 97 && one <= 122) || (one >= 50 && one <= 55)) id
+  (_, Some host) -> is-host host || (near && scan/string-starts-with "localhost%3A" host)
+  _ -> False
+
+document-of: Client -> Settings -> (did: String) -> [IO] Result String Json
+document-of use settings did = details-at use (case without-start "did:web:" did of
+  Some host -> string/concat-all ["https://", replace "%3A" ":" host, "/.well-known/did.json"]
+  None -> string/concat-all [settings.directory, "/", did])
+
+-- | The origin of the account's server. Anybody can claim in a DNS record that a handle refers to
+-- the account of somebody else, so the handle has to be in the document of the account as well.
+server-in: (near: Bool) -> (did: String) -> (called: String) -> Json -> [IO] Result String String
+server-in near did called document =
+  let
+    names = filter-map (\name -> without-start "at://" name) (texts-in "alsoKnownAs" document)
+    known = head (filter (\name -> is-some (handle-in name)) names)
+    services = filter (\one -> scan/string-ends-with "#atproto_pds" (text-in "id" one) && text-in "type" one == "AtprotoPersonalDataServer") (objects-in "service" document)
+  in case () of
+    _ | text-in "id" document /= did -> unusable ("the document of " <> did <> " is for another account")
+    _ | map scan/string-downcase-ascii known /= Some called -> do
+      log (string/concat-all ["The handle ", called, " refers to ", did, ", but it isn't the handle of this account"])
+      Err (not-found called)
+    _ -> case head services of
+      None -> unusable (did <> " has no server")
+      Some one -> or-unusable ("the server of " <> did <> " isn't an origin") (origin-in near (text-in "serviceEndpoint" one))
+
+-- | The first requirement that isn't fulfilled by the server for signing in.
+missing-in: (issuer: String) -> Json -> Option String
+missing-in issuer metadata =
+  let
+    has = \name value -> elem value (texts-in name metadata)
+    is-on = \name -> (case within name metadata of
+      Some (JBool True) -> True
+      _ -> False)
+    is-address = \name -> scan/string-starts-with "https://" (text-in name metadata) && all-bytes (\one -> one > 32 && one < 127) (text-in name metadata)
+  in map (\(_, why) -> why) (head (filter (\(fine, _) -> not fine)
+    [(text-in "issuer" metadata == issuer, "issuer is another address")
+    , (has "response_types_supported" "code", "code isn't in response_types_supported")
+    , (has "grant_types_supported" "authorization_code", "authorization_code isn't in grant_types_supported")
+    , (has "code_challenge_methods_supported" "S256", "S256 isn't in code_challenge_methods_supported")
+    , (has "token_endpoint_auth_methods_supported" "none", "none isn't in token_endpoint_auth_methods_supported")
+    , (has "scopes_supported" "atproto", "atproto isn't in scopes_supported")
+    , (has "dpop_signing_alg_values_supported" "ES256", "ES256 isn't in dpop_signing_alg_values_supported")
+    , (is-on "authorization_response_iss_parameter_supported", "authorization_response_iss_parameter_supported isn't true")
+    , (is-on "require_pushed_authorization_requests", "require_pushed_authorization_requests isn't true")
+    , (is-on "client_id_metadata_document_supported", "client_id_metadata_document_supported isn't true")
+    , (is-address "authorization_endpoint" && not (scan/string-contains "?" (text-in "authorization_endpoint" metadata)), "authorization_endpoint isn't valid")
+    , (is-address "pushed_authorization_request_endpoint", "pushed_authorization_request_endpoint isn't valid")
+    , (is-address "token_endpoint", "token_endpoint isn't valid")
+    ]))
+
+-- The second step
+
+-- | Exchange the code for the confirmation that it belongs to the account that was found in the
+-- first step.
+check: Attempt -> [IO] Result String Attempt
+check attempt = do
+  found <- client attempt.settings.near
+  case (found, to-option (private-key (maybe (bytes/new 0) identity (from-text attempt.key)))) of
+    (Some use, Some key) -> do
+      given <-? post use key attempt.tokens-at
+        [("grant_type", "authorization_code"), ("code", attempt.code), ("redirect_uri", return-address attempt.origin)
+        , ("client_id", client-id attempt.origin), ("code_verifier", attempt.verifier)
+        ]
+      case () of
+        _ | text-in "sub" given /= attempt.did -> do
+          log (string/concat-all ["The server ", attempt.issuer, " has confirmed another account than ", attempt.did])
+          Err ("You've signed in with another account there, and not with " <> attempt.called <> ".")
+        _ | not (elem "atproto" (split " " (text-in "scope" given))) -> unusable (attempt.issuer <> " has left out the scope atproto")
+        _ | scan/string-downcase-ascii (text-in "token_type" given) /= "dpop" -> unusable (attempt.issuer <> " has another type of token")
+        _ -> Ok attempt
+    _ -> Err no-answer
+
+-- Requests
+
+-- | A JSON object at an address.
+details-at: Client -> (address: String) -> [IO] Result String Json
+details-at use address = do
+  answer <- send use "GET" address [("Accept", "application/json")] None
+  case answer of
+    None -> Err no-answer
+    Some one | http/status one /= 200 -> unusable (string/concat-all ["the status of ", address, " is ", string/from-nat (http/status one)])
+    Some one -> or-unusable (address <> " isn't JSON") (parsed (http/body one))
+
+then-parsed: Option http/Response -> Option Json
+then-parsed answer = case answer of
+  Some one | http/status one == 200 -> parsed (http/body one)
+  _ -> None
+
+-- | Send a form that is signed with the key of the attempt, and return the JSON object in the
+-- response. Servers can require a value of their own in the signature, which is in the response to
+-- the first request.
+post: Client -> PrivateKey -> (address: String) -> List (String, String) -> [IO] Result String Json
+post use key address form = do
+  first <- post-once use key address form ""
+  case first of
+    Some one | maybe False (\why -> text-in "error" why == "use_dpop_nonce") (parsed (http/body one)) && is-some (http/header one "DPoP-Nonce") -> do
+      second <- post-once use key address form (maybe "" identity (http/header one "DPoP-Nonce"))
+      accepted address second
+    _ -> accepted address first
+
+accepted: (address: String) -> Option http/Response -> [IO] Result String Json
+accepted address answer = case answer of
+  None -> Err no-answer
+  Some one ->
+    let value = maybe (JBool False) identity (parsed (http/body one))
+    in case () of
+      _ | http/status one /= 200 && http/status one /= 201 -> unusable (string/concat-all
+        ["the status of ", address, " is ", string/from-nat (http/status one), ", with ", text-in "error" value, " ", text-in "error_description" value])
+      _ | is-none (http/header one "DPoP-Nonce") -> unusable (address <> " has returned no DPoP-Nonce")
+      _ -> Ok value
+
+post-once: Client -> PrivateKey -> (address: String) -> List (String, String) -> (nonce: String) -> [IO] Option http/Response
+post-once use key address form nonce = do
+  id <- random/bytes 16
+  time <- now
+  let seconds = nat/div (maybe 0 identity (nat/checked-from-i64 (to-unix-micros time))) 1000000
+  case signature-for key address (as-text id) seconds nonce of
+    None -> None
+    Some signed -> send use "POST" address
+      [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json"), ("DPoP", signed)]
+      (Some (string/to-bytes (string/join (map (\(name, value) -> string/concat-all [encode name, "=", encode value]) form) "&")))
+
+-- | A signed statement that the holder of this key has sent this request:
+-- https://www.rfc-editor.org/rfc/rfc9449#section-4.2
+signature-for: PrivateKey -> (address: String) -> (id: String) -> (seconds: Nat) -> (nonce: String) -> Option String
+signature-for key address id seconds nonce =
+  let
+    (x, y) = public-key-coordinates (p256-public-key-of key)
+    part = \members -> as-text (json/ordered-bytes (object members))
+    public = object [("kty", JStr "EC"), ("crv", JStr "P-256"), ("x", JStr (as-text x)), ("y", JStr (as-text y))]
+    above = part [("typ", JStr "dpop+jwt"), ("alg", JStr "ES256"), ("jwk", public)]
+    claims = part (append
+      [("jti", JStr id), ("htm", JStr "POST"), ("htu", JStr address), ("iat", JNum (nat/to-int seconds))]
+      (if nonce == "" then [] else [("nonce", JStr nonce)]))
+    signed = string/concat-all [above, ".", claims]
+  in map (\seal -> string/concat-all [signed, ".", as-text seal]) (to-option (ecdsa/sign key (sha256-bytes (string/to-bytes signed))))
