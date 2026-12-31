@@ -9,10 +9,10 @@ import data/option as option
 import text/scan as scan
 
 import checker/syntax (
-  Arm, Between, Binary, Call, Calls, Cast, Change, Changes, Choice, Collate, Combining, Delete,
-  Exists, Expr, Function, Group, In, InRows, Insert, Is, Item, Join, Like, Named, Reads, Rows,
-  Scalar, Select, Single, Source, Statement, Strange, Table, Unary, Update, Upsert, Vector, Window,
-  With
+  All, AllOf, Arm, Between, Binary, Call, Calls, Cast, Change, Changes, Choice, Collate, Creates,
+  Delete, Exists, Expr, Function, Group, In, InRows, Insert, Is, Item, Join, Like, Literal, Named,
+  Now, Null, Placeholder, Reads, Rows, Scalar, Select, Single, Source, Statement, Strange, Table,
+  Unary, Update, Upsert, Vector, View, Window, With
 )
 import checker/tokens (and-then)
 
@@ -44,13 +44,18 @@ both one other = Found
 all-of: List Found -> Found
 all-of parts = list/foldr both nothing parts
 
+strange: Found
+strange = Found { ..nothing, is-strange = True }
+
 uses-in: Statement -> Found
 uses-in statement = case statement of
   Reads rows -> in-select [] rows
   Changes change -> in-change change
-  _ -> Found { ..nothing, is-strange = True }
+  View _ _ -> strange
+  Creates _ -> strange
 
--- Expressions. `withs` contains the names of the queries in a WITH, which aren't tables.
+-- Expressions. `withs` contains the names of the queries in a WITH, which aren't tables. In each
+-- `case`, all constructors are named, so that no table can be missed after a change to the parser.
 
 in-expr: (withs: List String) -> Expr -> Found
 in-expr withs expr = case expr of
@@ -65,30 +70,22 @@ in-expr withs expr = case expr of
   Exists rows -> in-select withs rows
   Scalar rows -> in-select withs rows
   Choice operand branches otherwise ->
-    both (in-exprs withs operand) (both (in-pairs withs branches) (in-exprs withs otherwise))
+    all-of [in-exprs withs operand, all-of (list/map (\(one, other) -> both (in-expr withs one) (in-expr withs other)) branches), in-exprs withs otherwise]
   Cast one _ -> in-expr withs one
   Collate one _ -> in-expr withs one
   Calls call -> both (Found { ..nothing, marks = option/to-list (mark-of call) }) (both
     (both (in-exprs withs call.arguments) (in-exprs withs call.order))
-    (both (in-exprs withs call.filter) (in-windows withs call.over)))
+    (both (in-exprs withs call.filter) (all-of (list/map (\one -> in-window withs one) call.over))))
   Vector all -> in-exprs withs all
-  Strange -> Found { ..nothing, is-strange = True }
-  _ -> nothing
+  Strange -> strange
+  Named _ -> nothing
+  Literal _ _ -> nothing
+  Null -> nothing
+  Now -> nothing
+  Placeholder _ -> nothing
 
 in-exprs: (withs: List String) -> List Expr -> Found
-in-exprs withs all = case all of
-  [] -> nothing
-  one : rest -> both (in-expr withs one) (in-exprs withs rest)
-
-in-pairs: (withs: List String) -> List (Expr, Expr) -> Found
-in-pairs withs all = case all of
-  [] -> nothing
-  (one, other) : rest -> both (both (in-expr withs one) (in-expr withs other)) (in-pairs withs rest)
-
-in-windows: (withs: List String) -> List Window -> Found
-in-windows withs all = case all of
-  [] -> nothing
-  one : rest -> both (in-window withs one) (in-windows withs rest)
+in-exprs withs all = all-of (list/map (\one -> in-expr withs one) all)
 
 in-window: (withs: List String) -> Window -> Found
 in-window withs one = both
@@ -109,17 +106,10 @@ in-select withs rows =
   in both (in-withs known rows.withs) (case rows.arms of
     -- The tables can only be used in the ORDER BY if there is a single SELECT.
     [(_, only)] -> in-arm known only after
-    arms -> both (in-arms known arms) after)
+    arms -> both (all-of (list/map (\(_, arm) -> in-arm known arm nothing) arms)) after)
 
 in-withs: (withs: List String) -> List (With, Select) -> Found
-in-withs withs all = case all of
-  [] -> nothing
-  (_, rows) : rest -> both (in-select withs rows) (in-withs withs rest)
-
-in-arms: (withs: List String) -> List (Combining, Arm) -> Found
-in-arms withs all = case all of
-  [] -> nothing
-  (_, arm) : rest -> both (in-arm withs arm nothing) (in-arms withs rest)
+in-withs withs all = all-of (list/map (\(_, rows) -> in-select withs rows) all)
 
 -- | One SELECT, and the clauses after it, in which the columns can also be used.
 in-arm: (withs: List String) -> Arm -> (after: Found) -> Found
@@ -129,25 +119,16 @@ in-arm withs arm after =
     deciding = append from.deciding (marks-among from.sources arm.filter)
   in in-query (From { ..from, deciding }) (all-of
     [in-sources withs arm.from, in-items withs arm.items, in-exprs withs arm.filter
-    , in-exprs withs arm.groups, in-exprs withs arm.having, in-named-windows withs arm.windows
-    , in-rows withs arm.values, after
+    , in-exprs withs arm.groups, in-exprs withs arm.having
+    , all-of (list/map (\(_, one) -> in-window withs one) arm.windows)
+    , all-of (list/map (\one -> in-exprs withs one) arm.values), after
     ])
 
 in-items: (withs: List String) -> List Item -> Found
-in-items withs all = case all of
-  [] -> nothing
-  Single one _ : rest -> both (in-expr withs one) (in-items withs rest)
-  _ : rest -> in-items withs rest
-
-in-named-windows: (withs: List String) -> List (String, Window) -> Found
-in-named-windows withs all = case all of
-  [] -> nothing
-  (_, one) : rest -> both (in-window withs one) (in-named-windows withs rest)
-
-in-rows: (withs: List String) -> List (List Expr) -> Found
-in-rows withs all = case all of
-  [] -> nothing
-  one : rest -> both (in-exprs withs one) (in-rows withs rest)
+in-items withs all = all-of (list/map (\item -> case item of
+  Single one _ -> in-expr withs one
+  All -> nothing
+  AllOf _ -> nothing) all)
 
 -- | The content of the sources in a FROM, and the conditions between them.
 in-sources: (withs: List String) -> List (Join, Source) -> Found
