@@ -1,0 +1,82 @@
+-- The scanner for Markdown, line by line.
+import data/bytes as bytes
+import data/string as string
+
+import maratus/highlight/data (entries)
+import maratus/highlight/language (Yaml)
+import maratus/highlight/span (Comment, Keyword, Meta, Quoted, Span, add, add-part)
+import maratus/scan (
+  between, byte, is, is-blank, is-space, later, line-end, next-line, past, seek, starts,
+  text-between, while
+)
+
+export markdown
+
+markdown: Bytes -> List Span
+markdown raw =
+  if starts raw 0 "---\n" || starts raw 0 "---\r\n" then
+    let
+      body = next-line raw 0
+      stop = seek raw body "\n---"
+      found = add-part body (entries Yaml (between raw body stop)) (add 0 3 Meta [])
+    in if stop < bytes/len raw then lines raw (next-line raw (stop + 1)) None (add (stop + 1) (stop + 4) Meta found) else found
+  else lines raw 0 None []
+
+-- | `fence` is what ends the current code block.
+lines: Bytes -> (at: Nat) -> (fence: Option String) -> List Span -> List Span
+lines raw at fence found =
+  if at < bytes/len raw then
+    let
+      start = while is-blank raw at
+      end = line-end raw at
+      run = \from -> while (_ == byte raw from) raw from
+      is-over = \mark -> starts raw start mark && while is-blank raw (run start) >= end
+      -- A position on the last line, the fence after it, and all spans
+      (last, open, all) = case fence of
+        Some mark -> if is-over mark then (at, None, add start end Meta found) else (at, fence, found)
+        None | starts raw start "<!--" ->
+          let over = past raw start "-->"
+          in (over, None, add start over Comment found)
+        None | starts raw start "```" || starts raw start "~~~" -> (at, Some (text-between raw start (run start)), add start end Meta found)
+        None | is '#' (byte raw at) && is-space (byte raw (run at)) -> (at, None, add at end Keyword found)
+        None -> (at, None, add-part at (inline 0 (between raw at end) []) found)
+      below = next-line raw last
+      next = later (at + 1) below
+    in lines raw next open all
+  else found
+
+-- | Code, comments and the addresses of links on a single line.
+inline: (at: Nat) -> (line: Bytes) -> List Span -> List Span
+inline at line found =
+  if at < bytes/len line then
+    let
+      ticks = while (is '`' _) line at
+      mark = text-between line at ticks
+      -- A limit for the number of searches
+      closing = if ticks <= at + 8 then seek line ticks mark else bytes/len line
+      (end, all) = case () of
+        _ | is '\\' (byte line at) -> (at + 2, found)
+        _ | ticks > at && closing < bytes/len line ->
+          let end = closing + string/byte-length mark
+          in (end, add at end Quoted found)
+        _ | ticks > at -> (ticks, found)
+        _ | starts line at "<!--" ->
+          let end = past line at "-->"
+          in (end, add at end Comment found)
+        _ | starts line at "](" ->
+          let end = address-end 0 line (at + 2)
+          in (end, add (at + 2) end Quoted found)
+        _ -> (at + 1, found)
+      next = later (at + 1) end
+    in inline next line all
+  else found
+
+-- | The end of an address, which can contain pairs of brackets.
+address-end: (depth: Nat) -> Bytes -> (at: Nat) -> Nat
+address-end depth line at =
+  if at < bytes/len line then case byte line at of
+      one | is '(' one -> address-end (depth + 1) line (at + 1)
+      one | is ')' one -> if depth > 0 then address-end (depth - 1) line (at + 1) else at
+      one | is-space one -> at
+      _ -> address-end depth line (at + 1)
+    else at

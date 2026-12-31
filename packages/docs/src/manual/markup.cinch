@@ -4,9 +4,9 @@ import algebra/semigroup
 import data/bytes as bytes
 import data/char as char
 import data/nat as nat
-import data/string as string
 
-import maratus/highlight (Span)
+import maratus/highlight/span (Comment, Keyword, Kind, Property, Quoted, Span, TagName)
+import maratus/scan (byte, is-in-word, later, past, starts, while)
 
 export Part (..), markup
 
@@ -35,40 +35,36 @@ scan code at stop mode found =
     let
       one = token code at mode
       end = one.end
-      next = later at end
+      next = later (at + 1) end
     in scan code next stop one.mode (one.parts <> found)
   else found
-
--- | The next position is always greater than the current one, also after unknown characters.
-later: (at: Nat) -> Nat -> { next: Nat | at < next }
-later at end = if at < end then end else at + 1
 
 token: Bytes -> (at: Nat) -> Mode -> Token
 token code at mode = case mode of
   InTag -> case () of
     _ | is "{" -> expression code at InTag
-    _ | is "\"" -> known "string" at (after-string code (at + 1)) InTag
-    _ | is "/>" -> known "tag" at (at + 2) Between
-    _ | is ">" -> known "tag" at (at + 1) Between
-    _ -> known "property" at after InTag
+    _ | is "\"" -> known Quoted at (after-string code (at + 1)) InTag
+    _ | is "/>" -> known TagName at (at + 2) Between
+    _ | is ">" -> known TagName at (at + 1) Between
+    _ -> known Property at after InTag
   Between -> case () of
     _ | is "{" -> expression code at Between
-    _ | is "<!--" -> known "comment" at (after-comment code at) Between
-    _ | is "</" || is "<!" -> known "tag" at (after-name code (at + 2)) InTag
-    _ | is "<" -> known "tag" at (after-name code (at + 1)) InTag
-    _ | is "@for" || is "@if" -> known "keyword" at (after-name code (at + 1)) (Before 1)
-    _ | is "@else" -> known "keyword" at (after-name code (at + 1)) (Before 0)
+    _ | is "<!--" -> known Comment at (past code at "-->") Between
+    _ | is "</" || is "<!" -> known TagName at (after-name code (at + 2)) InTag
+    _ | is "<" -> known TagName at (after-name code (at + 1)) InTag
+    _ | is "@for" || is "@if" -> known Keyword at (after-name code (at + 1)) (Before 1)
+    _ | is "@else" -> known Keyword at (after-name code (at + 1)) (Before 0)
     _ -> Token { end = after, parts = [], mode }
   Before left -> case () of
     _ | is "{" && left == 0 -> Token { end = at + 1, parts = [], mode = Between }
     _ | is "{" -> expression code at (Before (nat/saturating-sub left 1))
-    _ | is "in" && after == at + 2 -> known "keyword" at after mode
+    _ | is "in" && after == at + 2 -> known Keyword at after mode
     _ -> Token { end = after, parts = [], mode }
  where
-  is = \text -> has code at (string/to-bytes text) 0
+  is = starts code at
   after = after-name code at
 
-known: (kind: String) -> (start: Nat) -> (stop: Nat) -> Mode -> Token
+known: Kind -> (start: Nat) -> (stop: Nat) -> Mode -> Token
 known kind start stop mode =
   Token { end = stop, parts = if start < stop then [Known (Span { start, stop, kind })] else [], mode }
 
@@ -78,21 +74,8 @@ expression code at mode =
   let end = after-braces code (at + 1) 1
   in Token { end, parts = [Expression (at + 1) (nat/saturating-sub end 1)], mode }
 
--- Bytes. With these functions, nothing is read after the end of the code.
-
-byte: Bytes -> Nat -> Nat
-byte code at = if at < bytes/len code then bytes/get code at else 0
-
-has: Bytes -> Nat -> (mark: Bytes) -> (from: Nat) -> Bool
-has code at mark from =
-  if from < bytes/len mark then byte code (at + from) == bytes/get mark from && has code at mark (from + 1) else True
-
 after-name: Bytes -> Nat -> Nat
-after-name code at =
-  if at < bytes/len code && is-in-name (bytes/get code at) then after-name code (at + 1) else at
-
-is-in-name: Nat -> Bool
-is-in-name code = any (\one -> char/is-ascii-alpha-numeric one || elem one ['-', '_', ':']) (char/from-code code)
+after-name code at = while (\one -> is-in-word one || one == 45 || one == 58) code at
 
 -- | `at` is the position after the quotation mark.
 after-string: Bytes -> (at: Nat) -> Nat
@@ -103,11 +86,6 @@ after-string code at =
       _ -> after-string code (at + 1)
     else bytes/len code
 
-after-comment: Bytes -> Nat -> Nat
-after-comment code at =
-  if at < bytes/len code then (if has code at (string/to-bytes "-->") 0 then at + 3 else after-comment code (at + 1))
-    else bytes/len code
-
 -- | The position after this number of closing braces. If there aren't enough of them, it's one more
 -- than the length of the code.
 after-braces: Bytes -> (at: Nat) -> (open: Nat) -> Nat
@@ -116,7 +94,7 @@ after-braces code at open =
       Some one | one == '"' ->
         let
           end = after-string code (at + 1)
-          next = later at end
+          next = later (at + 1) end
         in after-braces code next open
       Some one | one == '\'' && byte code (at + 2) == char/code one -> after-braces code (at + 3) open
       Some one | one == '{' -> after-braces code (at + 1) (open + 1)

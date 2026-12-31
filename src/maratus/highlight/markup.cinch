@@ -1,0 +1,137 @@
+-- The scanner for HTML, XML and templates with similar tags.
+import algebra/semigroup
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+
+import maratus/highlight/code (code)
+import maratus/highlight/language (scss, typescript)
+import maratus/highlight/span (Comment, Meta, Property, Quoted, Span, TagName, add, add-part)
+import maratus/scan (
+  between, byte, is, is-in-word, is-letter, is-space, later, next-line, one-of, past, seek, starts,
+  text-between, while
+)
+
+export markup, astro
+
+-- | The end of a piece of markup, the name of the tag if this is inside of one, and all spans.
+data Piece = { end: Nat, inside: Option String, found: List Span }
+
+markup: Bytes -> List Span
+markup raw = markup-from raw 0 None []
+
+-- | The same, with TypeScript between two `---` at the start.
+astro: Bytes -> List Span
+astro raw =
+  if starts raw 0 "---" then
+    let
+      body = next-line raw 0
+      stop = seek raw body "\n---"
+      found = add-part body (code typescript (between raw body stop)) (add 0 3 Meta [])
+    in if stop < bytes/len raw then markup-from raw (stop + 4) None (add (stop + 1) (stop + 4) Meta found) else found
+  else markup raw
+
+markup-from: Bytes -> (at: Nat) -> (inside: Option String) -> List Span -> List Span
+markup-from raw at inside found =
+  if at < bytes/len raw then
+    let
+      piece = case inside of
+        None -> between-tags raw at found
+        Some name -> in-tag raw at name found
+      end = piece.end
+      next = later (at + 1) end
+    in markup-from raw next piece.inside piece.found
+  else found
+
+between-tags: Bytes -> (at: Nat) -> List Span -> Piece
+between-tags raw at found =
+  let
+    next = byte raw (at + 1)
+    outside = \end found -> Piece { end, inside = None, found }
+    commented = \from mark ->
+      let end = past raw from mark
+      in outside end (add at end Comment found)
+  in case () of
+    _ | not (is '<' (byte raw at)) -> outside (while (\one -> not (is '<' one)) raw at) found
+    _ | starts raw at "<!--" -> commented (at + 4) "-->"
+    _ | starts raw at "<%!--" -> commented (at + 5) "--%>"
+    _ | starts raw at "<%#" -> commented (at + 3) "%>"
+    _ | starts raw at "<![CDATA[" -> outside (past raw (at + 9) "]]>") found
+    _ | is '%' next -> outside (past raw (at + 2) "%>") found
+    _ | one-of "!?" next ->
+      let end = past raw (at + 2) ">"
+      in outside end (add at end Meta found)
+    _ | is '/' next && is-letter (byte raw (at + 2)) ->
+      let
+        end = name-end raw (at + 2)
+        close = while is-space raw end
+      in outside (if is '>' (byte raw close) then close + 1 else end) (add (at + 2) end TagName found)
+    _ | is-letter next || one-of ":." next ->
+      let end = name-end raw (at + 1)
+      in Piece { end, inside = Some (text-between raw (at + 1) end), found = add (at + 1) end TagName found }
+    _ -> outside (at + 1) found
+
+name-end: Bytes -> (at: Nat) -> Nat
+name-end raw at = while (\one -> is-in-word one || one-of "-.:" one) raw at
+
+in-tag: Bytes -> (at: Nat) -> (name: String) -> List Span -> Piece
+in-tag raw at name found =
+  let
+    one = byte raw at
+    still = \end found -> Piece { end, inside = Some name, found }
+  in case () of
+    _ | is '>' one -> after-tag raw (at + 1) name found
+    _ | starts raw at "/>" -> Piece { end = at + 2, inside = None, found }
+    _ | is '<' one -> between-tags raw at found
+    _ | is '{' one -> still (braces-end 1 raw (at + 1)) found
+    _ | is '=' one ->
+      let
+        from = while is-space raw (at + 1)
+        end = value-end raw from
+      in still end (add from end Quoted found)
+    _ | one-of "\"'" one ->
+      let end = quote-end raw at
+      in still end (add at end Quoted found)
+    _ | is-space one || is '/' one -> still (at + 1) found
+    _ ->
+      let end = while (\one -> not (is-space one || one-of "=></\"'{" one)) raw (at + 1)
+      in still end (add at end Property found)
+
+-- | The end of the value of an attribute. An expression in braces isn't one.
+value-end: Bytes -> (at: Nat) -> Nat
+value-end raw at = case byte raw at of
+  one | one-of "\"'" one -> quote-end raw at
+  one | is '{' one -> at
+  _ -> while (\one -> not (is-space one || is '>' one)) raw at
+
+-- | The position after the quote that starts here, or the end.
+quote-end: Bytes -> (at: Nat) -> Nat
+quote-end raw at = past raw (at + 1) (if is '"' (byte raw at) then "\"" else "'")
+
+braces-end: (depth: Nat) -> Bytes -> (at: Nat) -> Nat
+braces-end depth raw at =
+  if at < bytes/len raw then case byte raw at of
+      one | is '{' one -> braces-end (depth + 1) raw (at + 1)
+      one | is '}' one -> if depth <= 1 then at + 1 else braces-end (nat/saturating-sub depth 1) raw (at + 1)
+      _ -> braces-end depth raw (at + 1)
+    else at
+
+-- | What comes after a tag. For `script` and `style`, it's in another language.
+after-tag: Bytes -> (at: Nat) -> (name: String) -> List Span -> Piece
+after-tag raw at name found =
+  let
+    key = scan/string-downcase-ascii name
+    contains = \lang ->
+      let end = closing-tag raw at key
+      in Piece { end, inside = None, found = add-part at (code lang (between raw at end)) found }
+  in case key of
+    "script" -> contains typescript
+    "style" -> contains scss
+    _ -> Piece { end = at, inside = None, found }
+
+-- | The next closing tag with this name, which can be in capital letters.
+closing-tag: Bytes -> (at: Nat) -> (name: String) -> Nat
+closing-tag raw at name =
+  let is-here = starts raw at "</" && scan/string-downcase-ascii (text-between raw (at + 2) (name-end raw (at + 2))) == name
+  in if at < bytes/len raw && not is-here then closing-tag raw (at + 1) name else at

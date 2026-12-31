@@ -10,7 +10,11 @@ import text/scan as scan
 import manual/grammar (Enter, Event, Leave, Place, Token, walk)
 import manual/markup (Expression, Known, Part, markup)
 import maratus/each (each)
-import maratus/highlight (Span, highlight, marked)
+import maratus/highlight (highlight, marked)
+import maratus/highlight/span (
+  Comment, Constant, Function, Keyword, Kind, Meta, Number, Property, Quoted, Span, TypeName,
+  Variable, moved
+)
 import maratus/html (Html)
 import maratus/markdown/code (code-in, with-code-by)
 import maratus/markdown/tree (Document)
@@ -61,9 +65,6 @@ each-paragraph is-cinch left at found = case left of
     each-paragraph is-cinch rest (at + string/byte-length one + 2) (Found
       { spans = maybe [] (map (moved at)) read <> found.spans, is-clean = found.is-clean && is-some read })
 
-moved: (by: Nat) -> Span -> Span
-moved by one = Span { ..one, start = by + one.start, stop = by + one.stop }
-
 -- | The parts of the code from the first of these readings with which all of it can be parsed.
 -- Tables and English text can also be parsed as function calls, so for code without a language,
 -- there also have to be some characters that are typical of Cinch.
@@ -87,7 +88,7 @@ has-signs code spans = any (\sign -> scan/string-contains sign (outside code spa
 outside: (code: String) -> List Span -> (stop: Nat) -> String -> String
 outside code spans stop found = case spans of
   [] -> string/slice-bytes code 0 stop <> found
-  one : rest | one.kind == "comment" || one.kind == "string" ->
+  one : rest | one.kind == Comment || one.kind == Quoted ->
     outside code rest one.start (string/slice-bytes code one.stop stop <> found)
   _ : rest -> outside code rest stop found
 
@@ -183,63 +184,63 @@ island code start stop =
   let before = string/slice-bytes code (nat/saturating-sub start 5) start
   in if before == "html!" || before == "live!" then markup (string/to-bytes code) (start + 1) (nat/saturating-sub stop 1) else []
 
-kind-of: (node: String) -> State -> Option String
+kind-of: (node: String) -> State -> Option Kind
 kind-of node state = case (node, map (\one -> one.node) (take 2 state.around)) of
-  ("constructor", "constructor_branch" : _) -> Some "constant"
+  ("constructor", "constructor_branch" : _) -> Some Constant
   ("constructor", "constructor_path" : owner : _) -> Some (capital owner)
   ("constructor", owner : _) -> Some (capital owner)
-  ("identifier", "variable" : "macro_invocation" : _) -> Some "keyword"
+  ("identifier", "variable" : "macro_invocation" : _) -> Some Keyword
   ("identifier", owner : _) -> name owner (any (\one -> one.has-name) (take 1 state.around))
-  ("bang", "macro_invocation" : _) -> Some "keyword"
-  ("rbracket", _) | state.last == "attr_name" || state.last == "attr_args" -> Some "meta"
+  ("bang", "macro_invocation" : _) -> Some Keyword
+  ("rbracket", _) | state.last == "attr_name" || state.last == "attr_args" -> Some Meta
   _ -> token node
 
 -- | A name that starts with a capital letter is a constructor in these nodes, and a type in all
 -- others.
-capital: (owner: String) -> String
+capital: (owner: String) -> Kind
 capital owner =
   if elem owner
       ["application", "constructor_pattern", "alternative", "record_construction", "record_pattern", "tuple_expression"
       , "tuple_pattern", "list_pattern", "if_expression", "named_application", "pattern_binding"
       ]
-    then "constant" else "type"
+    then Constant else TypeName
 
 -- | The kind of any other name, which depends on the node around it. In some nodes, only the first
 -- name is highlighted.
-name: (owner: String) -> (is-later: Bool) -> Option String
+name: (owner: String) -> (is-later: Bool) -> Option Kind
 name owner is-later = case owner of
-  "value_signature" -> Some "function"
-  "method_signature" -> Some "function"
-  "type_variable" -> Some "variable"
-  "forall_type" -> Some "variable"
-  "data_declaration" -> Some "variable"
-  "type_alias_declaration" -> Some "variable"
-  "signature_declaration" -> Some "variable"
+  "value_signature" -> Some Function
+  "method_signature" -> Some Function
+  "type_variable" -> Some Variable
+  "forall_type" -> Some Variable
+  "data_declaration" -> Some Variable
+  "type_alias_declaration" -> Some Variable
+  "signature_declaration" -> Some Variable
   _ | is-later -> None
-  "equation" -> Some "function"
-  "prim_declaration" -> Some "function"
-  "foreign_declaration" -> Some "function"
-  "operation_declaration" -> Some "function"
-  "law_declaration" -> Some "function"
-  "meta_fn_equation" -> Some "function"
-  "field_declaration" -> Some "property"
-  "record_field" -> Some "property"
+  "equation" -> Some Function
+  "prim_declaration" -> Some Function
+  "foreign_declaration" -> Some Function
+  "operation_declaration" -> Some Function
+  "law_declaration" -> Some Function
+  "meta_fn_equation" -> Some Function
+  "field_declaration" -> Some Property
+  "record_field" -> Some Property
   _ -> None
 
 -- | Tokens that are highlighted in the same way everywhere.
-token: (node: String) -> Option String
+token: (node: String) -> Option Kind
 token node = case node of
-  "comment" -> Some "comment"
-  "string_literal" -> Some "string"
-  "char_literal" -> Some "string"
-  "symbol_literal" -> Some "string"
-  "prim_fragment" -> Some "string"
-  "int_literal" -> Some "number"
-  "float_literal" -> Some "number"
-  "type_name_literal" -> Some "type"
-  "attr_open" -> Some "meta"
-  "inner_attr_open" -> Some "meta"
-  "attr_name" -> Some "meta"
-  "attr_args" -> Some "meta"
-  _ | scan/string-starts-with "kw_" node || scan/string-starts-with "mult_" node -> Some "keyword"
+  "comment" -> Some Comment
+  "string_literal" -> Some Quoted
+  "char_literal" -> Some Quoted
+  "symbol_literal" -> Some Quoted
+  "prim_fragment" -> Some Quoted
+  "int_literal" -> Some Number
+  "float_literal" -> Some Number
+  "type_name_literal" -> Some TypeName
+  "attr_open" -> Some Meta
+  "inner_attr_open" -> Some Meta
+  "attr_name" -> Some Meta
+  "attr_args" -> Some Meta
+  _ | scan/string-starts-with "kw_" node || scan/string-starts-with "mult_" node -> Some Keyword
   _ -> None

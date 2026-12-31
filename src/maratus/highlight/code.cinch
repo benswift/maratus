@@ -1,0 +1,464 @@
+-- The scanner for most languages. What it looks for depends on the `Language`.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/nat as nat
+import data/set as set
+import data/string as string
+import text/scan as scan
+
+import maratus/highlight/language (
+  Annotations, Apostrophes, AtStart, Backslash, Block, Calls, Capitals, Caseless, CharLiterals,
+  Commands, CommandsOnly, Css, FreeNames, Hashed, Heads, Heredocs, JsonKeys, Language, Numbers,
+  Preprocessor, Quote, Regex, Spaced, StringPrefixes, Symbols, TomlKeys, has
+)
+import maratus/highlight/span (
+  Comment, Constant, Function, Keyword, Kind, Meta, Number, Property, Quoted, Span, TypeName, add
+)
+import maratus/scan (
+  byte, byte-before, is, is-blank, is-digit, is-in-word, is-letter, is-space, is-upper, later,
+  line-end, lower, next-line, one-of, starts, text-between, while
+)
+
+export code, Closing (..), after-quote, number-end, name-end
+
+-- | What was last, apart from spaces and comments.
+data Last
+  -- | Nothing that matters for what's next
+  | Nothing
+  -- | A punctuation character
+  | Sign Nat
+  | Word String
+  -- | A string, a number or something similar
+  | Value
+
+data State =
+  { found: List Span
+  , last: Last
+  -- | Whether nothing has been found on this line
+  , first: Bool
+  -- | The number of open brackets: `(` in a Lisp, and `{` in other languages
+  , depth: Nat
+  -- | In a Lisp, whether the next list has parameters or bindings, and the depth of the last one
+  -- that did
+  , binds: Bool
+  , bindings: Option Nat
+  -- | The line that ends a string which starts on the next line
+  , heredoc: Option String
+  }
+
+-- | The end of a piece of code, and the state after it.
+type Piece = (Nat, State)
+
+code: Language -> Bytes -> List Span
+code lang raw = code-from lang raw 0 (initial 0)
+
+-- workaround: constant-record-updated
+#[inline(never)]
+initial: (depth: Nat) -> State
+initial depth = State { found = [], last = Nothing, first = True, depth, binds = False, bindings = None, heredoc = None }
+
+code-from: Language -> Bytes -> (at: Nat) -> State -> List Span
+code-from lang raw at state =
+  if at < bytes/len raw then
+    let
+      (end, after) = step lang raw at state
+      next = later (at + 1) end
+    in code-from lang raw next after
+  else state.found
+
+step: Language -> Bytes -> (at: Nat) -> State -> Piece
+step lang raw at state =
+  let one = byte raw at
+  in case () of
+    _ | is '\n' one -> case state.heredoc of
+      None -> (at + 1, State { ..state, first = True })
+      Some name ->
+        let end = heredoc-end name raw (at + 1)
+        in (end, State { ..state, found = add (at + 1) end Quoted state.found, heredoc = None, first = True })
+    _ | is-blank one -> (at + 1, state)
+    _ | is '#' one && state.first && has lang Preprocessor -> comment at (directive-end raw at) Meta state
+    _ | at == 0 && starts raw at "#!" -> comment at (line-end raw at) Meta state
+    _ -> case list/find (\(Block { start, .. }) -> starts raw at start) lang.blocks of
+      Some block -> comment at (after-block block 1 raw (at + string/byte-length block.start)) Comment state
+      None | is-comment lang raw at -> comment at (line-end raw at) Comment state
+      None -> maybe (other lang raw at state) identity (quotation lang raw at state)
+
+comment: (at: Nat) -> (end: Nat) -> Kind -> State -> Piece
+comment at end kind state = (end, State { ..state, found = add at end kind state.found, first = False })
+
+-- | Any other piece of code. Without a kind, it isn't highlighted.
+token: (at: Nat) -> (end: Nat) -> Option Kind -> State -> Piece
+token at end kind state =
+  (end, State { ..state, found = maybe identity (add at end) kind state.found, last = Value, first = False })
+
+-- | Whether the last piece of code was one of these characters.
+follows: (signs: String) -> State -> Bool
+follows signs state = case state.last of
+  Sign one -> one-of signs one
+  _ -> False
+
+is-comment: Language -> Bytes -> (at: Nat) -> Bool
+is-comment lang raw at =
+  list/any (starts raw at) lang.comments
+    && (not (has lang Spaced) || at == 0 || is-space (byte-before raw at) || one-of ";(" (byte-before raw at))
+
+after-block: Block -> (depth: Nat) -> Bytes -> (at: Nat) -> Nat
+after-block block depth raw at =
+  if at < bytes/len raw then case () of
+      _ | starts raw at block.finish ->
+        if depth <= 1 then at + string/byte-length block.finish else after-block block (nat/saturating-sub depth 1) raw (at + 2)
+      _ | block.nests && starts raw at block.start -> after-block block (depth + 1) raw (at + 2)
+      _ -> after-block block depth raw (at + 1)
+    else bytes/len raw
+
+-- | The end of a directive, which is a comment or the end of a line without a `\`.
+directive-end: Bytes -> (at: Nat) -> Nat
+directive-end raw at =
+  if at < bytes/len raw && not (ends-directive raw at) then directive-end raw (at + 1) else at
+
+ends-directive: Bytes -> (at: Nat) -> Bool
+ends-directive raw at =
+  let end = line-end raw at
+  in starts raw at "//" || starts raw at "/*" || end == at && not (is '\\' (byte-before raw at))
+
+-- | The start of the line that contains only this name.
+heredoc-end: (name: String) -> Bytes -> (line: Nat) -> Nat
+heredoc-end name raw line =
+  if line < bytes/len raw then
+    let
+      from = while is-blank raw line
+      after = while is-blank raw (from + string/byte-length name)
+      below = next-line raw line
+      next = later (line + 1) below
+    in if starts raw from name && (after >= bytes/len raw || is '\n' (byte raw after)) then line
+      else heredoc-end name raw next
+  else bytes/len raw
+
+-- Strings and characters
+
+quotation: Language -> Bytes -> (at: Nat) -> State -> Option Piece
+quotation lang raw at state =
+  let
+    is-quote = is '\'' (byte raw at)
+    before = byte-before raw at
+  in case list/find (starts raw at) lang.prefixes of
+    Some prefix | not (is-in-name lang before) && not (is-space (byte raw (at + string/byte-length prefix))) ->
+      let from = at + string/byte-length prefix
+      in Some (token at (if is-in-word (byte raw from) then while is-in-word raw from else from + 1) (Some Quoted) state)
+    _ | is-quote && has lang CharLiterals -> map (\end -> token at end (Some Quoted) state) (after-character raw at)
+    _ | is-quote && has lang Apostrophes && is-in-word before -> None
+    _ -> map (\quote -> quoted lang quote raw at at state) (quote-at lang raw at)
+
+quote-at: Language -> Bytes -> (at: Nat) -> Option Quote
+quote-at lang raw at = list/find (\(Quote { start, .. }) -> starts raw at start) lang.quotes
+
+-- | A string from `at` on, with its quotation mark at `open`. Without a mark at the end, it isn't
+-- highlighted if it has to be on a single line.
+quoted: Language -> Quote -> Bytes -> (at: Nat) -> (open: Nat) -> State -> Piece
+quoted lang quote raw at open state =
+  let
+    found = after-quote quote raw (open + string/byte-length quote.start)
+    kind = case () of
+      _ | quote.is-name || not found.closed && not quote.lines -> None
+      _ | is-key lang raw found.stop state -> Some Property
+      _ -> Some Quoted
+  in token at found.stop kind state
+
+-- | The position after a closing mark, or the one where the search for it ended.
+data Closing = { stop: Nat, closed: Bool }
+
+after-quote: Quote -> Bytes -> (at: Nat) -> Closing
+after-quote quote raw at =
+  if at < bytes/len raw then case byte raw at of
+      _ | starts raw at quote.finish -> Closing { stop = at + string/byte-length quote.finish, closed = True }
+      one | is '\\' one && quote.escapes -> after-quote quote raw (at + 2)
+      one | is '\n' one && not quote.lines -> Closing { stop = at, closed = False }
+      _ -> after-quote quote raw (at + 1)
+    else Closing { stop = bytes/len raw, closed = False }
+
+-- | The end of a character such as `'x'` or `'\n'`. A single `'` is a lifetime or a prime.
+after-character: Bytes -> (at: Nat) -> Option Nat
+after-character raw at =
+  let
+    one = byte raw (at + 1)
+    width = if one >= 240 then 4 else if one >= 224 then 3 else if one >= 192 then 2 else 1
+    -- An escape sequence has at most ten characters.
+    end = while (\one -> not (one-of "'\n" one)) raw (at + 3)
+  in case () of
+    _ | is '\\' one -> if end < at + 13 && is '\'' (byte raw end) then Some (end + 1) else None
+    _ | one-of "'\n" one || not (is '\'' (byte raw (at + 1 + width))) -> None
+    _ -> Some (at + 2 + width)
+
+-- | Whether what ends here is the key of an entry.
+is-key: Language -> Bytes -> (end: Nat) -> State -> Bool
+is-key lang raw end state =
+  let next = while is-blank raw end
+  in case () of
+    _ | has lang JsonKeys -> is ':' (byte raw (while is-space raw end))
+    _ | has lang TomlKeys -> (state.first || follows "{,." state) && one-of "=." (byte raw next)
+    -- `color: red;` is a declaration, and `a:hover {` is a selector.
+    _ | has lang Css ->
+      state.depth > 0 && follows "{;" state && is ':' (byte raw next)
+        && not (is '{' (byte raw (while (\one -> not (one-of "{;}" one)) raw (next + 1))))
+    _ -> False
+
+-- Everything else
+
+other: Language -> Bytes -> (at: Nat) -> State -> Piece
+other lang raw at state =
+  let
+    one = byte raw at
+    next = byte raw (at + 1)
+    before = byte-before raw at
+    starts-here = not (is-in-name lang before)
+  in case list/find (starts raw at) lang.metas of
+    Some mark -> attribute raw at (at + string/byte-length mark) state
+    None -> case () of
+      _ | is '/' one && has lang Regex && regex-may-start state.last -> regex raw at state
+      _ | is '-' one && has lang Css && (is-digit next || is '.' next) && starts-here -> number lang raw at state
+      _ | (is-digit one || is '.' one && is-digit next && starts-here && not (is '.' before)) && has lang Numbers ->
+        number lang raw at state
+      _ | is '\\' one && has lang Backslash -> escaped lang raw at state
+      _ | is ':' one && has lang Symbols && is-letter next && not (is ':' before || is-in-word before) ->
+        token at (name-end "?!" raw (at + 1)) (Some Constant) state
+      _ | is ':' one && has lang Annotations && not starts-here -> annotation raw at state
+      _ | is '#' one && has lang Css && is-in-word next && state.depth > 0 && not (follows "{;}" state) ->
+        token at (while is-in-word raw (at + 1)) (Some Number) state
+      _ | is '@' one && has lang Css && is-letter next -> token at (name-end "-" raw (at + 1)) (Some Keyword) state
+      _ | is '<' one && is '<' next && has lang Heredocs -> heredoc raw at state
+      _ | is-in-word one || has lang FreeNames && one-of lang.extras one -> word lang raw at state
+      _ -> (at + 1, sign lang one before state)
+
+sign: Language -> Nat -> (before: Nat) -> State -> State
+sign lang one before state =
+  let next = State { ..state, last = Sign one, first = False }
+  in case () of
+    _ | is '(' one && has lang Heads -> open-list before next
+    _ | is ')' one && has lang Heads -> close-list next
+    _ | is '{' one -> State { ..next, depth = next.depth + 1 }
+    _ | is '}' one -> State { ..next, depth = nat/saturating-sub next.depth 1 }
+    _ -> next
+
+-- | In a Lisp, the word after `(` is usually the name of a function, except in a quoted list, in the
+-- parameters of `lambda` and in the bindings of `let`.
+open-list: (before: Nat) -> State -> State
+open-list before state =
+  let depth = state.depth + 1
+  in case state.bindings of
+    _ | state.binds -> State { ..state, depth, last = Nothing, binds = False, bindings = Some depth }
+    _ | one-of "'`" before -> State { ..state, depth, last = Nothing }
+    Some outer | depth == outer + 1 -> State { ..state, depth, last = Nothing }
+    _ -> State { ..state, depth }
+
+close-list: State -> State
+close-list state =
+  let depth = nat/saturating-sub state.depth 1
+  in State { ..state, depth, bindings = case state.bindings of
+    Some inner | inner <= depth -> Some inner
+    _ -> None }
+
+-- | The type after a `:`.
+annotation: Bytes -> (at: Nat) -> State -> Piece
+annotation raw at state = case type-end raw (at + 1) of
+  Some end -> (end, State { ..state, found = add (at + 1) end TypeName state.found, last = Value })
+  None -> (at + 1, state)
+
+-- | The end of a type in xtlang, if one starts here.
+type-end: Bytes -> (at: Nat) -> Option Nat
+type-end raw at =
+  let
+    one = byte raw at
+    end = name-end "*-" raw at
+    is-primitive = one-of "idfv" one && elem (scan/string-take-while (_ /= '*') (text-between raw at end)) ["i1", "i8", "i32", "i64", "float", "double", "void"]
+  in case () of
+    _ | one-of "[<|/!" one && not (is-space (byte raw (at + 1))) -> Some (brackets-end 0 raw at)
+    _ | end > at && (is-primitive || is-upper one || is '*' (byte-before raw end)) -> Some end
+    _ -> None
+
+-- | The next space, `(` or closing bracket without an opening one.
+brackets-end: (depth: Nat) -> Bytes -> (at: Nat) -> Nat
+brackets-end depth raw at =
+  if at < bytes/len raw then case byte raw at of
+      one | is-space one || is '(' one -> at
+      one | one-of "[<" one -> brackets-end (depth + 1) raw (at + 1)
+      one | one-of "]>)" one -> if depth > 0 then brackets-end (nat/saturating-sub depth 1) raw (at + 1) else at
+      _ -> brackets-end depth raw (at + 1)
+    else at
+
+-- | `@name` or `#[…]`. Its name starts at `name`.
+attribute: Bytes -> (at: Nat) -> (name: Nat) -> State -> Piece
+attribute raw at name state =
+  if is '[' (byte-before raw name) then
+    let found = after-brackets 1 raw name
+    in token at found.stop (if found.closed then Some Meta else None) state
+  else
+    let end = name-end "." raw name
+    in token at end (if end > name then Some Meta else None) state
+
+after-brackets: (depth: Nat) -> Bytes -> (at: Nat) -> Closing
+after-brackets depth raw at =
+  if at < bytes/len raw then case byte raw at of
+      one | is '\n' one -> Closing { stop = at, closed = False }
+      one | is '[' one -> after-brackets (depth + 1) raw (at + 1)
+      one | is ']' one && depth <= 1 -> Closing { stop = at + 1, closed = True }
+      one | is ']' one -> after-brackets (nat/saturating-sub depth 1) raw (at + 1)
+      _ -> after-brackets depth raw (at + 1)
+    else Closing { stop = bytes/len raw, closed = False }
+
+regex-may-start: Last -> Bool
+regex-may-start last = case last of
+  Nothing -> True
+  Sign one -> one-of "(=,:[!&|?{;~" one
+  Word name -> name == "return" || name == "typeof"
+  Value -> False
+
+regex: Bytes -> (at: Nat) -> State -> Piece
+regex raw at state =
+  let found = after-regex False raw (at + 1)
+  in if found.closed then token at (while is-in-word raw found.stop) (Some Quoted) state
+    else token at found.stop None state
+
+after-regex: (in-class: Bool) -> Bytes -> (at: Nat) -> Closing
+after-regex in-class raw at =
+  if at < bytes/len raw then case byte raw at of
+      one | is '\n' one -> Closing { stop = at, closed = False }
+      one | is '\\' one -> after-regex in-class raw (at + 2)
+      one | is '/' one && not in-class -> Closing { stop = at + 1, closed = True }
+      one -> after-regex (is '[' one || in-class && not (is ']' one)) raw (at + 1)
+    else Closing { stop = bytes/len raw, closed = False }
+
+number: Language -> Bytes -> (at: Nat) -> State -> Piece
+number lang raw at state =
+  let end = number-end raw at
+  in case () of
+    -- A name such as `1+`
+    _ | is-in-name lang (byte raw end) && has lang Heads -> token at (word-end lang raw end) None state
+    _ | is '%' (byte raw end) && has lang Css -> token at (end + 1) (Some Number) state
+    _ -> token at end (Some Number) state
+
+-- | The end of the number that starts here, which can have a sign, an exponent and a unit.
+number-end: Bytes -> (at: Nat) -> Nat
+number-end raw at =
+  let is-hex = is '0' (byte raw at) && is 'x' (lower (byte raw (at + 1)))
+  in digits-end is-hex raw (at + 1)
+
+digits-end: (is-hex: Bool) -> Bytes -> (at: Nat) -> Nat
+digits-end is-hex raw at =
+  let
+    one = byte raw at
+    has-digit = is-digit (byte raw (at + 1))
+    is-exponent = one-of "+-" one && not is-hex && is 'e' (lower (byte-before raw at))
+  in if at < bytes/len raw && (is-in-word one || has-digit && (is '.' one || is-exponent)) then digits-end is-hex raw (at + 1) else at
+
+-- | `\x` outside of a string. In LaTeX, it's a command.
+escaped: Language -> Bytes -> (at: Nat) -> State -> Piece
+escaped lang raw at state =
+  let end = name-end "@" raw (at + 1)
+  in case () of
+    _ | has lang Commands && end > at + 1 -> token at end (Some Function) state
+    _ | is '\n' (byte raw (at + 1)) -> (at + 1, state)
+    _ -> token at (at + 2) None state
+
+-- | `<<NAME`, with a quotation mark, a capital letter, `-` or `~`, because anything else could be an
+-- operator.
+heredoc: Bytes -> (at: Nat) -> State -> Piece
+heredoc raw at state =
+  let
+    third = byte raw (at + 2)
+    is-flagged = one-of "-~" third
+    from = while is-blank raw (if is-flagged then at + 3 else at + 2)
+    mark = byte raw from
+    name = if one-of "\"'\\" mark then from + 1 else from
+    end = while is-in-word raw name
+    is-heredoc = (is-flagged || one-of "\"'" mark || is-upper mark) && end > name && not (is-digit (byte raw name))
+  in case () of
+    _ | is '<' third -> token at (at + 3) None state
+    _ | is-heredoc ->
+      (end, State { ..state, heredoc = Some (text-between raw name end), last = Value, first = False })
+    _ -> token at (at + 2) None state
+
+-- Words
+
+is-in-name: Language -> Nat -> Bool
+is-in-name lang one = is-in-word one || one-of lang.extras one
+
+-- | The end of a name, which can contain these characters.
+name-end: (extras: String) -> Bytes -> (at: Nat) -> Nat
+name-end extras raw at = while (\one -> is-in-word one || one-of extras one) raw at
+
+-- | The end of a word, before a type or `->`.
+word-end: Language -> Bytes -> (at: Nat) -> Nat
+word-end lang raw at =
+  let
+    one = byte raw at
+    ends-here = not (is-in-name lang one)
+      || is ':' one && has lang Annotations && is-some (type-end raw (at + 1))
+      || is '-' one && is '>' (byte raw (at + 1)) && not (has lang FreeNames)
+  in if at < bytes/len raw && not ends-here then word-end lang raw (at + 1) else at
+
+word: Language -> Bytes -> (at: Nat) -> State -> Piece
+word lang raw at state =
+  let
+    end = word-end lang raw (at + 1)
+    name = text-between raw at end
+    is-prefix = one-of "\"'" (byte raw end) && has lang StringPrefixes
+      && elem (scan/string-downcase-ascii name) ["f", "r", "b", "u", "rb", "br", "fr", "rf"]
+  in case if is-prefix then quote-at lang raw end else None of
+    Some quote -> quoted lang quote raw at end state
+    None ->
+      let
+        kind = kind-of lang raw at end name state
+        binds = has lang Heads
+          && (if kind == Some Keyword then elem name ["let", "let*", "letrec", "lambda", "λ", "fn", "do"] else state.binds)
+        (_, next) = token at end kind state
+      in (end, State { ..next, last = Word name, binds })
+
+kind-of: Language -> Bytes -> (at: Nat) -> (end: Nat) -> (name: String) -> State -> Option Kind
+kind-of lang raw at end name state =
+  let
+    one = byte raw at
+    next = byte raw (at + 1)
+    key = if has lang Caseless then scan/string-downcase-ascii name else name
+  in case () of
+    _ | one-of "+-" one && is-digit next && has lang Numbers -> Some Number
+    _ | is-key lang raw end state -> Some Property
+    _ | comes-after lang.definers state -> Some Function
+    _ | comes-after lang.typers state -> Some TypeName
+    _ | set/member key lang.keywords && is-keyword lang raw at key state -> Some Keyword
+    _ | set/member key lang.constants -> Some Constant
+    _ | set/member key lang.types -> Some TypeName
+    _ | (is ':' one && is-letter next || is '#' one && is ':' next) && has lang Symbols -> Some Constant
+    _ | is-upper one && is-type raw at end && has lang Capitals -> Some TypeName
+    _ | is '(' (byte raw end) && has lang Calls -> Some Function
+    _ | is-signature lang raw at end -> Some Function
+    _ | follows "(" state && is-letter one && has lang Heads -> Some Function
+    _ -> None
+
+comes-after: set/Set String -> State -> Bool
+comes-after words state = case state.last of
+  Word before -> set/member before words
+  _ -> False
+
+-- | Whether a keyword has its meaning here.
+is-keyword: Language -> Bytes -> (at: Nat) -> (key: String) -> State -> Bool
+is-keyword lang raw at key state = case () of
+  _ | has lang CommandsOnly -> state.first || key == "in" || (case state.last of
+    Sign one -> one-of ";|&(!{" one
+    Word before -> elem before ["then", "do", "else", "elif", "if", "while", "until", "time"]
+    _ -> False)
+  _ | has lang AtStart -> state.first || key == "as"
+  _ | has lang Hashed -> is '#' (byte-before raw at)
+  _ -> True
+
+-- | Whether a name with a capital letter is one such as `String` or `T`, and not `MAX` or `T'`.
+is-type: Bytes -> (at: Nat) -> (end: Nat) -> Bool
+is-type raw at end =
+  (end == at + 1 || while (\one -> not (one >= 97 && one <= 122)) raw (at + 1) < end)
+    && not (is '\'' (byte raw end) && is-letter (byte raw (end + 1)))
+
+-- | Whether this is `name:` in the first column.
+is-signature: Language -> Bytes -> (at: Nat) -> (end: Nat) -> Bool
+is-signature lang raw at end = case lang.signature of
+  Some mark -> (at == 0 || is '\n' (byte-before raw at)) && starts raw (while is-blank raw end) mark
+  None -> False

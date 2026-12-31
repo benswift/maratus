@@ -1,0 +1,177 @@
+-- The scanner for YAML and INI, line by line. In their plain values, quotes and `#` have no special
+-- meaning.
+import algebra/semigroup
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+
+import maratus/highlight/code (after-quote, number-end)
+import maratus/highlight/language (Format, Ini, Quote, Yaml)
+import maratus/highlight/span (Comment, Constant, Meta, Number, Property, Quoted, Span, add)
+import maratus/scan (
+  byte, byte-before, is, is-blank, is-digit, is-space, later, line-end, next-line, one-of, past,
+  text-between, while
+)
+
+export entries
+
+-- | Something that ends on the line of `at`, and all spans.
+type Piece = (Nat, List Span)
+
+entries: Format -> Bytes -> List Span
+entries format raw = entries-from format raw 0 []
+
+entries-from: Format -> Bytes -> (at: Nat) -> List Span -> List Span
+entries-from format raw at found =
+  if at < bytes/len raw then
+    let
+      (last, all) = entry format raw at found
+      below = next-line raw last
+      next = later (at + 1) below
+    in entries-from format raw next all
+  else found
+
+entry: Format -> Bytes -> (at: Nat) -> List Span -> Piece
+entry format raw at found =
+  let
+    start = if format == Yaml then skip-dashes raw at else while is-blank raw at
+    end = line-end raw start
+    colon = separator format raw start end
+    one = byte raw start
+  in case () of
+    _ | is '#' one || is ';' one && format == Ini -> (end, add start end Comment found)
+    _ | is '[' one && format == Ini -> (end, found)
+    _ | colon < end -> value format raw (nat/saturating-sub start at) (colon + 1) (add start (trimmed raw start colon) Property found)
+    _ -> value format raw (nat/saturating-sub start at) start found
+
+-- | The start of the first key or value on a line, after the dashes of lists.
+skip-dashes: Bytes -> (at: Nat) -> Nat
+skip-dashes raw at =
+  let
+    start = while is-blank raw at
+    next = later at start
+  in if at < bytes/len raw && is '-' (byte raw next) && is-blank (byte raw (next + 1)) then skip-dashes raw (next + 1) else start
+
+-- | The position of the `:` or `=` after a key, or the end of the line.
+separator: Format -> Bytes -> (start: Nat) -> (end: Nat) -> Nat
+separator format raw start end =
+  let
+    is-separator = \one -> is ':' one || is '=' one && format == Ini
+    one = byte raw start
+  in case () of
+    _ | one-of "\"'" one ->
+      let after = while is-blank raw (quote-end raw start)
+      in if after < end && is-separator (byte raw after) then after else end
+    _ | one-of "{[&*!|>" one -> end
+    _ -> plain-separator format raw start end
+
+plain-separator: Format -> Bytes -> (at: Nat) -> (end: Nat) -> Nat
+plain-separator format raw at end =
+  if at < end then
+    let
+      one = byte raw at
+      next = byte raw (at + 1)
+    in case () of
+      _ | is ':' one && (format == Ini || is-space next || next == 0) -> at
+      _ | is '=' one && format == Ini -> at
+      _ | is '#' one && is-space (byte-before raw at) -> end
+      _ -> plain-separator format raw (at + 1) end
+  else at
+
+-- | The position after the quote that starts here, or the end.
+quote-end: Bytes -> (at: Nat) -> Nat
+quote-end raw at = past raw (at + 1) (if is '"' (byte raw at) then "\"" else "'")
+
+-- | The end of a part without the spaces there.
+trimmed: Bytes -> (start: Nat) -> (end: Nat) -> Nat
+trimmed raw start end =
+  if start < end && is-space (byte-before raw end) then trimmed raw start (end - 1) else end
+
+-- | A value, which can go on over lines with a larger indentation.
+value: Format -> Bytes -> (indent: Nat) -> (at: Nat) -> List Span -> Piece
+value format raw indent at before =
+  let
+    end = line-end raw at
+    (start, found) = if format == Yaml then after-anchors raw at end before else (while is-blank raw at, before)
+    one = byte raw start
+  in case () of
+    _ | start >= end -> (end, found)
+    _ | one-of "\"'" one ->
+      let
+        mark = if is '"' one then "\"" else "'"
+        quote = Quote { start = mark, finish = mark, escapes = is '"' one, lines = format == Yaml, is-name = False }
+        text = after-quote quote raw (start + 1)
+      in if text.closed then rest raw text.stop (add start text.stop Quoted found) else (end, found)
+    _ | format == Yaml && one-of "|>" one -> block raw indent end found
+    _ | format == Yaml && one-of "[{" one -> (end, flow raw start end found)
+    _ | is '#' one -> (end, add start end Comment found)
+    _ -> plain-value format raw start end found
+
+-- | The start of a value after its anchors, aliases and tags.
+after-anchors: Bytes -> (at: Nat) -> (end: Nat) -> List Span -> Piece
+after-anchors raw at end found =
+  let
+    start = while is-blank raw at
+    after = while (\one -> not (is-space one)) raw start
+    next = later (at + 1) after
+  in if at < end && one-of "&*!" (byte raw start) then after-anchors raw next end (add start after Meta found) else (start, found)
+
+plain-value: Format -> Bytes -> (at: Nat) -> (end: Nat) -> List Span -> Piece
+plain-value format raw at end found =
+  let
+    hash = if format == Yaml then comment-start raw at end else end
+    stop = trimmed raw at hash
+    signed = if one-of "+-" (byte raw at) then at + 1 else at
+    kind = case () of
+      _ | elem (scan/string-downcase-ascii (text-between raw at stop)) ["true", "false", "null", "~", "yes", "no", "on", "off"] -> Some Constant
+      _ | is-digit (byte raw signed) && number-end raw signed == stop -> Some Number
+      _ -> None
+  in (end, add hash end Comment (maybe identity (add at stop) kind found))
+
+comment-start: Bytes -> (at: Nat) -> (end: Nat) -> Nat
+comment-start raw at end =
+  if at < end && not (is '#' (byte raw at) && is-blank (byte-before raw at)) then comment-start raw (at + 1) end else at
+
+-- | What's after a string on the same line.
+rest: Bytes -> (at: Nat) -> List Span -> Piece
+rest raw at found =
+  let
+    start = while is-blank raw at
+    end = line-end raw at
+  in (end, if is '#' (byte raw start) then add start end Comment found else found)
+
+-- | A text on the lines below, which have a larger indentation than the key.
+block: Bytes -> (indent: Nat) -> (header: Nat) -> List Span -> Piece
+block raw indent header found =
+  let
+    body = next-line raw header
+    end = block-end raw indent body header
+  in (end, add (while is-space raw body) end Quoted found)
+
+block-end: Bytes -> (indent: Nat) -> (line: Nat) -> (last: Nat) -> Nat
+block-end raw indent line last =
+  if line < bytes/len raw then
+    let
+      start = while is-blank raw line
+      end = line-end raw line
+      below = next-line raw line
+      next = later (line + 1) below
+    in case () of
+      _ | start >= end -> block-end raw indent next last
+      _ | start > line + indent -> block-end raw indent next end
+      _ -> last
+  else last
+
+-- | `[a, "b"]` and `{a: 1}`, of which only the strings and comments are highlighted.
+flow: Bytes -> (at: Nat) -> (end: Nat) -> List Span -> List Span
+flow raw at end found =
+  if at < end then case byte raw at of
+      one | one-of "\"'" one ->
+        let
+          after = quote-end raw at
+          next = later (at + 1) after
+        in if after <= end then flow raw next end (add at after Quoted found) else found
+      one | is '#' one && is-blank (byte-before raw at) -> add at end Comment found
+      _ -> flow raw (at + 1) end found
+    else found
