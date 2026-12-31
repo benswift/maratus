@@ -13,8 +13,10 @@ import data/string as string
 import text/scan as scan
 
 import maratus/markdown/cmark as cmark
+import maratus/markdown/tags (fields)
 import maratus/memory (byte-at, bytes-at, text-at)
 import maratus/words (without-start)
+import maratus/yaml (Field)
 
 export Directive (..), directive, extension, deepest
 
@@ -27,14 +29,13 @@ data Directive = {
   name: String,
   -- | The content of the brackets. If there is a label, it's also the first child, as a paragraph.
   label: Option String,
-  -- | The attributes including the braces, or an empty string.
-  attributes: String,
+  given: List Field,
   closed: Bool,
 }
 
--- | Parse the content of a node, if it's a directive.
-directive: (content: String) -> Option Directive
-directive content = do
+-- | Parse the content of a node, if it's a directive. `line` is the number of its line.
+directive: (line: Nat) -> (content: String) -> Option Directive
+directive at content = do
   let
     line = maybe content identity (without-start "\n" content)
     colons = string/length (scan/string-take-while is-colon line)
@@ -42,8 +43,9 @@ directive content = do
     name = scan/string-take-while in-name text
   (label, attributes) <-? labelled (scan/string-drop-while in-name text)
   if colons < 2 || name == "" || any (\joint -> scan/string-starts-with joint name || scan/string-ends-with joint name) ["-", "_"]
-      || not (attributes == "" || in-braces (string/unpack attributes)) then None
-    else Some (Directive { colons, name, label, attributes, closed = colons == 2 || content /= line })
+      then None
+    else map (\given -> Directive { colons, name, label, given, closed = colons == 2 || content /= line })
+      (if attributes == "" then Some [] else fields at attributes)
 
 is-colon: Char -> Bool
 is-colon char = char == ':'
@@ -68,19 +70,6 @@ bracketed text depth found = case text of
   char : rest -> bracketed rest depth (char : found)
   [] -> None
 
--- | Whether all of this is between two braces. Braces in quotes are ignored.
-in-braces: List Char -> Bool
-in-braces text = case text of
-  first : rest -> first == '{' && ends-with-brace rest None
-  [] -> False
-
-ends-with-brace: List Char -> (quote: Option Char) -> Bool
-ends-with-brace text quote = case (text, quote) of
-  ([], _) -> False
-  (char : rest, Some mark) -> ends-with-brace rest (if char == mark then None else quote)
-  (char : rest, None) | char == '}' -> is-empty rest
-  (char : rest, None) -> ends-with-brace rest (if char == '"' || char == '\'' then Some char else None)
-
 -- Functions that are called by cmark
 
 -- | Create the extension. It has to be the first one that is attached to a parser, because after
@@ -98,7 +87,8 @@ started: (extension: I64) -> (indented: I32) -> (parser: I64) -> (parent: I64) -
 started extension indented parser parent line size = do
   text <- (if indented == 0 then from-colon parser line size else "")
   deep <- (if text == "" then False else is-below deepest parent)
-  case (if deep then None else directive text) of
+  -- The line is only used for the attributes, and they're parsed again in `maratus/markdown`.
+  case (if deep then None else directive 0 text) of
     None -> 0
     Some found -> do
       column <- cmark/column parser

@@ -70,6 +70,8 @@ OWN = [
     ("usual", ":::a\n" * 40000, "page.md:1: this is nested too deeply"),
     ("usual", "a\n\n:::tpi\nx\n:::", "page.md:3: there's no directive :::tpi. There are details, note, info, tip, warning, danger"),
     ("components", ':::figure[Cap]{#one .wide width=40 src="a b.png" zoom}\n:::', "<x-component data-name=\"figure\" data-line=\"1\" data-given=\"{id: &#39;one&#39;, class: &#39;wide&#39;, width: 40, src: &#39;a b.png&#39;, zoom: true}\"></x-component>"),
+    # A mistake in the attributes, after which nothing is ignored
+    ("components", ':::figure{width=40 "oops" src="a.png"}\n:::', '<p>:::figure{width=40 "oops" src="a.png"}\n:::</p>\n'),
     ("components", '<Picture\n  file="a.webp"\n  alt="A &amp; B"\n/>\n\nText <Badge n={-1} on={true} /> *<Em>x</Em>*', "<x-component data-name=\"Picture\" data-line=\"1\" data-given=\"{file: &#39;a.webp&#39;, alt: &#39;A &amp; B&#39;}\"></x-component><p>Text <x-component data-name=\"Badge\" data-line=\"6\" data-given=\"{n: -1, on: true}\"></x-component> <em><x-component data-name=\"Em\" data-line=\"6\" data-given=\"{}\">x</x-component></em></p>\n"),
     ("components", '<Shots of={[ { file: "a", n: 1 }, "b" ]}>\n\n## In it\n\n<Shots/>\n\n</Shots>', "<x-component data-name=\"Shots\" data-line=\"1\" data-given=\"{of: [{file: &#39;a&#39;, n: 1}, &#39;b&#39;]}\"><h2>In it</h2>\n<x-component data-name=\"Shots\" data-line=\"5\" data-given=\"{}\"></x-component></x-component>"),
     ("components", "<Tip>\nShort *text*\n</Tip>", '<x-component data-name="Tip" data-line="1" data-given="{}"><p>Short <em>text</em></p>\n</x-component>'),
