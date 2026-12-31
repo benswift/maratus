@@ -18,7 +18,7 @@ import text/scan (join, string-starts-with)
 
 import maratus/each (each)
 import maratus/memory (free, last-error, set-word, text-at, with-text, zeroed)
-import maratus/words (split)
+import maratus/words (split, without-start)
 
 export File (..), below, marks, about, exists, read, read-text, write, write-open, copy, remove,
   remove-empty, make-folder, link, link-target
@@ -162,13 +162,7 @@ read-text name = do
   content <- read name
   case content of
     None -> None
-    Some raw -> string/from-bytes (without-mark raw)
-
-without-mark: Bytes -> Bytes
-without-mark raw =
-  if bytes/len raw >= 3 && bytes/get raw 0 == 239 && bytes/get raw 1 == 187 && bytes/get raw 2 == 191
-    then string/to-bytes (string/slice-bytes (maybe "" identity (string/from-bytes raw)) 3 (bytes/len raw))
-    else raw
+    Some raw -> map (\text -> option/from text (without-start "\u{feff}" text)) (string/from-bytes raw)
 
 -- | Write a file, and create the folders in its path. The file is never incomplete, even if the
 -- program is ended while writing.
@@ -182,9 +176,17 @@ write name content = do
     Err problem -> Err problem)
   case moved of
     Ok _ -> Ok ()
-    Err _ -> do
+    Err problem -> do
       remove part
-      Err ("can't write " <> name)
+      Err ("can't write " <> name <> because problem)
+
+-- | The reason at the end of an error message, if it's known.
+because: fs/Error -> String
+because problem = case problem of
+  fs/PermissionDenied -> ": permission denied"
+  fs/NotADirectory -> ": a part of this path is a file"
+  fs/IsADirectory -> ": this is a folder"
+  _ -> ""
 
 -- | Copy a file, including the time of its last change. The copy is never incomplete, even if the
 -- program is ended while writing.
