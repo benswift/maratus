@@ -4,11 +4,16 @@
 -- The parser is based on `cinch-type-format.mjs`, with which the pages of Cinch's standard library
 -- are generated, and the results of both are compared in a test.
 import algebra/semigroup
-import data/bytes as bytes
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import category/traversable (traverse)
 import data/char as char
-import data/list (length-nat)
+import data/list (concat, length-nat)
+import data/list as list
 import data/string as string
 import text/scan as scan
+
+import maratus/words (after, before, split, without-end, without-start)
 
 export Piece (..), pieces, in-lines, pieces-in-full, shown, variables, short, module-of, heads
 
@@ -41,7 +46,7 @@ in-lines most scheme =
     Some found ->
       let
         lines = steps (without-needless found)
-        named = parameters (concat-pieces lines)
+        named = parameters (concat lines)
       in map (\line -> joined (map (as-parameter named) line)) lines
     None -> [whole-one]
 
@@ -93,35 +98,22 @@ as-parameter named one = case one of
 
 -- | The last part of a qualified name: `List` for `data/core.List`.
 short: String -> String
-short whole =
-  let size = string/byte-length (module-of whole)
-  in if size == 0 then whole else string/slice-bytes whole (size + 1) (string/byte-length whole)
+short whole = let (_, name) = qualified whole in name
 
 -- | The module at the start of a qualified name, or an empty string for names that are built into
 -- the compiler.
 module-of: String -> String
-module-of whole =
-  let
-    content = string/to-bytes whole
-    dot = first-dot content (after-slash content 0 0)
-    name = string/slice-bytes whole 0 dot
-  in if 0 < dot && dot + 1 < bytes/len content && all is-folder (split-slashes name) then name else ""
+module-of whole = let (home, _) = qualified whole in home
+
+qualified: String -> (String, String)
+qualified whole = case after "." whole of
+  Some name | name /= "" && all is-folder (split "/" (before "." whole)) -> (before "." whole, name)
+  _ -> ("", whole)
 
 is-folder: String -> Bool
 is-folder part = case string/unpack part of
   first : rest -> char/is-ascii-lower first && all (\one -> char/is-ascii-alpha-numeric one || one == '-' || one == '_') rest
   [] -> False
-
-split-slashes: String -> List String
-split-slashes name = scan/string-split-on "/" name
-
-after-slash: Bytes -> (at: Nat) -> (found: Nat) -> Nat
-after-slash content at found =
-  if at < bytes/len content then after-slash content (at + 1) (if bytes/get content at == 47 then at + 1 else found) else found
-
-first-dot: Bytes -> Nat -> Nat
-first-dot content at =
-  if at < bytes/len content then (if bytes/get content at == 46 then at else first-dot content (at + 1)) else 0
 
 -- | The qualified names of the signature and of the outermost type in the target of an instance.
 -- For `Eq (List a)`, they're `relation/eq.Eq` and `data/core.List`.
@@ -131,7 +123,6 @@ heads target = case parsed target of
   Some other -> (head-of other, None)
   None -> (None, None)
 
-#[diverges]
 head-of: Tree -> Option String
 head-of found = case found of
   Constant name -> Some name
@@ -140,294 +131,204 @@ head-of found = case found of
 
 -- Reading
 
-data Token
-  -- | `->`, `=>`, a bracket and similar tokens.
-  | Mark String
-  | Word String
-  -- | `forall` or `Sigma`.
-  | Quantifier String
-  -- | A number or a string.
-  | Literal String
-  -- | `%1` before an arrow.
-  | Multiplicity String
-  | Operator String
-
 data Tree
   | Quantified String (List Binder) Tree
   | Given Tree Tree
   | Arrow (Option String) Tree Tree
   | Effectful Tree Tree
-  | Row (List Token)
-  -- | `{ n: Nat | n < 5 }`
-  | Refined String Tree Tree
+  | Row (List Tree)
+  -- | `{ n: Nat | n < 5 }`, or `{ n: Nat }` after a `forall`.
+  | Refined String Tree (Option Tree)
   | Named String Tree
   | Tuple (List Tree)
   | Between Tree (List (String, Tree))
   | Applied (List Tree)
-  | Explicit Tree
+  -- | `@(Nat)`, or `@1(n)` with a number of uses.
+  | Explicit String Tree
+  -- | `..e` in a row of effects.
+  | Others Tree
   | Constant String
   | Free String
   | Other String
 
 data Binder = { name: String, kind: Option Tree, hidden: Bool }
 
-type Parsed = Option (Tree, List Token)
+data Bracket
+  | Round
+  | Curly
+  | Square
+  deriving (Eq)
+
+-- | A complete type, or a sign such as `->`, `:`, `<` or `%1`.
+data Item
+  | One Tree
+  | Sign String
+
+data Token
+  | Open Bracket
+  | Close Bracket
+  | Comma
+  | Single Item
+
+-- | The parts between two brackets that have been read, in reverse. The first list contains those
+-- before the last comma.
+type Inside = (List (List Item), List Item)
 
 -- | The maximum number of tokens. Types in real programs are much shorter, and a longer one could
--- cause a stack overflow in the parser.
+-- cause a stack overflow.
 most-tokens: Nat
 most-tokens = 3000
 
 parsed: String -> Option Tree
-parsed scheme =
-  let found = tokens (string/to-bytes scheme) 0 []
-  in if is-empty found || most-tokens < length-nat found then None
-    else case whole False found of
-      Some (whole-one, []) -> Some whole-one
-      _ -> None
+parsed scheme = do
+  found <-? tokens scheme
+  complete [] ([], []) found
 
-#[diverges]
-whole: (pipes: Bool) -> List Token -> Parsed
-whole pipes given = case given of
-  Quantifier keyword : rest -> quantified pipes keyword rest []
-  _ -> do
-    (left, rest) <-? operators pipes given
-    case rest of
-      Mark "=>" : more -> do
-        (right, end) <-? whole pipes more
-        Some (Given left right, end)
-      Mark "->" : more -> do
-        (right, end) <-? whole pipes more
-        Some (Arrow None left right, end)
-      Multiplicity count : Mark "->" : more -> do
-        (right, end) <-? whole pipes more
-        Some (Arrow (Some count) left right, end)
-      Multiplicity _ : _ -> None
-      _ -> Some (left, rest)
+-- | Read the tokens of a type. `open` contains the brackets that aren't closed yet, each with what
+-- was read before it. At the end of each pair of brackets, there's a single type for its contents.
+complete: (open: List (Bracket, Inside)) -> Inside -> List Token -> Option Tree
+complete open (parts, last) found = case found of
+  Open bracket : rest -> complete ((bracket, (parts, last)) : open) ([], []) rest
+  Close bracket : rest -> case open of
+    (other, (before, items)) : outer | other == bracket -> do
+      one <-? enclosed bracket (reverse (reverse last : parts))
+      complete outer (before, One one : items) rest
+    _ -> None
+  Comma : rest -> complete open (reverse last : parts, []) rest
+  Single item : rest -> complete open (parts, item : last) rest
+  [] -> if is-empty open && is-empty parts then whole (reverse last) else None
 
-#[diverges]
-quantified: Bool -> String -> List Token -> List Binder -> Parsed
-quantified pipes keyword given found = case given of
-  Mark "." : rest -> do
-    (body, end) <-? whole pipes rest
-    Some (Quantified keyword (reverse found) body, end)
-  Word name : rest -> quantified pipes keyword rest (Binder { name, kind = None, hidden = False } : found)
-  Mark open : Word name : Mark ":" : rest | open == "(" || open == "{" -> do
-    (kind, end) <-? whole pipes rest
-    case end of
-      Mark close : more | close == (if open == "{" then "}" else ")") ->
-        quantified pipes keyword more (Binder { name, kind = Some kind, hidden = open == "{" } : found)
-      _ -> None
+-- | The type for a pair of brackets with these parts between commas.
+enclosed: Bracket -> List (List Item) -> Option Tree
+enclosed bracket parts = case (bracket, parts) of
+  (Round, [[]]) -> Some (Constant "Unit")
+  (Round, [[Sign "->"]]) -> Some (Other "(->)")
+  (Round, [one]) -> element one
+  (Round, _) -> Tuple <$> traverse element parts
+  (Square, [[]]) -> Some (Row [])
+  (Square, _) -> Row <$> traverse element parts
+  (Curly, [One (Free name) : Sign ":" : rest]) -> refined name [] rest
   _ -> None
 
-#[diverges]
-operators: Bool -> List Token -> Parsed
-operators pipes given = do
-  (first, rest) <-? application pipes given
-  more-operators pipes first rest []
+element: List Item -> Option Tree
+element items = case items of
+  One (Free name) : Sign ":" : rest -> Named name <$> whole rest
+  _ -> whole items
 
-#[diverges]
-more-operators: Bool -> Tree -> List Token -> List (String, Tree) -> Parsed
-more-operators pipes first given found = case given of
-  Operator sign : rest -> do
-    (next, end) <-? application pipes rest
-    more-operators pipes first end ((sign, next) : found)
-  Mark "|" : rest | pipes -> do
-    (next, end) <-? application pipes rest
-    more-operators pipes first end (("|", next) : found)
-  _ -> Some (if is-empty found then first else Between first (reverse found), given)
+refined: (name: String) -> (before: List Item) -> List Item -> Option Tree
+refined name before items = case items of
+  Sign "|" : condition -> do
+    carrier <-? whole (reverse before)
+    Refined name carrier <$> (Some <$> whole condition)
+  one : rest -> refined name (one : before) rest
+  [] -> (\carrier -> Refined name carrier None) <$> whole (reverse before)
 
-#[diverges]
-application: Bool -> List Token -> Parsed
-application pipes given = case given of
-  Mark "[" : _ -> do
-    (row, rest) <-? effects given 0 []
-    (items, end) <-? atoms pipes rest []
-    Some (if is-empty items then row else Effectful row (together items), end)
-  _ -> do
-    (items, end) <-? atoms pipes given []
-    if is-empty items then None else Some (together items, end)
+whole: List Item -> Option Tree
+whole items = case items of
+  Sign keyword : rest | is-quantifier keyword -> quantified keyword [] rest
+  _ -> up-to-arrow [] items
 
-together: List Tree -> Tree
-together items = case items of
-  [one] -> one
-  _ -> Applied items
+is-quantifier: String -> Bool
+is-quantifier word = word == "forall" || word == "Sigma"
 
-#[diverges]
-atoms: Bool -> List Token -> List Tree -> Option (List Tree, List Token)
-atoms pipes given found = case given of
-  Mark "[" : _ -> do
-    (row, end) <-? effects given 0 []
-    atoms pipes end (row : found)
-  _ | starts-atom given -> do
-    (one, end) <-? atom pipes given
-    atoms pipes end (one : found)
-  _ -> Some (reverse found, given)
+quantified: (keyword: String) -> (before: List Binder) -> List Item -> Option Tree
+quantified keyword before items = case items of
+  Sign "." : body -> Quantified keyword (reverse before) <$> whole body
+  One (Free name) : rest -> quantified keyword (Binder { name, kind = None, hidden = False } : before) rest
+  One (Named name kind) : rest -> quantified keyword (Binder { name, kind = Some kind, hidden = False } : before) rest
+  One (Refined name kind None) : rest -> quantified keyword (Binder { name, kind = Some kind, hidden = True } : before) rest
+  _ -> None
 
-starts-atom: List Token -> Bool
-starts-atom given = case given of
-  Mark "(" : _ -> True
-  Mark "{" : _ -> True
-  Operator "@" : Mark "(" : _ -> True
-  Word _ : _ -> True
-  Literal _ : _ -> True
-  _ -> False
+-- | `before` contains the items before the arrow, in reverse.
+up-to-arrow: (before: List Item) -> List Item -> Option Tree
+up-to-arrow before items = case items of
+  Sign "=>" : right -> Given <$> operands before [] [] <*> whole right
+  Sign count : Sign "->" : right | scan/string-starts-with "%" count -> Arrow (Some count) <$> operands before [] [] <*> whole right
+  Sign "->" : right -> Arrow None <$> operands before [] [] <*> whole right
+  one : rest -> up-to-arrow (one : before) rest
+  [] -> operands before [] []
 
--- | A row of effects remains in its original form, with short names.
-effects: List Token -> (depth: Nat) -> List Token -> Parsed
-effects given depth found = case given of
+-- | Read from the end: `last` contains the types after the nearest operator, and `others` the
+-- operands after that.
+operands: (before: List Item) -> (last: List Tree) -> (others: List (String, Tree)) -> Option Tree
+operands before last others = case before of
+  One one : Sign sign : rest | scan/string-starts-with "@" sign -> operands rest (Explicit sign one : last) others
+  One one : Sign ".." : rest -> operands rest (Others one : last) others
+  One one : rest -> operands rest (one : last) others
+  Sign sign : rest -> do
+    next <-? applied last
+    operands rest [] ((sign, next) : others)
+  [] -> do
+    first <-? applied last
+    Some (if is-empty others then first else Between first others)
+
+applied: List Tree -> Option Tree
+applied items = case items of
   [] -> None
-  Mark "[" : rest -> effects rest (depth + 1) (Mark "[" : found)
-  Mark "]" : rest -> if depth <= 1 then Some (Row (reverse (Mark "]" : found)), rest) else effects rest (depth - 1) (Mark "]" : found)
-  one : rest -> effects rest depth (one : found)
-
-#[diverges]
-atom: Bool -> List Token -> Parsed
-atom pipes given = case given of
-  Mark "(" : Mark ")" : rest -> Some (Constant "Unit", rest)
-  Mark "(" : Mark "->" : Mark ")" : rest -> Some (Other "(->)", rest)
-  Mark "(" : rest -> do
-    (first, more) <-? element pipes rest
-    elements pipes more [first]
-  Mark "{" : Word name : Mark ":" : rest -> do
-    (carrier, more) <-? whole pipes rest
-    case more of
-      Mark "|" : after -> do
-        (condition, end) <-? whole True after
-        case end of
-          Mark "}" : last -> Some (Refined name carrier condition, last)
-          _ -> None
-      _ -> None
-  Operator "@" : rest -> do
-    (one, end) <-? atom pipes rest
-    Some (Explicit one, end)
-  Word name : rest -> Some (if starts-upper (short name) then Constant name else Free name, rest)
-  Literal words : rest -> Some (Other words, rest)
-  _ -> None
-
-#[diverges]
-elements: Bool -> List Token -> List Tree -> Parsed
-elements pipes given found = case given of
-  Mark "," : rest -> do
-    (next, end) <-? element pipes rest
-    elements pipes end (next : found)
-  Mark ")" : rest -> Some (if length-nat found == 1 then together found else Tuple (reverse found), rest)
-  _ -> None
-
-#[diverges]
-element: Bool -> List Token -> Parsed
-element pipes given = case given of
-  Word name : Mark ":" : rest | module-of name == "" -> do
-    (inner, end) <-? whole pipes rest
-    Some (Named name inner, end)
-  _ -> whole pipes given
+  [one] -> Some one
+  Row effects : rest -> Effectful (Row effects) <$> applied rest
+  _ -> Some (Applied items)
 
 starts-upper: String -> Bool
 starts-upper name = case string/unpack name of
   first : _ -> char/is-ascii-upper first
   [] -> False
 
--- Tokens
+-- | The tokens of a type. The compiler writes a space, a bracket or a comma between all words.
+tokens: String -> Option (List Token)
+tokens scheme =
+  let found = words (string/unpack scheme) [] False []
+  in if most-tokens < length-nat found then None else Some (concat-map tokens-in found)
 
--- Each token has a length of at least one byte.
-#[diverges]
-tokens: Bytes -> Nat -> List Token -> List Token
-tokens source at found =
-  if at < bytes/len source then
-    let (token, size) = token-at source at
-    in tokens source (at + size) (maybe found (\one -> one : found) token)
-  else reverse found
+-- | `word` is the start of the current word, in reverse. A string is one word, with its spaces and
+-- brackets.
+words: List Char -> (word: List Char) -> (quoted: Bool) -> (found: List String) -> List String
+words text word quoted found = case text of
+  [] -> reverse (with-word word found)
+  mark : one : rest | quoted && mark == '\\' -> words rest (one : mark : word) True found
+  one : rest | quoted || one == '"' -> words rest (one : word) (quoted /= (one == '"')) found
+  one : rest | one == ' ' -> words rest [] False (with-word word found)
+  one : rest | elem one ['(', ')', '{', '}', '[', ']', ','] -> words rest [] False (string/pack [one] : with-word word found)
+  one : rest -> words rest (one : word) False found
 
--- | The token at a position, and its length in bytes.
-token-at: Bytes -> Nat -> (Option Token, Nat)
-token-at source at =
-  let
-    here = byte source at
-    next = byte source (at + 1)
-    till = \end -> string-of source at end
-  in case () of
-    _ | is-space here -> (None, 1)
-    _ | is-letter here ->
-      let
-        end = name-end source (at + 1)
-        name = till end
-      in (Some (if name == "forall" || name == "Sigma" then Quantifier name else Word name), size-between at end)
-    _ | is-digit here || here == 45 && is-digit next ->
-      let end = while (\one -> is-letter one || is-digit one || one == 46) source (at + 1)
-      in (Some (Literal (till end)), size-between at end)
-    _ | here == 34 ->
-      let end = quote-end source (at + 1)
-      in (Some (Literal (till end)), size-between at end)
-    _ | here == 37 && (is-letter next || is-digit next) ->
-      let end = while (\one -> is-letter one || is-digit one) source (at + 1)
-      in (Some (Multiplicity (till end)), size-between at end)
-    _ | here == 45 && next == 62 -> (Some (Mark "->"), 2)
-    _ | here == 61 && next == 62 -> (Some (Mark "=>"), 2)
-    _ | is-bracket here || here == 44 || here == 46 -> (Some (Mark (till (at + 1))), 1)
-    _ | (here == 58 || here == 124) && not (is-sign next) -> (Some (Mark (till (at + 1))), 1)
-    _ ->
-      let end = while (\one -> is-sign one || one == 46) source (at + 1)
-      in (Some (Operator (till end)), size-between at end)
+with-word: List Char -> List String -> List String
+with-word word found = if is-empty word then found else string/pack (reverse word) : found
 
-size-between: Nat -> Nat -> Nat
-size-between from to = if from < to then to - from else 1
-
-string-of: Bytes -> Nat -> Nat -> String
-string-of source from to = maybe "" identity (string/from-bytes-range source from to)
-
-byte: Bytes -> Nat -> Nat
-byte source at = if at < bytes/len source then bytes/get source at else 0
-
-while: (Nat -> Bool) -> Bytes -> Nat -> Nat
-while holds source at = if at < bytes/len source then (if holds (bytes/get source at) then while holds source (at + 1) else at) else at
-
--- | The end of a name, which can contain `-` and `.` between letters, and also `/` if it's
--- qualified.
-name-end: Bytes -> Nat -> Nat
-name-end source at =
-  if at < bytes/len source then
-    let
-      here = bytes/get source at
-      next = byte source (at + 1)
-    in if is-letter here || is-digit here || here == 39 || here == 33 || here == 63 then name-end source (at + 1)
-      else if here == 45 && (is-letter next || is-digit next) then name-end source (at + 1)
-      else if (here == 46 || here == 47) && is-letter next then name-end source (at + 1)
-      else if here == 46 && has-slash source at && is-sign next then while is-sign source (at + 1)
-      else at
-  else at
-
--- | Whether the name that ends here is a path. It can then be followed by an operator, as in
--- `data/core.<>`.
-has-slash: Bytes -> Nat -> Bool
-has-slash source at = if at == 0 then False
-  else
-    let before = byte source (at - 1)
-    in if before == 47 then True
-      else if is-letter before || is-digit before || before == 45 then has-slash source (at - 1)
-      else False
-
-quote-end: Bytes -> Nat -> Nat
-quote-end source at =
-  if at < bytes/len source then
-    let here = bytes/get source at
-    in if here == 34 then at + 1 else if here == 92 then quote-end source (at + 2) else quote-end source (at + 1)
-  else at
-
-is-space: Nat -> Bool
-is-space one = one == 32 || one == 10 || one == 9 || one == 13
+-- | A colon or a dot can be next to a name, as in `(at: Nat)`, `forall a.` and `[..e]`.
+tokens-in: String -> List Token
+tokens-in word = case word of
+  "(" -> [Open Round]
+  ")" -> [Close Round]
+  "{" -> [Open Curly]
+  "}" -> [Close Curly]
+  "[" -> [Open Square]
+  "]" -> [Close Square]
+  "," -> [Comma]
+  "forall" -> [Single (Sign word)]
+  "Sigma" -> [Single (Sign word)]
+  _ -> case (without-start ".." word, without-end ":" word, without-end "." word) of
+    (Some name, _, _) | starts-name name -> [Single (Sign ".."), named name]
+    (_, Some name, _) | starts-name name -> [named name, Single (Sign ":")]
+    (_, _, Some name) | starts-name name -> [named name, Single (Sign ".")]
+    _ | starts-name word -> [named word]
+    _ | is-literal word -> [Single (One (Other word))]
+    _ -> [Single (Sign word)]
 
 -- | All characters outside ASCII are treated as letters.
-is-letter: Nat -> Bool
-is-letter one = one >= 97 && one <= 122 || one >= 65 && one <= 90 || one == 95 || one >= 128
+starts-name: String -> Bool
+starts-name word = case string/unpack word of
+  first : _ -> char/is-ascii-alpha first || first == '_' || first > '~'
+  [] -> False
 
-is-digit: Nat -> Bool
-is-digit one = one >= 48 && one <= 57
+-- | Whether it's a number or a string.
+is-literal: String -> Bool
+is-literal word = case string/unpack word of
+  first : rest | first == '-' && not (is-empty rest) -> all char/is-ascii-digit rest
+  first : _ -> char/is-ascii-digit first || first == '"'
+  [] -> False
 
-is-bracket: Nat -> Bool
-is-bracket one = one == 40 || one == 41 || one == 91 || one == 93 || one == 123 || one == 125
-
-is-sign: Nat -> Bool
-is-sign one = one /= 0 && not (is-space one || is-letter one || is-digit one || is-bracket one || one == 44 || one == 46 || one == 34)
+named: String -> Token
+named name = Single (One (if starts-upper (short name) then Constant name else Free name))
 
 -- A redundant `forall`
 
@@ -447,30 +348,24 @@ in-order: (names: List String) -> (used: List String) -> Bool
 in-order names used = filter (\one -> elem one names) used == names
 
 -- | The variables of a type, in the order of their first use.
-#[diverges]
 free: Tree -> List String -> List String
 free found seen = case found of
   Quantified _ _ body -> free body seen
   Given left right -> free right (free left seen)
   Arrow _ left right -> free right (free left seen)
   Effectful row one -> free one (free row seen)
-  Row parts -> foldl (\so-far one -> case one of
-    Word name | not (starts-upper (short name)) -> with-name name so-far
-    _ -> so-far) seen parts
-  Refined _ carrier condition -> free condition (free carrier seen)
+  Row effects -> list/foldl (\so-far one -> free one so-far) seen effects
+  Refined _ carrier None -> free carrier seen
+  Refined _ carrier (Some condition) -> free condition (free carrier seen)
   Named _ one -> free one seen
-  Tuple items -> each-free items seen
-  Between first others -> each-free (map (\(_, one) -> one) others) (free first seen)
-  Applied items -> each-free items seen
-  Explicit one -> free one seen
+  Tuple items -> list/foldl (\so-far one -> free one so-far) seen items
+  Between first others -> list/foldl (\so-far (_, one) -> free one so-far) (free first seen) others
+  Applied items -> list/foldl (\so-far one -> free one so-far) seen items
+  Explicit _ one -> free one seen
+  Others one -> free one seen
   Free name -> with-name name seen
-  _ -> seen
-
-#[diverges]
-each-free: List Tree -> List String -> List String
-each-free items seen = case items of
-  [] -> seen
-  one : rest -> each-free rest (free one seen)
+  Constant _ -> seen
+  Other _ -> seen
 
 with-name: String -> List String -> List String
 with-name name seen = if elem name seen then seen else append seen [name]
@@ -487,14 +382,10 @@ data Place
   | Operand
   | Argument
 
-#[diverges]
 written: Place -> Tree -> List Piece
 written place found =
   let inner = inside found
-  in if needs-brackets place found then concat-pieces [[Plain "("], inner, [Plain ")"]] else inner
-
-concat-pieces: List (List Piece) -> List Piece
-concat-pieces parts = concat-map identity parts
+  in if needs-brackets place found then concat [[Plain "("], inner, [Plain ")"]] else inner
 
 needs-brackets: Place -> Tree -> Bool
 needs-brackets place found = case (place, found) of
@@ -520,73 +411,41 @@ is-compound found = case found of
   Effectful _ _ -> True
   _ -> False
 
-#[diverges]
 inside: Tree -> List Piece
 inside found = case found of
   Quantified keyword binders body -> append (quantifier keyword binders ". ") (written Top body)
-  Given left right -> concat-pieces [written Constraint left, [Plain " => "], written Top right]
+  Given left right -> concat [written Constraint left, [Plain " => "], written Top right]
   Arrow count left right -> append (before-arrow count left " -> ") (written Result right)
-  Effectful row one -> concat-pieces [written Top row, [Plain " "], written (case one of
+  Effectful row one -> concat [written Top row, [Plain " "], written (case one of
     Applied _ -> Top
     _ -> Argument) one]
-  Row parts -> row-pieces "" parts
-  Refined name carrier condition -> concat-pieces
+  Row effects -> concat [[Plain "["], intercalate [Plain ", "] (list/map (\one -> written Element one) effects), [Plain "]"]]
+  Refined name carrier None -> concat [[Plain "{ ", Parameter name, Plain ": "], written Top carrier, [Plain " }"]]
+  Refined name carrier (Some condition) -> concat
     [[Plain "{ ", Parameter name, Plain ": "], written Top carrier, [Plain " | "], written Top condition, [Plain " }"]]
   Named name one -> append [Parameter name, Plain ": "] (written Top one)
-  Tuple items -> concat-pieces [[Plain "("], spread ", " (map (written Element) items), [Plain ")"]]
+  Tuple items -> concat [[Plain "("], intercalate [Plain ", "] (list/map (\one -> written Element one) items), [Plain ")"]]
   Between first others -> append (written Operand first)
     (concat-map (\(sign, one) -> Plain (" " <> sign <> " ") : written Operand one) others)
-  Applied items -> spread " " (map (written Argument) items)
-  Explicit one -> concat-pieces [[Plain "@("], written Top one, [Plain ")"]]
+  Applied items -> intercalate [Plain " "] (list/map (\one -> written Argument one) items)
+  Explicit sign one -> concat [[Plain (sign <> "(")], written Top one, [Plain ")"]]
+  Others one -> Plain ".." : written Argument one
   Constant name -> [Name name]
   Free name -> [if scan/string-contains "/" name then Name name else Variable name]
   Other words -> [Plain words]
 
-#[diverges]
 quantifier: String -> List Binder -> (end: String) -> List Piece
 quantifier keyword binders end = Keyword keyword : append (concat-map (\one -> Plain " " : binder one) binders) [Plain end]
 
-#[diverges]
 before-arrow: (count: Option String) -> Tree -> (arrow: String) -> List Piece
 before-arrow count left arrow = append (written Left left) [Plain (maybe "" (\one -> " " <> one) count <> arrow)]
 
-#[diverges]
 binder: Binder -> List Piece
 binder one = case one.kind of
-  Some kind | one.hidden || not (is-simple one) -> concat-pieces
+  Some kind | one.hidden || not (is-simple one) -> concat
     [[Plain (if one.hidden then "{" else "("), Variable one.name, Plain ": "], written Top kind
     , [Plain (if one.hidden then "}" else ")")]]
   _ -> [Variable one.name]
-
-spread: String -> List (List Piece) -> List Piece
-spread between items = case items of
-  [] -> []
-  [one] -> one
-  one : rest -> append one (Plain between : spread between rest)
-
--- | The parts of a row, with the usual spaces between them. `previous` is the part before.
-row-pieces: (previous: String) -> List Token -> List Piece
-row-pieces previous parts = case parts of
-  [] -> []
-  one : rest ->
-    let
-      words = words-of one
-      gap = previous /= "" && not (elem previous ["[", "("]) && not (previous == "." && words /= "(")
-        && not (elem words ["]", ")", ",", ":"])
-      here = case one of
-        Word name | starts-upper (short name) || scan/string-contains "/" name -> Name name
-        Word name -> Variable name
-        _ -> Plain words
-    in append (if gap then [Plain " ", here] else [here]) (row-pieces words rest)
-
-words-of: Token -> String
-words-of one = case one of
-  Mark words -> words
-  Word words -> words
-  Quantifier words -> words
-  Literal words -> words
-  Multiplicity words -> words
-  Operator words -> words
 
 -- | Adjacent parts that are both plain text are joined.
 joined: List Piece -> List Piece

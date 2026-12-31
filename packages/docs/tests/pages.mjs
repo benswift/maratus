@@ -65,6 +65,8 @@ async function reading() {
   same("a type from another module has the ID from that module", one("Circle").id, "shapes/round.Circle");
   check("without a comment, there's none in the manual", !one("undocumented").doc);
   const round = json(join(data, "modules/shapes/round.cinchdoc")).declarations;
+  const divided = json(join(data, "modules/shapes/plain.cinchdoc")).declarations.find((found) => found.name === "</>");
+  same("an operator with a slash has a line and a comment", [divided.line, divided.doc?.markdown], [9, "The first number divided by the second one."]);
   same("only exported constructors are public", ["Shade", "Disc"].map((name) => round.find((found) => found.name === name)).map(({ children, hides }) => [children.map((part) => part.name), hides]), [[["Light"], true], [[], true]]);
 }
 
@@ -91,7 +93,7 @@ async function making() {
   const made = await docs("pages", data, "--out", out);
   check("the pages are generated", made.status === 0, made.said);
   const manual = json(join(out, "manual.json"));
-  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 17, 15, { passed: 1, failed: 1 }]);
+  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 18, 16, { passed: 1, failed: 1 }]);
   same("and also the modules with errors", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
   same("there are no broken links", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
