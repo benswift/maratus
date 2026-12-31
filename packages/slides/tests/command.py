@@ -20,8 +20,10 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from shutil import copytree
+from threading import Event, Thread
 
 from PIL import Image, ImageChops, ImageDraw
 from pypdf import PdfReader
@@ -750,42 +752,57 @@ def interrupted(site: Site) -> None:
     """If the command is cancelled, neither a browser nor any files of it are left."""
     slow = site.folder.parent / "slow"
     slow.mkdir()
-    for name, stop in (
-        ("Ctrl-C", lambda group: os.killpg(group, signal.SIGINT)),
-        ("a kill", lambda group: os.kill(children(group)[0], signal.SIGKILL)),
-    ):
-        running = subprocess.Popen(
-            [COMMAND, "slides", "check"],
-            cwd=site.folder,
-            env={**os.environ, "TMPDIR": str(slow)},
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        end = time.monotonic() + 20
-        while len(below := children(running.pid)) < 6 and time.monotonic() < end:
-            time.sleep(0.02)
-        # On a system where the sandbox of Chrome is available, this is the first process, and
-        # otherwise the second.
-        time.sleep(0.3)
-        below = children(running.pid)
-        had = [one.name for one in slow.iterdir()]
-        stop(running.pid)
-        running.wait(10)
-        end = time.monotonic() + 20
-        while (
-            any(map(is_there, below)) or any(slow.iterdir())
-        ) and time.monotonic() < end:
-            time.sleep(0.02)
-        left = [
-            [one for one in below if is_there(one)],
-            [one.name for one in slow.iterdir()],
-        ]
-        check(
-            f"{name}: no files are left",
-            len(below) >= 6 and had and left == [[], []],
-            [below, had, left],
-        )
+    requested = Event()
+
+    class WithoutSlides(BaseHTTPRequestHandler):
+        """The command waits ten seconds for slides on this page."""
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<!doctype html><title>No slides</title>")
+            requested.set()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), WithoutSlides) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        for name, stop in (
+            ("Ctrl-C", lambda group: os.killpg(group, signal.SIGINT)),
+            ("a kill", lambda group: os.kill(children(group)[0], signal.SIGKILL)),
+        ):
+            requested.clear()
+            running = subprocess.Popen(
+                [COMMAND, "slides", "check", f"http://127.0.0.1:{server.server_port}/"],
+                cwd=site.folder,
+                env={**os.environ, "TMPDIR": str(slow)},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            requested.wait(30)
+            below = children(running.pid)
+            had = [one.name for one in slow.iterdir()]
+            stop(running.pid)
+            running.wait(10)
+            end = time.monotonic() + 20
+            while (
+                any(map(is_there, below)) or any(slow.iterdir())
+            ) and time.monotonic() < end:
+                time.sleep(0.02)
+            left = [
+                [one for one in below if is_there(one)],
+                [one.name for one in slow.iterdir()],
+            ]
+            # The command, the shell and at least two processes of Chrome
+            check(
+                f"{name}: no files are left",
+                len(below) >= 4 and had and left == [[], []],
+                [below, had, left],
+            )
+        server.shutdown()
 
 
 def main() -> None:
