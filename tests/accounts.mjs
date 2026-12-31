@@ -55,7 +55,7 @@ for (const kind of Object.keys(kinds)) {
     check(`${kind}: ${what} without client data`, ask({ response: { clientDataJSON: undefined } }), "no: there's no clientDataJSON");
     check(`${kind}: ${what} with other client data`, ask({ response: { clientDataJSON: text("{") } }), "no: the client data isn't JSON");
     check(`${kind}: ${what} without authenticator data`, ask({ response: { authenticatorData: null } }), "no: there's no authenticatorData");
-    check(`${kind}: ${what} with short authenticator data`, ask({ response: { authenticatorData: text(sha256(site)) } }), "no: the passkey wasn't unlocked");
+    check(`${kind}: ${what} with short authenticator data`, ask({ response: { authenticatorData: text(sha256(site)) } }), "no: the authenticator data is too short");
   }
   check(`${kind}: a new passkey from a response for signing in`, made({ type: "webauthn.get" }), "no: the client data is for webauthn.get");
   check(`${kind}: signing in with a response for a new passkey`, shown({ type: "webauthn.create" }), "no: the client data is for webauthn.create");

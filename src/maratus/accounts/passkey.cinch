@@ -67,13 +67,14 @@ made origin answer = do
   id <-? bytes-in "rawId" whole
   let response = part "response" whole
   (challenge, _) <-? client-data "webauthn.create" origin response
-  about <-? bytes-in "authenticatorData" response
+  about <-? authenticator-data response
   count <-? checked-count origin about
   key <-? bytes-in "publicKey" response
-  let size = number-at about 53
+  let
+    size = bytes/len id
+    is-named = has-flag about 64 && 55 <= bytes/len about && number-at about 53 == size && size <= 1023 && bytes/content-eq id (between about 55 (55 + size))
   case () of
-    _ | not (has-flag about 64) || size > 1023 || not (bytes/content-eq id (between about 55 (55 + size))) ->
-      Err "the authenticator data is for another passkey"
+    _ | not is-named -> Err "the authenticator data is for another passkey"
     _ | not (is-usable key (part "publicKeyAlgorithm" response)) -> Err "the key isn't of a requested type"
     _ -> Ok (Made { id = as-text id, key = as-text key, count, provider = hex/encode (between about 37 53), person = person-in challenge, challenge })
 
@@ -85,7 +86,7 @@ shown origin answer = do
   let response = part "response" whole
   person <-? bytes-in "userHandle" response
   (challenge, client) <-? client-data "webauthn.get" origin response
-  about <-? bytes-in "authenticatorData" response
+  about <-? authenticator-data response
   count <-? checked-count origin about
   seal <-? bytes-in "signature" response
   Ok (Shown
@@ -130,7 +131,7 @@ key-in all =
     _ | size > 1024 -> None
     _ | size == 91 && has 0 "3059301306072a8648ce3d020106082a8648ce3d030107034200" -> to-option (map P256 (p256/public-key (between all 26 size)))
     _ | size == 44 && has 0 "302a300506032b6570032100" -> Some (Ed25519 (between all 12 size))
-    _ | has 0 "3082" && number-at all 2 + 4 == size && has 4 "300d06092a864886f70d01010105000382" && number-at all 21 + 23 == size && has 23 "00" ->
+    _ | 24 <= size && has 0 "3082" && number-at all 2 + 4 == size && has 4 "300d06092a864886f70d01010105000382" && number-at all 21 + 23 == size && has 23 "00" ->
       to-option (map Rsa (rsa/parse-pkcs1-public-key (between all 24 size)))
     _ -> None
 
@@ -147,24 +148,30 @@ client-data kind origin response = do
     (_, Some (JBool True)) -> Err "the page was in a frame of another site"
     _ -> Ok (text-in "challenge" known, client)
 
+-- | What the authenticator has signed: 32 bytes for the site, one with flags, and four with the
+-- number of signatures. For a new passkey, there are more.
+type Authenticator = { all: Bytes | 37 <= bytes/len all }
+
+authenticator-data: (response: Json) -> Result String Authenticator
+authenticator-data response = do
+  all <-? bytes-in "authenticatorData" response
+  if 37 <= bytes/len all then Ok all else Err "the authenticator data is too short"
+
 -- | The number of signatures that were made with the passkey, if the authenticator data is for this
 -- site, and the person was present and has unlocked the passkey.
-checked-count: (origin: String) -> (about: Bytes) -> Result String Nat
+checked-count: (origin: String) -> (about: Authenticator) -> Result String Nat
 checked-count origin about = case () of
   _ | not (bytes/content-eq (between about 0 32) (sha256-bytes (string/to-bytes (domain origin)))) -> Err "the passkey is for another site"
   _ | not (has-flag about 1) || not (has-flag about 4) -> Err "the passkey wasn't unlocked"
   _ | has-flag about 16 && not (has-flag about 8) -> Err "the passkey is marked as backed up, but not as eligible for a backup"
   _ -> Ok (number-at about 33 * 65536 + number-at about 35)
 
-has-flag: (about: Bytes) -> (bit: NonZero Nat) -> Bool
-has-flag about bit = nat/rem (nat/div (byte-at about 32) bit) 2 == 1
+has-flag: (about: Authenticator) -> (bit: NonZero Nat) -> Bool
+has-flag about bit = nat/rem (nat/div (bytes/get about 32) bit) 2 == 1
 
 -- | Two bytes as a number, with the most significant one first.
-number-at: Bytes -> Nat -> Nat
-number-at all at = byte-at all at * 256 + byte-at all (at + 1)
-
-byte-at: Bytes -> Nat -> Nat
-byte-at all at = if at < bytes/len all then bytes/get all at else 0
+number-at: (at + 2 <= bytes/len all) => (all: Bytes) -> (at: Nat) -> Nat
+number-at all at = bytes/get all at * 256 + bytes/get all (at + 1)
 
 -- | Whether signatures can be verified with a key, and whether it's for the algorithm in the
 -- response of the browser.
