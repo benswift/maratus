@@ -4,7 +4,7 @@
 import algebra/semigroup
 import data/bytes as bytes
 import data/int as int
-import data/json (JArr, JBool, JNum, JStr, Json)
+import data/json (JBool, JNum, JStr, Json)
 import data/list (length-nat)
 import data/nat as nat
 import data/string as string
@@ -16,7 +16,7 @@ import maratus/decode (or-else, text)
 import maratus/each (each)
 import maratus/files (under)
 import maratus/files as files
-import maratus/json (listed, object, text-in, within)
+import maratus/json (listed, object, objects-in, text-in, within)
 import maratus/terminal (
   Flag, With, Words, arguments, complain, complain-of, has, misused, option, say, understood
 )
@@ -31,16 +31,21 @@ import slides/read (from-file)
 main: [IO] Int
 main = do
   words <- arguments
-  case words of
+  result <- (case words of
     _ | elem "--help" words -> do
       say help
-      0
+      Ok 0
     "check" : rest -> check rest
     "print" : rest -> print rest
-    "text" : rest -> write-text rest
+    "text" : rest -> Ok (write-text rest)
     _ -> do
       complain "A command is missing: maratus slides check, maratus slides print or maratus slides text"
-      misused
+      Ok misused)
+  case result of
+    Ok status -> status
+    Err what -> do
+      complain what
+      1
 
 help: String
 help = """
@@ -119,79 +124,61 @@ named all word =
   in map (\address -> Deck { name = address <> query, address = string/concat-all [chrome/site, link-to address, query] }) found
 
 -- | Run a function with a Chrome whose window is as large as a slide.
-with-chrome: (folder: String) -> (Chrome -> [IO] Int) -> [IO] Int
+with-chrome: (folder: String) -> (Chrome -> [IO] Result String a) -> [IO] Result String a
 with-chrome folder act = do
-  started <- chrome/start (Some folder)
-  case started of
-    Err what -> do
-      complain what
-      1
-    Ok browser -> do
-      sized <- ask browser "Emulation.setDeviceMetricsOverride"
-        [("width", JNum 1280), ("height", JNum 720), ("deviceScaleFactor", JNum 1), ("mobile", JBool False)]
-      -- Scripts and pictures from elsewhere can be forbidden in the policy of a site, which would
-      -- include ours.
-      free <- ask browser "Page.setBypassCSP" [("enabled", JBool True)]
-      ignore sized
-      ignore free
-      status <- act browser
-      chrome/end browser
-      status
+  browser <-? chrome/start (Some folder)
+  sized <- ask browser "Emulation.setDeviceMetricsOverride"
+    [("width", JNum 1280), ("height", JNum 720), ("deviceScaleFactor", JNum 1), ("mobile", JBool False)]
+  -- Scripts and pictures from elsewhere can be forbidden in the policy of a site, which would include
+  -- ours.
+  free <- ask browser "Page.setBypassCSP" [("enabled", JBool True)]
+  ignore sized
+  ignore free
+  result <- act browser
+  chrome/end browser
+  result
 
 -- | Open slides, and run one of our scripts there. If it can't be completed, the result of the
 -- script contains an error message.
 within-page: Chrome -> (address: String) -> (script: String) -> List Json -> [IO] Result String Json
 within-page browser address script values = do
-  opened <- open browser address
-  case opened of
-    Err what -> Err what
-    Ok _ -> do
-      ran <- run browser script values
-      case ran of
-        Err what -> Err what
-        Ok found -> case text-in "problem" found of
-          "" -> Ok found
-          what -> Err what
+  _ <-? open browser address
+  found <-? run browser script values
+  case text-in "problem" found of
+    "" -> Ok found
+    what -> Err what
 
 -- Content that doesn't fit
 
-check: List String -> [IO] Int
+check: List String -> [IO] Result String Int
 check given = do
   asked <- understood [With "out" "FOLDER"] given
   let folder = folder-in asked
-  found <- decks-for folder asked.plain
-  case found of
+  decks <-? decks-for folder asked.plain
+  seen <-? with-chrome folder (\browser -> Ok (each (check-one browser) decks))
+  let
+    opened = filter-map identity seen
+    slides = sum 0 (map (\(slides, _) -> slides) opened)
+    wrong = sum 0 (map (\(_, wrong) -> wrong) opened)
+  if length-nat opened > 1 then say (counted (length-nat opened) "deck" <> " with " <> verdict slides wrong) else ()
+  Ok (if all is-some seen && wrong == 0 then 0 else 1)
+
+-- | Print what doesn't fit in a deck. The result is the number of slides and of things that don't
+-- fit, or `None` if the deck can't be opened.
+check-one: Chrome -> Deck -> [IO] Option (Nat, Nat)
+check-one browser deck = do
+  looked <- within-page browser deck.address fit-js []
+  case looked of
     Err what -> do
-      complain what
-      1
-    Ok decks -> with-chrome folder (\browser -> check-each browser decks (none-seen 0))
-
--- | The totals so far. `unseen` is the number of decks that couldn't be opened.
-data Seen = { decks: Nat, slides: Nat, wrong: Nat, unseen: Nat }
-
--- workaround: constant-record-updated
-#[inline(never)]
-none-seen: (decks: Nat) -> Seen
-none-seen decks = Seen { decks, slides = 0, wrong = 0, unseen = 0 }
-
-check-each: Chrome -> List Deck -> Seen -> [IO] Int
-check-each browser decks seen = case decks of
-  [] -> do
-    if seen.decks > 1 then say (counted seen.decks "deck" <> " with " <> verdict seen.slides seen.wrong) else ()
-    if seen.wrong + seen.unseen == 0 then 0 else 1
-  deck : rest -> do
-    looked <- within-page browser deck.address fit-js []
-    case looked of
-      Err what -> do
-        complain (deck.name <> ": " <> what)
-        check-each browser rest ({ ..seen, unseen = seen.unseen + 1 })
-      Ok found -> do
-        let
-          slides = number-in "slides" found
-          wrong = map (described deck) (maybe [] items (within "wrong" found))
-        if is-empty wrong then () else say (scan/join "\n" wrong)
-        say (deck.name <> ": " <> verdict slides (length-nat wrong))
-        check-each browser rest (Seen { decks = seen.decks + 1, slides = seen.slides + slides, wrong = seen.wrong + length-nat wrong, unseen = seen.unseen })
+      complain (deck.name <> ": " <> what)
+      None
+    Ok found -> do
+      let
+        slides = number-in "slides" found
+        wrong = map (described deck) (objects-in "wrong" found)
+      if is-empty wrong then () else say (scan/join "\n" wrong)
+      say (deck.name <> ": " <> verdict slides (length-nat wrong))
+      Some (slides, length-nat wrong)
 
 described: Deck -> Json -> String
 described deck found =
@@ -209,11 +196,6 @@ verdict slides wrong = counted slides "slide" <> ", and " <> (case wrong of
 counted: Nat -> String -> String
 counted count name = nat-to-string count <> " " <> name <> (if count == 1 then "" else "s")
 
-items: Json -> List Json
-items found = case found of
-  JArr one rest -> one : items rest
-  _ -> []
-
 number-in: (name: String) -> Json -> Nat
 number-in name found = case within name found of
   Some (JNum number) -> whole number
@@ -226,26 +208,23 @@ whole number = case int/checked-to-i64 number of
 
 -- Printing
 
-print: List String -> [IO] Int
+print: List String -> [IO] Result String Int
 print given = do
   asked <- understood [Flag "notes", Flag "handout", With "out" "FOLDER"] given
   let folder = folder-in asked
-  found <- decks-for folder (take 1 asked.plain)
-  case (found, drop 1 asked.plain) of
-    (Err what, _) -> do
-      complain what
-      1
-    (Ok [deck], []) -> with-chrome folder (print-one asked deck (usual-name asked deck))
-    (Ok [deck], [file]) | scan/string-ends-with ".pdf" file -> with-chrome folder (print-one asked deck file)
-    (Ok [_], [file]) -> do
+  decks <-? decks-for folder (take 1 asked.plain)
+  case (decks, drop 1 asked.plain) of
+    ([deck], []) -> with-chrome folder (print-one asked deck (usual-name asked deck))
+    ([deck], [file]) | scan/string-ends-with ".pdf" file -> with-chrome folder (print-one asked deck file)
+    ([_], [file]) -> do
       complain (file <> " would be the name of the PDF, and has to end in .pdf")
-      misused
-    (Ok (_ : _ : _), _) -> do
-      complain ("An address is missing: maratus slides print ADDRESS. There are slides at " <> either (\_ -> "") (\decks -> scan/join ", " (map (\deck -> deck.name) decks)) found)
-      misused
-    _ -> do
+      Ok misused
+    ([_], _) -> do
       complain "There are too many arguments: maratus slides print ADDRESS FILE"
-      misused
+      Ok misused
+    _ -> do
+      complain ("An address is missing: maratus slides print ADDRESS. There are slides at " <> scan/join ", " (map (.name) decks))
+      Ok misused
 
 -- | `talk.pdf` for the slides at `/2026/talk/`.
 usual-name: Words -> Deck -> String
@@ -255,7 +234,7 @@ usual-name asked deck =
     name = if is-elsewhere deck.address && length-nat parts < 3 then "slides" else maybe "slides" identity (last parts)
   in string/concat-all [name, if has "handout" asked then "-handout" else if has "notes" asked then "-notes" else "", ".pdf"]
 
-print-one: Words -> Deck -> (file: String) -> Chrome -> [IO] Int
+print-one: Words -> Deck -> (file: String) -> Chrome -> [IO] Result String Int
 print-one asked deck file browser = do
   let
     handout = has "handout" asked
@@ -265,27 +244,22 @@ print-one asked deck file browser = do
     address = string/concat-all
       [deck.address, if scan/string-contains "?" deck.address then "&" else "?", "print-pdf&pdfPageHeightOffset=0"
       , if notes then "&showNotes=separate-page" else "", if handout then "&pdfSeparateFragments=false" else ""]
+  printed <- to-pdf browser address handout file
+  (pages, size) <-? map-err (\what -> deck.name <> ": " <> what) printed
+  say (string/concat-all [file, ": ", counted pages (if handout then "slide" else "page"), ", ", size-of size])
+  Ok 0
+
+-- | Print the slides at an address to a file. The result is the number of pages, or of slides for a
+-- handout, and the size of the file.
+to-pdf: Chrome -> (address: String) -> (handout: Bool) -> (file: String) -> [IO] Result String (Nat, Nat)
+to-pdf browser address handout file = do
   still <- ask browser "Emulation.setEmulatedMedia"
     [("features", listed (map (\(name, value) -> object [("name", JStr name), ("value", JStr value)]) [("prefers-color-scheme", "light"), ("prefers-reduced-motion", "reduce")]))]
   ignore still
-  ready <- within-page browser address paper-js [JBool handout]
-  let count = case ready of
-        Ok found -> Ok (number-in "count" found)
-        Err what -> Err what
-  printed <- (case count of
-    Err what -> Err what
-    Ok _ -> chrome/print browser)
-  written <- (case printed of
-    Err what -> Err what
-    Ok content -> files/write file content)
-  case (count, printed, written) of
-    (Ok pages, Ok content, Ok _) -> do
-      say (string/concat-all [file, ": ", counted pages (if handout then "slide" else "page"), ", ", size-of (bytes/len content)])
-      0
-    (_, _, Err what) -> do
-      complain (deck.name <> ": " <> what)
-      1
-    _ -> 1
+  found <-? within-page browser address paper-js [JBool handout]
+  content <-? chrome/print browser
+  _ <-? files/write file content
+  Ok (number-in "count" found, bytes/len content)
 
 size-of: Nat -> String
 size-of size =
