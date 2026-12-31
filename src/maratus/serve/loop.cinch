@@ -7,7 +7,7 @@ import data/nat as nat
 import effect/clock as clock
 import effect/file (File)
 import effect/file as file
-import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
+import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io, tvar-write)
 
 import maratus/each (each)
 import maratus/scan (between)
@@ -331,10 +331,14 @@ without connection state loop = do
 -- | Free all resources of a connection.
 release: Connection -> State -> [IO, STM] Unit
 release connection state = do
-  each close-file (in-order state.output)
-  count connection.common (wrapping-neg-i64 state.waiting) (wrapping-neg-i64 (counted state.kept))
+  end connection state
   sockets/ignore connection.common.sockets connection.place
   sockets/shut connection.socket
+
+-- | Drop the output of a connection that's over.
+end: Connection -> State -> [IO, STM] Unit
+end connection state = do
+  each close-file (in-order state.output)
   become connection (State { ..state, phase = Over, output = none-waiting, waiting = 0, kept = 0 })
 
 close-file: Piece -> [IO] Unit
@@ -344,18 +348,17 @@ close-file piece = case piece of
     closed <- file/close source
     ignore closed
 
-become: Connection -> State -> [STM] Unit
-become connection state = do
-  _ <- atomically (tvar-write connection.state state)
-  ()
-
--- | Change the totals of queued output and stored input for all connections.
-count: Common -> (waiting: I64) -> (kept: I64) -> [STM] Unit
-count common waiting kept = if waiting == 0 && kept == 0 then () else do
-  before <- tvar-read-io common.totals
-  _ <- atomically (tvar-write common.totals (Totals
-    { waiting = wrapping-add-i64 before.waiting waiting, kept = wrapping-add-i64 before.kept kept }))
-  ()
+-- | Change the state of a connection in the table. The difference is added to the totals for all
+-- connections. The next event is that more output can be sent if there is any, or that input arrives.
+become: Connection -> State -> [IO, STM] Unit
+become connection after = do
+  before <- tvar-read-io connection.state
+  _ <- atomically (tvar-write connection.state after)
+  _ <- atomically (tvar-modify connection.common.totals (\totals -> Totals
+    { waiting = wrapping-add-i64 totals.waiting (wrapping-sub-i64 after.waiting before.waiting)
+    , kept = wrapping-add-i64 totals.kept (wrapping-sub-i64 (counted after.kept) (counted before.kept))
+    }))
+  sockets/watch connection.common.sockets connection.place connection.socket (if has-output after then Writing else Reading)
 
 counted: (size: I64) -> I64
 counted size = if size > small then size else 0
@@ -391,7 +394,6 @@ put-behind connection state output = do
       give-up connection state
       False
     else do
-      count common size 0
       wait-for-turn connection (State { ..state, output = and-last state.output (Ready output), waiting = wrapping-add-i64 state.waiting size })
       True
 
@@ -405,7 +407,6 @@ wait-for-turn connection state = do
   before <- tvar-read-io connection.state
   now <- millis-now
   become connection (if has-output before then state else State { ..state, moved = now })
-  sockets/watch connection.common.sockets connection.place connection.socket Writing
 
 -- | Send a range of bytes in a file, from the first index up to the second one, after the output in
 -- the queue, and close the file. The file is read at the speed at which the peer accepts the data.
@@ -426,9 +427,8 @@ send-file connection source from to = do
 -- which leads to the event `Closed`.
 give-up: Connection -> State -> [IO, STM] Unit
 give-up connection state = do
-  become connection (State { ..state, phase = Over })
+  end connection state
   sockets/hang-up connection.socket
-  sockets/watch connection.common.sockets connection.place connection.socket Reading
 
 -- | Send as many bytes as the peer accepts, until the number in `helping` is reached. The result is
 -- `False` if the connection was lost.
@@ -436,15 +436,11 @@ send-more: Connection -> State -> [IO, STM] (Bool, State)
 send-more connection before = do
   (is-there, after) <- sent-from connection.socket before helping
   now <- millis-now
-  count connection.common (wrapping-sub-i64 after.waiting before.waiting) 0
   let moved = State { ..after, moved = now }
   case moved.phase of
     _ | not is-there -> ()
-    _ | has-output moved -> become connection moved
-    Closing -> linger connection moved
-    _ -> do
-      become connection moved
-      sockets/watch connection.common.sockets connection.place connection.socket Reading
+    Closing | not (has-output moved) -> linger connection moved
+    _ -> become connection moved
   (is-there, moved)
 
 -- | Send output until the socket accepts no more, or until this many bytes have been sent, and
@@ -488,7 +484,6 @@ linger connection state = do
   now <- millis-now
   become connection (State { ..state, phase = Lingering, moved = now })
   sockets/say-no-more connection.socket
-  sockets/watch connection.common.sockets connection.place connection.socket Reading
 
 -- Input
 
@@ -501,10 +496,11 @@ keep connection size = do
     kept = maybe 0 identity (nat/checked-to-i64 size)
     more = wrapping-sub-i64 (counted kept) (counted state.kept)
   totals <- tvar-read-io connection.common.totals
-  if kept == state.kept then True
-    else if more > 0 && wrapping-add-i64 totals.kept more > connection.common.bounds.for-all then False
-    else do
-      count connection.common 0 more
+  case state.phase of
+    Over -> True
+    _ | kept == state.kept -> True
+    _ | more > 0 && wrapping-add-i64 totals.kept more > connection.common.bounds.for-all -> False
+    _ -> do
       become connection (State { ..state, kept })
       True
 
