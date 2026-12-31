@@ -95,23 +95,22 @@ data Outcome
 -- | The site, and all people with their open pages.
 data World = { site: Site, people: List Person }
 
-data Person = { name: String, cookies: List (String, String), open: Option Open }
+data Person = { name: String, cookies: List (String, String), tab: Tab }
 
--- | An open page. If it's on another site, only the address is known.
-data Open = {
-  address: String,
-  status: Nat,
-  tree: Node,
-  live: Option Connected,
-  is-elsewhere: Bool,
-}
+-- | What a person has open. Only the address is known of a page on another site.
+data Tab
+  | Empty
+  | Other-site String
+  | Showing Open
 
--- | `waiting` contains the changes since the connection was lost.
+data Open = { address: String, status: Nat, tree: Node, live: Option Connected }
+
+-- | A live page. `waiting` contains the changes since the connection was lost, or None as long as
+-- there is one.
 data Connected = {
   session: Session,
   around: String -> Html -> Html,
-  is-on: Bool,
-  waiting: List Waiting,
+  waiting: Option (List Waiting),
 }
 
 -- | An event of a form, or of a field with a `phx-change` of its own. The fields that were changed
@@ -183,9 +182,10 @@ quoted words = "\"" <> words <> "\""
 
 -- | The page that somebody has open, as lines of text.
 shown-world: (who: String) -> World -> List String
-shown-world who now = case map (\one -> one.open) (known who now) of
-  Some (Some open) -> (who <> " sees this at " <> open.address <> ":") : map (\line -> "  " <> line) (described open.tree)
-  _ -> [who <> " has no page open."]
+shown-world who now = case tab-of who now of
+  Showing open -> (who <> " sees this at " <> open.address <> ":") : map (\line -> "  " <> line) (described open.tree)
+  Other-site address -> [who <> " is at " <> address <> ", which is another site."]
+  Empty -> [who <> " has no page open."]
 
 -- | The steps of one person. For steps without a person, the name is Somebody.
 person: (name: String) -> List Step -> Step
@@ -210,7 +210,10 @@ known name now = find (\one -> one.name == name) now.people
 
 -- The current state of this person, or a new person
 somebody: String -> World -> Person
-somebody name now = maybe (Person { name, cookies = [], open = None }) identity (known name now)
+somebody name now = maybe (Person { name, cookies = [], tab = Empty }) identity (known name now)
+
+tab-of: String -> World -> Tab
+tab-of name now = maybe Empty (.tab) (known name now)
 
 with-person: Person -> World -> World
 with-person one now = World { ..now, people =
@@ -219,11 +222,12 @@ with-person one now = World { ..now, people =
 
 -- | Call a function with the page that this person has open.
 with-page: Place -> World -> (Person -> Open -> [IO, STM] Outcome) -> [IO, STM] Outcome
-with-page place now act = case known place.who now of
-  Some one -> case one.open of
-    Some open -> act one open
-    None -> Impossible (place.who <> " has no page open")
-  None -> Impossible (place.who <> " has no page open")
+with-page place now act =
+  let one = somebody place.who now
+  in case one.tab of
+    Showing open -> act one open
+    Other-site address -> Impossible (address <> " is another site")
+    Empty -> Impossible (place.who <> " has no page open")
 
 -- | The same with the elements in the part of the page for this step.
 with-part: Place -> World -> (Person -> Open -> List Element -> List Element -> [IO, STM] Outcome) -> [IO, STM] Outcome
@@ -275,8 +279,8 @@ contains part words = part == "" || length-nat (split part words) > 1
 
 -- | A step for each link and button that somebody can click now.
 offers: (who: String) -> World -> List Step
-offers who now = case map (\one -> one.open) (known who now) of
-  Some (Some open) ->
+offers who now = case tab-of who now of
+  Showing open ->
     let
       all = elements open.tree
       names = map (\one -> name-of all one) (filter (\one -> not (is-off one) && is-live-now open one) (usable all))
@@ -285,9 +289,13 @@ offers who now = case map (\one -> one.open) (known who now) of
 
 -- While a page isn't connected, buttons and forms that depend on the connection are left out.
 is-live-now: Open -> Element -> Bool
-is-live-now open one = case open.live of
-  Some live | not live.is-on -> is-none (nearest (has "phx-click") one) && is-none (nearest (has "phx-submit") one)
-  _ -> True
+is-live-now open one = is-none (lost open) || (is-none (nearest (has "phx-click") one) && is-none (nearest (has "phx-submit") one))
+
+-- | The changes that are waiting for a connection, if it was lost.
+lost: Open -> Option (List Waiting)
+lost open = do
+  live <-? open.live
+  live.waiting
 
 count: String -> List String -> Nat
 count name names = length-nat (filter (\other -> other == name) names)
@@ -299,7 +307,7 @@ with-turns names before = case names of
   name : rest -> (name, count name before + 1) : with-turns rest (name : before)
 
 is-connected: Open -> Bool
-is-connected open = maybe False (\live -> live.is-on) open.live
+is-connected open = is-some open.live && is-none (lost open)
 
 -- | A digest of the current state: the content of all open pages, and the content that they would
 -- have after loading them again. Two states with the same digest are treated as the same.
@@ -309,23 +317,24 @@ look now = do
   hex/encode (sha256/sum (string/to-bytes (string/join there "\n\n")))
 
 seen-by: World -> Person -> [IO, STM] String
-seen-by now one = case one.open of
-  None -> one.name
-  Some open -> do
+seen-by now one = case one.tab of
+  Empty -> one.name
+  Other-site address -> string/join [one.name, address] "\n"
+  Showing open -> do
     fresh <- renewed now one open
     string/join (concat
       [ [one.name, open.address, if is-connected open then "connected" else "", seen/exact open.tree]
-      , maybe [] (\live -> map (\one -> one.event.name <> "?" <> url-encoded one.event.fields) live.waiting) open.live
+      , map (\one -> one.event.name <> "?" <> url-encoded one.event.fields) (maybe [] identity (lost open))
       , either (\why -> [why]) (\other -> [other.address, seen/exact other.tree]) fresh ]) "\n"
 
 -- The page of this person as it would be after loading it again
 renewed: World -> Person -> Open -> [IO, STM] Result String Open
-renewed now one open = if open.is-elsewhere then Ok open else do
+renewed now one open = do
   outcome <- load (World { ..now, people = [one] }) one (get open.address) 10
   case outcome of
-    Done there -> case map (\other -> other.open) (known one.name there) of
-      Some (Some fresh) -> Ok fresh
-      _ -> Err "there's no page"
+    Done there -> case tab-of one.name there of
+      Showing fresh -> Ok fresh
+      _ -> Err "there's another site at this address now"
     Impossible why -> Err why
     Wrong why -> Err why
 
@@ -348,9 +357,9 @@ load now one request left = do
       first <- live/begin shown
       again <- live/begin shown
       case (first, again) of
-        (Ok _, Ok session) -> Done (with-person ({ ..one, open = Some (Open
+        (Ok _, Ok session) -> Done (with-person ({ ..one, tab = Showing (Open
           { address = http/req-request-uri request, status = 200, tree = drawn around session
-          , live = Some (Connected { session, around, is-on = True, waiting = [] }), is-elsewhere = False }) }) now)
+          , live = Some (Connected { session, around, waiting = None }) }) }) now)
         (Err why, _) -> arrive now one request (failure-response around why) [] left
         (_, Err why) -> arrive now one request (failure-response around why) [] left
 
@@ -365,9 +374,9 @@ arrive now given-person request response messages left = do
   heard <- spread messages "" left (with-person one now)
   let there = somebody one.name heard
   case leads-to address response of
-    Here -> Done (with-person ({ ..there, open = Some (Open
-      { address, status = http/resp-status response, tree = tree-of response, live = None, is-elsewhere = False }) }) heard)
-    Away place -> Done (with-person ({ ..there, open = Some (elsewhere place) }) heard)
+    Here -> Done (with-person ({ ..there, tab = Showing (Open
+      { address, status = http/resp-status response, tree = tree-of response, live = None }) }) heard)
+    Away place -> Done (with-person ({ ..there, tab = Other-site place }) heard)
     To next ->
       if left == 0 then Wrong ("there are too many redirects, up to " <> address)
         else load heard there (get next) (left - 1)
@@ -395,9 +404,6 @@ tree-of response =
   in case http/resp-header response "Content-Type" of
     Some kind | is-some (without-start "text/html" kind) -> seen/page body
     _ -> seen/page ("<pre>" <> string/concat-all (map (\c -> if c == '<' then "&lt;" else if c == '&' then "&amp;" else string/pack [c]) (string/unpack body)) <> "</pre>")
-
-elsewhere: String -> Open
-elsewhere address = Open { address, status = 200, tree = seen/page "", live = None, is-elsewhere = True }
 
 -- | The address on this site for a link, or None if it leads to another site.
 led-to: (page: String) -> (link: String) -> Option String
@@ -435,12 +441,12 @@ with-cookie cookies header =
 -- has the same values. After a failure, the values that somebody has entered are kept.
 send: World -> Person -> Open -> (settled: Node -> Node) -> Event -> [IO, STM] Outcome
 send now one open settled event = case open.live of
-  Some live | live.is-on -> do
+  Some live | is-none live.waiting -> do
     reaction <- live/react live.session event
     let
       is-done = reaction.failed == None
       shown = shown-again is-done (if is-done then Open { ..open, tree = settled open.tree } else open) live reaction.session
-    after <- spread reaction.messages one.name 10 (with-person ({ ..one, open = Some shown }) now)
+    after <- spread reaction.messages one.name 10 (with-person ({ ..one, tab = Showing shown }) now)
     case reaction.next of
       Stay -> Done after
       Go address -> go-to after (somebody one.name after) open address
@@ -457,7 +463,7 @@ go-to now one open link = case led-to open.address link of
   Some address | address == open.address && contains "#" link -> Done now
   Some address -> load now one (get address) 10
   None -> if any (\start -> is-some (without-start start link)) ["http:", "https:", "//"]
-    then Done (with-person ({ ..one, open = Some (elsewhere link) }) now)
+    then Done (with-person ({ ..one, tab = Other-site link }) now)
     -- For example, a `mailto:` link is opened in another program
     else Done now
 
@@ -475,19 +481,19 @@ told-each news names left now = case names of
   [] -> now
   name : rest -> do
     let one = somebody name now
-    after <- (case one.open of
-      Some open -> told-page news one open left now
-      None -> now)
+    after <- (case one.tab of
+      Showing open -> told-page news one open left now
+      _ -> now)
     told-each news rest left after
 
 told-page: Message -> Person -> Open -> (left: Nat) -> World -> [IO, STM] World
 told-page news one open left now = case open.live of
-  Some live | live.is-on && any (\topic -> elem topic news.topics) (live/topics live.session) -> do
+  Some live | is-none live.waiting && any (\topic -> elem topic news.topics) (live/topics live.session) -> do
     reaction <- live/hear live.session [news]
     let session = reaction.session
     case reaction.next of
       Reload -> loaded-again now one open left
-      _ -> with-person ({ ..one, open = Some (if live/is-nothing (live/update live.session session)
+      _ -> with-person ({ ..one, tab = Showing (if live/is-nothing (live/update live.session session)
         then Open { ..open, live = Some (Connected { ..live, session }) }
         else shown-again False open live session) }) now
   _ -> now
@@ -631,9 +637,9 @@ change now one open before field tree = do
     after = Open { ..open, tree }
     all = elements tree
     now-field = maybe field identity (find (\each -> each.at == field.at) all)
-  if is-same-choice field now-field then Done (with-person ({ ..one, open = Some (Open { ..open, tree = focused field.at open.tree }) }) now)
+  if is-same-choice field now-field then Done (with-person ({ ..one, tab = Showing (Open { ..open, tree = focused field.at open.tree }) }) now)
     else case in-live open (nearest (has "phx-change") now-field) of
-    None -> Done (with-person ({ ..one, open = Some after }) now)
+    None -> Done (with-person ({ ..one, tab = Showing after }) now)
     Some bound -> do
       let
         name = maybe "" identity (given "name" now-field)
@@ -641,13 +647,13 @@ change now one open before field tree = do
           (if bound.name == "form" then targets all bound (Some name) else [("_target", name)])
         about = if bound.name == "form" then bound else now-field
         event = changing bound (maybe "" identity (given "phx-change" bound)) found
-      case open.live of
-        Some live | not live.is-on ->
-          let mark = nat-to-string (length-nat live.waiting + 1)
-          in Done (with-person ({ ..one, open = Some (Open
+      case lost open of
+        Some waiting ->
+          let mark = nat-to-string (length-nat waiting + 1)
+          in Done (with-person ({ ..one, tab = Showing (Open
             { ..after, tree = awaiting mark (together all now-field) tree
-            , live = Some (Connected { ..live, waiting = append live.waiting [Waiting { about = spot all about, mark, event }] }) }) }) now)
-        _ -> send now one after (\before -> answered [] (fields-of all about) before) event
+            , live = map (\live -> Connected { ..live, waiting = Some (append waiting [Waiting { about = spot all about, mark, event }]) }) open.live }) }) now)
+        None -> send now one after (\before -> answered [] (fields-of all about) before) event
 
 -- The fields whose values are part of an event of this form or this field
 fields-of: List Element -> Element -> List Element
@@ -677,22 +683,21 @@ enter = deed "enter" (\place now -> with-page place now (\one open -> do
 
 -- | Load the page again.
 reload: Step
-reload = deed "reload" (\place now -> with-page place now (\one open ->
-  if open.is-elsewhere then Impossible "the page is on another site" else load now one (get open.address) 10))
+reload = deed "reload" (\place now -> with-page place now (\one open -> load now one (get open.address) 10))
 
 -- | Interrupt the connection of a live page. The page stays the same, and doesn't receive any
 -- messages.
 disconnect: Step
 disconnect = deed "disconnect" (\place now -> with-page place now (\one open -> case open.live of
-  Some live | live.is-on -> Done (with-person ({ ..one, open = Some (Open { ..open, live = Some (Connected { ..live, is-on = False }) }) }) now)
+  Some live | is-none live.waiting -> Done (with-person ({ ..one, tab = Showing (Open { ..open, live = Some (Connected { ..live, waiting = Some [] }) }) }) now)
   _ -> Impossible "the page isn't connected"))
 
 -- | Connect the page again. The state is created again on the server, and the values that this
 -- person has entered in forms with a `phx-change` are sent again. Changes in fields without one are
 -- kept as well.
 reconnect: Step
-reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> case open.live of
-  Some live | not live.is-on -> do
+reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> case lost open of
+  Some waiting -> do
     answer <- now.site (with-headers one (get open.address))
     case answer of
       Live shown around -> do
@@ -701,36 +706,38 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
           Ok session -> do
             let
               olds = elements open.tree
-              first = rejoined (concat-map (fields-for olds) live.waiting) open.tree (drawn around session)
+              first = rejoined (concat-map (fields-for olds) waiting) open.tree (drawn around session)
               again = filter-map (\(form, there, values) ->
                 let about = spot olds form
-                in if any (\one -> one.about == about) live.waiting then None
+                in if any (\one -> one.about == about) waiting then None
                   else Some (Waiting { about, mark = "again", event = changing there (maybe "" identity (given "phx-change" there)) values })) (unsent open.tree first)
-              coming = append again live.waiting
+              coming = append again waiting
               news = elements first
               asked = map (\one -> one.at) (concat-map (fields-for news) coming)
               -- For all other fields, the values on the server are the same as on the page.
               tree = with-hidden olds (answered [] (filter (\one -> is-some (nearest (has "phx-change") one) && not (elem one.at asked)) news) first)
-              next = Open { ..open, tree, live = Some (Connected { session, around, is-on = True, waiting = [] }) }
-            sent-again (with-person ({ ..one, open = Some next }) now) one.name open.address coming
+              next = Open { ..open, tree, live = Some (Connected { session, around, waiting = None }) }
+            sent-again (with-person ({ ..one, tab = Showing next }) now) one.name open.address coming
           Err why | is-passing why -> Impossible "the page can't be displayed now"
           Err _ -> load now one (get open.address) 10
       -- There's something else at this address now, which is loaded instead.
       _ -> load now one (get open.address) 10
-  _ -> Impossible "the page is already connected"))
+  None -> Impossible (if is-some open.live then "the page is already connected" else "the page isn't live")))
 
--- The events that are sent after a reconnection, in order. The response to each of them applies to
--- the fields that haven't been changed again after that event.
+-- The events that are sent after a reconnection, in order, until one of them leads to another
+-- address. The response to each of them applies to the fields that haven't been changed again after
+-- that event.
 sent-again: World -> (who: String) -> (address: String) -> List Waiting -> [IO, STM] Outcome
-sent-again now who address events = with-page (Place { who, parts = [] }) now (\one open -> case events of
-  _ | open.address /= address -> Done now
-  [] -> Done now
-  first : rest -> do
-    let later = map (\each -> each.mark) rest
-    outcome <- send now one open (\tree -> answered later (fields-for (elements tree) first) tree) first.event
-    case outcome of
-      Done after -> sent-again after who address rest
-      other -> other)
+sent-again now who address events =
+  let one = somebody who now
+  in case (events, one.tab) of
+    (first : rest, Showing open) | open.address == address -> do
+      let later = map (\each -> each.mark) rest
+      outcome <- send now one open (\tree -> answered later (fields-for (elements tree) first) tree) first.event
+      case outcome of
+        Done after -> sent-again after who address rest
+        other -> other
+    _ -> Done now
 
 -- | Something that happens elsewhere, such as in another program. The messages that are returned
 -- are passed on to the open pages.
@@ -779,9 +786,15 @@ with-values = ["input", "textarea", "select"]
 listed: List String -> String
 listed texts = "[" <> string/join (map quoted texts) ", " <> "]"
 
--- | Check the address of the page, including everything after a `?`.
+-- | Check the address of the page, including everything after a `?`. This is the only check that's
+-- also possible on another site.
 at: (address: String) -> Step
-at address = judged ("at " <> quoted address) (\open _ _ -> if open.address == address then None else Some ("it's " <> quoted open.address))
+at address = deed ("at " <> quoted address) (\place now ->
+  let judged = \there -> if there == address then Done now else Wrong ("it's " <> quoted there)
+  in case tab-of place.who now of
+    Showing open -> judged open.address
+    Other-site there -> judged there
+    Empty -> Impossible (place.who <> " has no page open"))
 
 -- | Check that the page has exactly this title.
 titled: (title: String) -> Step
