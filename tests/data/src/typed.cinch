@@ -12,16 +12,16 @@ import maratus/data (
   transaction
 )
 import maratus/data/search (has-words)
-import maratus/data/sql (Say, Texts, Words, rows)
+import maratus/data/sql (Say, Texts, Words, change, rows, transaction-or)
 import maratus/data/table (
   Choice, Condition, Everything, Nothing, Only, Reach, add-row, all-of, among, at-least, at-most,
   both, change-rows, count-rows, either-of, give, has, is, its, less, more, narrowed, not-so,
   remove-rows, scoped, written
 )
 import schema (
-  AddOptionParams, Loan, LoansOfParams, OptionRow, OptionType, Thing, add-date, add-option,
-  bring-back, field, field-table, forget-loans, joined, latest-loan, loan, loan-state, loan-table,
-  loans-of, option, option-table, option-type, options-of, thing, thing-table
+  AddOptionParams, Field, Loan, LoansOfParams, OptionRow, OptionTable, OptionType, Thing, add-date,
+  add-option, bring-back, field, field-table, forget-loans, joined, latest-loan, loan, loan-state,
+  loan-table, loans-of, option, option-table, option-type, options-of, thing, thing-table
 )
 
 export typed
@@ -36,7 +36,8 @@ typed db = do
       b <- statements db made
       c <- writes db
       d <- odd-names db
-      concat-map identity [a, b, c, d, texts-of-ids made]
+      e <- after-rebuild db
+      concat-map identity [a, b, c, d, e, texts-of-ids made]
 
 data Made = { ladder: Id Thing, late: Id Loan, early: Id Loan }
 
@@ -178,8 +179,8 @@ odd-names: Db r -> [IO, STM] List String
 odd-names db = do
   added <- transaction db (\_ -> do
     parent <-? add-row db field-table [give field.flags True]
-    one <-? run db (add-option (AddOptionParams { type-col = option-type.type2026, field = Some parent }))
     other <-? run db (add-option (AddOptionParams { type-col = option-type.type1, field = None }))
+    one <-? run db (add-option (AddOptionParams { type-col = option-type.type2026, field = Some parent }))
     Ok (map in-short (append one other)))
   undated <- run db (add-date None)
   found <- query db (options-of sees-all option-type.type2026)
@@ -202,6 +203,25 @@ odd-names db = do
 
 in-short: OptionRow -> (Choice OptionType, Bool)
 in-short row = (row.type-col, is-some row.field-id)
+
+-- | The results of a `SELECT *` are the same after the columns of the table are in another order, as
+-- in a migration of a newer version while this one is running. The change is rolled back.
+after-rebuild: Db r -> [IO, STM] List String
+after-rebuild db = do
+  before <- some-options db
+  after <- transaction-or Err db (\_ -> do
+    found <- (do
+      _ <-? change db [Say "CREATE TABLE other AS SELECT field_id, type, id FROM option"]
+      _ <-? change db [Say "DROP TABLE option"]
+      _ <-? change db [Say "ALTER TABLE other RENAME TO option"]
+      some-options db)
+    Err found)
+  gives "columns in another order" before (either identity (\() -> Ok []) after)
+
+some-options: Db r -> [IO, STM] Result Failure (List (Id OptionTable, Option (Id Field)))
+some-options db = do
+  found <-? query db (options-of sees-all option-type.type2026)
+  Ok (map (\row -> (row.id, row.field-id)) found)
 
 writes: Db r -> [IO, STM] List String
 writes db = do

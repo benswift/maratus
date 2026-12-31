@@ -3,11 +3,87 @@ import algebra/semigroup
 import data/string as string
 import text/scan as scan
 
+import maratus/words (replace)
+
 import schema/facts (Given, Piece, Said, Seen)
 
-import checker/tokens (Parameter, Token, is-sign, is-word, named, tokens)
+import checker/tokens (Parameter, Token, any-word, is-sign, is-word, named, tokens)
 
-export pieces-of, parameters-in, numbered, marked, mark-name, is-seen, are-seen
+export by-name, pieces-of, parameters-in, numbered, marked, mark-name, is-seen, are-seen
+
+-- | The statement with the names of the columns in place of a `*`, as in `SELECT *` or
+-- `RETURNING *`. `names` are those of all results. Each column has to be identified by its name,
+-- because the order can change while an application is running: when a table is rebuilt in a
+-- migration of a newer version. The error is the end of a sentence about the statement.
+by-name: (sql: String) -> (names: List String) -> Result String String
+by-name sql names =
+  let words = tokens sql
+  in case stars [] (outside-brackets 0 words) of
+    _ | not (are-named words) -> Err ": the names of the columns are missing in an INSERT. Add them after the table, as in INSERT INTO person (name, town)"
+    [] -> Ok sql
+    [one] | is-result one -> Ok (written-out sql names one)
+    _ -> Err ": a * can only be used once, for the results of the whole statement. Write the names of the columns in place of it"
+
+-- | A `*` that stands for columns, with the tokens before it in reverse order, and those after it.
+data Star = { before: List Token, sign: Token, after: List Token }
+
+stars: (before: List Token) -> List Token -> List Star
+stars before words = case words of
+  [] -> []
+  sign : after | is-sign "*" sign && starts-result before -> Star { before, sign, after } : stars (sign : before) after
+  one : rest -> stars (one : before) rest
+
+-- | Whether a result can start here. A `*` after anything else is a multiplication.
+starts-result: (before: List Token) -> Bool
+starts-result before = case before of
+  open : on : distinct : _ | is-sign "(" open && is-word "ON" on && is-word "DISTINCT" distinct -> True
+  one : _ -> any-word ["SELECT", "DISTINCT", "ALL", "RETURNING"] one || is-sign "," one || is-sign "." one
+  [] -> False
+
+-- | Whether the columns are results of the whole statement, and not those of the second query in a
+-- UNION or of the query in an INSERT.
+is-result: Star -> Bool
+is-result star = case filter (any-word ["INTO", "SELECT", "RETURNING"]) star.before of
+  [_] -> True
+  nearest : _ -> is-word "RETURNING" nearest
+  [] -> False
+
+written-out: (sql: String) -> (names: List String) -> Star -> String
+written-out sql names star =
+  let
+    (earlier, _) = break (any-word ["SELECT", "RETURNING"]) star.before
+    (later, _) = break (is-word "FROM") star.after
+    commas = \some -> length-nat (filter (is-sign ",") some)
+    start = case star.before of
+      dot : table : _ | is-sign "." dot -> table.start
+      _ -> star.sign.start
+    table = string/slice sql start star.sign.start
+    columns = take (saturating-sub (length-nat names) (commas earlier + commas later)) (drop (commas earlier) names)
+    written = map (\name -> table <> "\"" <> replace "\"" "\"\"" name <> "\"") columns
+  in string/slice sql 0 start <> scan/join ", " written <> string/slice sql star.sign.end (string/length sql)
+
+-- | The tokens that aren't inside brackets, and each opening bracket between them.
+outside-brackets: (depth: Nat) -> List Token -> List Token
+outside-brackets depth words = case words of
+  [] -> []
+  one : rest ->
+    let deeper = if is-sign "(" one then depth + 1 else if is-sign ")" one then saturating-sub depth 1 else depth
+    in if depth == 0 then one : outside-brackets deeper rest else outside-brackets deeper rest
+
+-- | Whether there are names for the columns in every INSERT.
+are-named: List Token -> Bool
+are-named words = case words of
+  [] -> True
+  into : target | is-word "INTO" into -> has-names target && are-named target
+  _ : rest -> are-named rest
+
+has-names: (target: List Token) -> Bool
+has-names target = case target of
+  open : first : _ | is-sign "(" open -> not (any-word ["VALUES", "SELECT", "WITH"] first)
+  one : _ | any-word ["VALUES", "SELECT", "WITH"] one -> False
+  one : _ | is-word "DEFAULT" one -> True
+  _ : rest -> has-names rest
+  [] -> True
 
 -- | The parts of a statement, without the comments. At this point, the table and the alias in a
 -- `Seen` are only taken from the text of the statement.

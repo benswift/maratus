@@ -9,6 +9,10 @@ SELECT id, author_id, title, state, mood, pages, is_lent, changed_at, shelf FROM
 -- open: author
 SELECT * FROM author ORDER BY name, id;
 
+-- name: with-author
+-- open: book, author
+SELECT author.name AS author, book.*, author.born_on FROM book LEFT JOIN author ON author.id = book.author_id;
+
 -- name: sides
 -- open: book, author
 SELECT book.id AS book, author.id AS author, author.name, author.born_on

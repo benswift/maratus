@@ -96,6 +96,9 @@ const cases = [
   ['a column without a name', [instead('SELECT max(lent_at) AS latest, count(*) + 1 FROM loan WHERE may_see(loan.id);')], /^statements\.sql:\d+: latest-loan: a name is required for column (2|"count\(\*\) \+ 1"), as in /],
   ['two columns with one name', [instead('SELECT max(lent_at) AS latest, min(lent_at) AS latest FROM loan WHERE may_see(loan.id);')], /latest-loan: two columns would be the field "latest"/],
   ['different rows with the same name', [[own, 'RETURNING *', 'RETURNING id']], /^statements\.sql:\d+: add-option: the columns differ from those of the other rows with the name OptionRow\./],
+  ['a second * in the results', [instead('SELECT * FROM loan WHERE may_see(loan.id) UNION ALL SELECT * FROM loan WHERE may_see(loan.id);')], /^statements\.sql:\d+: latest-loan: a \* can only be used once, for the results of the whole statement\./],
+  ['a * in the query of an INSERT', [[own, 'VALUES (:date) RETURNING date', 'SELECT * FROM (SELECT date FROM date) AS other RETURNING date']], /^statements\.sql:\d+: add-date: a \* can only be used once, for the results of the whole statement\./],
+  ['an INSERT without the names of the columns', [[own, '-- open: date\nINSERT INTO date (date) VALUES (:date) RETURNING date;', '-- open: pair\nINSERT INTO pair VALUES (1, 2);']], /^statements\.sql:\d+: add-date: the names of the columns are missing in an INSERT\./],
   ['a statement about the tables themselves', [instead('DROP TABLE loan;')], /^statements\.sql:\d+: latest-loan: /],
   ['a function that only exists on SQLite', [[own, 'max(lent_at) AS latest', "CAST(strftime('%s', 'now') AS INTEGER) AS latest"]], /latest-loan: error on PostgreSQL: function strftime/, 'both'],
   ['a statement with other types on PostgreSQL', [[own, 'max(lent_at) AS latest', 'sum(id) AS latest']], /latest is numeric on PostgreSQL, and has to be bigint/, 'both'],
@@ -297,6 +300,9 @@ async function library() {
   assert.equal(sqlite.length, 2)
   assert.equal(postgres[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
   assert.equal(both[0].replace(checksum, ''), sqlite[0].replace(checksum, ''))
+  // The names of the columns are in place of each `*`.
+  assert.doesNotMatch(sqlite[0], /(SELECT|RETURNING|\.) ?\*/)
+  assert.match(sqlite[0], /"SELECT author\.name AS author, book\.\\"id\\", book\.\\"author_id\\", [^*]*, book\.\\"shelf\\", author\.born_on FROM book /)
 }
 
 // The paths of the resources from the test above

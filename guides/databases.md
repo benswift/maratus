@@ -163,6 +163,11 @@ module. Statements with the same columns can have the same row type. For the
 type `ListedRow`, write the line `-- row: listed` below the name of each
 statement.
 
+An `INSERT` without the names of its columns is an error, and a `*` in the
+results is replaced with the names in the module. Without the names, values
+could end up in the wrong columns during a deployment, if the order of the
+columns is changed in a migration while the previous version is still running.
+
 `query` returns a list of rows. `query-one` returns the first row, or
 `Err NotFound` if there is none, for example for the ID in an address. `run`
 returns the number of changed rows, or the rows themselves if there is a
