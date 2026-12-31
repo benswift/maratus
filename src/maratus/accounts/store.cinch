@@ -28,8 +28,8 @@ export has-mailbox, holder-of, about, account-called, first-email, is-unused
 export Tokens (..), begin, end, start-over, tidy, link, follow
 export Confirmed, confirmed, person-of
 export to-sign-in, with-passkey, unless-known, with-password
-export Ways (..), ways, to-add-passkey, add, choose-password, remove-passkey, remove-password,
-  remove-atproto
+export Ways (..), ways, is-locked-out, to-add-passkey, add, choose-password, remove-passkey,
+  remove-password, remove-atproto
 export Atproto (..), Newcomer (..), begin-attempt, attempt-of, attempt-with, sent-away, Back (..),
   returned, move, finish
 
@@ -266,10 +266,6 @@ understood found = case found of
 too-late: Failure
 too-late = Rejected "That took too long. Try again."
 
--- The maximum number of passwords that are hashed in ten seconds, for signing in or for a new
--- password. No other requests are handled during hashing, so without this limit, the server could
--- be blocked by the requests of a single person.
-
 -- | The maximum number of passwords that are hashed in ten seconds, for signing in or for a new
 -- password. No other requests are handled in the meantime, so without this limit, the server could
 -- be blocked by the requests of a single person.
@@ -488,6 +484,10 @@ ways db account = do
   others <-? query db (atproto-accounts account)
   Ok (Ways { passkeys = known, has-password = count > 0, atproto = others })
 
+-- | Whether signing in again is only possible with another link.
+is-locked-out: Ways -> Bool
+is-locked-out has = is-empty has.passkeys && not has.has-password && is-empty has.atproto
+
 remove-passkey: Db r -> (days: I64) -> Confirmed -> (id: String) -> [IO, STM] Result Failure Tokens
 remove-passkey db days who id = without-one db days who (\account -> forget-passkey (ForgetPasskeyParams { id, account }))
 
@@ -506,5 +506,5 @@ without-one db days who removing = transaction db (\_ -> do
   left <-? ways db account
   case () of
     _ | gone == 0 -> Err NotFound
-    _ | is-empty left.passkeys && not left.has-password && is-empty left.atproto -> Err (Rejected "This is the only way to sign in to your account. Add another one first.")
+    _ | is-locked-out left -> Err (Rejected "This is the only way to sign in to your account. Add another one first.")
     _ -> start-over db days who)

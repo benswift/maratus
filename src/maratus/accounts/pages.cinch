@@ -21,10 +21,11 @@ import maratus/accounts/passkey (domain, id-in)
 import maratus/accounts/password (shortest)
 import maratus/accounts/schema (Account, account-token-kind)
 import maratus/accounts/store (
-  Atproto, AtprotoAccountsRow, Back, Confirmed, PasskeysRow, PersonRow, Tokens, about, add, attempt-of,
-  begin-attempt, choose-password, confirmed, end, finish, follow, has-mailbox, holder-of, link,
-  person-of, remove-atproto, remove-passkey, remove-password, returned, sent-away, start-over, tidy,
-  to-add-passkey, to-sign-in, unless-known, ways, with-passkey, with-password
+  Atproto, AtprotoAccountsRow, Back, Confirmed, PasskeysRow, PersonRow, Tokens, about, add,
+  attempt-of, begin-attempt, choose-password, confirmed, end, finish, follow, has-mailbox,
+  holder-of, is-locked-out, link, person-of, remove-atproto, remove-passkey, remove-password,
+  returned, sent-away, start-over, tidy, to-add-passkey, to-sign-in, unless-known, ways,
+  with-passkey, with-password
 )
 import maratus/addresses (is-local, is-near)
 import maratus/data (Db, Failure, Id, NotFound, Rejected, id-from, id-text)
@@ -109,7 +110,7 @@ answer-to asked path = case (http/req-method asked.request, path) of
   ("POST", ["account", "others"]) -> changed asked "others" (\who _ -> start-over asked.db asked.days who)
   ("GET", ["account", "links", id]) -> invitation asked id
   ("POST", ["account", "links", id]) -> inviting asked id
-  ("GET", _) | path == [".well-known", "change-password"] -> Ok (Reply (redirect "/account"))
+  ("GET", [".well-known", "change-password"]) -> Ok (Reply (redirect "/account"))
   _ -> Err NotFound
 
 -- Requests
@@ -336,10 +337,10 @@ attempt-page asked = with-origin asked (\origin -> do
     (_, None) -> Ok (sign-in-page asked 422 (Bad "That took too long. Try again.") nothing-yet)
     (Some offered, Some (target, attempt)) -> do
       let
-        waiting = with-header "Refresh" "1" (with-page asked 200 "Signing in" Quiet html!{
+        waiting = Reply (http/resp-with-header (page-response asked 200 "Signing in" Quiet html!{
           <p role="status">Waiting for the server of {attempt.called}…</p>
           <p><a href="/sign-in/atproto">Check again</a></p>
-        })
+        }) "Refresh" "1")
         failed = \why -> do
           who <-? (case target of
             Some _ -> map Some (recent asked)
@@ -356,20 +357,12 @@ attempt-page asked = with-origin asked (\origin -> do
         at/Proved proven -> do
           outcome <- finish asked.db offered asked.days asked.tokens asked.holder token target attempt proven
           case outcome of
-            Ok tokens -> Ok (without-attempt origin (signed-in-as asked.days origin tokens (if is-some target then "/account?did=atproto" else wanted-in attempt.to)))
+            Ok tokens ->
+              let signed-in = with-tokens asked.days origin tokens (redirect (if is-some target then "/account?did=atproto" else wanted-in attempt.to))
+              in Ok (Reply (http/resp-add-header signed-in "Set-Cookie" (cookie-line origin "attempt" "" 0)))
             Err (Rejected why) -> failed why
             Err why -> Err why
         at/Failed why -> failed why)
-
-with-header: (name: String) -> (value: String) -> Answer -> Answer
-with-header name value given-answer = case given-answer of
-  Reply response -> Reply (http/resp-with-header response name value)
-  other -> other
-
-without-attempt: (origin: String) -> Answer -> Answer
-without-attempt origin given-answer = case given-answer of
-  Reply response -> Reply (http/resp-add-header response "Set-Cookie" (cookie-line origin "attempt" "" 0))
-  other -> other
 
 -- | The address to which people are redirected by the server of their atproto account.
 coming-back: Asked r -> [IO, STM] Result Failure Answer
@@ -421,7 +414,7 @@ following asked token = with-origin asked (\origin -> do
     None -> Ok (dead-link asked)
     Some (tokens, account) -> do
       has <-? ways asked.db account
-      Ok (signed-in-as asked.days origin tokens (if is-empty has.passkeys && not has.has-password && is-empty has.atproto then "/account?did=link" else "/")))
+      Ok (signed-in-as asked.days origin tokens (if is-locked-out has then "/account?did=link" else "/")))
 
 dead-link: Asked r -> Answer
 dead-link asked = with-page asked 404 "This link isn't valid any more" Quiet html!{
@@ -577,7 +570,10 @@ known-to-us person known = case known of
   [] -> ""
 
 with-page: Asked r -> (status: Nat) -> (title: String) -> Notice -> Html -> Answer
-with-page asked status title notice content = Reply (html-response status (asked.around (titled notice title) html!{
+with-page asked status title notice content = Reply (page-response asked status title notice content)
+
+page-response: Asked r -> (status: Nat) -> (title: String) -> Notice -> Html -> WireResponse
+page-response asked status title notice content = html-response status (asked.around (titled notice title) html!{
   <div class="page">
     <h1>{title}</h1>
     {notice-part notice}
@@ -585,7 +581,7 @@ with-page asked status title notice content = Reply (html-response status (asked
     <link rel="stylesheet" href="/_maratus/resources.css">
     <script type="module" src="/_maratus/accounts.js"></script>
   </div>
-}))
+})
 
 -- | The name of the password manager for a passkey, by its AAGUID. From the community's list:
 -- https://github.com/passkeydeveloper/passkey-authenticator-aaguids
