@@ -213,8 +213,8 @@ shared screen parts =
   in concat-map (lines-of (short-forms is-personal all)) parts
 
 lines-of: (short: List (Nat, String)) -> Node -> List String
-lines-of short nodes = case described-from short nodes (writing []) of
-  written -> reverse (ended written).lines
+lines-of short nodes = case ended (described-from short nodes ([], [])) of
+  (lines, _) -> reverse lines
 
 -- | A text for comparing two pages, with a digest of the content, and everything that has been typed
 -- or checked. It makes no difference whether a value was typed by somebody or sent by the server.
@@ -234,38 +234,34 @@ change-words change = case change of
   Waiting number -> "waiting " <> nat-to-string number
   Repeated -> "repeated"
 
-data Writer = { lines: List String, now: List String }
+-- | The lines so far, and the pieces of the current one. Both are in reverse order.
+type Written = (List String, List String)
 
--- workaround: constant-record-updated
-#[inline(never)]
-writing: (lines: List String) -> Writer
-writing lines = Writer { lines, now = [] }
+ended: Written -> Written
+ended (lines, now) = case joined-words (string/concat-all (reverse now)) of
+  "" -> (lines, [])
+  "-" -> (lines, now)
+  line -> (line : lines, [])
 
-ended: Writer -> Writer
-ended writer = case joined-words (string/concat-all (reverse writer.now)) of
-  "" -> Writer { ..writer, now = [] }
-  "-" -> writer
-  line -> Writer { lines = line : writer.lines, now = [] }
+add: String -> Written -> Written
+add words (lines, now) = (lines, words : now)
 
-add: String -> Writer -> Writer
-add words writer = Writer { ..writer, now = words : writer.now }
-
-described-from: (short: List (Nat, String)) -> Node -> Writer -> Writer
-described-from short nodes writer = case nodes of
-  HtmlText words next -> described-from short next (add words writer)
+described-from: (short: List (Nat, String)) -> Node -> Written -> Written
+described-from short nodes written = case nodes of
+  HtmlText words next -> described-from short next (add words written)
   HtmlElement name attributes inside next ->
-    if is-hidden name attributes then described-from short next writer
+    if is-hidden name attributes then described-from short next written
     else case (name, lookup (number-in attributes) short) of
-      (_, Some words) -> described-from short next (add (" " <> words <> " ") writer)
-      ("br", _) -> described-from short next (ended writer)
-      ("td", _) -> described-from short next (add "  " (described-from short inside writer))
-      ("th", _) -> described-from short next (add "  " (described-from short inside writer))
-      ("li", _) -> described-from short next (ended (described-from short inside (add "- " (ended writer))))
-      _ | is-inline name || name == "label" || name == "output" -> described-from short next (described-from short inside writer)
-      _ -> described-from short next (ended (described-from short inside (add (heading name) (ended writer))))
-  HtmlComment _ next -> described-from short next writer
-  HtmlDoctypeNode _ _ _ next -> described-from short next writer
-  HtmlNodesEnd -> writer
+      (_, Some words) -> described-from short next (add (" " <> words <> " ") written)
+      ("br", _) -> described-from short next (ended written)
+      ("td", _) -> described-from short next (add "  " (described-from short inside written))
+      ("th", _) -> described-from short next (add "  " (described-from short inside written))
+      ("li", _) -> described-from short next (ended (described-from short inside (add "- " (ended written))))
+      _ | is-inline name || name == "label" || name == "output" -> described-from short next (described-from short inside written)
+      _ -> described-from short next (ended (described-from short inside (add (heading name) (ended written))))
+  HtmlComment _ next -> described-from short next written
+  HtmlDoctypeNode _ _ _ next -> described-from short next written
+  HtmlNodesEnd -> written
 
 heading: String -> String
 heading name = case name of
