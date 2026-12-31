@@ -2,6 +2,7 @@
 -- that fail. Then `maratus/testing/explore`, with sites that contain errors.
 import algebra/semigroup
 import data/string as string
+import data/time/timestamp (Timestamp, epoch)
 import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
 import effect/test (Fail, Pass, assert-eq)
 import text/cookie as cookie
@@ -24,6 +25,7 @@ import maratus/testing/story (
   only, person, reads, reconnect, reload, sees, sees-no, story, tick, titled, untick, up-to-date,
   visit, within
 )
+import maratus/times (from-utc, shown-time, time-zone, utc)
 import maratus/words (after, before, split)
 
 main: [IO, STM] Int
@@ -77,6 +79,7 @@ notes-site notes is-told = \request ->
     ("GET", "/refused") -> LivePage (refused NotFound) layout
     ("GET", "/moved") -> LivePage (refused (Elsewhere "/found?moved")) layout
     ("GET", "/moody") -> LivePage moody layout
+    ("GET", "/meeting") -> LivePage meeting layout
     ("GET", "/list") -> LivePage (list notes who is-told) layout
     ("POST", "/clear") -> do
       atomically (tvar-modify notes (\_ -> []))
@@ -108,10 +111,10 @@ forms request = html!{
   </form>
   <form id="note" method="post" action="/said" aria-label="Note">
     <input type="hidden" name="key" value="k 1">
+    <div aria-hidden="true"><button name="do" value="save after Enter" tabindex="-1">Save</button></div>
     <label>
       Text <textarea name="text">
 Old text</textarea>
-    <div aria-hidden="true"><button name="do" value="save after Enter" tabindex="-1">Save</button></div>
     </label>
     <label>Title <input name="title" required></label>
     <label>Number <input name="number" value="7" readonly></label>
@@ -199,6 +202,24 @@ show-moody now = html!{
   <button phx-click="fine">Fine</button> <button phx-click="reject">Reject</button> <button phx-click="sign-in">Sign in first</button>
 }
 
+-- | A page with a time.
+meeting: Page
+meeting = page (View
+  { ..view "Meeting" (\_ -> Ok epoch) show-meeting
+  , event = \event starts -> case from-utc (maybe "" identity (field "starts" event)) of
+      Some time -> stay time
+      None -> Err (Rejected "Enter a date and a time.")
+  })
+
+show-meeting: Timestamp -> Html
+show-meeting starts = html!{
+  <p>The meeting starts on {shown-time starts}.</p>
+  <form phx-submit="move">
+    <label>Start <input type="datetime-local" step="any" phx-utc name="starts" value={utc starts}></label> {time-zone}
+    <button>Save</button>
+  </form>
+}
+
 -- Stories that succeed
 
 stories: List (String, List Step)
@@ -266,6 +287,9 @@ stories =
   , ("an event that fails",
       [ visit "/moody", click "Fine", click "Reject", sees "Not <today>.", reads "#count" ["1"]
       , click "Fine", sees-no "Not <today>.", reads "#count" ["2"] ])
+  , ("a time",
+      [ visit "/meeting", reads "input" ["1970-01-01T00:00"], fill "Start" "2026-03-01T09:30", click "Save"
+      , sees "The meeting starts on 1 Mar 2026, 09:30 UTC.", fill "Start" "", enter, sees "Enter a date and a time." ])
   , ("an event for which another page is required first", [visit "/moody", click "Sign in first", at "/found?first"])
   , ("updates that fail",
       [ visit "/moody", meanwhile "the database is stopped" (\_ -> [message ["moods", "away"]])

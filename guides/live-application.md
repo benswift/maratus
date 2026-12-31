@@ -251,6 +251,47 @@ response to the form.
 State that isn't in a field, such as which section of a page is open, is lost
 with the connection. To preserve it, put it in the address or in a database.
 
+The value of an incomplete date, time or number is an empty string in every
+browser. A form with such a field isn't submitted, even if it has the attribute
+`novalidate`, and there is a message from the browser next to the field. This
+check is skipped for a button with `formnovalidate`.
+
+## Times
+
+On the server, the time zone of a person isn't known. Times are therefore
+stored and sent in UTC, and converted by the script of the page. The functions
+for this are in [maratus/times](../src/maratus/times.cinch):
+
+```cinch
+show-meeting: Timestamp -> Html
+show-meeting starts = html!{
+  <p>The meeting starts on {shown-time starts}.</p>
+  <form phx-submit="move">
+    <label>Start <input type="datetime-local" step="any" phx-utc name="starts" value={utc starts}></label> {time-zone}
+    <button>Save</button>
+  </form>
+}
+```
+
+`shown-time` returns an element with the time, as in `1 Mar 2026, 8:30 pm`, and
+`time-zone` one with the name of the time zone, as in `Australian Eastern Time`.
+In a field with `phx-utc`, people see and enter times in their own time zone.
+The `value` and the string in an event are in UTC, as in `2026-03-01T09:30`.
+Without `step="any"`, a time with seconds may be rejected by the browser. Check
+the range of a time on the server, because `min` and `max` aren't converted.
+`utc` returns this string for a timestamp, and `from-utc` parses it:
+
+```cinch
+  , event = \event starts -> case from-utc (maybe "" identity (field "starts" event)) of
+      Some time -> stay time
+      None -> Err (Rejected "Enter a date and a time.")
+```
+
+Without JavaScript, times are displayed and entered in UTC. The same applies to
+[stories](testing.md), as in `fill "Start" "2026-03-01T09:30"`. Leave out
+`phx-utc` for times that don't depend on where somebody is, such as the opening
+hours of a library.
+
 ## Failures
 
 The result of `start`, `event` and `news` can be a failure, for example if a

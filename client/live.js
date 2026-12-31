@@ -127,6 +127,7 @@
     const returnFocus = holdFocus();
     const before = new Map(fields().map((field) => [field, noteOf(field)]));
     fill(root, version.content);
+    showTimes();
     const open = fields().filter((field) => unanswered.has(field) && field.type !== "hidden" && bound(field, "change"));
     for (const field of fields()) if (!field.closest(ignored)) settle(field, before.get(field), isAnswer, open);
     for (const [element, hook] of old) {
@@ -169,9 +170,48 @@
 
   const valuesOf = (options) => JSON.stringify(options.map((option) => option.value));
 
+  // The text of a time field with the attribute `phx-utc` is in UTC on the server and in events, and
+  // in the time zone of the browser on the page.
+  const isTime = (field) => field.type === "datetime-local" && field.hasAttribute("phx-utc");
+  /**
+   * For each of these fields, the last text that was displayed by this script, and the same time in
+   * UTC. The conversion of the displayed text can be ambiguous, because an hour is repeated when
+   * the clocks are put back.
+   */
+  const times = new WeakMap();
+
+  const isoOf = (time) => time.toISOString().replace(/(:00)?\.\d+Z$/, "");
+  const toUtc = (text) => {
+    const time = new Date(text);
+    return isNaN(time) ? text : isoOf(time);
+  };
+  const toLocal = (text) => {
+    const time = new Date(`${text}Z`);
+    return isNaN(time) ? text : isoOf(new Date(time - time.getTimezoneOffset() * 60_000));
+  };
+
+  /** Display a time that is given in UTC. An incomplete time in the field isn't replaced by "". */
+  const showTime = (field, utc) => {
+    const text = toLocal(utc);
+    if (field.value !== text) field.value = text;
+    times.set(field, { shown: field.value, utc });
+  };
+
+  /** Convert the times in new fields. */
+  const showTimes = () => {
+    for (const field of fields()) if (isTime(field) && !times.has(field)) showTime(field, field.value);
+  };
+
+  /** The text of a field for the server */
+  const textOf = (field) => {
+    if (!isTime(field)) return field.value;
+    const { shown, utc } = times.get(field) ?? {};
+    return field.value === shown ? utc : toUtc(field.value);
+  };
+
   /** The current content of a field */
   const contentOf = (field) => isBox(field) ? String(field.checked)
-    : field.options ? valuesOf([...field.selectedOptions]) : field.value;
+    : field.options ? valuesOf([...field.selectedOptions]) : textOf(field);
 
   /** The initial content of a field in the last version from the server */
   const contentOfNew = (field) => {
@@ -206,6 +246,7 @@
     if (content === contentOf(field)) return;
     if (isBox(field)) field.checked = content === "true";
     else if (field.options) for (const option of field.options) option.selected = JSON.parse(content).includes(option.value);
+    else if (isTime(field)) showTime(field, content);
     else field.value = content;
     // Otherwise, the `change` event when somebody leaves the field would be treated as a change by
     // this person.
@@ -297,7 +338,7 @@
   /** The same for a single field, as if it was in a form */
   const textsOfField = (field) => {
     if (!field.name || field.type === "file" || (isBox(field) && !field.checked)) return [];
-    return (field.options ? [...field.selectedOptions] : [field]).map((one) => [field.name, one.value]);
+    return (field.options ? [...field.selectedOptions] : [field]).map((one) => [field.name, textOf(one)]);
   };
 
   // Files can't be sent in an event.
@@ -395,9 +436,21 @@
       if (!form) return;
       event.preventDefault();
       if (busy.has(button)) return;
+      // The value of an incomplete date, time or number is "", so it would be lost.
+      if (!button?.formNoValidate && fieldsOf(form).some((field) => field.validity.badInput && !field.reportValidity())) return;
       // These changes are also part of the form.
       for (const field of pending.keys()) if (field.form === form) dropPending(field);
       send(form.getAttribute("phx-submit"), [...extras(form), ...contentOfForm(form, button)], { about: fieldsOf(form), form, button, isSubmit: true });
+    });
+
+    // This event is triggered for each `new FormData(form)`, and when a form is submitted by the
+    // browser.
+    root.addEventListener("formdata", ({ target, formData }) => {
+      const active = fieldsOf(target).filter((field) => !field.matches(":disabled"));
+      for (const name of new Set(active.filter(isTime).map((field) => field.name))) {
+        formData.delete(name);
+        for (const pair of active.filter((field) => field.name === name).flatMap(textsOfField)) formData.append(...pair);
+      }
     });
 
     root.addEventListener("input", ({ target }) => {
@@ -462,12 +515,14 @@
   const isUnsaved = (form) => form.getAttribute("phx-unsaved") === "yes";
 
   /**
-   * Send the changes that were made before this script was started. After a reload, or when
-   * somebody returns to a page, the content of the fields may have been restored by the browser. It
-   * can then be older than that on the server, so it isn't sent.
+   * After a reload, or when somebody returns to a page, the content of the fields may have been
+   * restored by the browser. It can then be older than that on the server.
    */
+  const isRestored = performance.getEntriesByType("navigation")[0]?.type !== "navigate";
+
+  /** Send the changes that were made before this script was started. */
   const takeEarly = () => {
-    if (performance.getEntriesByType("navigation")[0]?.type !== "navigate") return;
+    if (isRestored) return;
     for (const field of fields()) {
       // When a radio button is selected, another one is deselected, for which there is no event in
       // browsers.
@@ -716,6 +771,10 @@
   let around;
   const start = () => {
     around = aroundTitle();
+    // A restored time is in the time zone of the browser. All others are in UTC, even if they were
+    // entered before this script was started, because this is what was displayed next to the field.
+    if (isRestored) for (const field of fields()) if (isTime(field)) showTime(field, field.defaultValue);
+    showTimes();
     listen();
     startHooks();
     connect();
@@ -724,6 +783,32 @@
     addEventListener("online", wake);
     document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wake());
   };
+
+  // The elements of `maratus/times`. The text is in a shadow root, because a changed text in the
+  // element itself would be replaced by the next update.
+
+  const displayIn = (element, content) => (element.shadowRoot ?? element.attachShadow({ mode: "open" })).replaceChildren(content);
+
+  customElements.define("local-time", class extends HTMLElement {
+    static observedAttributes = ["datetime"];
+
+    connectedCallback() {
+      const time = new Date(this.getAttribute("datetime"));
+      displayIn(this, isNaN(time) ? document.createElement("slot")
+        : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time));
+    }
+
+    attributeChangedCallback() {
+      if (this.isConnected) this.connectedCallback();
+    }
+  });
+
+  customElements.define("local-zone", class extends HTMLElement {
+    connectedCallback() {
+      const parts = new Intl.DateTimeFormat(undefined, { timeZoneName: "longGeneric" }).formatToParts();
+      displayIn(this, parts.find(({ type }) => type === "timeZoneName").value);
+    }
+  });
 
   if (root) {
     mark("connecting");

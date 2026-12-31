@@ -19,6 +19,7 @@ import maratus/resource (
   Shape, Stamped, Tallied, Target, Through, Tick, Unaccepted, Use, action-called, ids-text,
   shown-text
 )
+import maratus/times (from-utc, utc)
 import maratus/words (all-bytes, split, whole-number)
 
 export row-id, shown-to
@@ -50,10 +51,9 @@ label-of about name = maybe name (\one -> one.label) (input-called about name)
 inputs-of: Resource actor r -> Action actor r -> List (Input actor r)
 inputs-of about doing = filter (\one -> case (one.forms, one.source) of
   (Some names, _) -> elem doing.name names
-  (_, In _ Clock) -> False
   (_, In _ Picture) -> False
   (_, Through link) -> is-usual doing && link.through /= link.to.table && is-none link.by
-  _ -> is-usual doing) about.inputs
+  _ -> is-usual doing && not (is-used Stamped one)) about.inputs
 
 is-usual: Action actor r -> Bool
 is-usual doing = doing.name == "new" || doing.name == "edit"
@@ -119,10 +119,13 @@ can-sort about name =
   let (usual, _) = usual-order about
   in name == about.known.title.name || name == usual || any (\column -> column.name == name) (columns-in (used-as Listed about))
 
--- | The value of an input in a row, as a string for a form.
+-- | The value of an input in a row, as a string for a form. A time is without fractions of a second
+-- there.
 text-in: Input actor r -> Seen r -> String
 text-in one seen = case one.source of
-  In _ _ -> maybe "" shown-text (lookup one.name seen.row.cells)
+  In _ _ -> (case lookup one.name seen.row.cells of
+    Some (Moment micros) -> maybe "" utc (timestamp/from-unix-micros micros)
+    found -> maybe "" shown-text found)
   Through _ -> maybe "" (\linked -> ids-text (map (\(id, _) -> id) linked.rows)) (lookup one.name seen.links)
 
 -- | Parse the IDs in the value of a link, such as `12,5`.
@@ -178,6 +181,7 @@ blank one column shape = case (one.is-needed, column.is-optional, column.kind) o
     Options _ -> "Choose one."
     Refers _ -> "Choose one."
     Calendar -> "Choose a date."
+    Clock -> "Choose a date and a time."
     _ -> "Fill this in.")
   (_, True, kind) -> Ok (Empty kind)
   (_, _, Texts) -> Ok (Words "")
@@ -198,9 +202,9 @@ of-kind column shape text = case column.kind of
   Days -> case iso/date-from-string text of
     Ok date -> if year date >= 1 then Ok (Day date) else Err "Choose a later date."
     Err _ -> Err "Enter a date such as 2026-03-01."
-  Moments -> case iso/timestamp-from-string text of
-    Ok moment -> Ok (Moment (timestamp/to-unix-micros moment))
-    Err _ -> Err "Enter a time such as 2026-03-01T09:30:00Z."
+  Moments -> case from-utc text of
+    Some time -> Ok (Moment (timestamp/to-unix-micros time))
+    None -> Err "Enter a date and a time such as 2026-03-01T09:30."
 
 -- | The error message for the value of a field, or an empty string.
 mistake-in: Action actor r -> Input actor r -> String -> String
@@ -302,7 +306,6 @@ action-gaps actor about doing =
       , (if elem one.name set then ["is also set by the action itself"] else [])
       , (if doing.does == Removes then ["isn't used, because the action only deletes a row"] else [])
       , (case one.source of
-          In _ Clock -> ["is a time, which can't be entered in a form"]
           In _ Picture | doing.does /= Changes || names /= [one.name] -> ["is a picture, so the action has to be a change without any other inputs"]
           -- Replacing its rows would delete those of the other resource.
           Through link | link.through == link.to.table -> ["can only be displayed, because there's no table in between"]

@@ -20,6 +20,10 @@ if (!(isFirefox ? whichFirefox : whichChrome)()) {
   process.exit(77);
 }
 
+// Times are displayed in the time zone of the browser. The server is also started with this one, and
+// shouldn't be affected by it.
+process.env.TZ = "Australia/Sydney";
+
 const connected = () => document.documentElement.dataset.live === "connected";
 const shows = (selector, wanted) => document.querySelector(selector)?.innerText.includes(wanted) ?? false;
 const value = (selector) => document.querySelector(selector).value;
@@ -158,6 +162,55 @@ const parts = {
     check(`${name}: after Keep mine, saving works`, true);
     await edda.close();
     await ada.close();
+  },
+
+  // On these days, the time in Sydney is 10 hours ahead of UTC.
+  async "a time"(browser, server, name) {
+    const saved = () => server.sql(`SELECT ${name === "SQLite" ? "datetime(closes_at / 1000000, 'unixepoch')" : "to_char(closes_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"} FROM event WHERE id = 1`)[0][0];
+    const enter = (page, text) => page.run((text) => {
+      const field = document.querySelector("#f-closes_at");
+      field.focus();
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, text);
+    const isThere = (text) => document.querySelector("#f-closes_at").value === text;
+    const shown = (selector) => document.querySelector(`${selector} local-time`).shadowRoot.textContent;
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    await Promise.all([edda.visit("/events/1/edit"), ada.visit("/events/1/edit")]);
+    check(`${name}: a time is in the time zone of the browser, and stored in UTC`, await edda.run(isThere, "2027-06-11T17:00") && saved() === "2027-06-11 07:00:00", [await edda.run(value, "#f-closes_at"), saved()].join());
+    const zone = await edda.run(() => document.querySelector("#f-closes_at-zone local-zone").shadowRoot.textContent);
+    check(`${name}: the name of the time zone is displayed next to the field`, zone === "Australian Eastern Time", zone);
+
+    await edda.fill("#f-place", "Hobart");
+    await enter(ada, "2027-06-12T09:15");
+    await ada.save();
+    check(`${name}: the time that was entered is stored in UTC`, saved() === "2027-06-11 23:15:00", saved());
+    check(`${name}: a time on the page of a row is in the time zone of the browser`, /12.*9:15/.test(await ada.run(shown, ".facts")), await ada.run(shown, ".facts"));
+    await edda.until(isThere, { given: ["2027-06-12T09:15"] });
+    check(`${name}: a new time from another person is displayed in an unchanged field`, true);
+    await edda.save();
+    check(`${name}: a time that hasn't been changed stays the same`, saved() === "2027-06-11 23:15:00", saved());
+
+    await Promise.all([edda.visit("/events/1/edit"), ada.visit("/events/1/edit")]);
+    await Promise.all([enter(edda, "2027-06-14T10:00"), enter(ada, "2027-06-13T08:45")]);
+    await ada.save();
+    await edda.says(".theirs", "This is saved as");
+    check(`${name}: with two different times, both are displayed`, await edda.run(isThere, "2027-06-14T10:00") && /13.*8:45/.test(await edda.run(shown, ".theirs")), await edda.run(shown, ".theirs"));
+    await edda.push("Use theirs");
+    await edda.until(isThere, { given: ["2027-06-13T08:45"] });
+    check(`${name}: after Use theirs, the field contains that time`, true);
+
+    await edda.visit("/events/new");
+    await edda.fill("#f-title", "A walk");
+    await edda.run(() => document.querySelector("#f-closes_at").focus());
+    for (const digit of "05") await edda.press(digit);
+    const incomplete = () => document.querySelector("#f-closes_at").validity.badInput;
+    await edda.until(incomplete);
+    await edda.click("button.main");
+    await pause(300);
+    check(`${name}: a form with an incomplete time isn't saved`, await edda.run(incomplete) && await edda.run(() => location.pathname === "/events/new" && document.activeElement.id === "f-closes_at"));
+    check(`${name}: no errors in the console`, edda.problems.length + ada.problems.length === 0, [...edda.problems, ...ada.problems].join("\n"));
+    await Promise.all([edda.close(), ada.close()]);
   },
 
   async "an author who is hidden in the meantime"(browser, server, name) {

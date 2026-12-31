@@ -28,23 +28,28 @@ import maratus/testing/story (
   fill, meanwhile, reconnect, tick, trouble, untick, visit, world
 )
 import maratus/testing/story as story
+import maratus/times (from-utc, utc)
 import maratus/words (after, split)
 
 -- The page
 
 -- | The value of each type of field on the server.
-data Fields = { text: String, long: String, box: Bool, way: String, pick: String }
+data Fields = { text: String, long: String, time: String, box: Bool, way: String, pick: String }
 
 nothing: Fields
-nothing = Fields { text = "", long = "", box = False, way = "", pick = "one" }
+nothing = Fields { text = "", long = "", time = "", box = False, way = "", pick = "one" }
 
 -- | For the form without a `phx-change`. Some values are the same as in the previous turn.
 offered: Nat -> Fields
 offered turn = case turn of
-  1 -> Fields { text = "given", long = "a line", box = True, way = "a", pick = "two" }
-  2 -> Fields { text = "", long = "a line", box = True, way = "c", pick = "two" }
-  3 -> Fields { text = "given", long = "", box = False, way = "", pick = "three" }
+  1 -> Fields { text = "given", long = "a line", time = repeated, box = True, way = "a", pick = "two" }
+  2 -> Fields { text = "", long = "a line", time = repeated, box = True, way = "c", pick = "two" }
+  3 -> Fields { text = "given", long = "", time = "2026-07-01T23:15:20", box = False, way = "", pick = "three" }
   _ -> nothing
+
+-- | In Sydney, this is the second time on this day that the clocks show 02:30.
+repeated: String
+repeated = "2026-04-04T16:30"
 
 -- | The rows of two lists. In one of them, each row has an `id`, and the state of the checkboxes is
 -- stored on the server.
@@ -60,6 +65,7 @@ rows turn = case turn of
 data State = {
   heard: Fields,
   reason: String,
+  until: String,
   lines: List String,
   -- | The value of the hidden fields in the last event about the lines
   marks: Nat,
@@ -69,6 +75,8 @@ data State = {
   filter: String,
   solo: String,
   alone: Bool,
+  -- | The time in the last event of a form
+  time: String,
   turn: Nat,
   count: Nat,
 }
@@ -77,14 +85,15 @@ fields: TVar (List (String, Nat)) -> (story: String) -> Page
 fields turns name = page (View
   { start = \_ -> do
       turn <- turn-of turns name
-      Ok (after-others turn (State { heard = Fields { ..nothing, way = "b" }, reason = "", lines = ["first"], marks = 0, turns = [], place = ("one", "one 1"), kept = [], filter = "", solo = "", alone = False, turn, count = 0 }))
+      Ok (after-others turn (State { heard = Fields { ..nothing, way = "b" }, reason = "", until = "", lines = ["first"], marks = 0, turns = [], place = ("one", "one 1"), kept = [], filter = "", solo = "", alone = False, time = "", turn, count = 0 }))
   , event = \event before -> if any (\(_, text) -> text == "no") event.fields then Err (Rejected "There's a no in it.") else do
       let
-        now = State { ..before, count = before.count + (if event.name == "typing" && field "_target" event == None then 100 else 1) }
+        now = State { ..before, count = before.count + (if event.name == "typing" && field "_target" event == None then 100 else 1), time = maybe before.time identity (field "time" event) }
         text = \name -> maybe "" identity (field name event)
       case event.name of
-        "typing" -> stay (State { ..now, heard = heard-in event, reason = text "reason" })
-        "send" -> stay (State { ..now, heard = nothing, reason = "" })
+        -- The field for `until` is added with a time in it.
+        "typing" -> stay (State { ..now, heard = heard-in event, reason = text "reason", until = if field "until" event == None then "2026-03-01T09:30" else time-in "until" event })
+        "send" -> stay (State { ..now, heard = nothing, reason = "", until = "" })
         _ | event.name == "lining" || event.name == "lined" -> stay (State { ..now, lines = texts-in "lines[]" event, marks = string/length (text "marks"), turns = texts-in "turns[]" event })
         "add" -> stay (State { ..now, lines = take 3 (append now.lines [""]) })
         "drop" -> stay (State { ..now, lines = reverse (drop 1 (reverse now.lines)) })
@@ -110,7 +119,7 @@ fields turns name = page (View
 after-others: Nat -> State -> State
 after-others turn now = case turn of
   1 -> State { ..now, turn, heard = Fields { ..now.heard, way = "b" }, place = ("two", "two 2") }
-  2 -> State { ..now, turn, heard = Fields { ..now.heard, way = "c", long = "others" } }
+  2 -> State { ..now, turn, heard = Fields { ..now.heard, way = "c", long = "others", time = repeated } }
   3 -> State { ..now, turn, heard = Fields { ..now.heard, way = "a" }, place = ("one", "one 2") }
   _ -> State { ..now, turn }
 
@@ -124,11 +133,14 @@ towns land = [land <> " 1", land <> " 2"]
 texts-in: (name: String) -> Event -> List String
 texts-in name event = filter-map (\(other, text) -> if other == name then Some text else None) event.fields
 
--- | On the server, spaces around a text are removed, and C is replaced by A.
+-- | On the server, spaces around a text are removed, C is replaced by A, and a time is parsed.
 heard-in: Event -> Fields
 heard-in event =
   let text = \name -> maybe "" identity (field name event)
-  in Fields { text = scan/string-strip (text "text"), long = text "long", box = text "box" == "yes", way = if text "way" == "c" then "a" else text "way", pick = text "pick" }
+  in Fields { text = scan/string-strip (text "text"), long = text "long", time = time-in "time" event, box = text "box" == "yes", way = if text "way" == "c" then "a" else text "way", pick = text "pick" }
+
+time-in: (name: String) -> Event -> String
+time-in name event = maybe "" utc (from-utc (maybe "" identity (field name event)))
 
 turn-of: TVar (List (String, Nat)) -> String -> [IO, STM] Nat
 turn-of turns name = do
@@ -146,10 +158,13 @@ show-fields: State -> Html
 show-fields now = html!{
   <form phx-change="typing" phx-submit="send">
     {kinds "" now.heard}
-    @if {now.heard.pick == "three"} {<p><label>Reason <input name="reason" value={now.reason}></label></p>}
+    @if {now.heard.pick == "three"} {
+      <p><label>Reason <input name="reason" value={now.reason}></label></p>
+      <p><label>Until <input type="datetime-local" step="any" phx-utc name="until" value={now.until}></label></p>
+    }
     <button>Send</button>
   </form>
-  <form phx-submit="keep" data-turn={nat-to-string now.turn}>
+  <form phx-submit="keep" data-turn={nat-to-string now.turn} novalidate>
     {kinds "Free " (offered now.turn)}
     <p><label>Bare <input name="bare"></label></p>
     <p><label>Solo <input name="solo" value={now.solo} phx-change="solo"></label></p>
@@ -173,7 +188,7 @@ show-fields now = html!{
   </form>
   <p>{box "Alone" "alone" "yes" now.alone [html-attr "phx-change" "alone"]}</p>
   <button phx-click="give">Give</button> <button phx-click="nothing">Nothing</button>
-  <output>{now.count} events, {now.marks} marks, turns {string/join now.turns " "}.</output>
+  <output>{now.count} events, {now.marks} marks, turns {string/join now.turns " "}, time {now.time}.</output>
 }
 
 land-of: State -> String
@@ -190,6 +205,7 @@ kinds start now = html!{
   <div>
     <p><label>{start <> "Text"} <input name="text" value={now.text}></label></p>
     <p><label>{start <> "Long"} <textarea name="long">{now.long}</textarea></label></p>
+    <p><label>{start <> "Time"} <input type="datetime-local" step="any" phx-utc name="time" value={now.time}></label></p>
     <p>{box (start <> "Box") "box" "yes" now.box []}</p>
     <p>{way start "a" now.way}</p>
     <p>{way start "b" now.way}</p>

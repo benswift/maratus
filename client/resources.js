@@ -1,5 +1,5 @@
-// Scripts for the pages of resources: an editor for Markdown, and times in the time zone of the
-// browser. The pages also work without these scripts.
+// Scripts for the pages of resources, such as an editor for Markdown. The pages also work without
+// these scripts.
 (function () {
   const hooks = (globalThis.maratusHooks ||= {});
 
@@ -78,24 +78,6 @@
         field.dispatchEvent(new InputEvent("input", { bubbles: true }));
       }
       if (!chosen) field.setSelectionRange(from + before, from + before + text.split("\n")[0].replace(/[*[\]>-]|\(https:\/\/\)/g, "").trim().length);
-    }
-  });
-
-  // The time is in a shadow root, because a changed text in the element itself would be replaced by
-  // the next update.
-  customElements.define("local-time", class extends HTMLElement {
-    static observedAttributes = ["datetime"];
-
-    connectedCallback() {
-      if (!this.shadowRoot) this.attachShadow({ mode: "open" });
-      this.attributeChangedCallback();
-    }
-
-    attributeChangedCallback() {
-      const time = new Date(this.getAttribute("datetime"));
-      if (!this.shadowRoot) return;
-      if (isNaN(time)) this.shadowRoot.replaceChildren(document.createElement("slot"));
-      else this.shadowRoot.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time);
     }
   });
 })();

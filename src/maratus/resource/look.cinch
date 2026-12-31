@@ -3,23 +3,24 @@
 import algebra/semigroup
 import data/string as string
 import data/time/date (Date)
-import data/time/timestamp (Timestamp, from-unix-micros)
+import data/time/timestamp (from-unix-micros)
 import text/time/iso as iso
-import text/time/strtime (broken-down-from-timestamp-utc, date-strftime, strftime)
+import text/time/strtime (date-strftime)
 
 import maratus/data (Id)
 import maratus/data/sql (Day, Empty, Flag, Moment, Whole, Words)
 import maratus/html
 import syntax maratus/html as html
 import maratus/resource (
-  Calendar, Email, In, Input, Lines, Link, Linked, Markdown, Number, Options, Picture, Refers,
-  Seen, Target, Through, Tick
+  Calendar, Clock, Email, In, Input, Lines, Link, Linked, Markdown, Number, Options, Picture,
+  Refers, Seen, Target, Through, Tick
 )
 import maratus/resource/addresses (picture-address, row-address)
 import maratus/resource/declared (ids-in)
 import maratus/resource/form (
   Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, checksum, press-text, theirs-in
 )
+import maratus/times (from-utc, shown-time, time-zone)
 
 export Notice (..), notice-part, titled
 export shown-cell, shown-references, reference-list, pages-of
@@ -68,7 +69,7 @@ shown-cell name one seen = case (one.source, lookup one.name seen.row.cells) of
   (_, Some (Whole number)) -> html!{{number}}
   (_, Some (Flag yes)) -> html!{{if yes then "Yes" else "No"}}
   (_, Some (Day date)) -> shown-day date
-  (_, Some (Moment micros)) -> html!{{map shown-moment (from-unix-micros micros)}}
+  (_, Some (Moment micros)) -> html!{{map shown-time (from-unix-micros micros)}}
   _ -> html!{}
 
 shown-option: (option: String) -> (label: String) -> Html
@@ -76,12 +77,6 @@ shown-option option label = html!{<span class="option" data-option={option}>{lab
 
 shown-day: Date -> Html
 shown-day date = html!{<time datetime={iso/date-to-string date}>{maybe "" identity (to-option (date-strftime "%-d %b %Y" date))}</time>}
-
--- | If possible, it's displayed in the time zone of the browser.
-shown-moment: Timestamp -> Html
-shown-moment moment =
-  let exact = iso/timestamp-to-string moment
-  in html!{<local-time datetime={exact}><time datetime={exact}>{maybe "" identity (to-option (strftime "%-d %b %Y, %H:%M UTC" (broken-down-from-timestamp-utc moment)))}</time></local-time>}
 
 -- | The name in the addresses of the pages for these rows, if there are any.
 pages-of: Target actor -> Option String
@@ -145,9 +140,9 @@ field-id: String -> String
 field-id name = "f-" <> name
 
 -- | A button in a form. The form is submitted in the same way as with Save, but with another value
--- of `form.do`.
+-- of `form.do`. This is also possible with an incomplete date in the form.
 press-button: Press -> (label: String) -> (about: String) -> Html
-press-button press label about = html!{<button name="form.do" value={press-text press}>{label}<span class="unseen"> {about}</span></button>}
+press-button press label about = html!{<button name="form.do" value={press-text press} formnovalidate>{label}<span class="unseen"> {about}</span></button>}
 
 -- | Enter activates the first button in a form, so this one has to be before those of the fields.
 first-button: Html
@@ -214,25 +209,29 @@ after-field about entry offer is-next =
 problem-of: Entry -> Html
 problem-of entry = html!{@if {entry.problem /= ""} {<p class="problem" id={field-id entry.name <> "-problem"}><span class="unseen">Problem: </span>{entry.problem}</p>}}
 
-theirs-of: (label: String) -> Entry -> (theirs: String) -> (is-next: Bool) -> Html
+theirs-of: (label: String) -> Entry -> (theirs: Option Html) -> (is-next: Bool) -> Html
 theirs-of label entry theirs is-next = html!{
   <div class="theirs" id={field-id entry.name <> "-theirs"}>
-    <p>@if {theirs == ""} {This is saved without a value now.} @else {This is saved as <q>{theirs}</q> now.}</p>
+    <p>{maybe html!{This is saved without a value now.} (\value -> html!{This is saved as <q>{value}</q> now.}) theirs}</p>
     <p class="buttons">
-      <button name="form.do" value={press-text (Take entry.name)} autofocus={is-next}>Use theirs<span class="unseen"> for {label}</span></button>
+      <button name="form.do" value={press-text (Take entry.name)} formnovalidate autofocus={is-next}>Use theirs<span class="unseen"> for {label}</span></button>
       {press-button (Keep entry.name (checksum entry.now)) "Keep mine" ("for " <> label)}
     </p>
   </div>
 }
 
--- | The value of a field as it's displayed, such as the title of a row in place of its ID.
-read-out: Input actor r -> Offer -> String -> String
-read-out about offer text = case about.source of
-  In _ (Options options) -> maybe text identity (lookup text options)
-  In _ (Refers _) -> titles-of offer text
-  In _ Tick -> if text == "yes" then "Yes" else "No"
-  In _ _ -> text
-  Through _ -> titles-of offer text
+-- | The value of a field as it's displayed, such as the title of a row in place of its ID, or
+-- `None` if there is no value.
+read-out: Input actor r -> Offer -> String -> Option Html
+read-out about offer text =
+  let shown = \words -> if words == "" then None else Some html!{{words}}
+  in case about.source of
+    In _ (Options options) -> shown (maybe text identity (lookup text options))
+    In _ (Refers _) -> shown (titles-of offer text)
+    In _ Tick -> shown (if text == "yes" then "Yes" else "No")
+    In _ Clock -> map shown-time (from-utc text)
+    In _ _ -> shown text
+    Through _ -> shown (titles-of offer text)
 
 titles-of: Offer -> (ids: String) -> String
 titles-of offer text = string/join (map (\id -> maybe "one that you can't see" identity (lookup id offer.names)) (ids-in text)) ", "
@@ -247,6 +246,9 @@ attributes about entry is-next =
       [ (if about.help == "" then [] else [id <> "-help"])
       , (if entry.problem == "" then [] else [id <> "-problem"])
       , (if is-some (theirs-in entry) then [id <> "-theirs"] else [])
+      , (case about.source of
+          In _ Clock -> [id <> "-zone"]
+          _ -> [])
       ]
   in
     [ html-attr "id" id
@@ -267,6 +269,7 @@ control about entry offer shared =
     In _ Email -> line "email" False
     In _ Number -> line "text" True
     In _ Calendar -> line "date" False
+    In _ Clock -> html!{<input type="datetime-local" step="any" phx-utc value={entry.typed} {shared}>{started entry} <span class="quiet" id={field-id entry.name <> "-zone"}>{time-zone}</span>}
     In _ (Options options) -> html!{{choose about entry options shared}{started entry}}
     In _ (Refers to) -> html!{{search-for entry.name to offer}<div class="choice">{choose about entry (map (\(id, title) -> (string/from-i64 id, title)) (with-chosen entry offer)) shared}{started entry}</div>}
     _ -> line "text" False

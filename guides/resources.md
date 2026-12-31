@@ -78,9 +78,9 @@ returns the rows that somebody can see.
 
 The first list contains an input for each visible column, in the order in which
 they're displayed. The form field depends on the type of the column: a select
-field for a `CHECK` with a list of strings, a date picker for a date, and a
-checkbox for a boolean. Inputs are configured with functions after the pipe
-operator `|>`:
+field for a `CHECK` with a list of strings, a date picker for a date or a time,
+and a checkbox for a boolean. Inputs are configured with functions after the
+pipe operator `|>`:
 
 | Function | Meaning |
 | --- | --- |
@@ -95,8 +95,9 @@ operator `|>`:
 | `only-in ["lend"]`, `only-shown` | with `only-in`, the input is only in the forms of these actions, and with `only-shown` in none. By default, it's in those of `edit` and `new`, the action that is created with `add` |
 
 `stamped "Changed" book.changed-at` would be a timestamp that is updated
-whenever a row is added or changed by an action. There is a form field for
-dates, but none for times yet.
+whenever a row is added or changed by an action, and isn't in any form. Other
+timestamps can be entered in the forms. They're all displayed in the [time zone
+of the browser](live-application.md#times).
 
 The second list contains the actions. For `add`, `edit` and `delete`, there are
 default names and messages. The argument of each of them is a function that
@@ -306,7 +307,6 @@ more publications than are displayed:
   , linked "publications" "Publications" authorship.person-id authorship.publication-id subjects/publications |> found-by "authors"
 ```
 
-What happens to other rows when a row is deleted depends on the foreign key.
 References are displayed as links to the pages of the other rows. If there are
 no such pages in the application, use `without-pages` for the subject, and only
 the titles are displayed:
@@ -315,6 +315,7 @@ the titles are displayed:
 accounts = without-pages (subject "accounts" "account" account-table account.name (\_ -> Everything))
 ```
 
+What happens to other rows when a row is deleted depends on the foreign key.
 With `ON DELETE CASCADE` they're deleted as well. Without an `ON DELETE` clause,
 the row isn't deleted, and there is a message that other rows still refer to it.
 

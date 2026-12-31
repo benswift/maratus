@@ -18,6 +18,8 @@ if (!whichChrome()) {
   console.log("There's no Chrome here. Set CHROME to one");
   process.exit(77);
 }
+// The times on the page are in this time zone, and those in the steps and in events are in UTC.
+process.env.TZ = "Australia/Sydney";
 const steps = 9;
 let failed = 0;
 const check = (name, passed, more = "") => {
@@ -43,8 +45,10 @@ const randomFrom = (seed) => {
 
 // The page
 
+const nothing = ["click", "Nothing"];
 const selectors = {
   Reason: "[name=reason]",
+  Until: "[name=until]",
   Filter: "[name=filter]",
   Bare: "[name=bare]",
   Solo: "[name=solo]",
@@ -61,7 +65,7 @@ for (const [start, form, button] of [
   ["", "form:nth-of-type(1)", "Send"],
   ["Free ", "form:nth-of-type(2)", "Keep"],
 ]) {
-  for (const kind of ["Text", "Long", "Box", "Pick"])
+  for (const kind of ["Text", "Long", "Time", "Box", "Pick"])
     selectors[start + kind] = `${form} [name=${kind.toLowerCase()}]`;
   for (const way of ["a", "b", "c"]) selectors[`${start}Way ${way}`] = `${form} [value=${way}]`;
   selectors[button] = `${form} button`;
@@ -73,13 +77,22 @@ for (const row of ["a", "b", "c"]) {
 for (const number of [1, 2, 3])
   selectors[`Line ${number}`] = `form:nth-of-type(6) p:nth-of-type(${number}) input`;
 const isText = (label) => /Text|Long|Bare|Solo|Reason|Filter|Line/.test(label),
+  isTime = (label) => /Time|Until/.test(label),
   isPick = (label) => /Pick|Land|Town/.test(label),
   isWay = (label) => label.includes("Way");
 /** In these fields, Enter has the same effect as a click on Send. */
-const isSent = (label) => /^(Text|Reason)$/.test(label);
+const isSent = (label) => /^(Text|Time|Reason|Until)$/.test(label);
 const isButton = (label) => ["Send", "Keep", "Add", "Drop", "Mark", "Give", "Nothing"].includes(label);
 /** An event with a "no" in it is rejected by the server. */
 const words = ["one", " two ", "given", "a line", "x", "no"];
+/** Times in UTC, and the same in Sydney. The clocks are put back there on 5 April 2026 at 3:00. */
+const times = {
+  "": "",
+  "2026-03-01T09:30": "2026-03-01T20:30",
+  "2026-04-04T15:30": "2026-04-05T02:30",
+  "2026-04-04T16:30": "2026-04-05T02:30",
+  "2026-07-01T23:15:20": "2026-07-02T09:15:20",
+};
 
 /** The current content of a field: the text, whether it's checked, or null if it doesn't exist. */
 const contentOf = (selector) => {
@@ -121,10 +134,28 @@ const isSettled = () =>
   !line.asked.some((words) => /^(send|keep|search|lined|solo|alone)\?/.test(words));
 
 /**
+ * After a script has set a time with other parts than before, such as one without seconds, there is
+ * another `input` event in Firefox with the same value. It isn't counted here.
+ */
+const withoutRepeated = () => {
+  const last = new WeakMap();
+  const compare = (event) => {
+    const { target, isTrusted } = event;
+    if (target.type !== "datetime-local") return;
+    if (isTrusted && last.get(target) === target.value) event.stopImmediatePropagation();
+    last.set(target, target.value);
+  };
+  addEventListener("input", compare, true);
+};
+/**
  * Open a window that is higher than the page. In a smaller one in Firefox, the page can be scrolled
  * between pressing and releasing the mouse, if rows further up are removed and added again.
  */
-const open = (browser) => browser.open(undefined, { height: 1600 });
+const open = async (browser) => {
+  const page = await browser.open(undefined, { height: 1600 });
+  await page.before(withoutRepeated);
+  return page;
+};
 
 const connected = async (page) => {
   await page.until(() => document.documentElement.dataset.live === "connected");
@@ -151,7 +182,7 @@ const connect = async (page) => {
 const put = (selector, given) => {
   const field = document.querySelector(selector);
   field.focus();
-  if (field.options) {
+  if (field.options || field.type === "datetime-local") {
     field.value = given;
     for (const type of ["input", "change"]) field.dispatchEvent(new Event(type, { bubbles: true }));
   } else {
@@ -166,7 +197,7 @@ const take = async (page, [verb, label, given]) => {
   if (verb === "disconnect") await cut(page);
   else if (verb === "reconnect") await connect(page);
   else if (verb === "enter") await page.press("Enter");
-  else if (verb === "fill" || verb === "choose") await page.run(put, selector, given);
+  else if (verb === "fill" || verb === "choose") await page.run(put, selector, isTime(label) ? times[given] : given);
   else await page.click(selector);
 };
 
@@ -176,6 +207,11 @@ const stepFor = async (page, label, random) => {
   const now = await page.run(contentOf, selectors[label]);
   if (now === null) return null;
   if (isText(label)) return ["fill", label, random.oneOf(words.filter((text) => text !== now))];
+  // Only the first time at which the clocks show 02:30 can be entered.
+  if (isTime(label)) {
+    const known = Object.keys(times).filter((time) => time !== "2026-04-04T16:30" && times[time] !== now);
+    return ["fill", label, random.oneOf(known)];
+  }
   if (isPick(label)) {
     const options = await page.run(optionsOf, selectors[label]);
     return ["choose", label, random.oneOf(options.filter((option) => option !== now))];
@@ -198,7 +234,7 @@ const few = (labels, random) => labels.filter(() => random.below(5) === 0);
 
 /**
  * Stories that rarely result from random steps: hidden fields during an unanswered change around
- * them, and a line that was removed by somebody else.
+ * them, a line that was removed by somebody else, and a time in a field that is added.
  */
 const written = [
   [
@@ -226,6 +262,13 @@ const written = [
     ["others"],
     ["reconnect"],
     ["fill", "Line 1", "x"],
+  ],
+  [
+    ["choose", "Pick", "three"],
+    ["fill", "Text", "one"],
+    ["fill", "Until", "2026-07-01T23:15:20"],
+    ["choose", "Pick", "one"],
+    ["choose", "Pick", "three"],
   ],
 ];
 
@@ -303,7 +346,7 @@ const isFine = (story) => {
       (before === "(x) Way c" && after === "( ) Way c") ||
       after === "(x) Way a" ||
       // A field that was removed and added again is empty until the response to its text arrives.
-      after === `${name} "${filled(name)}"`
+      after === `${name} "${times[filled(name)] ?? filled(name)}"`
     )
       return true;
     return (
@@ -336,7 +379,7 @@ const late = async (page, address, name, number, random) => {
       ? await nextStep(page, story.at(-1), labels, random)
       : [isOn ? "disconnect" : "reconnect"];
     // If the last option for Way was c, option a is about to be selected by the server. If the last
-    // option for Pick wasn't "three", the field for the reason is about to be removed.
+    // option for Pick wasn't "three", the fields Reason and Until are about to be removed.
     const last = (kind) => story.findLast(([, label]) => label?.startsWith(kind));
     const isFit =
       step &&
@@ -349,7 +392,7 @@ const late = async (page, address, name, number, random) => {
       !(step[2] === "no" && !isOn) &&
       !(step[0] === "enter" && number % 2 === 0) &&
       !(step[1] === "Way a" && last("Way")?.[1] === "Way c") &&
-      !(step[1] === "Reason" && last("Pick")?.[2] !== "three");
+      !(/Reason|Until/.test(step[1]) && last("Pick")?.[2] !== "three");
     if (isFit) {
       await take(page, step);
       story.push(step);
@@ -409,6 +452,49 @@ const backIn = async (page, address, name) => {
   });
 };
 
+/**
+ * Enter only the day or the month of a time, and try to send the form with this button. Then enter
+ * all of it. The results are the text in another field of the form after each try, whether the time
+ * is still incomplete after the first one, and the time in the last event.
+ */
+const incomplete = async (page, address, name, text, time, button) => {
+  await visit(page, `${address}/?${name}`);
+  await take(page, ["fill", text, "one"]);
+  await page.run((selector) => document.querySelector(selector).focus(), selectors[time]);
+  for (const digit of "05") await page.press(digit);
+  const isIncomplete = (selector) => document.querySelector(selector).validity.badInput;
+  await page.until(isIncomplete, { given: [selectors[time]] });
+  const found = [];
+  for (const step of [["click", button], nothing]) await take(page, step);
+  await page.until(isAnswered);
+  found.push(await page.run(contentOf, selectors[text]), await page.run(isIncomplete, selectors[time]));
+  for (const step of [["fill", time, "2026-03-01T09:30"], ["click", button]]) await take(page, step);
+  await page.until(isAnswered);
+  found.push(await page.run(contentOf, selectors[text]));
+  return [...found, await page.run(() => /time (.*)\./.exec(document.querySelector("output").textContent)[1])];
+};
+
+/**
+ * Reload a page without a new connection. In Safari, the content of the fields is then restored
+ * before the script is run, so a time is already in the time zone of the browser. The same is done
+ * here. The result is the content of the field.
+ */
+const reloaded = async (browser, address, name) => {
+  const page = await open(browser);
+  await visit(page, `${address}/?${name}`);
+  await page.before((selector, text) => {
+    line.cut();
+    document.addEventListener("readystatechange", () => {
+      if (document.readyState === "interactive") document.querySelector(selector).value = text;
+    });
+  }, selectors.Time, times["2026-03-01T09:30"]);
+  await page.run(() => location.reload()).catch(() => {});
+  await page.until(() => performance.getEntriesByType("navigation")[0].type === "reload" && document.readyState === "complete");
+  const found = await page.run(contentOf, selectors.Time);
+  await page.close();
+  return found;
+};
+
 // Before the script is loaded
 
 /**
@@ -426,7 +512,6 @@ const takeEarly = (steps, selectors, put) => {
   });
 };
 
-const nothing = ["click", "Nothing"];
 /** The content of a page after all responses, with one more event. */
 const settled = async (page) => {
   await take(page, nothing);
@@ -480,7 +565,8 @@ const replayed = (folder, all) => {
             .split("\t")
             .map((part) => part.trim())
             .filter((part) => !/^\[(Send|Keep|Add)\]( \[Drop\] \[Mark\])?$/.test(part))
-            .map((part) => part.replace(/^\[Give\] \[Nothing\] /, "")),
+            .map((part) => part.replace(/^\[Give\] \[Nothing\] /, ""))
+            .map((part) => part.replace(/(?<=(?:Time|Until) ").*(?="$)/, (time) => times[time])),
         ),
     );
 };
@@ -500,6 +586,8 @@ const report = (name, all, wrong) =>
 const listed = (story) => story.map((step) => step.join(" ")).join(", ");
 /** Only the fields, without the number of events and the error for the last one. */
 const inFields = (shown = []) => shown.filter((line) => !/ events, |a no in it/.test(line));
+/** Without the time in the last event, which depends on the order of the events. */
+const withoutTime = (shown = []) => shown.map((line) => line.replace(/, time .*/, "."));
 const apart = (name, shown, there = []) =>
   shown
     .flatMap((part, at) =>
@@ -512,7 +600,7 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     slow = [],
     soon = [],
     problems = [];
-  let typed, kept;
+  let typed, kept, half, again;
   await Promise.all(
     Array.from({ length: lanes }, async (_, lane) => {
       const page = await open(browser);
@@ -527,6 +615,11 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
       if (lane === 0) {
         typed = await typedOn(page, address, `${name}-on`);
         kept = await backIn(page, address, `${name}-back`);
+        half = [
+          await incomplete(page, address, `${name}-half`, "Text", "Time", "Send"),
+          await incomplete(page, address, `${name}-half`, "Free Text", "Free Time", "Keep"),
+        ];
+        again = await reloaded(browser, address, `${name}-again`);
       }
       problems.push(...page.problems);
       await page.close();
@@ -592,6 +685,12 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     kept === "reason,a line,2,4",
     kept,
   );
+  check(
+    `${name}: a form with an incomplete time isn't sent, even with novalidate`,
+    half.every((one) => one.join() === "one,true,,2026-03-01T09:30"),
+    half.join(" | "),
+  );
+  check(`${name}: a restored time isn't converted again after a reload`, again === "", again);
 
   // On the server, these are the same as changes that were waiting for the connection.
   const starts = replayed(
@@ -603,11 +702,9 @@ const inBrowser = async (name, browser, lanes, address, folder) => {
     soon,
     soon.flatMap(({ story, shown }, number) => {
       // Each change is sent with the current content of the complete form, so a "no" is included in
-      // all of them.
+      // all of them. The changes are sent in the order of the fields on the page.
       const isTaken = !story.some((step) => step.includes("no"));
-      const [end, there] = [shown, starts[number]?.at(-1)].map(
-        isTaken ? (all = []) => all : inFields,
-      );
+      const [end, there] = [shown, starts[number]?.at(-1)].map(isTaken ? withoutTime : inFields);
       return end.join() === there.join() ? [] : [`${listed(story)}${apart(name, end, there)}`];
     }),
   );

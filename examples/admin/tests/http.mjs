@@ -408,6 +408,36 @@ const parts = {
     }
   },
 
+  async "a time without scripts"(server, name) {
+    const { Edda } = await everyone(server);
+    const post = (path, form) => Edda.request("POST", path, { form: { "form.do": "save", ...form } });
+    const add = (closes_at) =>
+      post("/events/new", { "form.version": 0, title: "A walk", starts_on: "2026-03-08", closes_at });
+    const added = await add("2026-03-01T09:30"),
+      [row] = /^\/\w+\/\d+/.exec(added.to) ?? [];
+    const page = (await Edda.request("GET", row)).text;
+    check(
+      `${name}: a time is displayed in UTC`,
+      page.includes('<time datetime="2026-03-01T09:30:00Z">1 Mar 2026, 09:30 UTC</time>'),
+      page.slice(page.indexOf("Registration"), page.indexOf("Registration") + 300),
+    );
+    const form = (await Edda.request("GET", `${row}/edit`)).text,
+      field = /<input type="datetime-local"[^>]*>/.exec(form)?.[0] ?? "";
+    check(
+      `${name}: it's also in UTC in the form`,
+      field.includes('value="2026-03-01T09:30"') && />UTC<\/local-zone>/.test(form),
+      field,
+    );
+    const wrong = await add("tomorrow");
+    check(
+      `${name}: a time that isn't valid is rejected with a message`,
+      wrong.status === 422 && wrong.text.includes("Enter a date and a time such as 2026-03-01T09:30."),
+      wrong.status,
+    );
+    const deleted = await post(`${row}/delete`, { "form.version": hidden(form, "form.version") });
+    check(`${name}: the event is deleted`, deleted.status === 303, deleted.status);
+  },
+
   async "forms with additional fields"(server, name) {
     const people = await everyone(server),
       columns = "owner_id, state, version, portrait, id";

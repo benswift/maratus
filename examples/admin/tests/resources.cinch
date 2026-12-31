@@ -4,6 +4,7 @@ import algebra/semigroup
 import data/list (sort)
 import data/string as string
 import data/time/date (date)
+import data/time/timestamp (from-unix-micros)
 import effect/stm (STM)
 import effect/test (Check, assert, assert-eq)
 import text/scan as scan
@@ -31,8 +32,8 @@ import maratus/testing/sqlite (on-sqlite)
 import admin/resources (events, people, publications, tags, talks)
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
-  Account, Event, Person, Tag, account, account-role, account-table, authorship, migrations, person,
-  person-table, programme
+  Account, Event, Person, Tag, account, account-role, account-table, authorship, event, migrations,
+  person, person-table, programme
 )
 import admin/subjects (sees)
 import admin/subjects as subjects
@@ -98,7 +99,7 @@ declarations =
     , assert-eq "a column that is only set by the database" "people: the action new: the input version can only be set by the database"
         (more (input "Version" (row-version person-table) |> only-in ["new"]))
     , assert-eq "a column that's given twice" "people: the action new: the input owner_id is also set by the action itself" (changed "owner_id" (\one -> only-in ["new"] one))
-    , assert-eq "a time that can't be entered" "people: the action new: the input changed_at is also set by the action itself; people: the action new: the input changed_at is a time, which can't be entered in a form"
+    , assert-eq "the time of the last change in a form" "people: the action new: the input changed_at is also set by the action itself"
         (changed "changed_at" (\one -> only-in ["new"] one))
     , assert-eq "a link without a table in between" "events: the action new: the input talks can only be displayed, because there's no table in between"
         (string/join (gaps anybody (Resource { ..events, inputs = map (\one -> if one.name == "talks" then only-in ["new"] one else one) events.inputs })) "; ")
@@ -198,6 +199,11 @@ adding-people db cast = do
   quoted <- act db people "new" cast.edda [] [("name", "Robert'); DROP TABLE person; --")]
   again <- seen-by db people cast.edda (first-id quoted)
   dated <- act db events "new" cast.edda [] [("title", "Backwards"), ("starts_on", "2026-05-02"), ("ends_on", "2026-05-01")]
+  timed <- act db events "new" cast.edda [] [("title", "Timed"), ("starts_on", "2026-05-02"), ("closes_at", "2026-05-01T18:00")]
+  seen-timed <- seen-by db events cast.edda (first-id timed)
+  exact <- act db events "new" cast.edda [] (("title", "Exact") : ("starts_on", "2026-05-02") : asked [give event.closes-at (from-unix-micros 1777658400250000)])
+  seen-exact <- seen-by db events cast.edda (first-id exact)
+  untimed <- act db events "new" cast.edda [] [("title", "Untimed"), ("starts_on", "2026-05-02"), ("closes_at", "2026-05-01")]
   [("an editor adds a person, who is theirs and a draft",
       [assert-eq "done" "done" (told done)
       , assert-eq "spaces at the start and the end are removed" "Greta Lindqvist" (title-in seen)
@@ -209,6 +215,11 @@ adding-people db cast = do
       , assert-eq "the messages" (topics ["people", topic "people" (first-id done), topic "accounts" cast.edda.id]) (news-in done)
       ])
   , ("values with types, from a program", [assert-eq "done" "done" (told typed)])
+  , ("a time",
+      [assert-eq "from a form" "2026-05-01T18:00:00Z" (cell-in "closes_at" seen-timed)
+      , assert-eq "from a program" "2026-05-01T18:00:00.25Z" (cell-in "closes_at" seen-exact)
+      , assert-eq "without the hour" "invalid closes_at: Enter a date and a time such as 2026-03-01T09:30." (told untimed)
+      ])
   , ("a reference to another row",
       [assert-eq "is a link" "<a href=\"/accounts/2\">Edda</a>" (owner-in subjects/accounts seen)
       , assert-eq "is only the title if there are no pages for these rows" "Edda" (owner-in (without-pages subjects/accounts) seen)
