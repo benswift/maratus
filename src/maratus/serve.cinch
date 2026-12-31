@@ -186,9 +186,9 @@ data Follower = {
   -- | Messages for the page that haven't been handled yet, newest first, and the number of them.
   news: List Message,
   news-count: Nat,
-  -- | The code with which the connection is closed once `asked` is empty. Until then, messages are
+  -- | The reason for which the connection is closed once `asked` is empty. Until then, messages are
   -- still handled, because somebody may close a page immediately after saving something.
-  ends: Option U16,
+  ends: Option web-socket/Reason,
   -- | The second in which something was last received, and the second in which the first part of an
   -- incomplete message was received, if there is one.
   heard: U64,
@@ -262,7 +262,7 @@ peer-at connection room = table/lookup-nat (loop/number connection) room.peers
 without-connection: Connection -> Room -> Room
 without-connection connection room = case peer-at connection room of
   Some (Following follower) | is-some (next-of follower.asked) ->
-    with-peer connection (Some (Following (Follower { ..follower, ends = Some web-socket/going-away }))) room
+    with-peer connection (Some (Following (Follower { ..follower, ends = Some web-socket/GoingAway }))) room
   _ -> with-peer connection None room
 
 receive: App s -> U64 -> Connection -> Bytes -> Room -> [IO, STM] Room
@@ -320,13 +320,13 @@ next-message app now key room = case table/lookup-nat key room.peers of
     Some (asks, asked) ->
       if has-more app.limits.fields (string/to-bytes asks) then do
           log (string/concat-all ["A page is disconnected, because of an event with more than ", string/from-nat app.limits.fields, " fields"])
-          hang-up follower.connection web-socket/too-many room
+          hang-up follower.connection web-socket/TooMany room
         else do
           (after, news) <- obey (Follower { ..follower, asked }) asks
           let kept = with-peer follower.connection (Some (Following after)) room
           rest <- (case (next-of after.asked, after.ends) of
             (Some _, _) -> Room { ..kept, asking = and-last kept.asking key }
-            (None, Some code) -> hang-up follower.connection code kept
+            (None, Some why) -> hang-up follower.connection why kept
             _ -> kept)
           spread app now (Some key) news rest
   _ -> room
@@ -337,7 +337,7 @@ next-news key room = case table/lookup-nat key room.peers of
   Some (Following follower) -> do
     heard <- live/hear follower.page (reverse follower.news)
     case heard.next of
-      Reload -> hang-up follower.connection close-reload room
+      Reload -> hang-up follower.connection web-socket/Reload room
       _ -> do
         let update = live/update follower.page heard.session
         if live/is-nothing update then ()
@@ -659,8 +659,8 @@ connected app now connection request greeting =
       _ -> Err NotFound)
     case opened of
       Err why -> do
-        let code = if is-passing why then close-later else close-reload
-        _ <- loop/send connection (build/concat [greeting, web-socket/close code])
+        let reason = if is-passing why then web-socket/Later else web-socket/Reload
+        _ <- loop/send connection (build/concat [greeting, web-socket/close reason])
         loop/close connection
         None
       Ok page -> do
@@ -679,15 +679,6 @@ connected app now connection request greeting =
           , counted-from = now
           }))
 
--- | The close code for a page that can't be displayed at the moment. The browser reconnects after a
--- few seconds.
-close-later: U16
-close-later = 1013
-
--- | The close code for an address where there is no live page any more. The page is then reloaded.
-close-reload: U16
-close-reload = 4000
-
 -- | A string that changes if somebody else has signed in, or if the scripts have changed. It's part
 -- of each page, and also sent when the page connects. If the two are different, the page is
 -- reloaded. It contains a digest of the cookie, because it can be read by scripts.
@@ -703,8 +694,8 @@ take-in app now follower input room = do
   let (reader, inputs) = web-socket/read follower.reader input
   may <- loop/keep follower.connection (web-socket/waiting reader)
   let events = follower.events + list/length-nat inputs
-  if not may then hang-up follower.connection web-socket/going-away room
-    else if events > app.limits.events then hang-up follower.connection web-socket/too-many room
+  if not may then hang-up follower.connection web-socket/GoingAway room
+    else if events > app.limits.events then hang-up follower.connection web-socket/TooMany room
     else do
       let begun = if web-socket/waiting follower.reader == 0 || any is-message inputs then now else follower.begun
       after <- sorted-in (Follower { ..follower, reader, events, heard = now, begun }) inputs
@@ -713,7 +704,7 @@ take-in app now follower input room = do
         key = loop/number follower.connection
       case (next-of follower.asked, next-of after.asked, after.ends) of
         (None, Some _, _) -> Room { ..kept, asking = and-last kept.asking key }
-        (None, None, Some code) -> hang-up follower.connection code kept
+        (None, None, Some why) -> hang-up follower.connection why kept
         _ -> kept
 
 is-message: web-socket/Input -> Bool
@@ -730,12 +721,12 @@ sorted-in follower inputs = case inputs of
     _ <- loop/send follower.connection (web-socket/pong payload)
     sorted-in follower rest
   web-socket/Pong : rest -> sorted-in follower rest
-  web-socket/Leave : _ -> Follower { ..follower, ends = Some web-socket/normal }
-  web-socket/Broken code : _ -> Follower { ..follower, ends = Some code }
+  web-socket/Leave : _ -> Follower { ..follower, ends = Some web-socket/Normal }
+  web-socket/Broken why : _ -> Follower { ..follower, ends = Some why }
 
-hang-up: Connection -> U16 -> Room -> [IO, STM] Room
-hang-up connection code room = do
-  _ <- loop/send connection (web-socket/close code)
+hang-up: Connection -> web-socket/Reason -> Room -> [IO, STM] Room
+hang-up connection why room = do
+  _ <- loop/send connection (web-socket/close why)
   loop/close connection
   with-peer connection None room
 
@@ -753,11 +744,11 @@ obey follower asks =
       say follower.connection (bytes/new 0)
       (follower, [])
     else case event-in asks of
-      None -> (Follower { ..follower, asked = none-waiting, ends = Some web-socket/not-an-event }, [])
+      None -> (Follower { ..follower, asked = none-waiting, ends = Some web-socket/NotAnEvent }, [])
       Some event -> do
         reaction <- live/react follower.page event
         case reaction.next of
-          Reload -> (Follower { ..follower, asked = none-waiting, ends = Some close-reload }, reaction.messages)
+          Reload -> (Follower { ..follower, asked = none-waiting, ends = Some web-socket/Reload }, reaction.messages)
           next -> do
             say follower.connection (update-message "answer" (live/update follower.page reaction.session) (concat-map identity
               [case next of
@@ -828,7 +819,7 @@ shared named topics = find (\topic -> is-some (table/lookup-str topic named)) to
 passed-on: App s -> U64 -> Message -> Topics -> Room -> (Nat, Peer) -> [IO, STM] Room
 passed-on app now news named room (key, peer) = case peer of
   Following follower | is-some (shared named (live/topics follower.page)) ->
-    if follower.news-count >= app.limits.news then hang-up follower.connection web-socket/going-away room
+    if follower.news-count >= app.limits.news then hang-up follower.connection web-socket/GoingAway room
       else post key follower news room
   Listening connection topics _ -> case shared named topics of
     None -> room
@@ -916,7 +907,7 @@ swept idle now peer room = case peer of
       with-peer connection (Some (Listening connection topics now)) room
   Following follower ->
     if gt-u64 (saturating-sub-u64 now follower.heard) live-patience || is-unfinished now follower then
-      hang-up follower.connection web-socket/going-away room
+      hang-up follower.connection web-socket/GoingAway room
     else if ge-u64 (saturating-sub-u64 now follower.counted-from) counting then
       with-peer follower.connection (Some (Following (Follower { ..follower, events = 0, counted-from = now }))) room
     else room
@@ -932,6 +923,6 @@ is-unfinished now follower =
 say-goodbye: (Nat, Peer) -> [IO, STM] Unit
 say-goodbye (_, peer) = case peer of
   Following follower -> do
-    _ <- loop/send follower.connection (web-socket/close web-socket/going-away)
+    _ <- loop/send follower.connection (web-socket/close web-socket/GoingAway)
     ()
   _ -> ()

@@ -14,8 +14,8 @@ import maratus/scan (between)
 import maratus/serve/parts (Parts, and-part, no-parts, together)
 import maratus/serve/parts as parts
 
-export Reader, reader, waiting, Input (..), read, text, pong, ping, close, accept
-export normal, going-away, wrong-frame, not-an-event, not-text, too-many, too-long
+export Reader, reader, waiting, Input (..), read, text, pong, close, accept
+export Reason (..), status-code
 
 -- | The incomplete input of a connection, and the limit for the size of messages.
 data Reader = {
@@ -47,32 +47,36 @@ data Input
   | Ping Bytes
   | Pong
   | Leave
-  -- | There was a violation of the protocol or a limit. Send this code and close the connection.
-  | Broken U16
+  -- | There was a violation of the protocol or a limit. Close the connection for this reason.
+  | Broken Reason
 
--- Status codes for closing a connection (section 7.4)
+-- | The reason for closing a connection.
+data Reason
+  | Normal
+  | GoingAway
+  | WrongFrame
+  -- | A binary message, or a text message that isn't an event.
+  | NotAnEvent
+  | NotText
+  | TooMany
+  | TooLong
+  -- | The page can't be displayed at the moment. The browser reconnects after a few seconds.
+  | Later
+  -- | There is no live page at this address any more. The page is then reloaded.
+  | Reload
 
-normal: U16
-normal = 1000
-
-going-away: U16
-going-away = 1001
-
-wrong-frame: U16
-wrong-frame = 1002
-
--- | A binary message, or a text message that isn't an event.
-not-an-event: U16
-not-an-event = 1003
-
-not-text: U16
-not-text = 1007
-
-too-many: U16
-too-many = 1008
-
-too-long: U16
-too-long = 1009
+-- | The status code in a close frame (section 7.4). Applications can choose codes from 4000 on.
+status-code: Reason -> U16
+status-code reason = case reason of
+  Normal -> 1000
+  GoingAway -> 1001
+  WrongFrame -> 1002
+  NotAnEvent -> 1003
+  NotText -> 1007
+  TooMany -> 1008
+  TooLong -> 1009
+  Later -> 1013
+  Reload -> 4000
 
 -- | Add new input, and return the messages that are complete now, starting with the oldest. There
 -- is nothing after `Leave` or `Broken`.
@@ -82,70 +86,80 @@ read before arrived =
   in if parts/size now < before.needed then ({ ..before, frame = now }, [])
     else frames { ..before, frame = no-parts, needed = 0 } (together now) 0 []
 
-#[diverges]
 frames: Reader -> Bytes -> (at: Nat) -> List Input -> (Reader, List Input)
-frames now input at found = case frame-at now input at of
+frames now input at found = if at >= bytes/len input then (now, reverse found) else case frame-at now input at of
   Unfinished needed -> ({ ..now, frame = and-part no-parts (between input at (bytes/len input)), needed }, reverse found)
-  Wrong code -> (now, reverse (Broken code : found))
-  Whole frame ->
-    let
-      payload = unmasked input frame.start frame.end
-      message = and-part now.message payload
-    in case frame.kind of
-      8 -> (now, reverse (Leave : found))
-      9 -> frames now input frame.end (Ping payload : found)
-      10 -> frames now input frame.end (Pong : found)
-      _ | parts/count message > most-frames -> (now, reverse (Broken too-long : found))
-      _ | not frame.is-last -> frames { ..now, message } input frame.end found
+  Wrong why -> (now, reverse (Broken why : found))
+  Whole Closing _ _ -> (now, reverse (Leave : found))
+  Whole Pinging mask end -> frames now input end (Ping (unmasked input mask end) : found)
+  Whole Ponging _ end -> frames now input end (Pong : found)
+  Whole (Part is-last) mask end ->
+    let message = and-part now.message (unmasked input mask end)
+    in case () of
+      _ | parts/count message > most-frames -> (now, reverse (Broken TooLong : found))
+      _ | not is-last -> frames { ..now, message } input end found
       _ -> case string/from-bytes (together message) of
-        None -> (now, reverse (Broken not-text : found))
-        Some whole -> frames { ..now, message = no-parts } input frame.end (Text whole : found)
+        None -> (now, reverse (Broken NotText : found))
+        Some whole -> frames { ..now, message = no-parts } input end (Text whole : found)
 
-data Frame = {
-  -- | 0 is a continuation frame, 1 a text, 2 binary data, 8 a close frame, 9 a ping and 10 a pong.
-  kind: Nat,
-  is-last: Bool,
-  -- | The index of the payload. The mask is in the four bytes before it.
-  start: Nat,
-  end: Nat,
-}
+data Kind
+  -- | A part of a text message, and whether it's the last one.
+  | Part Bool
+  | Closing
+  | Pinging
+  | Ponging
 
-data Next
-  | Whole Frame
+-- | The frame at an index.
+data Next (at: Nat)
+  -- | The index of the mask, and the end of the frame. The payload is after the four bytes of the
+  -- mask.
+  | Whole Kind Nat { end: Nat | at < end }
   -- | A part of the frame hasn't arrived yet. It has at least this many bytes.
   | Unfinished Nat
-  | Wrong U16
+  | Wrong Reason
 
 -- | Parse the frame at this index (section 5.2). The first byte contains the type, and whether it's
 -- the last frame of the message. The second one contains a bit for the mask, and either the length
 -- or the number of bytes in which the length follows.
-frame-at: Reader -> Bytes -> (at: Nat) -> Next
-frame-at now input at = case (number-at input at 1, number-at input (at + 1) 1) of
-  (Some first, Some second) ->
-    let
-      kind = nat/rem first 16
-      is-last = first >= 128
-      short = nat/rem second 128
-      is-open = parts/count now.message > 0
-      fits = case kind of
-        0 -> is-open
-        1 -> not is-open
-        2 -> not is-open
-        _ -> (kind == 8 || kind == 9 || kind == 10) && is-last && short < 126
-      (head, length) =
-        if short < 126 then (6, Some short)
-        else if short == 126 then (8, number-at input (at + 2) 2)
-        else (14, number-at input (at + 2) 8)
-    in case length of
-      _ | second < 128 || nat/rem first 128 >= 16 || not fits -> Wrong wrong-frame
-      _ | kind == 2 -> Wrong not-an-event
-      None -> Unfinished head
-      Some count | kind < 8 && parts/size now.message + count > now.most -> Wrong too-long
-      Some count ->
-        let end = at + head + count
-        in if end <= bytes/len input then Whole (Frame { kind, is-last, start = at + head, end })
-          else Unfinished (head + count)
-  _ -> Unfinished 2
+frame-at: Reader -> Bytes -> (at: Nat) -> Next at
+frame-at now input at = if at + 2 > bytes/len input then Unfinished 2 else
+  let
+    first = bytes/get input at
+    second = bytes/get input (at + 1)
+    short = nat/rem second 128
+    (head, length) =
+      if short < 126 then (2, Some short)
+      else if short == 126 then (4, number-at input (at + 2) 2)
+      else (10, number-at input (at + 2) 8)
+  in case (kind-of now first second, length) of
+    (Err why, _) -> Wrong why
+    (_, None) -> Unfinished (head + 4)
+    (Ok (Part _), Some count) | parts/size now.message + count > now.most -> Wrong TooLong
+    (Ok kind, Some count) ->
+      let
+        mask = at + head
+        end = mask + 4 + count
+      in if end <= bytes/len input then Whole kind mask end else Unfinished (head + 4 + count)
+
+-- | The type from the first two bytes, if they're valid. A continuation has the type 0, and is only
+-- possible after the start of a message. Control frames are short and aren't divided (section 5.5).
+kind-of: Reader -> (first: Nat) -> (second: Nat) -> Result Reason Kind
+kind-of now first second =
+  let
+    is-masked = second >= 128
+    is-last = first >= 128
+    is-short = nat/rem second 128 < 126
+    is-open = parts/count now.message > 0
+    bits = nat/rem first 128
+  in case bits of
+    _ | not is-masked -> Err WrongFrame
+    0 | is-open -> Ok (Part is-last)
+    1 | not is-open -> Ok (Part is-last)
+    2 | not is-open -> Err NotAnEvent
+    8 | is-last && is-short -> Ok Closing
+    9 | is-last && is-short -> Ok Pinging
+    10 | is-last && is-short -> Ok Ponging
+    _ -> Err WrongFrame
 
 -- | A big-endian number, if all of its bytes are available.
 number-at: Bytes -> (at: Nat) -> (count: Nat) -> Option Nat
@@ -157,11 +171,11 @@ digits-from input at left so-far =
   else if at < bytes/len input then digits-from input (at + 1) (left - 1) (so-far * 256 + bytes/get input at)
   else None
 
--- | A range of the payload without the mask, which is directly before it.
-unmasked: Bytes -> (from: Nat) -> (to: Nat) -> Bytes
-unmasked input from to =
-  let mask = between input (nat/saturating-sub from 4) from
-  in eights (build/concat [mask, mask]) (between input from to) 0
+-- | The payload of a frame without the mask, which is directly before it.
+unmasked: Bytes -> (mask: Nat) -> (end: Nat) -> Bytes
+unmasked input mask end =
+  let four = between input mask (mask + 4)
+  in eights (build/concat [four, four]) (between input (mask + 4) end) 0
 
 -- | Remove the mask in place, for eight bytes at a time.
 eights: (mask: Bytes) -> Bytes -> (at: Nat) -> Bytes
@@ -184,16 +198,12 @@ singles mask payload at place =
 text: Bytes -> Bytes
 text payload = whole 1 payload
 
-ping: Bytes
-ping = whole 9 (bytes/new 0)
-
 -- | The response to a ping, with the same payload.
 pong: Bytes -> Bytes
 pong payload = whole 10 payload
 
--- | A close frame with a status code.
-close: U16 -> Bytes
-close code = whole 8 (big-endian 2 (u16-to-u64 code))
+close: Reason -> Bytes
+close reason = whole 8 (big-endian 2 (u16-to-u64 (status-code reason)))
 
 -- | A complete frame. Frames from a server aren't masked.
 whole: (kind: U8) -> Bytes -> Bytes
