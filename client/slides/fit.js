@@ -157,8 +157,15 @@ async function fit() {
   const slides = [...document.querySelectorAll(".reveal .slides > section")];
   const wrong = [];
   for (const [i, slide] of slides.entries()) {
-    location.hash = `#/${i + 1}`;
-    while (!slide.matches(".present")) await pause(2);
+    // The address isn't used for this, because Reveal writes that of the previous slide with a delay
+    // of up to a second. On a busy computer, the new one could be replaced before the slide changes.
+    postMessage(JSON.stringify({ method: "slide", args: [i] }));
+    const end = performance.now() + 10_000;
+    while (!slide.matches(".present")) {
+      if (performance.now() > end)
+        return { problem: `slide ${i + 1} wasn't displayed within ten seconds` };
+      await pause(2);
+    }
     await Promise.all(
       [...slide.querySelectorAll("img")].map((one) => one.decode().catch(() => {})),
     );

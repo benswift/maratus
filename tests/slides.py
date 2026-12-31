@@ -577,6 +577,38 @@ def from_elsewhere(site: Site) -> None:
     )
 
 
+def moving(site: Site) -> None:
+    """Pages with a script that has an influence on the change from one slide to the next."""
+    for name, script, wanted in (
+        (
+            # Reveal also does this on a busy computer, just before the change of the slide.
+            "the address is replaced with that of the previous slide",
+            """navigation.addEventListener("currententrychange", () => {
+              if (location.hash === "#/3") history.replaceState(null, "", "#/2");
+            });""",
+            (0, "6 slides, and everything fits"),
+        ),
+        (
+            "the third slide is prevented",
+            """addEventListener("beforeslidechange", (event) => {
+              if (event.indexh === 2) event.preventDefault();
+            });""",
+            (1, "slide 3 wasn't displayed within ten seconds"),
+        ),
+    ):
+        folder = f"moving-{wanted[0]}"
+        copytree(site.folder / "dist", site.folder / folder)
+        file = site.folder / folder / "2026/bread/index.html"
+        page = file.read_text(encoding="utf-8")
+        write(file, page.replace("<head>", f"<head><script>{script}</script>"))
+        code, said = site.run("slides", "check", "bread", "--out", folder)
+        check(
+            f"check: {name}",
+            (code, said) == (wanted[0], f"/2026/bread/: {wanted[1]}\n"),
+            said,
+        )
+
+
 def mistakes(site: Site, home: Path) -> None:
     empty = Site(home / "empty")
     write(empty.folder / "dist/index.html", "<h1>No slides</h1>")
@@ -801,6 +833,7 @@ def main() -> None:
                 from_elsewhere,
                 while_developing,
                 interrupted,
+                moving,
             ]
             for done in [
                 *(pool.submit(part, site) for part in parts),
