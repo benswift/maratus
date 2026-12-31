@@ -5,6 +5,7 @@
 -- with requests to them are therefore run by a separate process of the same program, with a time
 -- limit. The state between the steps is stored in the database.
 import algebra/semigroup
+import crypto/p256 (PrivateKey, private-key, private-key-bytes)
 import data/json (JBool, JStr, Json)
 import data/list (last)
 import data/string as string
@@ -13,13 +14,16 @@ import text/parse (Failed, Parsed)
 import text/scan as scan
 import text/uri (encode)
 
-import maratus/json (listed, object, text-in)
+import maratus/accounts/passkey (as-text, from-text)
+import maratus/accounts/schema (AccountAttemptStep, AttemptAtRow, account-attempt-step)
+import maratus/data/table (Choice)
+import maratus/json (listed, object, string-in)
 import maratus/memory (set-word, shared, word-at)
 import maratus/process (itself, start-aside)
 import maratus/terminal (arguments)
 import maratus/words (after, all-bytes, replace, split, without-start)
 
-export Settings (..), usual, Attempt (..), begun, failed-with, as-details, from-details, parsed
+export Settings (..), usual, Attempt (..), Step (..), Server (..), stored, attempt-in, parsed
 export handle-in, is-host, no-answer, client-id, return-address, client-metadata
 export setting, allow, continue
 
@@ -37,7 +41,7 @@ data Settings = {
 usual: Settings
 usual = Settings { dns = "https://cloudflare-dns.com/dns-query", directory = "https://plc.directory", near = False }
 
--- | Everything that is known about an attempt to sign in.
+-- | An attempt to sign in.
 data Attempt = {
   -- | The handle that somebody has entered.
   called: String,
@@ -46,14 +50,31 @@ data Attempt = {
   -- | The address to which the person is redirected at the end.
   to: String,
   settings: Settings,
+  step: Step,
+}
+
+-- | The steps of an attempt, with what is known at each of them.
+data Step
+  -- | The separate process looks for the server of the account.
+  | Asking
+  -- | The person signs in on this server. The string is the address to which they still have to be
+  -- redirected for that.
+  | Away Server (Option String)
+  -- | The separate process asks the server who has signed in, with the code from the redirect.
+  | Checking Server String
+  -- | The server has confirmed that it's the account with this DID.
+  | Proved String
+  -- | It has failed, for the reason in this message for the person.
+  | Failed String
+
+-- | The server on which the person signs in, and the secrets of the attempt.
+data Server = {
+  -- | The account to which the handle refers.
   did: String,
-  -- | The server on which the person signs in, and its addresses for the second step. The one for
-  -- revoking tokens is empty if there is none.
   issuer: String,
+  -- | The addresses for the second step.
   tokens-at: String,
-  revokes-at: String,
-  -- | The address to which the person is redirected for signing in.
-  page: String,
+  revokes-at: Option String,
   -- | A random value that is returned with the code. It's how the response is matched to this
   -- attempt.
   state: String,
@@ -61,40 +82,71 @@ data Attempt = {
   -- without it.
   verifier: String,
   -- | The private key with which the requests of this attempt are signed.
-  key: String,
-  -- | Whether the person was redirected there already.
-  gone: Bool,
-  code: String,
-  -- | A message for the person if the attempt has failed.
-  problem: String,
+  key: PrivateKey,
 }
 
-begun: Settings -> (called: String) -> (origin: String) -> (to: String) -> Attempt
-begun settings called origin to = Attempt
-  { called, origin, to, settings, did = "", issuer = "", tokens-at = "", revokes-at = "", page = "", state = "", verifier = "", key = "", gone = False, code = "", problem = "" }
-
-failed-with: (problem: String) -> Attempt -> Attempt
-failed-with problem attempt = Attempt { ..attempt, problem }
-
-as-details: Attempt -> String
-as-details attempt = json/print (object (map (\(name, text) -> (name, JStr text))
-  [("called", attempt.called), ("origin", attempt.origin), ("to", attempt.to)
-  , ("dns", attempt.settings.dns), ("directory", attempt.settings.directory), ("near", if attempt.settings.near then "yes" else "")
-  , ("did", attempt.did), ("issuer", attempt.issuer), ("tokens-at", attempt.tokens-at), ("revokes-at", attempt.revokes-at), ("page", attempt.page)
-  , ("state", attempt.state), ("verifier", attempt.verifier), ("key", attempt.key), ("gone", if attempt.gone then "yes" else ""), ("code", attempt.code), ("problem", attempt.problem)
-  ]))
-
-from-details: String -> Attempt
-from-details details =
+-- | The columns `step` and `details` for an attempt.
+stored: Attempt -> (Choice AccountAttemptStep, String)
+stored attempt =
   let
-    all = maybe (JBool False) identity (parsed (string/to-bytes details))
-    text = \name -> text-in name all
-  in Attempt
-    { called = text "called", origin = text "origin", to = text "to"
-    , settings = Settings { dns = text "dns", directory = text "directory", near = text "near" == "yes" }
-    , did = text "did", issuer = text "issuer", tokens-at = text "tokens-at", revokes-at = text "revokes-at", page = text "page"
-    , state = text "state", verifier = text "verifier", key = text "key", gone = text "gone" == "yes", code = text "code", problem = text "problem"
-    }
+    settings = attempt.settings
+    (step, more) = case attempt.step of
+      Asking -> (account-attempt-step.asking, [])
+      Away server page -> (account-attempt-step.away, append (optional "page" page) (about server))
+      Checking server code -> (account-attempt-step.checking, ("code", code) : about server)
+      Proved did -> (account-attempt-step.proved, [("did", did)])
+      Failed problem -> (account-attempt-step.failed, [("problem", problem)])
+    all = append
+      [("called", attempt.called), ("origin", attempt.origin), ("to", attempt.to), ("dns", settings.dns)
+      , ("directory", settings.directory), ("near", if settings.near then "yes" else "no")]
+      more
+  in (step, json/print (object (map (\(name, text) -> (name, JStr text)) all)))
+
+about: Server -> List (String, String)
+about server = append
+  [("did", server.did), ("issuer", server.issuer), ("tokens-at", server.tokens-at), ("state", server.state)
+  , ("verifier", server.verifier), ("key", as-text (private-key-bytes server.key))]
+  (optional "revokes-at" server.revokes-at)
+
+optional: (name: String) -> Option String -> List (String, String)
+optional name text = maybe [] (\one -> [(name, one)]) text
+
+-- | The attempt in a row, or `None` if another version of this program has stored it differently.
+attempt-in: AttemptAtRow -> Option Attempt
+attempt-in row = do
+  details <-? parsed (string/to-bytes row.details)
+  let text = \name -> string-in name details
+  called <-? text "called"
+  origin <-? text "origin"
+  to <-? text "to"
+  dns <-? text "dns"
+  directory <-? text "directory"
+  step <-? step-in row.step details
+  Some (Attempt { called, origin, to, settings = Settings { dns, directory, near = text "near" == Some "yes" }, step })
+
+step-in: Choice AccountAttemptStep -> Json -> Option Step
+step-in step details = case () of
+  _ | step == account-attempt-step.asking -> Some Asking
+  _ | step == account-attempt-step.away -> map (\server -> Away server (string-in "page" details)) (server-in details)
+  _ | step == account-attempt-step.checking -> do
+    server <-? server-in details
+    map (Checking server) (string-in "code" details)
+  _ | step == account-attempt-step.proved -> map Proved (string-in "did" details)
+  _ | step == account-attempt-step.failed -> map Failed (string-in "problem" details)
+  _ -> None
+
+server-in: Json -> Option Server
+server-in details = do
+  let text = \name -> string-in name details
+  did <-? text "did"
+  issuer <-? text "issuer"
+  tokens-at <-? text "tokens-at"
+  state <-? text "state"
+  verifier <-? text "verifier"
+  written <-? text "key"
+  bytes <-? from-text written
+  key <-? to-option (private-key bytes)
+  Some (Server { did, issuer, tokens-at, revokes-at = text "revokes-at", state, verifier, key })
 
 parsed: Bytes -> Option Json
 parsed text = case json/parse-json "a response" text of

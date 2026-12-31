@@ -19,9 +19,9 @@ import text/uri (encode)
 import maratus/accounts/attempt as at
 import maratus/accounts/passkey (domain, id-in)
 import maratus/accounts/password (shortest)
-import maratus/accounts/schema (Account, account-attempt-step, account-token-kind)
+import maratus/accounts/schema (Account, account-token-kind)
 import maratus/accounts/store (
-  Atproto, AtprotoAccountsRow, Confirmed, PasskeysRow, PersonRow, Tokens, about, add, attempt-of,
+  Atproto, AtprotoAccountsRow, Back, Confirmed, PasskeysRow, PersonRow, Tokens, about, add, attempt-of,
   begin-attempt, choose-password, confirmed, end, finish, follow, has-mailbox, holder-of, link,
   person-of, remove-atproto, remove-passkey, remove-password, returned, sent-away, start-over, tidy,
   to-add-passkey, to-sign-in, unless-known, ways, with-passkey, with-password
@@ -313,7 +313,7 @@ asking asked who = with-origin asked (\origin -> case asked.atproto of
     case at/handle-in entered of
       None -> failed "This isn't a complete handle. It has at least one dot, as in ada.bsky.social."
       Some called -> do
-        begun <- begin-attempt asked.db who (at/begun offered.settings called origin (wanted-in (given asked "to")))
+        begun <- begin-attempt asked.db who (at/Attempt { called, origin, to = wanted-in (given asked "to"), settings = offered.settings, step = at/Asking })
         case begun of
           Ok token -> Ok (Reply (http/resp-with-header (redirect "/sign-in/atproto") "Set-Cookie" (cookie-line origin "attempt" token 900)))
           Err (Rejected why) -> failed why
@@ -334,31 +334,32 @@ attempt-page asked = with-origin asked (\origin -> do
   case (asked.atproto, found) of
     (None, _) -> Err NotFound
     (_, None) -> Ok (sign-in-page asked 422 (Bad "That took too long. Try again.") nothing-yet)
-    (Some offered, Some one) -> do
+    (Some offered, Some (target, attempt)) -> do
       let
-        attempt = at/from-details one.details
+        waiting = with-header "Refresh" "1" (with-page asked 200 "Signing in" Quiet html!{
+          <p role="status">Waiting for the server of {attempt.called}…</p>
+          <p><a href="/sign-in/atproto">Check again</a></p>
+        })
         failed = \why -> do
-          who <-? (case one.account-id of
+          who <-? (case target of
             Some _ -> map Some (recent asked)
             None -> Ok None)
           not-signed-in asked who why (Entered { ..nothing-yet, called = attempt.called, to = attempt.to })
-      case () of
-        _ | one.step == account-attempt-step.failed -> failed attempt.problem
-        _ | one.step == account-attempt-step.proved -> do
-          outcome <- finish asked.db offered asked.days asked.tokens asked.holder token one
+      case attempt.step of
+        at/Asking -> Ok waiting
+        at/Checking _ _ -> Ok waiting
+        at/Away server (Some page) -> do
+          _ <-? sent-away asked.db token attempt server
+          Ok (Reply (redirect page))
+        -- They have come back with the button of the browser.
+        at/Away _ None -> Ok (Reply (redirect (if is-some target then "/account" else "/sign-in?to=" <> encode attempt.to)))
+        at/Proved did -> do
+          outcome <- finish asked.db offered asked.days asked.tokens asked.holder token target attempt did
           case outcome of
-            Ok tokens -> Ok (without-attempt origin (signed-in-as asked.days origin tokens (if is-some one.account-id then "/account?did=atproto" else wanted-in attempt.to)))
+            Ok tokens -> Ok (without-attempt origin (signed-in-as asked.days origin tokens (if is-some target then "/account?did=atproto" else wanted-in attempt.to)))
             Err (Rejected why) -> failed why
             Err why -> Err why
-        -- They have come back with the button of the browser.
-        _ | one.step == account-attempt-step.away && attempt.gone -> Ok (Reply (redirect (if is-some one.account-id then "/account" else "/sign-in?to=" <> encode attempt.to)))
-        _ | one.step == account-attempt-step.away -> do
-          _ <-? sent-away asked.db token attempt
-          Ok (Reply (redirect attempt.page))
-        _ -> Ok (with-header "Refresh" "1" (with-page asked 200 "Signing in" Quiet html!{
-          <p role="status">Waiting for the server of {attempt.called}…</p>
-          <p><a href="/sign-in/atproto">Check again</a></p>
-        })))
+        at/Failed why -> failed why)
 
 with-header: (name: String) -> (value: String) -> Answer -> Answer
 with-header name value given-answer = case given-answer of
@@ -383,7 +384,7 @@ coming-back asked = do
     _ | token == "" && scan/string-starts-with "127.0.0.1" host ->
       Ok (Reply (redirect (string/concat-all ["http://localhost", string/slice host 9 (string/length host), http/req-request-uri asked.request])))
     _ -> do
-      outcome <- returned asked.db token (asked-for asked "state") (asked-for asked "iss") (asked-for asked "code") (asked-for asked "error")
+      outcome <- returned asked.db token (Back { state = asked-for asked "state", issuer = asked-for asked "iss", code = asked-for asked "code", error = asked-for asked "error" })
       case outcome of
         Ok _ -> Ok (Reply (redirect "/sign-in/atproto"))
         Err (Rejected why) -> Ok (sign-in-page asked 422 (Bad why) nothing-yet)

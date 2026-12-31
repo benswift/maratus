@@ -12,11 +12,8 @@
 -- `maratus/accounts`. The settings are in the field `atproto` of `Accounts`.
 import algebra/semigroup
 import crypto/ecdsa as ecdsa
-import crypto/p256 (
-  PrivateKey, p256-public-key-of, private-key, private-key-bytes, public-key-coordinates
-)
+import crypto/p256 (PrivateKey, p256-public-key-of, public-key-coordinates)
 import data/bytes (sha256-bytes)
-import data/bytes as bytes
 import data/json (JBool, JNum, JStr, Json)
 import data/nat as nat
 import data/string as string
@@ -32,15 +29,14 @@ import text/uri (encode)
 
 import maratus/accounts as accounts
 import maratus/accounts/attempt (
-  Attempt, Settings, allow, client-id, failed-with, from-details, handle-in, is-host, no-answer,
-  parsed, return-address, setting
+  Asking, Attempt, Away, Checking, Failed, Proved, Server, Settings, Step, allow, client-id,
+  handle-in, is-host, no-answer, parsed, return-address, setting
 )
 import maratus/accounts/fetch (Client, client, origin-in, send)
-import maratus/accounts/passkey (as-text, from-text)
-import maratus/accounts/schema (AttemptAtParams, account-attempt-step, attempt-at)
-import maratus/accounts/store (move, patience)
-import maratus/data (Db, Failure, explain, now, query)
-import maratus/json (object, objects-in, text-in, texts-in, within)
+import maratus/accounts/passkey (as-text)
+import maratus/accounts/store (attempt-with, move)
+import maratus/data (Db, Failure, explain, now)
+import maratus/json (object, objects-in, string-in, text-in, texts-in, within)
 import maratus/serve (App)
 import maratus/terminal (Words, complain, log)
 import maratus/words (all-bytes, pieces, replace, split, without-start)
@@ -72,35 +68,26 @@ foreign import ccall "alarm" end-after: (seconds: I32) -> [IO] I32
 -- | Do the next step of the attempt with this digest.
 carry-on: Db r -> (digest: String) -> [IO, STM] Result Failure Unit
 carry-on db digest = do
-  time <- now
-  found <-? query db (attempt-at (AttemptAtParams { digest, now = time }))
+  found <-? attempt-with db digest
   case found of
-    one : _ -> do
-      let
-        attempt = from-details one.details
-        ended = \step outcome -> case outcome of
-          Ok next -> (step, next)
-          Err why -> (account-attempt-step.failed, failed-with why attempt)
-      case () of
-        _ | one.step == account-attempt-step.asking -> do
-          outcome <- ask attempt
-          let (step, next) = ended account-attempt-step.away outcome
-          _ <-? move db digest one.step step patience next
-          Ok ()
-        _ | one.step == account-attempt-step.checking -> do
-          given <- exchange attempt
-          outcome <- (case given of
-            Ok tokens -> check attempt tokens
-            Err why -> Err why)
-          let (step, next) = ended account-attempt-step.proved outcome
-          moved <- move db digest one.step step patience next
-          -- The person can continue already, and doesn't have to wait for this.
-          case given of
-            Ok tokens -> revoke attempt tokens
-            Err _ -> ()
-          map (\_ -> ()) moved
-        _ -> Ok ()
-    [] -> Ok ()
+    Some (_, attempt) -> case attempt.step of
+      Asking -> do
+        outcome <- ask attempt
+        _ <-? move db digest attempt (either Failed identity outcome)
+        Ok ()
+      Checking server code -> do
+        given <- exchange attempt server code
+        outcome <- (case given of
+          Ok tokens -> check attempt server tokens
+          Err why -> Err why)
+        moved <- move db digest attempt (either Failed identity outcome)
+        -- The person can continue already, and doesn't have to wait for this.
+        case given of
+          Ok tokens -> revoke attempt server tokens
+          Err _ -> ()
+        map (\_ -> ()) moved
+      _ -> Ok ()
+    None -> Ok ()
 
 not-found: (called: String) -> String
 not-found called = "There's no account with the handle " <> called <> ". Check the spelling, or try again in a few minutes if you've only just changed it."
@@ -108,7 +95,7 @@ not-found called = "There's no account with the handle " <> called <> ". Check t
 -- The first step
 
 -- | Find the server of an account, and inform it about the attempt.
-ask: Attempt -> [IO] Result String Attempt
+ask: Attempt -> [IO] Result String Step
 ask attempt = do
   found <- client attempt.settings.near
   case found of
@@ -141,11 +128,9 @@ ask attempt = do
       pushed <-? accepted pushes-at answer
       case text-in "request_uri" pushed of
         "" -> unusable (issuer <> " has accepted a request without a request_uri")
-        request -> Ok (Attempt
-          { ..attempt, did, issuer, state = as-text state, verifier, key = as-text (private-key-bytes key)
-          , tokens-at = text-in "token_endpoint" metadata, revokes-at = text-in "revocation_endpoint" metadata
-          , page = string/concat-all [text-in "authorization_endpoint" metadata, "?client_id=", encode (client-id attempt.origin), "&request_uri=", encode request]
-          })
+        request -> Ok (Away
+          (Server { did, issuer, tokens-at = text-in "token_endpoint" metadata, revokes-at = string-in "revocation_endpoint" metadata, state = as-text state, verifier, key })
+          (Some (string/concat-all [text-in "authorization_endpoint" metadata, "?client_id=", encode (client-id attempt.origin), "&request_uri=", encode request])))
 
 -- | Log what's wrong with a response, and return the message for the person.
 unusable: (why: String) -> [IO] Result String a
@@ -240,34 +225,34 @@ missing-in issuer metadata =
 -- The second step
 
 -- | Exchange the code for tokens. The account to which they belong is in the same response.
-exchange: Attempt -> [IO] Result String Json
-exchange attempt = do
-  answer <- post-again attempt attempt.tokens-at
-    [("grant_type", "authorization_code"), ("code", attempt.code), ("redirect_uri", return-address attempt.origin)
-    , ("client_id", client-id attempt.origin), ("code_verifier", attempt.verifier)
+exchange: Attempt -> Server -> (code: String) -> [IO] Result String Json
+exchange attempt server code = do
+  answer <- post-again attempt server server.tokens-at
+    [("grant_type", "authorization_code"), ("code", code), ("redirect_uri", return-address attempt.origin)
+    , ("client_id", client-id attempt.origin), ("code_verifier", server.verifier)
     ]
-  accepted attempt.tokens-at answer
+  accepted server.tokens-at answer
 
 -- | Check that this is the account that was found in the first step.
-check: Attempt -> (tokens: Json) -> [IO] Result String Attempt
-check attempt tokens = case () of
-  _ | text-in "sub" tokens /= attempt.did -> do
-    log (string/concat-all ["The server ", attempt.issuer, " has confirmed another account than ", attempt.did])
+check: Attempt -> Server -> (tokens: Json) -> [IO] Result String Step
+check attempt server tokens = case () of
+  _ | text-in "sub" tokens /= server.did -> do
+    log (string/concat-all ["The server ", server.issuer, " has confirmed another account than ", server.did])
     Err ("You've signed in with another account there, and not with " <> attempt.called <> ".")
-  _ | not (elem "atproto" (split " " (text-in "scope" tokens))) -> unusable (attempt.issuer <> " has left out the scope atproto")
-  _ | scan/string-downcase-ascii (text-in "token_type" tokens) /= "dpop" -> unusable (attempt.issuer <> " has another type of token")
-  _ -> Ok attempt
+  _ | not (elem "atproto" (split " " (text-in "scope" tokens))) -> unusable (server.issuer <> " has left out the scope atproto")
+  _ | scan/string-downcase-ascii (text-in "token_type" tokens) /= "dpop" -> unusable (server.issuer <> " has another type of token")
+  _ -> Ok (Proved server.did)
 
 -- | Revoke the tokens, if this is supported by the server. The access token is revoked together with
 -- the refresh token, but this isn't guaranteed the other way round:
 -- https://www.rfc-editor.org/rfc/rfc7009#section-2.1
-revoke: Attempt -> (tokens: Json) -> [IO] Unit
-revoke attempt tokens = case filter (\one -> one /= "") [text-in "refresh_token" tokens, text-in "access_token" tokens] of
-  token : _ | attempt.revokes-at /= "" -> do
-    answer <- post-again attempt attempt.revokes-at [("token", token), ("client_id", client-id attempt.origin)]
+revoke: Attempt -> Server -> (tokens: Json) -> [IO] Unit
+revoke attempt server tokens = case (server.revokes-at, filter-map (\name -> string-in name tokens) ["refresh_token", "access_token"]) of
+  (Some address, token : _) -> do
+    answer <- post-again attempt server address [("token", token), ("client_id", client-id attempt.origin)]
     case answer of
       Some one | http/status one /= 200 -> log (string/concat-all
-        ["A token of an atproto account couldn't be revoked: the status of ", attempt.revokes-at, " is ", string/from-nat (http/status one)])
+        ["A token of an atproto account couldn't be revoked: the status of ", address, " is ", string/from-nat (http/status one)])
       _ -> ()
   _ -> ()
 
@@ -298,12 +283,12 @@ post use key address form = do
     _ -> first
 
 -- | The same in the second step, with the key from the first one.
-post-again: Attempt -> (address: String) -> List (String, String) -> [IO] Option http/Response
-post-again attempt address form = do
+post-again: Attempt -> Server -> (address: String) -> List (String, String) -> [IO] Option http/Response
+post-again attempt server address form = do
   found <- client attempt.settings.near
-  case (found, to-option (private-key (maybe (bytes/new 0) identity (from-text attempt.key)))) of
-    (Some use, Some key) -> post use key address form
-    _ -> None
+  case found of
+    Some use -> post use server.key address form
+    None -> None
 
 -- | The JSON object in a response, if the request was accepted.
 accepted: (address: String) -> Option http/Response -> [IO] Result String Json
