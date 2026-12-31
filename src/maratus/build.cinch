@@ -49,9 +49,20 @@ data Built = {
   packages: List Package,
 }
 
+-- | What the compiler does with a program.
+data Goal
+  | Checking
+  | Building
+
+-- | The command of the compiler.
+command-for: Goal -> String
+command-for goal = case goal of
+  Checking -> "check"
+  Building -> "build"
+
 -- | Build a program. Nothing is compiled if the files and settings haven't changed.
 build: Order -> [IO] Checked Built
-build order = to-its-end "build" order
+build order = to-its-end Building order
 
 -- | Functions that are called during a build.
 data Meanwhile = {
@@ -65,24 +76,24 @@ data Meanwhile = {
 
 -- | The same, with the result `None` if it was stopped.
 build-unless: Meanwhile -> Order -> [IO] Option (Checked Built)
-build-unless meanwhile order = make "build" meanwhile order
+build-unless meanwhile order = make Building meanwhile order
 
 -- | Only check for errors. The scripts for compiling C code aren't run.
 check: Order -> [IO] Checked Built
-check order = to-its-end "check" order
+check order = to-its-end Checking order
 
 -- | Only prepare the folder for a check, as in `check` before the compiler is run. If this fails,
 -- the error isn't in a module.
 prepared: Order -> [IO] Checked Unit
 prepared order = do
-  plan <- planned "check" order
+  plan <- planned Checking order
   case plan of
     Err problems -> Err problems
     Ok one -> prepare (under order.work "root") one.needed one.made one.links
 
-to-its-end: (verb: String) -> Order -> [IO] Checked Built
-to-its-end verb order = do
-  made <- make verb (Meanwhile { wait = \_ -> (), begin = \_ -> (), give-up = \_ -> False }) order
+to-its-end: Goal -> Order -> [IO] Checked Built
+to-its-end goal order = do
+  made <- make goal (Meanwhile { wait = \_ -> (), begin = \_ -> (), give-up = \_ -> False }) order
   maybe (Err []) identity made
 
 -- | The path of the file with the types of all modules in the program after a check, for
@@ -145,8 +156,8 @@ data Plan = {
   stamp: String,
 }
 
-planned: (verb: String) -> Order -> [IO] Checked Plan
-planned verb order = do
+planned: Goal -> Order -> [IO] Checked Plan
+planned goal order = do
   home <- compiler
   found <- packages-with order.optional order.project
   case (home, found) of
@@ -156,25 +167,26 @@ planned verb order = do
       -- The library of the compiler doesn't have to be linked here as a package.
       own-library <- absolute (checkout <> "/packages/stdlib")
       let needed = filter (\one -> one.folder /= own-library) all-needed
-      native <- (if verb == "check" then Ok (Native { archives = [], libraries = [], stamps = [] })
-        else compiled-parts checkout order.work needed)
+      native <- (case goal of
+        Checking -> Ok (Native { archives = [], libraries = [], stamps = [] })
+        Building -> compiled-parts checkout order.work needed)
       sources <- inputs needed
       entry <- files/below (files/folder-of order.program)
       library <- (if order.linked && not order.release then finished checkout else None)
       let links = append (sources-of order.program sources) (maybe [] (\folder -> [("vendor/maratus/library/0.1.0", folder)]) library)
       map (\made -> Plan
         { checkout, needed, made, links
-        , stamp = stamped verb order made (append entry (map (\(_, file) -> file) sources)) links }) native
+        , stamp = stamped goal order made (append entry (map (\(_, file) -> file) sources)) links }) native
 
 -- | Two builds of the same program would write to the same files, so the second one waits for the
 -- first.
-make: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
-make verb meanwhile order = do
+make: Goal -> Meanwhile -> Order -> [IO] Option (Checked Built)
+make goal meanwhile order = do
   held <- alone meanwhile (under order.work "lock") False
   case held of
     None -> None
     Some lock -> do
-      made <- make-alone verb meanwhile order
+      made <- make-alone goal meanwhile order
       files/let-go lock
       made
 
@@ -188,15 +200,19 @@ alone meanwhile lock has-said = do
     process/pause 50
     alone meanwhile lock True
 
-make-alone: (verb: String) -> Meanwhile -> Order -> [IO] Option (Checked Built)
-make-alone verb meanwhile order = do
-  plan <- planned verb order
+make-alone: Goal -> Meanwhile -> Order -> [IO] Option (Checked Built)
+make-alone goal meanwhile order = do
+  plan <- planned goal order
   case plan of
     Err problems -> Some (Err problems)
     Ok one -> do
-      let root = under order.work "root"
-      before-this <- files/read-text (under order.work (verb <> ".stamp"))
-      there <- (if verb == "check" then True else files/exists order.output)
+      let
+        root = under order.work "root"
+        stamp = under order.work (command-for goal <> ".stamp")
+      before-this <- files/read-text stamp
+      there <- (case goal of
+        Checking -> True
+        Building -> files/exists order.output)
       if there && before-this == Some one.stamp then Some (Ok (Built { fresh = False, packages = one.needed }))
         else do
           meanwhile.begin ()
@@ -204,12 +220,12 @@ make-alone verb meanwhile order = do
           case placed of
             Err problems -> Some (Err problems)
             Ok _ -> do
-              outcome <- compile verb meanwhile.give-up root one order
+              outcome <- compile goal meanwhile.give-up root one order
               case outcome of
                 None -> None
                 Some (Err problems) -> Some (Err problems)
                 Some (Ok _) -> do
-                  kept <- files/write (under order.work (verb <> ".stamp")) (string/to-bytes one.stamp)
+                  kept <- files/write stamp (string/to-bytes one.stamp)
                   ignore kept
                   Some (Ok (Built { fresh = True, packages = one.needed }))
 
@@ -244,9 +260,9 @@ finished checkout = do
 is-native: String -> File -> Bool
 is-native folder file = any (\end -> scan/string-ends-with end file.name) [".c", ".h", ".sh", ".o", ".a"]
 
-stamped: String -> Order -> Native -> List File -> Links -> String
-stamped verb order made sources links = scan/join "\n" (concat
-  [[verb, order.program, order.output, if order.release then "release" else "dev"], made.archives, made.stamps
+stamped: Goal -> Order -> Native -> List File -> Links -> String
+stamped goal order made sources links = scan/join "\n" (concat
+  [[command-for goal, order.program, order.output, if order.release then "release" else "dev"], made.archives, made.stamps
   , map (\file -> file.name <> " " <> nat-to-string file.size <> " " <> nat-to-string file.changed) sources
   , map (\(name, real) -> name <> " " <> real) links
   ])
@@ -394,8 +410,8 @@ stamp-of file = do
 
 -- Compiling
 
-compile: String -> (give-up: Unit -> [IO] Bool) -> (root: String) -> Plan -> Order -> [IO] Option (Checked Unit)
-compile verb give-up root plan order = do
+compile: Goal -> (give-up: Unit -> [IO] Bool) -> (root: String) -> Plan -> Order -> [IO] Option (Checked Unit)
+compile goal give-up root plan order = do
   let
     -- The compiled standard library can't be optimised together with the program, so it isn't used
     -- for a release. Many functions would also be compiled twice, the second time for newer
@@ -403,23 +419,26 @@ compile verb give-up root plan order = do
     (settings, options) = if order.release then (["CINCH_BASE_ARTIFACT=0"], ["--opt-level", "3", "--no-runtime-dispatch"]) else ([], [])
     part = under order.work "program"
     objects = concat-map (\archive -> ["--native-object", archive]) plan.made.archives
-    link-options = if verb == "build" then append objects ["-o", part] else []
+    link-options = case goal of
+      Checking -> []
+      Building -> append objects ["-o", part]
     unfinished = under order.work "unfinished"
   -- If the compiler was stopped, its files may be incomplete.
   cut-short <- files/exists unfinished
   each files/remove (if cut-short then map (\end -> part <> ".ll" <> end) ["", ".query-cache.json", ".query-cache.json.instantiations"] else [])
   noted <- files/write unfinished (string/to-bytes "")
   ignore noted
-  outcome <- process/output-unless give-up (under order.work "said") (cinch-in root plan.checkout settings (concat [[verb, "main.cinch"], link-options, options]))
+  outcome <- process/output-unless give-up (under order.work "said") (cinch-in root plan.checkout settings (concat [[command-for goal, "main.cinch"], link-options, options]))
   case outcome of
     None -> None
     Some (status, said) -> do
       files/remove unfinished
-      if status /= 0 then do
+      case goal of
+        _ | status /= 0 -> do
           found <- explained root plan.links plan.needed said
           Some (Err found)
-        else if verb /= "build" then Some (Ok ())
-        else do
+        Checking -> Some (Ok ())
+        Building -> do
           files/make-folder (files/folder-of order.output)
           (moved, why) <- process/output-of ["mv", "-f", part, order.output]
           Some (if moved == 0 then Ok () else Err [problem order.output 0 why])
