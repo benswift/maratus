@@ -33,28 +33,42 @@ import maratus/words (after-last, replace, without-end, without-start)
 main: [IO, STM] Int
 main = do
   words <- arguments
+  result <- run words
+  case result of
+    Ok status -> status
+    Err problems -> do
+      here <- absolute "."
+      complain-of (map (shorter here) problems)
+      1
+
+-- | Run a command. The result is the exit code.
+run: List String -> [IO, STM] Checked Int
+run words = do
   coded <- files/exists "package.toml"
   case words of
     name : rest | elem "--help" rest && is-some (lookup name helps) -> do
       say (maybe "" identity (lookup name helps))
-      0
-    "new" : rest -> new-project rest
-    "dev" : rest -> if coded then with-program (\project -> develop rest project) else without-code words
-    "build" : rest -> if coded then with-program (\project -> build-all rest project) else without-code words
-    "serve" : rest -> if coded then with-program (\project -> serve rest project) else without-code words
-    "check" : _ -> if coded then with-program (\project -> check-only project) else without-code words
-    "preview" : rest -> preview rest
+      Ok 0
+    "new" : rest -> Ok (new-project rest)
+    "dev" : rest | coded -> do
+      project <-? project-here
+      Ok (develop rest project)
+    "build" : rest | coded -> do
+      project <-? project-here
+      run-compiled "build" rest project
+    "serve" : rest | coded -> do
+      project <-? project-here
+      if is-some project.site then Ok (show rest) else run-compiled "serve" rest project
+    "check" : _ | coded -> do
+      project <-? project-here
+      run-compiled "check" [] project
+    name : _ | elem name ["dev", "build", "serve", "check"] -> Ok (without-code words)
+    "preview" : rest -> Ok (preview rest)
     "test" : rest -> test rest
-    [] -> do
+    name : rest | not (elem name ["help", "--help"]) -> other name rest
+    _ -> do
       say usage
-      0
-    "help" : _ -> do
-      say usage
-      0
-    "--help" : _ -> do
-      say usage
-      0
-    name : rest -> other name rest
+      Ok 0
 
 usage: String
 usage = """
@@ -149,15 +163,15 @@ helps =
 
 -- | Run any other command, which is a separate program with a separate `--help`. It can be part of a
 -- package on which the project depends.
-other: String -> List String -> [IO] Int
+other: String -> List String -> [IO] Checked Int
 other name words = do
   brought <- from-a-package name
   case brought of
-    Some (Err problems) -> failed problems
-    Some (Ok program) -> do
+    Some made -> do
+      program <-? made
       child <- process/start "" (program : words)
-      maybe-waited False child
-    None -> installed name words
+      Ok (maybe-waited False child)
+    None -> Ok (installed name words)
 
 -- | Compile the program for a command, if it's in a package on which the current project depends. The
 -- name of the package has to end in `maratus-NAME`. The output of the command can be redirected to a
@@ -409,52 +423,36 @@ data Project = {
   needs: List Package,
 }
 
-with-program: (Project -> [IO, STM] Int) -> [IO, STM] Int
-with-program act = do
-  found <- project-here
-  case found of
-    Err problems -> failed problems
-    Ok project -> act project
-
 project-here: [IO] Checked Project
 project-here = do
   folder <- absolute "."
-  found <- packages folder
-  case found of
-    Err problems -> Err problems
-    Ok [] -> Err []
-    Ok (first : rest) ->
+  needs <-? packages folder
+  case needs of
+    [] -> Err []
+    first : _ ->
       let
         name = after-last "/" first.name
-        needs = first : rest
         sources = append (map (under folder) usual-sources) first.watches
       in case (first.site, first.main) of
         (Some program, _) -> Ok (Project { folder, name, program, site = Some sources, needs })
         (_, Some program) -> Ok (Project { folder, name, program, site = None, needs })
         _ -> Err [problem (under folder manifest-name) 0 "there is no program for this package. Add it to the manifest, with `site` for a static site or `main` for an application:\n\n  [maratus]\n  site = \"src/main.cinch\""]
 
--- | How to compile a project. The kind is `dev` or `release`.
-order: Project -> (kind: String) -> Order
-order project kind = Order
-  { project = project.folder
-  , program = project.program
-  , output = under project.folder ("build/" <> kind <> "/" <> project.name)
-  , work = under project.folder ("build/" <> kind <> "/work")
-  , release = kind == "release"
-  , linked = True
-  , optional = False
-  }
+-- | How to compile a project.
+order: Project -> (release: Bool) -> Order
+order project release =
+  let build = under project.folder (if release then "build/release" else "build/dev")
+  in Order
+    { project = project.folder, program = project.program, output = under build project.name, work = under build "work"
+    , release, linked = True, optional = False }
 
 -- | Compile a program, and print how long it took. If there is a database, the module with the
 -- tables and statements is generated first.
 compiled: Order -> [IO] Checked Built
 compiled wanted = do
-  typed <- with-schema
-  case typed of
-    Err problems -> Err problems
-    Ok _ -> do
-      made <- compiled-unless (\_ -> False) wanted
-      maybe (Err []) identity made
+  _ <-? with-schema
+  made <- compiled-unless (\_ -> False) wanted
+  maybe (Err []) identity made
 
 -- | Generate the module with the tables and statements again, if the SQL has changed.
 with-schema: [IO] Checked Unit
@@ -488,38 +486,20 @@ seconds nanos =
   let tenths = div-u64 nanos 100000000
   in string/from-u64 (div-u64 tenths 10) <> "." <> string/from-u64 (rem-u64 tenths 10) <> " s"
 
-kind-of: List String -> String
-kind-of words = if elem "--release" words then "release" else "dev"
-
-build-all: List String -> Project -> [IO] Int
-build-all words project = do
-  let kind = kind-of words
-  made <- compiled (order project kind)
-  case made of
-    Err problems -> failed problems
-    Ok _ -> run-program project kind ("build" : filter (\word -> word /= "--release") words)
-
-serve: List String -> Project -> [IO, STM] Int
-serve words project = if is-some project.site then show words else do
-  let kind = kind-of words
-  made <- compiled (order project kind)
-  case made of
-    Err problems -> failed problems
-    Ok _ -> run-program project kind ("serve" : filter (\word -> word /= "--release") words)
-
--- | Compile the program and run it with `check`, so that errors in the content are also found.
-check-only: Project -> [IO] Int
-check-only project = do
-  made <- compiled (order project "dev")
-  case made of
-    Err problems -> failed problems
-    Ok _ -> run-program project "dev" ["check"]
+-- | Compile the program and run it with a command, such as `check`, so that errors in the content are
+-- also found. `--release` is only for the compiler.
+run-compiled: (command: String) -> List String -> Project -> [IO] Checked Int
+run-compiled command words project = do
+  let wanted = order project (elem "--release" words)
+  _ <-? compiled wanted
+  child <- process/start project.folder (wanted.output : command : filter (_ /= "--release") words)
+  Ok (maybe-waited wanted.release child)
 
 -- Tests
 
 -- | Run the tests. If there are migrations for PostgreSQL, a new server is started for them, unless
 -- one is already running.
-test: List String -> [IO] Int
+test: List String -> [IO] Checked Int
 test given = do
   there <- files/exists "migrations/postgres"
   server <- env/lookup "POSTGRES_SOCKET"
@@ -529,7 +509,7 @@ test given = do
     _ -> test-here given
 
 -- | Each `tests/NAME.cinch` is a program, and passes if the exit code is 0.
-test-here: List String -> [IO] Int
+test-here: List String -> [IO] Checked Int
 test-here given = do
   asked <- understood [Flag "release"] given
   folder <- absolute "."
@@ -542,31 +522,25 @@ test-here given = do
   case (wanted, filter (\name -> not (elem name all)) words) of
     (_, name : _) -> do
       complain ("There's no tests/" <> name <> ".cinch")
-      1
+      Ok 1
     ([], _) -> do
       complain "There are no tests here. Each tests/NAME.cinch is a program, and passes if the exit code is 0"
-      1
+      Ok 1
     ([one], _) -> test-one folder release one
     _ -> do
       itself <- process/itself
-      typed <- with-schema
-      case typed of
-        Err problems -> failed problems
-        Ok _ -> do
-          files/make-folder "build/tests"
-          test-each (maybe "maratus" identity itself : (if release then ["--release"] else [])) wanted [] 0
+      _ <-? with-schema
+      files/make-folder "build/tests"
+      Ok (test-each (maybe "maratus" identity itself : (if release then ["--release"] else [])) wanted [] 0)
 
-test-one: (folder: String) -> (release: Bool) -> String -> [IO] Int
+test-one: (folder: String) -> (release: Bool) -> String -> [IO] Checked Int
 test-one folder release name = do
   let
     output = under folder ("build/tests/" <> name)
     wanted = Order { project = folder, program = under folder ("tests/" <> name <> ".cinch"), output, work = output <> ".work", release, linked = True, optional = False }
-  made <- compiled wanted
-  case made of
-    Err problems -> failed problems
-    Ok _ -> do
-      child <- process/start folder [output]
-      maybe-waited release child
+  _ <-? compiled wanted
+  child <- process/start folder [output]
+  Ok (maybe-waited release child)
 
 -- | A running test, and the time when it was started.
 data Test = { name: String, child: process/Child, start: U64 }
@@ -598,12 +572,6 @@ test-each command waiting running failures = case (waiting, running) of
         test-each command waiting rest (if status == 0 then failures else failures + 1)
   _ -> if failures == 0 then 0 else 1
 
-failed: List Problem -> [IO] Int
-failed problems = do
-  here <- absolute "."
-  complain-of (map (shorter here) problems)
-  1
-
 -- | Make the path of a file relative to the current folder.
 shorter: String -> Problem -> Problem
 shorter here found =
@@ -611,11 +579,6 @@ shorter here found =
   in if scan/string-starts-with start found.file
     then Problem { ..found, file = string/slice-bytes found.file (string/byte-length start) (string/byte-length found.file) }
     else found
-
-run-program: Project -> String -> List String -> [IO] Int
-run-program project kind words = do
-  child <- process/start project.folder ((order project kind).output : words)
-  maybe-waited (kind == "release") child
 
 -- Development
 
@@ -671,10 +634,10 @@ data Running = {
 -- | The command for serving the project.
 shown-by: Project -> (words: List String) -> [IO] List String
 shown-by project words = case project.site of
-  None -> (order project "dev").output : "dev" : words
+  None -> (order project False).output : "dev" : words
   Some sources -> do
     itself <- process/itself
-    append [maybe "maratus" identity itself, "preview", (order project "dev").output, under project.folder "build/dev/site"]
+    append [maybe "maratus" identity itself, "preview", (order project False).output, under project.folder "build/dev/site"]
       (append sources words)
 
 -- | Start the server, in place of the previous one. The server for a site keeps running, because a
@@ -733,7 +696,7 @@ watch running now =
           again started
         Some (Ok _) -> do
           files/remove running.problems-file
-          shown <- files/marks [(order project "dev").output]
+          shown <- files/marks [(order project False).output]
           next <- (if is-some ready.child && shown == ready.shown then started else showing (Running { ..started, shown }))
           again next
 
@@ -741,7 +704,7 @@ watch running now =
 -- they're found each time the pages are generated.
 sound: (give-up: Unit -> [IO] Bool) -> Project -> [IO] Option (Checked Unit)
 sound give-up project = do
-  let wanted = order project "dev"
+  let wanted = order project False
   made <- compiled-unless give-up wanted
   case made of
     None -> None
