@@ -59,11 +59,15 @@ const ask = (name, take = (socket) => socket.resume(), head = "") => new Promise
   socket.write(`GET ${name} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${head}\r\n`);
   take(socket);
 });
-/** Read for a short time, then pause for a short time. */
+/**
+ * Read at least 3 MB, then pause for a short time. On Linux, free space in the client's buffer is only
+ * reported to the server if it's a sixteenth of the buffer, so reading less can look like not reading.
+ */
 const inSteps = (time) => async (socket) => {
   while (!socket.destroyed) {
+    const before = socket.bytesRead;
     socket.resume();
-    await pause(5);
+    do await pause(5); while (socket.bytesRead - before < 3_000_000 && !socket.destroyed);
     socket.pause();
     await pause(time);
   }
