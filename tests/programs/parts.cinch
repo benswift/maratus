@@ -2,9 +2,12 @@
 import algebra/semigroup
 import category/applicative ((<*>))
 import category/functor ((<$>))
+import data/char as char
+import data/list (concat)
 import data/string as string
 import effect/stm (STM)
-import effect/test (Check, assert-eq)
+import effect/test (Check, assert, assert-eq)
+import effect/test/property (Gen, gen-element, gen-list, gen-pair, prop-check)
 import text/scan as scan
 import text/show (nat-to-string)
 import text/time/iso as iso
@@ -63,7 +66,8 @@ tests =
   , ("a script as the address, in any attribute", map (\name -> assert-eq name "<a></a>" (html-string (html-el "a" [html-attr name "javascript:alert(1)"] [])))
       ["href", "src", "action", "formaction", "xlink:href", "HREF", "hRef", "Src", "Action", "formAction", "xLink:Href"])
   , ("errors in markup", map noticed mistakes)
-  , ("changes of a page", map (\(before, after, wanted) -> assert-eq wanted wanted (shown-changes (changes (rows before) (rows after)))) versions)
+  , ("small changes of a page", map (\(before, after, wanted) -> assert-eq wanted wanted (shown-changes (changes (rows before) (rows after)))) versions)
+  , ("the changes of any page lead to its next version", [lead-to-the-next])
   , ("the blocks of a document, starting with the innermost", [assert-eq "their lines" "2 1 4"
       (string/join (map nat-to-string (lines-seen (\found node -> (node.line : found, [node])))) " ")])
   ]
@@ -367,15 +371,40 @@ versions =
   [ (["a", "b"], ["a", "b"], "")
   , (["a", "b"], ["a", "c", "b"], "21,0,<li id=\"c\">c</li>")
   , (["a", "b", "c"], ["a", "c"], "21,17,")
-  , (["a", "a", "a"], ["a", "a"], "38,17,")
-  , (["a", "b"], ["b", "a", "c"], "4,34,<li id=\"b\">b</li><li id=\"a\">a</li><li id=\"c\">c</li>")
   , (["a", "b"], ["a", "x"], "21,11,<li id=\"x\"> 32,1,x")
-  , ([], ["a"], "4,0,<li id=\"a\">a</li>")
-  , (["a"], [], "4,17,")
-  -- In JavaScript, the length of this character is 2.
-  , (["\u{1F600}", "b"], ["\u{1F600}", "c"], "23,11,<li id=\"c\"> 34,1,c")
-  , (["\u{1F600}"], ["b"], "4,12,<li id=\"b\"> 15,2,b")
   ]
 
 shown-changes: List Change -> String
 shown-changes all = string/join (map (\one -> string/concat-all [nat-to-string one.at, ",", nat-to-string one.gone, ",", one.come]) all) " "
+
+lead-to-the-next: Check
+lead-to-the-next = assert "a page is wrong after its changes" (is-ok (prop-check (gen-pair any-page any-page) (\(before, after) ->
+  let
+    old = html-string (nested before)
+    new = html-string (nested after)
+  in applied (changes (nested before) (nested after)) (units old) == units new)))
+
+-- | A list in each row of a list, and the same title before and after them.
+nested: (String, List (List String)) -> Html
+nested (title, rows) = html!{
+  <h1>{title}</h1>
+  <ul>
+    @for row in {rows} {
+      <li>@for one in {row} {<b id={one}>{one}</b>}</li>
+    }
+  </ul>
+  <footer>{title}</footer>
+}
+
+any-page: Gen (String, List (List String))
+any-page =
+  let words = gen-element ["a", "b", "", "<", "\u{1F600}"]
+  in gen-pair words (gen-list 4 (gen-list 3 words))
+
+-- | What a page does with the changes.
+applied: List Change -> List Char -> List Char
+applied all before = foldl (\now one -> concat [take one.at now, units one.come, drop (one.at + one.gone) now]) before all
+
+-- | A string as in JavaScript, where the length of a character above U+FFFF is 2.
+units: String -> List Char
+units text = concat-map (\char -> if char/code char > 65535 then [char, char] else [char]) (string/unpack text)
