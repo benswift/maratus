@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 library=$PWD/.local/library/$(basename "$CINCH_HOME")
 sources() { find -L src upstream/cinch-sqlite/src tools/library.sh -type f | LC_ALL=C sort; }
 if [ -f "$library/library.o" ]; then
-    newer=$(find -L src upstream/cinch-sqlite/src -newer "$library/started" -print | head -1)
+    newer=$(find -L src upstream/cinch-sqlite/src tools/library.sh -newer "$library/started" -print | head -1)
     if [ -n "$newer" ] && [ "$(sources | xargs cksum)" = "$(cat "$library/started")" ]; then
         touch "$library/started"
         newer=
@@ -31,8 +31,10 @@ fi
 [ "${1:-}" != --folder ] || exit 0
 
 # Modules with compile-time rules aren't supported in a package, nor are functions with a parameter
-# that is a function for any region. These modules are compiled with each program that uses them.
+# that is a function for any region. The library's `effect/net` can't be used there either. These
+# modules are compiled with each program that uses them.
 apart=' maratus/data/open maratus/data/postgres maratus/data/sqlite maratus/testing/postgres maratus/testing/sqlite '
+apart="$apart maratus/accounts/fetch maratus/accounts/atproto "
 apart="$apart meta/ast meta/compiler meta/derive meta/derive/eq "
 
 cinch=$CINCH_HOME/seed/target/release/cinch
@@ -76,7 +78,10 @@ all=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).modules.m
 modules=$(wanted $(echo "$all" | grep -vxF -f "$work/there" -e main -e prelude))
 
 program $modules | sed 's/^main: .*/marker: Unit -> Unit/; s/^main = .*/marker unit = unit/' >"$root/library.cinch"
-compiler emit-object library.cinch -o "$new/library.o" --opt-level 0 $(printf ' --package-module %s' $modules)
+# Without --no-inline, the library contains versions of functions for one type, such as `^@R$s2`. The
+# numbers start at 1 in each compilation, so a program could have another function with that name, and
+# results would be wrong.
+compiler emit-object library.cinch -o "$new/library.o" --opt-level 0 --no-inline $(printf ' --package-module %s' $modules)
 rm -f "$new/library.ll"
 {
     printf 'name = "maratus/library"\nversion = "0.1.0"\n'
