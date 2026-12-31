@@ -148,7 +148,7 @@ const parts = {
     await edda.says(".theirs", "What Ada wants");
     check(`${name}: two changes to one field: both texts are shown`, await edda.run(value, "#f-job") === "What Edda wants");
     await edda.push("Save");
-    await edda.says(".notices", "Choose which text to keep");
+    await edda.says(".notices", "This isn't saved yet");
     check(`${name}: saving fails until one of them is chosen`, await edda.run(() => location.pathname.endsWith("/edit")));
     check(`${name}: the focus is on that choice`, await edda.run(() => document.activeElement === document.querySelector(".theirs button")));
     await edda.push("Keep mine");
@@ -275,7 +275,7 @@ const parts = {
       await edda.says(".theirs", theirs);
       check(`${name}: a text that isn't sent yet is preserved when somebody else saves the field (${field})`, text === "Edda's" && await edda.run(value, field) === "Edda's");
       await edda.push("Save");
-      await edda.says(".notices", "Choose which text to keep");
+      await edda.says(".notices", "This isn't saved yet");
       const asked = edda.questions.length;
       await edda.visit("/people");
       check(`${name}: a confirmation is required for leaving a form with unsaved text`, edda.questions.slice(asked).join() === "beforeunload");
