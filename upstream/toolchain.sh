@@ -10,8 +10,8 @@
 #     548a73bd0269-1234567890   CINCH_HOME: links to the checkout, and the patched compiler in `seed`
 #
 # With the patches in `patches/seed`, programs can be linked with a compiled library of the framework
-# (tools/library.sh). `10-constants.patch` prevents crashes of releases. If a patch can't be applied
-# to a newer revision, `seed` is also a link, and none of them is used.
+# (tools/library.sh). If a patch can't be applied to a newer revision, `seed` is also a link, and none
+# of them is used.
 set -eu
 cd "$(dirname "$0")/.."
 root=${CINCH_TOOLCHAINS:?source env.sh first}
@@ -72,7 +72,7 @@ if [ ! -f "$ours/seed/Cargo.toml" ]; then
             [ ! -d "$ours/seed/$made" ] || mv "$ours/seed/$made" "$new/seed/$made"
         done
     else
-        echo "Our patches can't be applied to this revision of Cinch, so the framework is compiled in each build, and releases can crash (see 10-constants.patch). The details are in $ours/patches.log"
+        echo "Our patches can't be applied to this revision of Cinch, so the framework is compiled in each build. The details are in $ours/patches.log"
         rm -rf "$new/seed"
         ln -s "$home/seed" "$new/seed"
     fi
