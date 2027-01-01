@@ -387,7 +387,9 @@ const parts = {
     check(`${name}: when a row is added, the values that depend on it are updated in an open list and on an open page`, true);
     await edda.click('main a[href$="/delete"]');
     await edda.says("h1", "Delete");
+    await edda.until(connected);
     await edda.push("Delete");
+    await edda.says(".notices", "Deleted.");
     await firstTalk("");
     check(`${name}: also when it's deleted`, true);
 
