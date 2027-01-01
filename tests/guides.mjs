@@ -4,9 +4,9 @@
 //
 // COMMAND is maratus. The code blocks in a guide are interpreted as follows:
 //
-// - `sh` is run line by line. `maratus dev` and `maratus serve` run until the next one is started,
-//   or until the end of the guide. They're on a free port, which also replaces the usual one in
-//   other lines. With `fails` after `sh`, the last line has to fail
+// - `sh` is run line by line. `maratus dev`, `maratus serve` and `maratus docs dev` run until the
+//   next one is started, or until the end of the guide. They're on a free port, which also replaces
+//   the usual one in other lines. With `fails` after `sh`, the last line has to fail
 // - `text` is a part of the output of the previous commands, with … for anything
 // - a block with title="FILE" is a complete file, which is written there
 // - `diff` with a title is a change to that file. A line with only … stands for any lines before
@@ -215,7 +215,7 @@ async function follow(name, home) {
         for (const line of block.lines) {
           const to = /^cd (\S+)$/.exec(line);
           if (to) folder = join(folder, to[1]);
-          else if (/^maratus (dev|serve)\b/.test(line)) {
+          else if (/^maratus (docs )?(dev|serve)\b/.test(line)) {
             await server?.stop();
             server = await serve(line, folder);
           } else if (line) {
@@ -300,6 +300,14 @@ const checks = {
         expect(`the tests of the new project ${one} pass`, status === 0, `\n${said}`);
       }),
     );
+  },
+  async documentation({ folder, server, expect }) {
+    const page = async (name) => (await fetch(`${server.address}/${name}`)).text();
+    const module = await page("modules/kitchen.html");
+    expect("the results are on the page of the module", module.includes(">780</span>") && !module.includes("example fails"), module);
+    expect("the README leads to the name", (await page("")).includes('<a href="modules/kitchen.html#v-total">total weight</a>'), await page(""));
+    expect("there's a Markdown version", (await page("modules/kitchen.md")).includes("> total dough\n390\n"), await page("modules/kitchen.md"));
+    expect("the manual is in the folder for its version", existsSync(join(folder, "public/edda/kitchen/0.1.0/index.html")));
   },
   async "static-site"({ folder, read, server, expect }) {
     expect(

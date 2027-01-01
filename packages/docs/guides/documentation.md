@@ -1,0 +1,175 @@
+# Documenting a package
+
+`maratus docs` generates the manual of a Cinch package from its comments and its
+Markdown files. The types are from the compiler, and the examples in the
+comments are run each time, so that a wrong result is found before anyone reads
+it.
+
+## A package
+
+Any folder with a `package.toml` and some modules can have a manual. This
+package is for recipes:
+
+```sh
+mkdir kitchen
+cd kitchen
+```
+
+```toml title="package.toml"
+schema = 2
+name = "edda/kitchen"
+version = "0.1.0"
+modules = [{ path = "src/kitchen.cinch" }]
+```
+
+```cinch title="src/kitchen.cinch"
+-- | Amounts for recipes.
+export Amount (..), for-guests
+
+-- | An ingredient and its weight.
+data Amount = { grams: Nat, of-what: String }
+
+-- | The amount for this number of people. A recipe is for four.
+--
+--   > for-guests 6 (Amount { grams = 200, of-what = "flour" })
+for-guests: (guests: Nat) -> Amount -> Amount
+for-guests guests amount = Amount { ..amount, grams = amount.grams * guests / 4 }
+```
+
+A comment that starts with `-- |` is for the declaration below it, and the one
+at the top of the file is for the module. The first sentence is also displayed in
+lists and search results, so it should be enough to recognise a function.
+
+Comments are Markdown, with these differences:
+
+- a name in backticks is converted to a link if it's in scope in the module
+- code is indented by two spaces, below an empty line
+- the lines of a table can't start with `|`, because `-- |` is the start of a new
+  comment. Write `name | grams`
+
+## Examples
+
+The line that starts with `>` is an example, written as in the REPL of Cinch. It
+has no result yet:
+
+```sh fails
+maratus docs check
+```
+
+```text
+src/kitchen.cinch:9: there's no result below this example
+
+  > for-guests 6 (Amount { grams = 200, of-what = "flour" })
+  Amount { grams = 300, of-what = "flour" }
+```
+
+If this is the result that you expect, copy it to the comment:
+
+```diff title="src/kitchen.cinch"
+ --   > for-guests 6 (Amount { grams = 200, of-what = "flour" })
++--   Amount { grams = 300, of-what = "flour" }
+```
+
+```sh
+maratus docs check
+```
+
+```text
+1 example passed, no problems
+```
+
+From now on, a change to the function with another result is reported in the same
+way. The exit status is then 1, so you can run this command in CI.
+
+The public names of the module can be used in its examples. Anything else has to
+be imported. An example can also contain definitions, and the following lines of
+an expression or a definition are indented:
+
+```diff title="src/kitchen.cinch"
+-export Amount (..), for-guests
++export Amount (..), for-guests, total
+…
+ for-guests guests amount = Amount { ..amount, grams = amount.grams * guests / 4 }
++
++-- | The weight of all ingredients in grams.
++--
++--   > dough: List Amount
++--   > dough =
++--   >   [ Amount { grams = 300, of-what = "flour" }
++--   >   , Amount { grams = 90, of-what = "butter" }
++--   >   ]
++--   > total dough
++--   390
++--   > total (map (for-guests 8) dough)
++--   780
++total: List Amount -> Nat
++total amounts = foldl (\sum one -> sum + one.grams) 0 amounts
+```
+
+These rules apply to results:
+
+- a value is written as in Cinch code, and can be on several lines. A type
+  doesn't need `deriving (Show)` for this
+- if a type has an instance of `Show` that isn't derived, or if its constructors
+  are private, the result is the string from `show`
+- if something is printed, the output is above the result, and a result of `()`
+  is left out
+- an example can take five seconds
+
+## Guides
+
+The README is the first page of the manual. The Markdown files in `guides` and
+`docs` are pages too, and so is the changelog. Examples in these files are in
+code blocks with the language `cinch`, and have to import what they use:
+
+````markdown title="README.md"
+# Kitchen
+
+Calculations for recipes, such as the [total weight](symbol:kitchen.total) of
+the ingredients.
+
+```cinch
+> import kitchen (Amount, for-guests)
+> for-guests 2 (Amount { grams = 500, of-what = "potatoes" })
+Amount { grams = 250, of-what = "potatoes" }
+```
+````
+
+With `symbol:`, a link leads to a name in any module of the package or of its
+dependencies, and this is also possible in comments. Links between the files are
+converted to links between the pages, and `maratus docs check` reports those
+without a target.
+
+If an example needs a complete program, use a block that starts with
+` ```cinch test `. It's described in the
+[reference of Cinch](https://github.com/iand675/cinch/blob/main/reference/28-documentation.md).
+
+## Reading the manual
+
+```sh
+maratus docs dev
+```
+
+Open the address from the output. There's a page for each module with its types
+and comments, and another one with its source code. Press `/` to search for a
+name, a type or a word. Open pages are updated after each change to a file.
+
+The page "About this manual" in the menu lists failed examples, broken links and
+public names without a comment.
+
+Every page is also available as Markdown, for example `modules/kitchen.md`. For
+a language model, start with `llms.txt`, which is a list of them.
+
+## Publishing
+
+```sh
+maratus docs all . --out public
+```
+
+The manual is in `public/edda/kitchen/0.1.0`. This is a static site, so you can
+upload the folder `public` to any web server. If you run the command again after
+changing the version in `package.toml`, the manual of the old version stays in
+this folder, and every page contains a menu with both versions.
+
+The [README of `maratus docs`](../README.md) describes the other options and the
+format of the files.

@@ -16,11 +16,14 @@ maratus docs check path/to/package           # run the examples, and print all p
 maratus docs all path/to/packages --out public
 ```
 
-For a list of the options, run `maratus docs --help`. With `docs all`, a manual
-is generated for each package in the folder, in `public/NAME/VERSION`, and an
-index of the packages. Types from another package are links to the manual of
-that package. The result for each package is in `results.json`, and the exit
-status is 1 if there is a package without a manual.
+[Documenting a package](guides/documentation.md) is the guide for writing
+comments, examples and guides. For a list of the options, run
+`maratus docs --help`.
+
+With `docs all`, a manual is generated for each package in the folder, in
+`public/NAME/VERSION`, and an index of the packages. Types from another package
+are links to the manual of that package. The result for each package is in
+`results.json`, and the exit status is 1 if there is a package without a manual.
 
 ## Versions
 
@@ -46,84 +49,33 @@ To remove a version, delete its folder, and run `docs all` again.
   reference page for a module with `exposed = false`. There is a page for its
   source if there are links to it, for example from a public module that exports
   a name from it.
+- Doc comments in the source start with `-- |`. In a module without any, a
+  comment above a declaration is treated as one.
 - `README.md`, `CHANGELOG.md` and the Markdown files in `guides` and `docs` are
   pages of the manual. Links between them, to modules and to images are
-  converted to links to the corresponding pages. A link to any other file is
-  converted to a link to the repository of the package, if the package is a
-  clean checkout of a pushed revision, or if the URL is specified with
-  `--source`.
-- Doc comments in the source start with `-- |`. A name in backticks is converted
-  to a link if it's in scope in the module. For a link to a name in another
-  module, write `[a circle](symbol:shapes/round.Circle)`. In a module without
-  doc comments, any comment above a declaration is treated as one.
-
-Doc comments are Markdown too. As in the standard library of Cinch, lines after
-an empty line that are indented by two spaces are code, and each part that can
-be parsed as Cinch is highlighted. In the README and in guides, only blocks that
-start with ` ```cinch ` are highlighted. The lines of a table can't start with
-`|`, because `-- |` is the start of a new doc comment, so write `name | sides`.
+  converted to links to the corresponding pages.
+- A link to any other file is converted to a link to the repository of the
+  package, if the package is a clean checkout of a pushed revision, or if the URL
+  is specified with `--source`. Without a URL, only the text of the link is
+  displayed.
 
 Modules with errors, broken links, failed examples, and names without a doc
-comment are listed in the file `report.html` of each manual.
+comment are listed in the file `report.html` of each manual. Apart from these
+names, they're also in `manual.json`.
 
 ## Examples
 
-Write an example like a session in the REPL of Cinch. Each line of the code
-starts with `>`, and the result is below it:
+Whenever a manual is generated, the examples in the comments and guides are
+compiled and run, and the results are compared. If one of them is different,
+there's a note on the page. `maratus docs check` prints it with the actual
+result, without generating the pages. With `--no-examples`, nothing is run.
 
-```cinch
--- | The name with an article.
---
---   > name Apple
---   "an apple"
---   > map name [Apple, Cherry "sweet"]
---   ["an apple", "a sweet cherry"]
-name: Fruit -> String
-```
-
-Whenever a manual is generated, all examples are compiled and run, and the
-results are compared. If one of them is different, there's a note on the page,
-and the line is in the report. `maratus docs check` prints every example that
-fails with its actual result, so you can leave out the result of a new example,
-and copy it from there:
-
-```
-src/fruit.cinch:12: there's no result below this example
-
-  > map name [Apple, Cherry "sweet"]
-  ["an apple", "a sweet cherry"]
-```
-
-With `--no-examples`, nothing is run.
-
-The module of the comment is already imported. All examples in a comment belong
-together, so an import or a definition can be used in those below it. Indent the
-other lines of a longer expression or definition:
-
-```cinch
---   > import data/list (sort)
---   > names: List String
---   > names = map name
---   >   [Cherry "sweet", Apple]
---   > sort names
---   ["a sweet cherry", "an apple"]
-```
-
-A result is written as in Cinch code, and can be on several lines. This is also
-possible for the types of a package, without `deriving (Show)`: a value is
-written with its constructor and its fields. If a type has an instance of `Show`
-that isn't derived, or if its constructors are private, the result is the string
-from `show`.
-
-In the README and in guides, examples have to be in a block that starts with
-` ```cinch `, and have to import the modules that they use. Those of a complete
-guide belong together.
-
-For a complete program, use a block that starts with ` ```cinch test `, as
-described in the [reference of
-Cinch](https://github.com/iand675/cinch/blob/main/reference/28-documentation.md).
-Write the expected output below a line with `--- expect`, and a part of the
-expected compiler error below a line with `--- error`.
+All examples are compiled as one program, with a module for each comment or
+guide. The instances for displaying the types of the package are generated, and
+so are those for types that are defined in an example. If the program can't be
+compiled, the modules are checked separately to find all examples with errors,
+and the program is compiled without these. An example that crashes or takes
+longer than five seconds has no effect on the others.
 
 ## Markdown files
 
@@ -143,12 +95,6 @@ interface files of the compiler. The compile-time rules and the examples of the
 package are run in this step. Comments and line numbers are read with the parser
 of the Cinch website, for which Node is required. The result is a folder with
 the sources, the guides and JSON files.
-
-All examples are compiled as one program, with a module for each comment or
-guide. The instances for displaying the types of the package are generated, too.
-If the program can't be compiled, the modules are checked separately to find all
-examples with errors, and the program is compiled without these. An example that
-crashes or takes longer than five seconds has no effect on the others.
 
 In the second step, the pages are generated from this folder, without running
 anything from it. The whole folder is treated as untrusted: HTML in comments and

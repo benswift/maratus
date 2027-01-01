@@ -32,6 +32,9 @@ layout of the repository, the [guides](guides/install.md) for its use, and
   `workaround:`
 - describe the purpose of a module in the first lines, and every exported
   function in a comment, unless the name and the type are enough
+- an example in a comment starts with `>`, and has to have the result that's
+  written below it. `mise run test examples` prints the actual results. See
+  [Documenting a package](packages/docs/guides/documentation.md)
 - write pure functions for parsing, validation, rendering and decisions, and
   keep functions with effects small
 - report errors in a user's files with the file name and the line number
