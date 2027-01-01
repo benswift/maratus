@@ -2,6 +2,7 @@
 -- buttons and fields by their visible names. `maratus/testing/story` is based on this module.
 import algebra/semigroup
 import data/list (length-nat, nub)
+import data/option as option
 import data/string as string
 import text/hex as hex
 import text/html/document (
@@ -121,7 +122,7 @@ gathered screen nodes around found = case nodes of
   HtmlNodesEnd -> found
 
 number-in: List (String, String) -> Nat
-number-in attributes = maybe 0 identity (natural-number (maybe "" identity (lookup number-mark attributes)))
+number-in attributes = option/from 0 (natural-number (option/from "" (lookup number-mark attributes)))
 
 -- | The elements that match a CSS selector, in order.
 matching: (selector: String) -> Screen -> Result String (List Element)
@@ -188,7 +189,7 @@ texts nodes found = case nodes of
   HtmlText words next -> texts next (words : found)
   HtmlElement name attributes inside next ->
     if is-hidden name attributes || name == "select" || name == "textarea" then texts next (" " : found)
-    else if name == "img" then texts next (maybe "" identity (lookup "alt" attributes) : found)
+    else if name == "img" then texts next (option/from "" (lookup "alt" attributes) : found)
     else if is-inline name then texts next (texts inside found)
     else texts next (" " : texts inside (" " : found))
   HtmlComment _ next -> texts next found
@@ -281,7 +282,7 @@ short-form is-left-out one = case one.name of
   _ | is-left-out -> Some "…"
   "button" -> Some ("[" <> own-name one <> "]")
   "a" | has "href" one -> Some ("<" <> own-name one <> ">")
-  "img" -> Some (maybe "" identity (given "alt" one))
+  "img" -> Some (option/from "" (given "alt" one))
   "textarea" -> Some ("\"" <> value one <> "\"")
   "select" -> Some ("\"" <> string/join (map (\(_, words) -> words) (chosen one)) "\", \"" <> "\"")
   "input" -> Some (case kind one of
@@ -310,10 +311,10 @@ kind one = case (one.name, map scan/string-downcase-ascii (given "type" one)) of
 own-name: Element -> String
 own-name one = case (given "aria-label" one, one.name, kind one) of
   (Some label, _, _) | joined-words label /= "" -> joined-words label
-  (_, "input", "submit") -> maybe "Submit" identity (given "value" one)
-  (_, "input", "reset") -> maybe "Reset" identity (given "value" one)
-  (_, "input", "image") -> maybe "" identity (given "alt" one)
-  (_, "input", _) -> maybe "" identity (given "value" one)
+  (_, "input", "submit") -> option/from "Submit" (given "value" one)
+  (_, "input", "reset") -> option/from "Reset" (given "value" one)
+  (_, "input", "image") -> option/from "" (given "alt" one)
+  (_, "input", _) -> option/from "" (given "value" one)
   _ -> case text-of one.inside of
     "" -> maybe "" joined-words (given "title" one)
     words -> words
@@ -413,7 +414,7 @@ value one = case (one.entry, one.name) of
   (Some (Text words), _) -> words
   (_, "textarea") -> raw-text one.inside
   (_, "select") -> string/join (map (\(each, _) -> each) (chosen one)) ", "
-  _ -> maybe "" identity (given "value" one)
+  _ -> option/from "" (given "value" one)
 
 -- | All characters, including those that aren't visible.
 raw-text: Node -> String
@@ -441,7 +442,7 @@ options-in: Element -> List Element
 options-in one = filter (\each -> each.name == "option") (elements (untouched one.inside))
 
 option-value: Element -> String
-option-value one = maybe (text-of one.inside) identity (given "value" one)
+option-value one = option/from (text-of one.inside) (given "value" one)
 
 -- The options that are currently selected. In a select field with a single line, there is always
 -- one.
@@ -518,9 +519,9 @@ sent button name one = case (one.name, kind one) of
   ("select", _) -> map (\(value, _) -> (name, value)) (chosen one)
   ("input", "file") -> []
   ("input", box) | box == "checkbox" || box == "radio" ->
-    if is-ticked one then [(name, maybe "on" identity (given "value" one))] else []
+    if is-ticked one then [(name, option/from "on" (given "value" one))] else []
   (tag, _) | is-submit one || tag == "button" || kind one == "button" || kind one == "reset" ->
-    if map (\pressed -> pressed.at) button == Some one.at then [(name, maybe "" identity (given "value" one))] else []
+    if map (\pressed -> pressed.at) button == Some one.at then [(name, option/from "" (given "value" one))] else []
   ("input", _) -> [(name, value one)]
   _ -> []
 
@@ -531,7 +532,7 @@ targets: List Element -> (form: Element) -> (last: Option String) -> List (Strin
 targets all form last =
   let
     is-open = \one -> is-some one.change && one.change /= Some Repeated && maybe False (\bound -> bound.at == form.at) (nearest (has "phx-change") one)
-    names = nub (filter-map (\one -> if is-open one then Some (maybe "" identity (given "name" one)) else None) (form-fields all form))
+    names = nub (filter-map (\one -> if is-open one then Some (option/from "" (given "name" one)) else None) (form-fields all form))
   in map (\name -> ("_target", name)) (append (filter (\name -> Some name /= last) names) (maybe [] (\name -> [name]) last))
 
 -- | The names of required fields without a value. The form isn't sent by the browser until they're
@@ -748,7 +749,7 @@ rejoined coming before after =
     Some new | can-keep old new ->
       let known = Screen { ..now, theirs = new.at : now.theirs }
       in if is-field old && can-have old new
-        then Screen { ..known, entries = put new.at (entry-of old) now.entries, changes = put new.at (maybe Repeated identity old.change) now.changes }
+        then Screen { ..known, entries = put new.at (entry-of old) now.entries, changes = put new.at (option/from Repeated old.change) now.changes }
         else known
     _ -> now) first (filter is-kept bound))
 
@@ -808,8 +809,8 @@ given-content all one = case (one.name, kind one) of
   ("textarea", _) -> [raw-text one.inside]
   ("select", _) -> map option-value (filter (\each -> has "selected" each) (options-in one))
   ("input", "checkbox") -> if has "checked" one then ["yes"] else []
-  ("input", "radio") -> map (\other -> maybe "on" identity (given "value" other)) (filter (\other -> has "checked" other) (together all one))
-  _ -> [maybe "" identity (given "value" one)]
+  ("input", "radio") -> map (\other -> option/from "on" (given "value" other)) (filter (\other -> has "checked" other) (together all one))
+  _ -> [option/from "" (given "value" one)]
 
 -- Replace an element with one from the previous version.
 swapped: Nat -> Element -> Node -> Node
@@ -828,8 +829,8 @@ place: Element -> String
 place one = case key one of
   Some name -> "#" <> name
   None -> string/join
-    [maybe "" identity (head (filter-map key one.around))
-    , one.name, maybe "" identity (given "name" one)
+    [option/from "" (head (filter-map key one.around))
+    , one.name, option/from "" (given "name" one)
     ] " "
 
 key: Element -> Option String

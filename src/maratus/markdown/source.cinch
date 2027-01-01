@@ -3,9 +3,10 @@
 -- changed. As in HTML, the content of components is included, and comments are left out.
 import algebra/semigroup
 import data/char (code, is-ascii-alpha, is-ascii-alpha-numeric, is-ascii-digit)
-import data/list (group-by, indexed, length-nat, replicate, span, transpose)
+import data/list (concat, group-by, indexed, length-nat, replicate, span, transpose)
 import data/list as list
 import data/nat as nat
+import data/option as option
 import data/string as string
 import text/scan as scan
 import text/show (nat-to-string)
@@ -77,7 +78,7 @@ stacked around before nodes = case nodes of
         -- heading.
         Rule | odd -> ["___"]
         _ -> block-lines other block
-    in concat-map identity [gap, lines, stacked around (Some (block, other)) rest]
+    in concat [gap, lines, stacked around (Some (block, other)) rest]
 
 are-one: Block -> Block -> Bool
 are-one first second = case (first, second) of
@@ -114,7 +115,7 @@ block-lines other block = case block of
         None -> if other then "*" else "-"
         Some number -> nat-to-string (number + at) <> (if other then ")" else ".")
       (_, each) = list/foldl (\(at, found) item -> (at + 1, item-lines (mark at) tight item : found)) (0, []) items
-    in if tight then concat-map identity (reverse each) else with-gaps (reverse each)
+    in if tight then concat (reverse each) else with-gaps (reverse each)
   Rule -> ["---"]
   HtmlBlock source -> html-lines source
   Table aligned rows -> table-lines aligned rows
@@ -161,8 +162,8 @@ fenced info code =
     mark = if scan/string-contains "`" info then "~" else "`"
     row = repeated (larger 3 (longest mark code + 1)) mark
     text = same-ends code
-    lines = if text == "" then [] else split "\n" (maybe text identity (without-last-end text))
-  in concat-map identity [[row <> literal [] info], lines, [row]]
+    lines = if text == "" then [] else split "\n" (option/from text (without-last-end text))
+  in concat [[row <> literal [] info], lines, [row]]
 
 -- | The text with the same character at the end of each line. In Markdown, a line can also end with
 -- a carriage return.
@@ -279,7 +280,7 @@ tidy inline = case inline of
 within: (List Inline -> Inline) -> List Inline -> List Inline
 within make content =
   let (start, inside, end) = edges (joined (concat-map (\inline -> tidy inline) content))
-  in concat-map identity [start, if is-empty inside then [] else [make inside], end]
+  in concat [start, if is-empty inside then [] else [make inside], end]
 
 -- | Adjacent strings are combined, repeated line breaks are reduced to one, and spaces around line
 -- breaks are removed.
@@ -413,7 +414,7 @@ with-each place after written content = case content of
 -- | The first character of the following text according to the rules of the parser, in which `~` is
 -- skipped. For everything other than text, it's punctuation.
 first-of: (after: Char) -> List Inline -> Char
-first-of after content = maybe after identity (first-in content)
+first-of after content = option/from after (first-in content)
 
 first-in: List Inline -> Option Char
 first-in content = case content of
@@ -433,7 +434,7 @@ last-of: (before: Char) -> List Inline -> Char
 last-of before content = list/foldl (\before inline -> case inline of
   LineEnd -> '\n'
   Struck inside -> last-of before inside
-  Text text -> maybe before identity (find (\char -> not (is-tilde char)) (reverse (string/unpack text)))
+  Text text -> option/from before (find (\char -> not (is-tilde char)) (reverse (string/unpack text)))
   _ -> ']') before content
 
 is-tilde: Char -> Bool
@@ -443,7 +444,7 @@ with-piece: Piece -> (last: Char) -> Written -> Written
 with-piece piece last written = Written { pieces = piece : written.pieces, before = if is-tilde last then written.before else last, fresh = False, first = False }
 
 raw: String -> Written -> Written
-raw text written = with-piece (Raw text) (maybe written.before identity (last (string/unpack text))) written
+raw text written = with-piece (Raw text) (option/from written.before (last (string/unpack text))) written
 
 -- | End a line. This isn't called for the last one.
 next-line: Written -> Written
@@ -537,7 +538,7 @@ with-run place next written run = case run of
     None ->
       let (opens, closes) = flanks char written.before next
       in with-piece (Run char (length-nat run) opens closes) char written
-  _ -> with-piece (Words place.in-brackets (string/pack run)) (maybe written.before identity (last run)) written
+  _ -> with-piece (Words place.in-brackets (string/pack run)) (option/from written.before (last run)) written
 
 -- | The first character of the following runs, in which `~` is skipped.
 next-of: (after: Char) -> (runs: List (List Char)) -> Char
@@ -645,7 +646,7 @@ with-escapes in-brackets link-next text found = case text of
   [] -> found
   char : rest ->
     let
-      next = maybe '*' identity (head rest)
+      next = option/from '*' (head rest)
       follows = \chars -> take (length-nat chars) rest == chars
       after = \chars -> take (length-nat chars) found == chars
       needed = case () of
@@ -679,9 +680,9 @@ with-few: (marks: List Char) -> List Char -> (found: List Char) -> List Char
 with-few marks text found = case text of
   [] -> found
   char : rest ->
-    let next = maybe '*' identity (head rest)
+    let next = option/from '*' (head rest)
     in with-few marks rest (case () of
-      _ | is-some (line-end char) -> append (reverse (string/unpack (maybe "" identity (line-end char)))) found
+      _ | is-some (line-end char) -> append (reverse (string/unpack (option/from "" (line-end char)))) found
       -- Character references are parsed first by cmark in this case, even after a backslash.
       _ | char == '&' && is-reference rest -> append (reverse (string/unpack "&amp;")) found
       _ | elem char marks || char == '\\' && is-ascii-punctuation next -> char : '\\' : found

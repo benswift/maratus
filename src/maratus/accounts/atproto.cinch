@@ -16,6 +16,7 @@ import crypto/p256 (PrivateKey, p256-public-key-of, public-key-coordinates)
 import data/bytes (sha256-bytes)
 import data/json (JBool, JNum, JStr, Json)
 import data/nat as nat
+import data/option as option
 import data/result (from-option)
 import data/string as string
 import data/time/timestamp (to-unix-micros)
@@ -40,7 +41,7 @@ import maratus/data (Db, Failure, explain, now)
 import maratus/json (object, objects-in, string-in, text-in, texts-in, within)
 import maratus/serve (App)
 import maratus/terminal (Words, complain, log)
-import maratus/words (all-bytes, pieces, replace, split, without-start)
+import maratus/words (all-bytes, pieces, replace, without-start)
 
 export start
 
@@ -144,7 +145,7 @@ did-of use settings called = do
     [did] | is-did settings.near did -> Ok did
     [] -> do
       file <- send use "GET" (string/concat-all ["https://", called, "/.well-known/atproto-did"]) [] None
-      let text = maybe "" (\one -> if http/status one == 200 then maybe "" identity (head (pieces (maybe "" identity (string/from-bytes (http/body one))))) else "") file
+      let text = maybe "" (\one -> if http/status one == 200 then option/from "" (head (pieces (option/from "" (string/from-bytes (http/body one))))) else "") file
       if is-did settings.near text then Ok text else Err (Unknown None)
     _ -> Err (Unknown (Some "there are several or invalid DIDs in its DNS records"))
 
@@ -256,7 +257,7 @@ post use key address form = do
   first <- post-once use key address form ""
   case first of
     Some one | maybe False (\why -> text-in "error" why == "use_dpop_nonce") (parsed (http/body one)) && is-some (http/header one "DPoP-Nonce") ->
-      post-once use key address form (maybe "" identity (http/header one "DPoP-Nonce"))
+      post-once use key address form (option/from "" (http/header one "DPoP-Nonce"))
     _ -> first
 
 -- | The same in the second step, with the key from the first one.
@@ -272,7 +273,7 @@ accepted: (address: String) -> Option http/Response -> Result Problem Json
 accepted address answer = case answer of
   None -> Err Silent
   Some one ->
-    let value = maybe (JBool False) identity (parsed (http/body one))
+    let value = option/from (JBool False) (parsed (http/body one))
     in case () of
       _ | http/status one /= 200 && http/status one /= 201 -> Err (Unusable (string/concat-all
         ["the status of ", address, " is ", string/from-nat (http/status one), ", with ", text-in "error" value, " ", text-in "error_description" value]))
@@ -283,7 +284,7 @@ post-once: Client -> PrivateKey -> (address: String) -> List (String, String) ->
 post-once use key address form nonce = do
   id <- random/bytes 16
   time <- now
-  let seconds = nat/div (maybe 0 identity (nat/checked-from-i64 (to-unix-micros time))) 1000000
+  let seconds = nat/div (option/from 0 (nat/checked-from-i64 (to-unix-micros time))) 1000000
   case signature-for key address (as-text id) seconds nonce of
     None -> None
     Some signed -> send use "POST" address

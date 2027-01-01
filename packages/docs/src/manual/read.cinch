@@ -9,6 +9,7 @@ import data/hash-map as table
 import data/json (JStr)
 import data/list (concat, length-nat, nub, partition, sort-by)
 import data/nat as nat
+import data/option as option
 import data/string as string
 import text/json as json
 import text/scan as scan
@@ -303,7 +304,7 @@ marked comments found =
     else comments
 
 known-about: table/HashMap String Comments -> String -> String -> Known
-known-about known kind whole = maybe (Known { line = None, doc = None }) identity (do
+known-about known kind whole = option/from (Known { line = None, doc = None }) (do
   comments <-? table/lookup-str (module-of whole) known
   table/lookup-str (kind <> ":" <> short whole) comments.found)
 
@@ -439,7 +440,7 @@ guides-of folder = do
     names = filter (\name -> is-file name && scan/string-ends-with ".md" name)
       (concat [start, map (\one -> "guides/" <> one.name) guides, map (\one -> "docs/" <> one.name) docs])
   pages <- files-in folder names
-  pictures <- concat (each (\(name, content) -> links-in name (maybe "" identity (string/from-bytes content))) pages)
+  pictures <- concat (each (\(name, content) -> links-in name (option/from "" (string/from-bytes content))) pages)
   shown <- files-in folder (filter (\name -> is-file name && is-picture name) (nub pictures))
   append pages shown
 
@@ -464,9 +465,9 @@ style-names folder = do
   words <- files/read-text (under folder manifest-name)
   let
     within = \name value -> case value of
-      toml/TTable fields -> maybe (toml/TTable []) identity (lookup name fields)
+      toml/TTable fields -> option/from (toml/TTable []) (lookup name fields)
       _ -> toml/TTable []
-    about = maybe (toml/TTable []) identity (to-option (toml/decode (maybe "" identity words)))
+    about = option/from (toml/TTable []) (to-option (toml/decode (option/from "" words)))
   case within "styles" (within "docs" (within "maratus" about)) of
     toml/TArray found -> nub (filter-map (\one -> case one of
       toml/TString name -> Some name
@@ -475,7 +476,7 @@ style-names folder = do
 
 -- | The folder of the package with a stylesheet, and the path of the file there.
 style-place: (folder: String) -> (needs: List project/Package) -> (name: String) -> (String, String)
-style-place folder needs name = maybe (folder, name) identity
+style-place folder needs name = option/from (folder, name)
   (find-map (\one -> map (\file -> (one.folder, file)) (without-start (one.name <> "/") name)) needs)
 
 -- | The files of these stylesheets, for detecting changes.
@@ -547,7 +548,7 @@ source-of folder = do
 
 -- | The output of Git is `packages/web/`, or an empty string for the root of the repository.
 plain-folder: String -> String
-plain-folder inside = maybe inside identity (without-end "/" inside)
+plain-folder inside = option/from inside (without-end "/" inside)
 
 -- | The address for `git@github.com:somebody/thing.git` is `https://github.com/somebody/thing`. A
 -- user name or a password isn't included.
@@ -557,10 +558,10 @@ on-the-web revision inside origin =
     plain = case (after "://" origin, after "@" origin) of
       (Some rest, _) ->
         let start = before "/" rest
-        in maybe start identity (after "@" start) <> string/slice-bytes rest (string/byte-length start) (string/byte-length rest)
+        in option/from start (after "@" start) <> string/slice-bytes rest (string/byte-length start) (string/byte-length rest)
       (None, Some rest) -> scan/join "/" (split ":" rest)
       _ -> origin
-    whole = maybe plain identity (without-end ".git" plain)
+    whole = option/from plain (without-end ".git" plain)
     host = before "/" whole
   in case () of
     _ | host == "github.com" -> Some ("https://" <> whole <> "/blob/" <> revision <> inside)
@@ -589,7 +590,7 @@ data Passage = {
 for-examples: (checkout: String) -> (needs: List project/Package) -> List Given -> List (String, Bytes) -> [IO] List String
 for-examples checkout needs given guides = do
   let
-    texts = append (map (.words) given) (map (\(_, content) -> maybe "" identity (string/from-bytes content)) guides)
+    texts = append (map (.words) given) (map (\(_, content) -> option/from "" (string/from-bytes content)) guides)
     names = nub (concat-map (\text -> filter-map imported-in (scan/string-lines text)) texts)
     known = concat-map (\one -> map (.name) one.modules) needs
   filter-map identity (each (\name -> do
@@ -614,7 +615,7 @@ examples-of order about needs folders given modules guides = do
     packages = about : needs
   tools <- each (\(name, file) -> do
     source <- files/read-text (under order.tools file)
-    (name, maybe "" identity source)) support-files
+    (name, option/from "" source)) support-files
   instances <- (if is-empty sessions then [] else instances-for (\name -> opened folders packages name) (nub (concat-map imported sessions)))
   itself <- project/framework
   let setting = Setting
@@ -640,7 +641,7 @@ opened folders packages name = do
   code <- (case find-map (\one -> map (\entry -> under one.folder entry.file) (find (\entry -> entry.name == name) one.modules)) packages of
     Some file -> files/read-text file
     None -> None)
-  map (\one -> (one, maybe "" identity code)) types
+  map (\one -> (one, option/from "" code)) types
 
 -- | Each comment once, although the name can be exported from several modules.
 once: List Passage -> (found: List Passage) -> List Passage
@@ -671,7 +672,7 @@ in-passage one = do
   let is-guide = one.home == ""
   read <- (if is-guide then markdown/read markdown/usual one.words else parsed markdown/usual one.words)
   let
-    document = maybe (Document { content = [], notes = [] }) identity (to-option read)
+    document = option/from (Document { content = [], notes = [] }) (to-option read)
     found = concat (filter-map (\node -> examples-in is-guide node.block) (all-blocks document))
     lines = drop (nat/saturating-sub one.line 1) (scan/string-lines one.file)
   (Session

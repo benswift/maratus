@@ -5,6 +5,7 @@
 import algebra/semigroup
 import data/list (length-nat, sort-by)
 import data/nat as nat
+import data/option as option
 import data/path as path
 import data/string as string
 import effect/file (fs-canonicalize, fs-readlink)
@@ -67,7 +68,7 @@ started folder words group = if is-empty words then None else do
 -- | Call a C function with the addresses of these strings, followed by a 0.
 with-words: List String -> (I64 -> [IO] I32) -> [IO] I32
 with-words words call = do
-  list <- zeroed (maybe 0 identity (nat/checked-to-i64 (8 * (length-nat words + 1))))
+  list <- zeroed (option/from 0 (nat/checked-to-i64 (8 * (length-nat words + 1))))
   result <- with-rest list list words call
   free list
   result
@@ -240,7 +241,7 @@ ended child = do
   if found == 0 then None else do
       remove-child child
       let signal = status & 127
-      Some (maybe 1 identity (nat/checked-from-i64 (if signal == 0 then (status >> 8) & 255 else wrapping-add-i64 128 signal)))
+      Some (option/from 1 (nat/checked-from-i64 (if signal == 0 then (status >> 8) & 255 else wrapping-add-i64 128 signal)))
 
 -- | Wait. Everything else in this program is also blocked.
 pause: (millis: I32) -> [IO] Unit
@@ -271,7 +272,7 @@ itself = do
       there <- exists name
       -- If the file was replaced after the start of the program, such as by a build, Linux adds
       -- this to the path.
-      Some (if there then name else maybe name identity (without-end " (deleted)" name))
+      Some (if there then name else option/from name (without-end " (deleted)" name))
 
 #[when(target/os == Darwin)]
 itself: [IO] Option String
@@ -293,12 +294,12 @@ output-of: List String -> [IO] (Nat, String)
 output-of words = do
   ran <- process/run (process/command (path/from-string "sh") ("-c" : "exec \"$@\" 2>&1" : "sh" : words)) ""
   case ran of
-    Ok (status, said) -> (maybe 1 identity (nat/checked-from-i64 (wrapping-u64-to-i64 status)), maybe "" identity (string/from-bytes said))
+    Ok (status, said) -> (option/from 1 (nat/checked-from-i64 (wrapping-u64-to-i64 status)), option/from "" (string/from-bytes said))
     Err _ -> not-started words
 
 -- | The result for a program that can't be started, with the same exit status as in a shell.
 not-started: (words: List String) -> (Nat, String)
-not-started words = (127, "can't start " <> maybe "" identity (head words))
+not-started words = (127, "can't start " <> option/from "" (head words))
 
 -- | The same, but `give-up` is called every 50 ms. If the result is `True`, the program is stopped
 -- together with all processes that it has started, and there is no output. `log` is the path of a
@@ -312,7 +313,7 @@ output-unless give-up log words = do
     Some running -> do
       outcome <- ended-unless give-up running
       said <- read-text log
-      map (\status -> (status, maybe "" identity said)) outcome
+      map (\status -> (status, option/from "" said)) outcome
 
 #[diverges]
 ended-unless: (give-up: Unit -> [IO] Bool) -> Child -> [IO] Option Nat
@@ -357,5 +358,5 @@ outputs-after most logs waiting at running found = case (waiting, running) of
         outputs-after most logs waiting at (append rest [first]) found
       Some status -> do
         said <- read-text first.log
-        outputs-after most logs waiting at rest ((first.place, (status, maybe "" identity said)) : found)
+        outputs-after most logs waiting at rest ((first.place, (status, option/from "" said)) : found)
   _ -> found

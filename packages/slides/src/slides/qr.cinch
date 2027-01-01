@@ -2,8 +2,9 @@
 -- so that a code can still be read if some of its modules are hidden or displaced.
 import data/bytes as bytes
 import data/hash-map as table
-import data/list (indexed, iterate, transpose, zip3)
+import data/list (concat, indexed, iterate, transpose, zip3)
 import data/nat as nat
+import data/option as option
 import data/string as string
 import prim/machine (bit-xor-i64)
 
@@ -44,7 +45,7 @@ size-of version = 17 + 4 * version
 -- | The capacity of a version: the total number of bytes, the number of blocks, and the number of
 -- bytes for error correction in each block.
 capacity: (version: Nat) -> (Nat, Nat, Nat)
-capacity version = maybe (0, 1, 0) identity (nth (nat/saturating-sub version 1) (zip3
+capacity version = option/from (0, 1, 0) (nth (nat/saturating-sub version 1) (zip3
   [26, 44, 70, 100, 134, 172, 196, 242, 292, 346, 404, 466, 532, 581, 655, 733, 815, 901, 991, 1085
   , 1156, 1258, 1364, 1474, 1588, 1706, 1828, 1921, 2051, 2185, 2323, 2465, 2611, 2761, 2876, 3034
   , 3196, 3362, 3532, 3706]
@@ -70,7 +71,7 @@ words version given =
     (_, many, each) = capacity version
     divisor = generator each
     parts = in-blocks many (filled version given)
-    in-turn = \rows -> concat-map identity (transpose rows)
+    in-turn = \rows -> concat (transpose rows)
   in append (in-turn parts) (in-turn (map (correction divisor) parts))
 
 -- | The text with its header, and padding up to the capacity of the code. The header starts with
@@ -80,7 +81,7 @@ filled version given =
   let
     size = length-nat given
     length = if version <= 9 then halves size else append (halves (nat/div size 256)) (halves (nat/rem size 256))
-    said = in-pairs (concat-map identity [[4], length, concat-map halves given, [0]])
+    said = in-pairs (concat [[4], length, concat-map halves given, [0]])
   in take (room version) (append said (cycle (room version) [0xec, 0x11]))
 
 halves: Nat -> List Nat
@@ -121,10 +122,10 @@ multiply one other = foldl (\found bit ->
   in if bit then xor reduced one else reduced) 0 (bits 8 other)
 
 xor: Nat -> Nat -> Nat
-xor one other = maybe 0 identity (nat/checked-from-i64 (bit-xor-i64 (word one) (word other)))
+xor one other = option/from 0 (nat/checked-from-i64 (bit-xor-i64 (word one) (word other)))
 
 word: Nat -> I64
-word number = maybe 0 identity (nat/checked-to-i64 number)
+word number = option/from 0 (nat/checked-to-i64 number)
 
 -- | The lowest bits of a number, starting with the highest of them.
 bits: (many: Nat) -> Nat -> List Bool
@@ -166,7 +167,7 @@ squares version words =
     held = table/from-pairs (zip (map (\(row, column) -> row * size + column) free) (concat-map (bits 8) words))
     placed = \row column -> Placed
       { row, column
-      , square = maybe (Data (maybe False identity (table/lookup (row * size + column) held))) identity (fixed row column) }
+      , square = option/from (Data (option/from False (table/lookup (row * size + column) held))) (fixed row column) }
     lines = from-to 0 (size - 1)
   in concat-map (\row -> map (placed row _) lines) lines
 
@@ -262,7 +263,7 @@ with-mask version mask placed =
     format = reverse (zip-with (/=) (with-check 10 0x537 (16 + mask)) (bits 16 0x5412))
     dark = \one -> case one.square of
       Fixed is -> is
-      Format at -> maybe False identity (nth at format)
+      Format at -> option/from False (nth at format)
       Data is -> is /= turned mask one.row one.column
   in Grid { size = size-of version, dark = bytes/from-list (map (\one -> if dark one then 1 else 0) placed) }
 

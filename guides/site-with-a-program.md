@@ -327,7 +327,7 @@ there is a `layout.html`, it's used in place of `layout`. Replace the footer
 like this:
 
 ```diff title="src/layout.cinch"
--      <footer class="page-foot"><p>{maybe around.about.title identity around.about.author}</p></footer>
+-      <footer class="page-foot"><p>{option/from around.about.title around.about.author}</p></footer>
 +      <footer class="page-foot"><p>Cooked and written by Edda</p></footer>
 ```
 

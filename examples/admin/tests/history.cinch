@@ -1,6 +1,8 @@
 -- Test the history of changes: the entries that are added by actions, and how they're displayed. The
 -- results have to be the same on SQLite and PostgreSQL.
 import algebra/semigroup
+import data/list (concat, length-nat)
+import data/option as option
 import data/string as string
 import data/time/timestamp (Timestamp, epoch, from-unix-micros)
 import effect/stm (STM)
@@ -63,7 +65,7 @@ all-cases db = do
       d <- on-the-page db cast
       e <- long-texts db cast
       f <- others db cast
-      concat-map identity [a, b, c, d, e, f]
+      concat [a, b, c, d, e, f]
 
 -- Helpers
 
@@ -84,7 +86,7 @@ performing db action actor chosen = do
 
 first-id: Result (Trouble t) (Done t) -> Id t
 first-id outcome = case outcome of
-  Ok done -> maybe (Id 0) identity (nth 0 done.ids)
+  Ok done -> option/from (Id 0) (nth 0 done.ids)
   Err _ -> Id 0
 
 at: Id t -> I64 -> Chosen t
@@ -101,7 +103,7 @@ recorded db cast words = do
 
 line: Seen History -> String
 line one = string/concat-all
-  [one.row.resource, " ", one.row.action, ", ", one.title, ", by ", maybe "nobody" identity (lookup "account_id" one.names), ": ", one.row.changes]
+  [one.row.resource, " ", one.row.action, ", ", one.title, ", by ", option/from "nobody" (lookup "account_id" one.names), ": ", one.row.changes]
 
 lines: List String -> String
 lines all = string/join all "\n"
@@ -130,7 +132,7 @@ plain content =
   let
     marked = foldl (\text (tag, mark) -> replace tag mark text) content
       [("</p>", "\n"), ("</dt>", ": "), ("</dd>", "\n"), ("</h2>", "\n"), ("</button>", "\n"), ("</div>", "\n")]
-    untagged = string/concat-all (map (\piece -> maybe piece identity (after ">" piece)) (split "<" marked))
+    untagged = string/concat-all (map (\piece -> option/from piece (after ">" piece)) (split "<" marked))
   in lines (filter (_ /= "") (map scan/string-strip (scan/string-lines untagged)))
 
 -- Cases
@@ -209,7 +211,7 @@ links db cast = do
         ["{\"title\":{\"after\":\"On waiting\"},\"kind\":{\"after\":\"article\"},\"year\":{\"after\":2020},\"authors\":{\"after\":" <> ids [a] <> "},\"tags\":{\"after\":" <> ids [slowness] <> "},\"state\":{\"after\":\"draft\"},\"owner_id\":{\"after\":" <> id-text cast.edda.id <> "}}"
         , "{\"authors\":{\"before\":" <> ids [a] <> ",\"after\":" <> ids [b, a] <> "},\"tags\":{\"before\":" <> ids [slowness] <> ",\"after\":" <> ids [patience] <> "}}"
         , "{\"title\":{\"before\":\"On waiting\"},\"kind\":{\"before\":\"article\"},\"year\":{\"before\":2020},\"authors\":{\"before\":" <> ids [b, a] <> "},\"state\":{\"before\":\"draft\"},\"owner_id\":{\"before\":" <> id-text cast.edda.id <> "}}"
-        ]) (lines (map (\one -> maybe one identity (nth 1 (scan/string-split-on ": {" one)) |> ("{" <> _)) found))
+        ]) (lines (map (\one -> option/from one (nth 1 (scan/string-split-on ": {" one)) |> ("{" <> _)) found))
       , assert-eq "the titles are displayed" True (scan/string-contains "Authors: from Author A to Author B, Author A\nTags: from slowness to patience" shown)
       , assert-eq "a row that was deleted since" True (scan/string-contains ("Tags: from slowness to " <> id-text patience <> " (deleted or hidden)") without-tag)
       , assert-eq "the other side of a link, if the row is deleted"
@@ -238,7 +240,7 @@ failures db cast = do
   _ <- performing db renaming cast.edda [at id 2]
   after <- recorded db cast "nils"
   [("actions that fail aren't recorded",
-      [assert-eq "only the two new rows" "2" (string/from-nat (length-of before))
+      [assert-eq "only the two new rows" "2" (string/from-nat (length-nat before))
       , assert-eq "an action for several rows is recorded for each of them, and one that isn't part of the resource as well"
           (lines
             ["people publish, Nils Ferry, by Edda: {\"state\":{\"before\":\"draft\",\"after\":\"published\"}}"
@@ -247,9 +249,6 @@ failures db cast = do
             ]) (lines (drop 2 after))
       ])
   ]
-
-length-of: List a -> Nat
-length-of all = foldl (\count _ -> count + 1) 0 all
 
 on-the-page: Db r -> Cast -> [IO, STM] List Test
 on-the-page db cast = do
@@ -283,7 +282,7 @@ on-the-page db cast = do
 
 -- | The lines of a history without the times of the entries.
 timeless: String -> String
-timeless text = lines (map (\one -> if scan/string-contains " by " one then maybe one identity (head (scan/string-split-on ", " one)) else one) (scan/string-lines text))
+timeless text = lines (map (\one -> if scan/string-contains " by " one then option/from one (head (scan/string-split-on ", " one)) else one) (scan/string-lines text))
 
 long-texts: Db r -> Cast -> [IO, STM] List Test
 long-texts db cast = do
@@ -309,7 +308,7 @@ long-texts db cast = do
 
 -- | The start of 2100, so that an entry is newer than all others
 far-ahead: Timestamp
-far-ahead = maybe epoch identity (from-unix-micros 4102444800000000)
+far-ahead = option/from epoch (from-unix-micros 4102444800000000)
 
 -- | Entries for resources, actions, columns and people that don't exist any more.
 others: Db r -> Cast -> [IO, STM] List Test

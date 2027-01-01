@@ -79,6 +79,7 @@ Use `query` to read data, and `run` to change it:
 
 ```cinch title="src/poll.cinch"
 -- A poll that stores its votes in a database, and that everybody can add choices to.
+import data/option as option
 import effect/stm (STM)
 import text/scan as scan
 
@@ -122,7 +123,7 @@ on-event db event now = case (event.name, id-field "choice" event, field "name" 
     changed <-? run db (fetch choice)
     if changed == 0 then Err (Rejected "Somebody else is fetching it.") else tell ["votes"] now
   ("add", _, Some name) -> do
-    let typed = AddChoiceParams { name = scan/string-strip name, note = maybe "" identity (field "note" event) }
+    let typed = AddChoiceParams { name = scan/string-strip name, note = option/from "" (field "note" event) }
     if typed.name == "" then stay (Poll { ..now, typed, problem = "Say what it's called." }) else do
       added <- run db (add-choice typed)
       case added of

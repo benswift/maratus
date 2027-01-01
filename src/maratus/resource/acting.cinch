@@ -7,7 +7,8 @@
 import algebra/semigroup
 import data/hash-map as table
 import data/json
-import data/list (find-map, length-nat, nub)
+import data/list (concat, find-map, length-nat, nub)
+import data/option as option
 import data/string as string
 import data/time/timestamp (Timestamp, to-unix-micros)
 import effect/stm (STM)
@@ -155,7 +156,7 @@ with-each: Db r -> Job actor t -> List (Chosen t) -> [IO, STM] Result (Trouble t
 with-each db job chosen = do
   touched <-? each-ok (with-one db job) chosen
   let ids = map (\one -> one.id) chosen
-  Ok (Done { ids, news = news-of job ids (concat-map identity touched) })
+  Ok (Done { ids, news = news-of job ids (concat touched) })
 
 -- | The result contains the other rows that this one refers to or is linked with, before and after
 -- the action.
@@ -189,7 +190,7 @@ alter db job before = do
     about = job.about
     next = give (row-version about.table) (wrapping-add-i64 before.version 1)
   _ <-? only-seen db job before.cells
-  changed <-? change-rows db about.table (within job) (concat-map identity [job.given, job.sets, [next]]) (same-version about before) |> kept job
+  changed <-? change-rows db about.table (within job) (concat [job.given, job.sets, [next]]) (same-version about before) |> kept job
   _ <-? was-there changed
   linked <-? link-all db job before.id job.links
   others <-? check-outcome db job (Some before) linked before.id
@@ -246,7 +247,7 @@ all-links db links id = each-ok (\(name, link) -> map (\ids -> (name, ids)) (lin
 
 -- | The rows of these links, each with the name of the resource.
 linked-with: Resource actor r -> List (String, List I64) -> List (String, I64)
-linked-with about links = concat-map (\(name, link) -> map (\id -> (link.to.name, id)) (maybe [] identity (lookup name links))) (links-in about.inputs)
+linked-with about links = concat-map (\(name, link) -> map (\id -> (link.to.name, id)) (option/from [] (lookup name links))) (links-in about.inputs)
 
 -- | To set a column to another row, the person has to be able to see that row. This isn't checked
 -- if the value is the same as before. For a new row, `before` is empty.
@@ -309,7 +310,7 @@ relink db job name link id chosen = do
 with-hidden: (at: Nat) -> (old: List I64) -> (shown: I64 -> Bool) -> List I64 -> List I64
 with-hidden at old shown list = case old of
   [] -> list
-  id : rest -> with-hidden (at + 1) rest shown (if shown id then list else concat-map identity [take at list, [id], drop at list])
+  id : rest -> with-hidden (at + 1) rest shown (if shown id then list else concat [take at list, [id], drop at list])
 
 linked-ids: Db r -> Link actor -> Id t -> [IO, STM] Result Failure (List I64)
 linked-ids db link id =
@@ -351,9 +352,9 @@ from-failure about doing failure = case failure of
 blamed: Resource actor r -> (rule: String) -> (usual: String) -> (String, String)
 blamed about rule usual =
   let
-    column = maybe (maybe "" identity (without-start (about.table.name <> ".") rule)) identity (lookup rule about.table.rules)
+    column = option/from (option/from "" (without-start (about.table.name <> ".") rule)) (lookup rule about.table.rules)
     explaining = \input -> map (\words -> (input.name, words)) (lookup rule input.explains)
-  in maybe (column, usual) identity (find-map explaining about.inputs)
+  in option/from (column, usual) (find-map explaining about.inputs)
 
 -- Messages
 

@@ -1,7 +1,8 @@
 -- Functions on declarations, for the store and the pages: the references between the resources of an
 -- application, the inputs of an action, the possible uses of an input in a list, parsing values, and
 -- errors in the declaration. All of them are pure.
-import data/list (find-map, nub)
+import data/list (concat, find-map, nub)
+import data/option as option
 import data/string as string
 import data/time/date (year)
 import data/time/timestamp as timestamp
@@ -70,7 +71,7 @@ actions-in sections =
   in filter-map (\name -> map (\label -> (name, label)) (lookup name all)) (nub (map (\(name, _) -> name) all))
 
 target-in: List (Section actor) -> Target actor -> Target actor
-target-in sections to = maybe to identity (find-map (\one -> case one of
+target-in sections to = option/from to (find-map (\one -> case one of
   Section about -> if about.table.name == to.table then Some (target sections about) else None) sections)
 
 -- | The resource as a target, with the policies of these sections for a calculated title.
@@ -258,9 +259,9 @@ is-long shape = case shape of
 
 -- | The maximum number of characters in the value of an input.
 longest: Input actor r -> Nat
-longest one = maybe (case one.source of
+longest one = option/from (case one.source of
   In _ shape | is-long shape -> 100000
-  _ -> 1000) identity one.limit
+  _ -> 1000) one.limit
 
 -- | Control characters. The first of them can't be stored in PostgreSQL, and there is no use for
 -- the others here.
@@ -346,7 +347,7 @@ gaps-in sections about =
     twice = \what names -> map (\name -> string/concat-all ["there are two ", what, " called ", name]) (repeated names)
     is-called = \one -> case one of
       Section other -> other.name == about.name
-    found = concat-map identity
+    found = concat
       [(if encode about.name == about.name then [] else ["this name can't be part of an address"])
       , (if is-empty (drop 1 (filter is-called sections)) then [] else ["there are two sections with this name"])
       , twice "actions" (map (\one -> one.name) about.actions)
@@ -378,7 +379,7 @@ history-gaps sections recorded =
       Section entries | entries.name == recorded.entries ->
         Some (append (wrong entries.table.name entries.table.columns) (missing entries.table.name entries.table.columns))
       _ -> None) sections
-  in maybe [string/concat-all ["its actions are recorded in ", recorded.entries, ", but there's no section for it"]] identity found
+  in option/from [string/concat-all ["its actions are recorded in ", recorded.entries, ", but there's no section for it"]] found
 
 in-words: Kind -> String
 in-words kind = case kind of
@@ -414,15 +415,15 @@ input-gaps sections about one =
       , (is-link && (is-used Rising one || is-used Falling one), "is a link, so a list can't be sorted by it")
       , (is-link && is-checked, "is a link, so there's no text to check")
       , (is-computed && (one.is-needed || is-checked), "is calculated, so there's no value to check")
-      , (is-computed && not (is-empty (maybe [] identity one.forms)), "is calculated, so it can't be in a form")
-      , (is-record && not (is-empty (maybe [] identity one.forms)), "contains the values before and after an action, so it can't be in a form")
+      , (is-computed && not (is-empty (option/from [] one.forms)), "is calculated, so it can't be in a form")
+      , (is-record && not (is-empty (option/from [] one.forms)), "contains the values before and after an action, so it can't be in a form")
       ]
     is-for = \table other -> (case other of
       Section its -> its.table.name == table)
     without-section = filter (\table -> not (any (\other -> is-for table other) sections)) (concat-map restricted columns)
-    actions = filter (\name -> is-none (action-called about name)) (maybe [] identity one.forms)
+    actions = filter (\name -> is-none (action-called about name)) (option/from [] one.forms)
     constraints = filter (\name -> is-none (lookup name about.table.rules)) (map (\(name, _) -> name) one.explains)
-  in map (\words -> string/concat-all [one.name, " ", words]) (concat-map identity
+  in map (\words -> string/concat-all [one.name, " ", words]) (concat
     [one.mistakes
     , (case target-of one of
         Some to | to.name == "" -> [string/concat-all ["refers to the table ", to.table, ", but there's no section for it"]]
@@ -439,7 +440,7 @@ action-gaps about doing =
     asked = inputs-of about doing
     names = map (\one -> one.name) asked
     set = append (map (\one -> one.column.name) doing.sets) (map (\one -> one.name) (used-as Stamped about))
-    wrong = concat-map (\one -> map (\words -> string/concat-all ["the input ", one.name, " ", words]) (concat-map identity
+    wrong = concat-map (\one -> map (\words -> string/concat-all ["the input ", one.name, " ", words]) (concat
       [(if elem one.name ["id", "version"] then ["can only be set by the database"] else [])
       , (if elem one.name set then ["is also set by the action itself"] else [])
       , (if doing.does == Removes then ["isn't used, because the action only deletes a row"] else [])

@@ -289,7 +289,7 @@ the range of a time on the server, because `min` and `max` aren't converted.
 `utc` returns this string for a timestamp, and `from-utc` parses it:
 
 ```cinch
-  , event = \event starts -> case from-utc (maybe "" identity (field "starts" event)) of
+  , event = \event starts -> case from-utc (option/from "" (field "starts" event)) of
       Some time -> stay time
       None -> Err (Rejected "Enter a date and a time.")
 ```

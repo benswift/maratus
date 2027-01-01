@@ -16,6 +16,7 @@
 import algebra/semigroup
 import data/bytes as bytes
 import data/list (concat, length-nat)
+import data/option as option
 import data/string as string
 import effect/stm (STM)
 import effect/test (Fail, Pass)
@@ -210,7 +211,7 @@ known name now = find (\one -> one.name == name) now.people
 
 -- The current state of this person, or a new person
 somebody: String -> World -> Person
-somebody name now = maybe (Person { name, cookies = [], tab = Empty }) identity (known name now)
+somebody name now = option/from (Person { name, cookies = [], tab = Empty }) (known name now)
 
 tab-of: String -> World -> Tab
 tab-of name now = maybe Empty (.tab) (known name now)
@@ -319,7 +320,7 @@ seen-by now one = case one.tab of
     fresh <- renewed now one open
     string/join (concat
       [ [one.name, open.address, if is-connected open then "connected" else "", seen/digest open.screen]
-      , map (\one -> one.event.name <> "?" <> url-encoded one.event.fields) (maybe [] identity (lost open))
+      , map (\one -> one.event.name <> "?" <> url-encoded one.event.fields) (option/from [] (lost open))
       , either (\why -> [why]) (\other -> [other.address, seen/digest other.screen]) fresh ]) "\n"
 
 -- The page of this person as it would be after loading it again
@@ -399,7 +400,7 @@ redirects = [301, 302, 303, 307, 308]
 
 screen-of: WireResponse -> Screen
 screen-of response =
-  let body = maybe "" identity (string/from-bytes (http/resp-body response))
+  let body = option/from "" (string/from-bytes (http/resp-body response))
   in case http/resp-header response "Content-Type" of
     Some kind | is-some (without-start "text/html" kind) -> seen/page body
     _ -> seen/page (html-string html!{<pre>{body}</pre>})
@@ -546,8 +547,8 @@ alike found = case found of
 press: World -> Person -> Open -> List Element -> Element -> [IO, STM] Outcome
 press now one open all button = case (in-live open (nearest (has "phx-click") button), nearest (\each -> each.name == "a" && has "href" each) button, form-of all button) of
   (Some bound, _, _) -> send now one open identity (Event
-    { name = maybe "" identity (given "phx-click" bound), fields = phx-values bound })
-  (_, Some link, _) -> go-to now one open (maybe "" identity (given "href" link))
+    { name = option/from "" (given "phx-click" bound), fields = phx-values bound })
+  (_, Some link, _) -> go-to now one open (option/from "" (given "href" link))
   (_, _, Some form) | is-submit button -> submitted now one open all form (Some button)
   _ | has "commandfor" button || has "popovertarget" button || button.name == "summary" -> Done now
   _ -> Impossible (quoted (name-of all button) <> " has no function without a script")
@@ -570,8 +571,8 @@ submitted now one open all form button =
   in case (empty, in-live open (nearest (has "phx-submit") form)) of
     (_ : _, _) -> Impossible ("the form can't be submitted without " <> string/join (map quoted empty) " and ")
     (_, Some bound) -> send now one open (form-answered (form-fields all form)) (Event
-      { name = maybe "" identity (given "phx-submit" bound), fields = concat [phx-values bound, data-given, targets all form None] })
-    _ -> case (led-to open.address (maybe open.address identity (setting "action")), setting "method") of
+      { name = option/from "" (given "phx-submit" bound), fields = concat [phx-values bound, data-given, targets all form None] })
+    _ -> case (led-to open.address (option/from open.address (setting "action")), setting "method") of
       (_, Some "dialog") -> Done now
       (None, _) -> Impossible "the form is submitted to another site"
       (Some address, Some method) | method == "post" || method == "POST" -> load now one
@@ -661,17 +662,17 @@ change now one open before field screen = do
   let
     after = Open { ..open, screen }
     all = elements screen
-    now-field = maybe field identity (find (\each -> each.at == field.at) all)
+    now-field = option/from field (find (\each -> each.at == field.at) all)
   if is-same-choice field now-field then Done (with-person ({ ..one, tab = Showing (Open { ..open, screen = focused field.at open.screen }) }) now)
     else case in-live open (nearest (has "phx-change") now-field) of
     None -> Done (with-person ({ ..one, tab = Showing after }) now)
     Some bound -> do
       let
-        name = maybe "" identity (given "name" now-field)
+        name = option/from "" (given "name" now-field)
         found = append (maybe (field-data now-field) (\form -> form-data all form None) (form-of all now-field))
           (if bound.name == "form" then targets all bound (Some name) else [("_target", name)])
         about = if bound.name == "form" then bound else now-field
-        event = changing bound (maybe "" identity (given "phx-change" bound)) found
+        event = changing bound (option/from "" (given "phx-change" bound)) found
       case lost open of
         Some waiting ->
           let number = length-nat waiting + 1
@@ -735,7 +736,7 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
               again = filter-map (\(form, there, values) ->
                 let about = spot olds form
                 in if any (\one -> one.about == about) waiting then None
-                  else Some (Waiting { about, number = None, event = changing there (maybe "" identity (given "phx-change" there)) values })) (unsent open.screen first)
+                  else Some (Waiting { about, number = None, event = changing there (option/from "" (given "phx-change" there)) values })) (unsent open.screen first)
               coming = append again waiting
               news = elements first
               asked = map (\one -> one.at) (concat-map (fields-for news) coming)

@@ -34,6 +34,7 @@ real application, the orders would be in a [database](databases.md).
 ```cinch title="src/orders.cinch"
 -- Orders for lunch. They're only stored in the state of the open page.
 import algebra/semigroup
+import data/option as option
 import text/scan as scan
 
 import maratus/html
@@ -77,7 +78,7 @@ on-event: Event -> Orders -> [IO, STM] Result Failure (Step Orders)
 on-event event before = do
   who <-? ui/picked people "who" event before.who
   let
-    sent = \name old -> maybe old identity (field name event)
+    sent = \name old -> option/from old (field name event)
     now = Orders { ..before, who, what = sent "what" before.what, note = sent "note" before.note }
   case (event.name, new-order now) of
     ("order", Ok order) -> do

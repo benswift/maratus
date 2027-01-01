@@ -6,6 +6,7 @@
 -- date, a timestamp, or one of several strings.
 import algebra/semigroup
 import data/list (concat, indexed, nub, sort-by)
+import data/option as option
 import data/string as string
 import text/scan as scan
 
@@ -83,7 +84,7 @@ facts-on db files statements = do
     types = concat-map typings tables
     around = Around
       { rules, all, notes = notes-in statements
-      , types = append (map (\(one, holds) -> (maybe "" identity one.typed, holds)) types) [("Bool", Flag), ("Date", Day), ("Timestamp", Moment)] }
+      , types = append (map (\(one, holds) -> (option/from "" one.typed, holds)) types) [("Bool", Flag), ("Date", Day), ("Timestamp", Moment)] }
     source-for = \some -> Source { tables = [], types = map (\(one, _) -> one) types, functions = [], statements = some }
   (bound, wrong) <- bindings db stored (source-for asked)
   let stated = if is-empty misread && is-empty wrong then all-of (map (statement-of around) bound.statements)
@@ -96,7 +97,7 @@ facts-on db files statements = do
         else Err (map (\one -> from-checker (with-name (indexed some) one)) unfit))
   (ready, fields) <-? by-line (both (map (\one other -> (one, other)) stated) computed)
   Ok (Facts
-    { tables = with-calculated fields tables, statements = ready, shape = maybe "" identity migrations.shape, postgres = []
+    { tables = with-calculated fields tables, statements = ready, shape = option/from "" migrations.shape, postgres = []
     , sqlite = map (\one -> Migration { name = one.name, checksum = one.checksum, fingerprint = one.fingerprint, sql = one.sql }) migrations.steps })
 
 -- | Run an action with the database, and convert an error to a problem.
@@ -131,7 +132,7 @@ from-checker one = problem one.place.file one.place.line one.why
 table-of: Grammar -> Schema -> (comments: List (String, List String)) -> (raises: List (String, String)) -> schema/Table -> Checked Table
 table-of rules all comments raises table =
   let
-    said = maybe [] identity
+    said = option/from []
     allowed = case read rules (tokens table.sql) of
       Some (Creates found) -> concat-map conditions found
       _ -> []
@@ -153,11 +154,11 @@ column-of: Schema -> schema/Table -> (allowed: List Expr) -> (comments: List (St
 column-of all table allowed comments column =
   let
     name = table.name <> "." <> column.name
-    texts = if schema/holds column == Some values/Words then maybe [] identity column.value.texts else []
+    texts = if schema/holds column == Some values/Words then option/from [] column.value.texts else []
   in case holds-in all table allowed texts column of
     None -> Err [problem "migrations/sqlite" 0 (name <> " is " <> column.declared <> ". Use INTEGER or TEXT")]
     Some holds -> Ok (Column
-      { name = column.name, holds, is-optional = column.value.null, comment = maybe [] identity (lookup name comments)
+      { name = column.name, holds, is-optional = column.value.null, comment = option/from [] (lookup name comments)
       , has-default = column.numbers-rows || column.generated || column.default /= None, is-generated = column.generated
       , texts = (case holds of
           OneOf _ _ -> texts
@@ -235,7 +236,7 @@ unique-rule: schema/Table -> schema/Index -> Option (String, String)
 unique-rule table index =
   let
     names = filter-map (\part -> part.column) index.parts
-    (_, inside) = span (\one -> not (is-sign "(" one)) (tokens (maybe "" identity index.sql))
+    (_, inside) = span (\one -> not (is-sign "(" one)) (tokens (option/from "" index.sql))
   in if length names == length index.parts then map (\name -> (scan/join "_" (concat [[table.name], names, ["key"]]), name)) (last names)
     -- An index on an expression, whose name is part of the message from SQLite
     else map (\name -> (index.name, name)) (last (mentioned table inside))
@@ -275,7 +276,7 @@ checks-in sql name depth inside words = case words of
     let said = case (last inside, head inside) of
           (Some first, Some final) -> string/slice sql first.start final.end
           _ -> ""
-    in (maybe said identity name, reverse inside) : checks-in sql name 0 [] rest
+    in (option/from said name, reverse inside) : checks-in sql name 0 [] rest
   one : rest | depth > 0 -> checks-in sql name (if is-sign "(" one then depth + 1 else depth) (one : inside) rest
   constraint : one : rest | is-word "CONSTRAINT" constraint -> checks-in sql (Some one.text) 0 [] rest
   check : open : rest | is-word "CHECK" check && is-sign "(" open -> checks-in sql name 1 [] rest
@@ -310,7 +311,7 @@ statement-of around one =
     values-of = \fields -> all-of (map (value-of around wrong) (indexed fields))
     note = find (\its -> its.name == one.name) around.notes
     parts = \sql -> pieces-of sql (filter-map (\field -> field.sql) one.takes)
-    pieces = case (uses-of around one.sql, by-name one.sql (map (\field -> maybe "" identity field.sql) one.gives)) of
+    pieces = case (uses-of around one.sql, by-name one.sql (map (\field -> option/from "" field.sql) one.gives)) of
       (Some uses, Ok sql) -> with-policies wrong (maybe [] (\its -> its.open) note) one.sql uses (parts sql)
       (Some _, Err why) -> Err [wrong why]
       (None, _) -> Err [wrong unsupported]
@@ -324,7 +325,7 @@ unsupported = " contains syntax that isn't supported here, so it can't be checke
 value-of: Around -> (wrong: String -> Problem) -> (Nat, Field) -> Checked Value
 value-of around wrong (at, field) = case held-by around.types field of
   Ok holds -> Ok (Value { name = maybe "" without-sign field.sql, holds, is-optional = field.held.nullable })
-  Err what -> Err [wrong (": " <> maybe ("column " <> string/from-nat (at + 1)) identity field.sql <> what)]
+  Err what -> Err [wrong (": " <> option/from ("column " <> string/from-nat (at + 1)) field.sql <> what)]
 
 -- | The tables in a statement, or `None` if it can't be parsed.
 uses-of: Around -> (sql: String) -> Option (List Use)

@@ -11,6 +11,7 @@ import algebra/semigroup
 import data/bytes as bytes
 import data/bytes/build as build
 import data/json (JBool, JNum, JObjEnd, JStr, Json)
+import data/option as option
 import data/path as path
 import data/result (map-err)
 import data/string as string
@@ -118,7 +119,7 @@ run chrome function values = do
     Err what -> Err what
     Ok found -> case within "exceptionDetails" found of
       Some problem -> Err (maybe (text-in "text" problem) (text-in "description") (within "exception" problem))
-      None -> Ok (maybe JObjEnd identity (map (\result -> maybe JObjEnd identity (within "value" result)) (within "result" found)))
+      None -> Ok (option/from JObjEnd (map (\result -> option/from JObjEnd (within "value" result)) (within "result" found)))
 
 -- | The page as a PDF, with the paper size from its style sheets.
 print: Chrome -> [IO] Result String Bytes
@@ -184,9 +185,9 @@ looked-through chrome messages found = case messages of
     Parsed value _ -> case (within "id" value, text-in "method" value) of
       (Some (JNum 1), _) -> looked-through chrome rest (Some (case within "error" value of
         Some problem -> Err (text-in "message" problem)
-        None -> Ok (maybe JObjEnd identity (within "result" value))))
+        None -> Ok (option/from JObjEnd (within "result" value))))
       (_, "Fetch.requestPaused") -> do
-        give-file chrome (maybe JObjEnd identity (within "params" value))
+        give-file chrome (option/from JObjEnd (within "params" value))
         looked-through chrome rest found
       _ -> looked-through chrome rest found
 
@@ -194,7 +195,7 @@ give-file: Chrome -> Json -> [IO] Unit
 give-file chrome paused = do
   let
     url = maybe "" (text-in "url") (within "request" paused)
-    plain = before "?" (before "#" (maybe "/" identity (without-start site url)))
+    plain = before "?" (before "#" (option/from "/" (without-start site url)))
     name = do
       folder <-? chrome.folder
       address <-? to-option (uri/decode plain)
@@ -203,7 +204,7 @@ give-file chrome paused = do
     Some file -> files/read file
     None -> None)
   let
-    kind = object [("name", JStr "Content-Type"), ("value", JStr (content-type (maybe "" identity name)))]
+    kind = object [("name", JStr "Content-Type"), ("value", JStr (content-type (option/from "" name)))]
     given = case content of
       Some found -> [("responseCode", JNum 200), ("responseHeaders", listed [kind]), ("body", JStr (base64/encode found))]
       None -> [("responseCode", JNum 404)]
@@ -218,7 +219,7 @@ heard child parts = do
   read <- process/child-read child process/Stdout 65536
   case read of
     Ok part | bytes/len part > 0 ->
-      if ends part then filter (\message -> message /= "") (split "\u{0}" (maybe "" identity (string/from-bytes (build/concat (reverse (part : parts))))))
+      if ends part then filter (\message -> message /= "") (split "\u{0}" (option/from "" (string/from-bytes (build/concat (reverse (part : parts))))))
         else heard child (part : parts)
     _ -> []
 

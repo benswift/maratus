@@ -568,7 +568,7 @@ IDs of the linked rows:
 ```cinch
 needs-author: Outcome Publication -> Option (String, String)
 needs-author after =
-  if after.row.state == publication-state.published && is-empty (maybe [] identity (lookup "authors" after.links))
+  if after.row.state == publication-state.published && is-empty (option/from [] (lookup "authors" after.links))
     then Some ("authors", "A published publication has to have at least one author.")
     else None
 ```

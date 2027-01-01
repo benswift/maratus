@@ -5,7 +5,9 @@
 -- on the wrong one. After an action, only the relevant rows are read again, and only those that
 -- this person can see.
 import algebra/semigroup
-import data/list (nub)
+import data/list (length-nat, nub)
+import data/nat as nat
+import data/option as option
 import data/string as string
 import effect/stm (STM)
 
@@ -181,7 +183,7 @@ refreshed db about actor all-counts ids state = do
     else do
       (total, tally) <-? numbers db about actor state.search
       let
-        rows = map (\seen -> maybe seen identity (find (\one -> id-of one == id-of seen) some)) state.rows
+        rows = map (\seen -> option/from seen (find (\one -> id-of one == id-of seen) some)) state.rows
         gone = nub (append lost (filter (\id -> not (elem id there)) state.gone))
       Ok (unless-all-gone (Listing { ..state, rows, gone, total, tally, ticked = filter (\id -> not (elem id gone)) state.ticked }))
 
@@ -203,8 +205,8 @@ for-many about = filter (\one -> one.does /= Adds && is-empty (inputs-of about o
 submitted: Db r -> Resource actor t -> actor -> List (String, String) -> Listing t -> [IO, STM] Result Failure (Step (Listing t))
 submitted db about actor given state =
   let
-    pressed = maybe "" identity (lookup "form.do" given)
-    name = maybe pressed identity (without-start "sure:" pressed)
+    pressed = option/from "" (lookup "form.do" given)
+    name = option/from pressed (without-start "sure:" pressed)
     chosen = chosen-in "rows[]" given
     marked = { ..state, ticked = named-in given state, asks = None, notice = Quiet }
   in case find (\one -> one.name == name) (for-many about) of
@@ -219,32 +221,29 @@ done-with db about doing actor chosen state = do
   some <-? again db about actor (map (\one -> one.id) chosen)
   let
     able = filter (\one -> any (\seen -> id-of seen == number-of one.id && elem doing.name seen.may) some) chosen
-    left-out = wrapping-sub-i64 (count-of chosen) (count-of able)
+    left-out = nat/saturating-sub (length-nat chosen) (length-nat able)
   if is-empty able then stay ({ ..state, notice = Bad "This can't be done with any of them." })
     else do
       outcome <- perform db about doing actor able []
       case outcome of
-        Ok done -> Ok (Step { state = Listing { ..state, ticked = [], notice = Good (done-text doing (count-of able) left-out) }, messages = done.news, next = Stay })
+        Ok done -> Ok (Step { state = Listing { ..state, ticked = [], notice = Good (done-text doing (length-nat able) left-out) }, messages = done.news, next = Stay })
         Err trouble -> do
           -- They may have been changed by another program, in which case there is no message.
           fresh <-? refreshed db about actor False (ids-of chosen) state
-          stay ({ ..fresh, notice = Bad (trouble-text about trouble <> (if count-of able > 1 then " So nothing has been done with the others either." else "")) })
+          stay ({ ..fresh, notice = Bad (trouble-text about trouble <> (if length-nat able > 1 then " So nothing has been done with the others either." else "")) })
 
-done-text: Action actor r -> (done: I64) -> (left-out: I64) -> String
+done-text: Action actor r -> (done: Nat) -> (left-out: Nat) -> String
 done-text doing done left-out = string/concat-all
-  [maybe doing.done identity (without-end "." doing.done), ": ", string/from-i64 done, "."
-  , (if left-out == 0 then "" else string/concat-all [" Left out, because it can't be done with them: ", string/from-i64 left-out, "."])
+  [option/from doing.done (without-end "." doing.done), ": ", string/from-nat done, "."
+  , (if left-out == 0 then "" else string/concat-all [" Left out, because it can't be done with them: ", string/from-nat left-out, "."])
   ]
-
-count-of: List a -> I64
-count-of list = foldl (\count _ -> wrapping-add-i64 count 1) 0 list
 
 -- Rendering
 
 show-listing: Resource actor t -> actor -> Listing t -> Html
 show-listing about actor state = case maybe None (\name -> action-called about name) state.asks of
   Some doing -> question about doing state
-  None -> let pages = maybe 1 identity (checked-div-i64 (wrapping-add-i64 state.total (wrapping-sub-i64 page-size 1)) page-size) in html!{
+  None -> let pages = option/from 1 (checked-div-i64 (wrapping-add-i64 state.total (wrapping-sub-i64 page-size 1)) page-size) in html!{
     <header class="head">
       <h1>{about.many}</h1>
       {adding-links about actor}
@@ -277,7 +276,7 @@ views about state = case used-as Tallied about of
   input : _ ->
     let
       name = input.name
-      chosen = maybe "" identity (lookup name state.search.only)
+      chosen = option/from "" (lookup name state.search.only)
       others = filter (\(other, _) -> other /= name) state.search.only
       options = case input.source of
         In _ (Options all) -> all
@@ -288,7 +287,7 @@ views about state = case used-as Tallied about of
       used = filter (\(_, count) -> count > 0) state.tally
     in if chosen == "" && is-empty (drop 1 used) then html!{}
       else tabs input.label (address chosen)
-        (tab "" "All" all : map (\(option, label) -> tab option label (maybe 0 identity (lookup option state.tally))) options)
+        (tab "" "All" all : map (\(option, label) -> tab option label (option/from 0 (lookup option state.tally))) options)
 
 search-form: Resource actor t -> Listing t -> Html
 search-form about state =
@@ -317,8 +316,8 @@ filter-field: Input actor t -> Listing t -> Html
 filter-field one state =
   let
     name = one.name
-    chosen = maybe "" identity (lookup name state.search.only)
-    given = maybe [] identity (lookup name state.filters)
+    chosen = option/from "" (lookup name state.search.only)
+    given = option/from [] (lookup name state.filters)
     -- There may be a row in the address that this person can't see. In this case, the list is
     -- empty.
     unknown = if chosen == "" || is-some (lookup chosen given) then [] else [(chosen, "one that you can't see")]
@@ -352,11 +351,11 @@ rows-form about state =
 -- | The checkbox for all rows, the number of checked ones, and the actions for them.
 bar: List (Action actor t) -> Listing t -> Html
 bar doable state =
-  let all = not (is-empty state.ticked) && wrapping-add-i64 (count-of state.ticked) (count-of state.gone) >= count-of state.rows
+  let all = not (is-empty state.ticked) && length-nat state.ticked + length-nat state.gone >= length-nat state.rows
   in html!{
     <div class="bar">
       <label><input type="checkbox" name="form.all" value="yes" checked={all} phx-change="all"> All on this page</label>
-      <span class="count" role="status">{count-of state.ticked} chosen</span>
+      <span class="count" role="status">{length-nat state.ticked} chosen</span>
       @for doing in {doable} {<button name="form.do" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>}
     </div>
   }
@@ -403,7 +402,7 @@ question: Resource actor t -> Action actor t -> Listing t -> Html
 question about doing state =
   let chosen = filter (\seen -> elem (id-of seen) state.ticked) state.rows
   in html!{
-    <h1>{doing.label}: {count-of state.ticked} chosen</h1>
+    <h1>{doing.label}: {length-nat state.ticked} chosen</h1>
     {map (\asked -> html!{<p>{asked}</p>}) doing.asks}
     <ul>@for seen in {chosen} {<li>{seen.title}</li>}</ul>
     <form method="post" action={list-address about state.search} phx-submit="act">
