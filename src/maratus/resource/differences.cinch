@@ -1,0 +1,42 @@
+-- The values of a row before and after an action. All functions are pure.
+import data/json (JArrEnd, JNull, JStr, Json)
+import text/json as json
+
+import maratus/data/sql (Cell)
+import maratus/resource (Difference, In, Input, Stamped, Through)
+import maratus/resource/as-json (from-cell, from-ids)
+
+export Values (..), between
+
+-- | The values of a row by column, and the IDs of the linked rows.
+data Values = { cells: List (String, Cell), links: List (String, List I64) }
+
+-- | The inputs with another value than before, where `None` means that there is no row. A value that
+-- is empty both times isn't a difference.
+between: List (Input actor r) -> (before: Option Values) -> (after: Option Values) -> List Difference
+between inputs before after = filter-map (\one ->
+  let
+    was = maybe None (value-of one) before
+    now = maybe None (value-of one) after
+  in if is-blank was && is-blank now || is-same was now then None else Some (Difference { name = one.name, before = was, after = now })) inputs
+
+value-of: Input actor r -> Values -> Option Json
+value-of one values = case one.source of
+  Through link | link.through /= link.to.table -> map from-ids (lookup one.name values.links)
+  In column _ | not column.is-computed && not (elem Stamped one.uses) && not (elem one.name ["id", "version"]) ->
+    map from-cell (lookup one.name values.cells)
+  _ -> None
+
+-- | Whether there is no value, or an empty one.
+is-blank: Option Json -> Bool
+is-blank value = case value of
+  None -> True
+  Some JNull -> True
+  Some JArrEnd -> True
+  Some (JStr text) -> text == ""
+  _ -> False
+
+is-same: Option Json -> Option Json -> Bool
+is-same was now = case (was, now) of
+  (Some old, Some new) -> json/eq old new
+  _ -> False

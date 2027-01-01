@@ -395,8 +395,10 @@ fields of `now`:
 | Field | Contents |
 | --- | --- |
 | `row`, `before` | the row after the action, and before it. `before` is `None` in an action that adds a row |
-| `id` | the ID of the row |
+| `id`, `title` | the ID of the row, and its title |
+| `action` | the name of the action |
 | `actor`, `time` | who performs the action, and when |
+| `differences` | the inputs whose value was changed by the action, with the value before and after it as JSON |
 
 If the result of a step is an error, nothing is saved. Return
 `Err (Rejected "…")` for an error message to the person. Only use the database

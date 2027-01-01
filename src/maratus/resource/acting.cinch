@@ -34,8 +34,9 @@ import maratus/resource (
 import maratus/resource/declared (
   Links, Value, columns-in, links-in, prepared, references, row-id, used-as
 )
+import maratus/resource/differences (Values, between)
 import maratus/resource/reading (
-  meeting, most-links, quoted, referring, seen-with, select, titles, whole-row
+  meeting, most-links, quoted, referring, seen-with, select, titled-row, titles
 )
 import maratus/terminal (log)
 import maratus/words (split, whole-number, without-start)
@@ -143,11 +144,11 @@ add db job = do
   let table = job.about.table
   _ <-? only-seen db job []
   id <-? add-row db table (append job.given job.sets) |> kept job
-  touched <-? link-all db job id job.links
+  linked <-? link-all db job id job.links
   allowed <-? count-rows db table (job.doing.allows job.actor) (is (row-id table) id) |> lifted
   if allowed == 0 then Err (general Refused) else do
-    others <-? check-outcome db job None id
-    Ok (Done { ids = [id], news = news-of job [id] (append touched others) })
+    others <-? check-outcome db job None linked id
+    Ok (Done { ids = [id], news = news-of job [id] (append (touched-by linked) others) })
 
 -- | There is one message for all of the rows.
 with-each: Db r -> Job actor t -> List (Chosen t) -> [IO, STM] Result (Trouble t) (Done t)
@@ -190,9 +191,9 @@ alter db job before = do
   _ <-? only-seen db job before.cells
   changed <-? change-rows db about.table (within job) (concat-map identity [job.given, job.sets, [next]]) (same-version about before) |> kept job
   _ <-? was-there changed
-  touched <-? link-all db job before.id job.links
-  others <-? check-outcome db job (Some before.row) before.id
-  Ok (append touched others)
+  linked <-? link-all db job before.id job.links
+  others <-? check-outcome db job (Some before) linked before.id
+  Ok (append (touched-by linked) others)
 
 -- | The row may have been changed by another program after it was read.
 was-there: (count: I64) -> Result (Trouble r) Unit
@@ -206,29 +207,35 @@ remove db job before = do
   links <-? all-links db (links-in about.inputs) before.id |> lifted
   removed <-? remove-rows db about.table (within job) (same-version about before) |> kept job
   _ <-? was-there removed
-  _ <-? followed db job (Some before.row) before.id before.row
+  _ <-? followed db job (Happened
+    { actor = job.actor, time = job.time, action = job.doing.name, id = before.id, row = before.row, before = Some before.row, title = before.title
+    , differences = between about.inputs (Some (Values { cells = before.cells, links })) None })
   Ok (linked-with about links)
 
 -- | Check the row after the action, run the further steps, and return the rows that it refers to or
 -- is linked with. The checked row may have to be displayed on their pages for the first time, such
 -- as after it's published.
-check-outcome: Db r -> Job actor t -> (before: Option t) -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
-check-outcome db job before id = do
+check-outcome: Db r -> Job actor t -> (before: Option (Seen t)) -> List Relinked -> Id t -> [IO, STM] Result (Trouble t) (List (String, I64))
+check-outcome db job before linked id = do
   let about = job.about
-  after <-? query db (select (whole-row about.table) about.table Everything (is (row-id about.table) id) []) |> lifted
+  after <-? query db (select (titled-row about job.actor) about.table Everything (is (row-id about.table) id) []) |> lifted
   links <-? all-links db (links-in about.inputs) id |> lifted
   case after of
-    [(row, cells)] -> case filter-map (\check -> check (Outcome { row, links })) about.checks of
+    [((row, cells), title)] -> case filter-map (\check -> check (Outcome { row, links })) about.checks of
       [] -> do
-        _ <-? followed db job before id row
+        let
+          old = map (\seen -> Values { cells = seen.cells, links = map (\one -> (one.name, one.before)) linked }) before
+          new = Values { cells, links = map (\one -> (one.name, one.after)) linked }
+        _ <-? followed db job (Happened
+          { actor = job.actor, time = job.time, action = job.doing.name, id, row, before = map (\seen -> seen.row) before, title
+          , differences = between about.inputs old (Some new) })
         Ok (append (referred about cells) (linked-with about links))
       wrong -> Err (general (Invalid wrong))
     _ -> Err (general Missing)
 
 -- | Run the steps that were added with `also`.
-followed: Db r -> Job actor t -> (before: Option t) -> Id t -> t -> [IO, STM] Result (Trouble t) Unit
-followed db job before id row = do
-  let happened = Happened { actor = job.actor, time = job.time, id, row, before }
+followed: Db r -> Job actor t -> Happened actor t -> [IO, STM] Result (Trouble t) Unit
+followed db job happened = do
   _ <-? each-ok (\one -> case one of
     Addition step -> step db happened) job.doing.additions |> kept job
   Ok ()
@@ -263,15 +270,23 @@ referred about cells = filter-map (\(column, to) -> (case lookup column.name cel
   Some (Whole id) -> Some (to.name, id)
   _ -> None)) (references about.inputs)
 
+-- | The IDs of the linked rows before and after the action, for the input with this name. `to` is
+-- the name of their resource.
+data Relinked = { name: String, to: String, before: List I64, after: List I64 }
+
+-- | The rows whose links have changed.
+touched-by: List Relinked -> List (String, I64)
+touched-by linked = concat-map (\one ->
+  if one.before == one.after then []
+    else map (\id -> (one.to, id)) (nub (append (filter (\id -> not (elem id one.after)) one.before) one.after))) linked
+
 -- | Replace the links of a row. Links to rows that this person can't see are kept, at the same
 -- position in the list. Passing the ID of such a row is an error, whether it's linked or not, so
--- that nobody can find out by trying. The result contains the rows whose links have changed.
-link-all: Db r -> Job actor t -> Id t -> List (String, Link actor, List I64) -> [IO, STM] Result (Trouble t) (List (String, I64))
-link-all db job id wanted = do
-  touched <-? each-ok (\(name, link, chosen) -> map (map (\one -> (link.to.name, one))) (relink db job name link id (nub chosen))) wanted
-  Ok (concat-map identity touched)
+-- that nobody can find out by trying.
+link-all: Db r -> Job actor t -> Id t -> List (String, Link actor, List I64) -> [IO, STM] Result (Trouble t) (List Relinked)
+link-all db job id wanted = each-ok (\(name, link, chosen) -> relink db job name link id (nub chosen)) wanted
 
-relink: Db r -> Job actor t -> (name: String) -> Link actor -> Id t -> List I64 -> [IO, STM] Result (Trouble t) (List I64)
+relink: Db r -> Job actor t -> (name: String) -> Link actor -> Id t -> List I64 -> [IO, STM] Result (Trouble t) Relinked
 relink db job name link id chosen = do
   old <-? linked-ids db link id |> lifted
   known <-? titles db link.to job.actor (append chosen old) |> lifted
@@ -280,14 +295,15 @@ relink db job name link id chosen = do
     after = with-hidden 0 old (\one -> elem one visible-ids) chosen
     is-long = \ids -> length-nat ids > most-links
     wrong = \words -> Err (general (Invalid [(name, words)]))
+    done = Relinked { name, to = link.to.name, before = old, after }
   if any (\one -> not (elem one visible-ids)) chosen then wrong "Choose from the list."
     else if is-long after then wrong (string/concat-all ["Choose at most ", string/from-nat most-links, "."])
     else if is-long (filter (\one -> elem one visible-ids) old) then wrong "There are too many entries to change them here."
-    else if after == old then Ok []
+    else if after == old then Ok done
     else do
       _ <-? change db [Say (string/concat-all ["DELETE FROM ", quoted link.through, " WHERE ", quoted link.mine, " = "]), Put (Whole (number-of id))] |> lifted
       _ <-? (if is-empty after then Ok 0 else change db (link-insert link id after)) |> lifted
-      Ok (nub (append (filter (\one -> not (elem one after)) old) after))
+      Ok done
 
 -- | Insert the IDs that weren't displayed at the positions where they were before.
 with-hidden: (at: Nat) -> (old: List I64) -> (shown: I64 -> Bool) -> List I64 -> List I64

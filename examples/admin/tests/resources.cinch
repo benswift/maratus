@@ -7,6 +7,7 @@ import data/time/date (date)
 import data/time/timestamp (from-unix-micros)
 import effect/stm (STM)
 import effect/test (Check, assert, assert-eq)
+import text/json as json
 import text/scan as scan
 
 import maratus/data (
@@ -19,10 +20,10 @@ import maratus/data/table (
 import maratus/each (each, each-ok)
 import maratus/html (html-string)
 import maratus/resource (
-  Action, Failed, Input, Invalid, Markdown, Missing, Problem, Refused, Resource, Section, Seen,
-  Stale, Unaccepted, add, also, back-link, changing, delete, everybody, falling, filtered, ids-text,
-  in-order, input, linked, needed, only-if, only-in, recording, resource, row-version, section,
-  shaped, shown-text, tallied, telling, up-to
+  Action, Difference, Failed, Input, Invalid, Markdown, Missing, Problem, Refused, Resource,
+  Section, Seen, Stale, Unaccepted, add, also, back-link, changing, delete, everybody, falling,
+  filtered, ids-text, in-order, input, linked, needed, only-if, only-in, recording, resource,
+  row-version, section, shaped, shown-text, tallied, telling, up-to
 )
 import maratus/resource/declared (connected, input-called)
 import maratus/resource/look (shown-cell)
@@ -729,6 +730,7 @@ further-steps db cast = do
       add-row db tag-table [give tag.name (maybe "Nobody" (\one -> one.name) now.before <> " is now " <> now.row.name)])
     renaming = changing "edit" "Edit" "Saved." everybody |> recording person.job (\now -> now.actor.name) |> noting |> telling ["tags"]
     doing-it = \doing chosen name -> store/perform db sections people doing cast.edda chosen [("name", name)]
+    reporting = \doing -> doing |> also (\db now -> add-row db tag-table [give tag.name (string/join (now.action : now.title : map differing now.differences) " ")])
   renamed <- doing-it renaming [at a 1] "Step C"
   after <- seen-by db people cast.edda a
   noted <- listed db tags cast.edda ({ ..everything, words = "step a" })
@@ -742,6 +744,10 @@ further-steps db cast = do
   made <- doing-it (add everybody |> recording person.owner-id (\now -> now.actor.id) |> noting) [] "Xanthe"
   gone <- store/perform db sections people (delete everybody |> also (\db now -> add-row db tag-table [give tag.name (now.row.name <> " has left")])) cast.edda [at (first-id made) 1] []
   others <- listed db tags cast.edda ({ ..everything, words = "xanthe" })
+  added <- doing-it (add everybody |> recording person.owner-id (\now -> now.actor.id) |> reporting) [] "Yves"
+  changed <- doing-it (changing "edit" "Edit" "Saved." everybody |> recording person.job (\now -> now.actor.name) |> reporting) [at (first-id added) 1] "Yvonne"
+  removed <- store/perform db sections people (delete everybody |> reporting) cast.edda [at (first-id added) 2] []
+  reported <- listed db tags cast.edda ({ ..everything, words = "yv" })
   [("steps in the transaction of an action",
       [assert-eq "done" "done" (told renamed)
       , assert-eq "a value that depends on the person" "Edda" (maybe "" (\one -> one.row.job) after)
@@ -750,6 +756,9 @@ further-steps db cast = do
       , assert-eq "once for each row" "done" (told twice)
       , assert-eq "a new row, and a deleted one" "2, Nobody is now Xanthe, Xanthe has left" others
       , assert-eq "both are done" "done done" (told made <> " " <> told gone)
+      , assert-eq "the action, the title and the values before and after it" (string/concat-all
+          ["3, delete Yvonne name:\"Yvonne\"> job:\"Edda\"> state:\"draft\"> owner_id:", id-text cast.edda.id, ">, edit Yvonne name:\"Yves\">\"Yvonne\" job:\"\">\"Edda\", new Yves name:>\"Yves\" state:>\"draft\" owner_id:>", id-text cast.edda.id]) reported
+      , assert-eq "all three are done" "done done done" (string/join [told added, told changed, told removed] " ")
       ])
   , ("if a step fails, nothing is saved",
       [assert-eq "the second row" "Step B: invalid : This is already in use." (told same)
@@ -760,6 +769,9 @@ further-steps db cast = do
       , assert-eq "and the steps before are undone" "0" left
       ])
   ]
+
+differing: Difference -> String
+differing one = string/concat-all [one.name, ":", maybe "" json/print one.before, ">", maybe "" json/print one.after]
 
 -- | The calculated fields of the admin: the year of the last publication of a person, the first talk
 -- of an event, and whether a project is running.
