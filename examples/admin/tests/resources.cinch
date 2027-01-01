@@ -9,7 +9,9 @@ import effect/stm (STM)
 import effect/test (Check, assert, assert-eq)
 import text/scan as scan
 
-import maratus/data (Db, Failure, Id, Rejected, explain, query, transaction)
+import maratus/data (
+  Db, Failure, Id, Rejected, explain, id-text, number-of, query, transaction
+)
 import maratus/data/sql (Put, Say, Whole, change)
 import maratus/data/table (Table, add-row, count-rows, give, is, not-null)
 import maratus/each (each, each-ok)
@@ -166,9 +168,6 @@ first-id outcome = case outcome of
   Ok done -> maybe (Id 0) identity (nth 0 done.ids)
   Err _ -> Id 0
 
-number: Id t -> I64
-number (Id value) = value
-
 at: Id t -> I64 -> Chosen t
 at id version = Chosen { id, version }
 
@@ -179,7 +178,7 @@ news-in outcome = case outcome of
   Err _ -> ""
 
 topic: (name: String) -> Id t -> String
-topic name id = name <> ":" <> string/from-i64 (number id)
+topic name id = name <> ":" <> id-text id
 
 topics: List String -> String
 topics all = string/join (sort all) " "
@@ -308,9 +307,9 @@ changing-people db cast = do
   not-theirs <- act db people "edit" cast.eno [at id 3] [("job", "Hacker")]
   by-viewer <- act db people "edit" cast.vera [at id 3] [("job", "Hacker")]
   by-admin <- act db people "edit" cast.ada [at id 3] [("job", "Senior Lecturer")]
-  given-away <- act db people "hand-over" cast.edda [at id 4] [("owner_id", string/from-i64 (number cast.eno.id))]
+  given-away <- act db people "hand-over" cast.edda [at id 4] [("owner_id", id-text cast.eno.id)]
   to-nobody <- act db people "hand-over" cast.ada [at id 4] [("owner_id", "999999")]
-  handed-over <- act db people "hand-over" cast.ada [at id 4] [("owner_id", string/from-i64 (number cast.eno.id))]
+  handed-over <- act db people "hand-over" cast.ada [at id 4] [("owner_id", id-text cast.eno.id)]
   too-late <- act db people "edit" cast.edda [at id 5] [("job", "Mine")]
   theirs <- act db people "edit" cast.eno [at id 5] [("name", "")]
   typed <- act db people "portrait" cast.eno [at id 5] [("portrait", "../../secret")]
@@ -351,7 +350,7 @@ seeing-people db cast = do
   _ <- doing-quietly db people "publish" cast.edda shown
   let
     visible = Search { ..everything, words = "visible" }
-    of-edda = Search { ..visible, only = [("owner_id", string/from-i64 (number cast.edda.id))] }
+    of-edda = Search { ..visible, only = [("owner_id", id-text cast.edda.id)] }
   viewer <- listed db people cast.vera visible
   eno <- listed db people cast.eno visible
   edda <- listed db people cast.edda visible
@@ -487,18 +486,18 @@ linking db cast = do
     paper = [("title", "On loops"), ("kind", "article"), ("year", "2026")]
     authors = \all -> [("authors", ids-text all)]
     names = \seen -> links-in "authors" seen
-  made <- act db publications "new" cast.edda [] (append paper (authors [number b, number a, number b]))
+  made <- act db publications "new" cast.edda [] (append paper (authors [number-of b, number-of a, number-of b]))
   let id = first-id made
   first <- seen-by db publications cast.edda id
   by-person <- seen-by db people cast.edda a
-  strange <- act db publications "edit" cast.edda [at id 1] (authors [number a, number hidden])
+  strange <- act db publications "edit" cast.edda [at id 1] (authors [number-of a, number-of hidden])
   nobody <- act db publications "edit" cast.edda [at id 1] (authors [999999])
-  by-admin <- act db publications "edit" cast.ada [at id 1] (authors [number hidden, number b, number a])
+  by-admin <- act db publications "edit" cast.ada [at id 1] (authors [number-of hidden, number-of b, number-of a])
   for-edda <- seen-by db publications cast.edda id
-  guessed <- act db publications "edit" cast.edda [at id 2] (authors [number b, number a, number hidden])
-  swapped <- act db publications "edit" cast.edda [at id 2] (authors [number a, number b])
+  guessed <- act db publications "edit" cast.edda [at id 2] (authors [number-of b, number-of a, number-of hidden])
+  swapped <- act db publications "edit" cast.edda [at id 2] (authors [number-of a, number-of b])
   for-ada <- seen-by db publications cast.ada id
-  same <- act db publications "edit" cast.edda [at id 3] (authors [number a, number b])
+  same <- act db publications "edit" cast.edda [at id 3] (authors [number-of a, number-of b])
   untouched <- act db publications "edit" cast.edda [at id 4] [("venue", "Somewhere")]
   still <- seen-by db publications cast.ada id
   lonely <- act db publications "new" cast.edda [] (("title", "Without authors") : drop 1 paper)
@@ -508,8 +507,8 @@ linking db cast = do
   emptied <- act db publications "edit" cast.edda [at id 6] (authors [])
   by-viewer <- seen-by db publications cast.vera id
   secret <- act db events "new" cast.eno [] [("title", "Secret"), ("starts_on", "2026-01-01")]
-  gatecrash <- act db talks "new" cast.edda [] [("title", "Guess"), ("event_id", string/from-i64 (number (first-id secret)))]
-  own-talk <- act db talks "new" cast.eno [] [("title", "Keynote"), ("event_id", string/from-i64 (number (first-id secret)))]
+  gatecrash <- act db talks "new" cast.edda [] [("title", "Guess"), ("event_id", id-text (first-id secret))]
+  own-talk <- act db talks "new" cast.eno [] [("title", "Keynote"), ("event_id", id-text (first-id secret))]
   with-talks <- seen-by db events cast.eno (first-id secret)
   [("the authors of a publication are in the given order",
       [assert-eq "done" "done" (told made)
@@ -554,8 +553,8 @@ narrowed-by-links db cast = do
   b <- person-called db cast.edda "Writer B"
   hidden <- person-called db cast.eno "Writer Hidden"
   let
-    by = \title authors -> [("title", title), ("kind", "article"), ("year", "2026"), ("authors", ids-text (map number authors))]
-    only = \names -> Search { ..everything, words = "joint", only = map (\(name, id) -> (name, string/from-i64 (number id))) names }
+    by = \title authors -> [("title", title), ("kind", "article"), ("year", "2026"), ("authors", ids-text (map number-of authors))]
+    only = \names -> Search { ..everything, words = "joint", only = map (\(name, id) -> (name, id-text id)) names }
   one-of-a <- act db publications "new" cast.edda [] (by "Joint 1" [a])
   of-both <- act db publications "new" cast.edda [] (by "Joint 2" [b, a])
   of-hidden <- act db publications "new" cast.ada [] (by "Joint 3" [hidden, b])
@@ -563,7 +562,7 @@ narrowed-by-links db cast = do
   _ <- doing-quietly db publications "publish" cast.ada (first-id of-hidden)
   by-a <- listed db publications cast.edda (only [("authors", a)])
   by-a-and-b <- listed db publications cast.edda (only [("authors", a), ("authors", b)])
-  drafts <- listed db publications cast.edda ({ ..only [], only = [("authors", string/from-i64 (number a)), ("state", "draft")] })
+  drafts <- listed db publications cast.edda ({ ..only [], only = [("authors", id-text a), ("state", "draft")] })
   for-eno <- listed db publications cast.eno (only [("authors", hidden)])
   for-edda <- listed db publications cast.edda (only [("authors", hidden)])
   all-for-edda <- listed db publications cast.edda (only [])
@@ -620,18 +619,18 @@ removing-people db cast = do
   after <- seen-by db people cast.ada id
   next <- person-called db cast.edda "Next"
   author <- person-called db cast.edda "Kept Author"
-  made <- act db publications "new" cast.edda [] [("title", "Tagged"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number author])]
+  made <- act db publications "new" cast.edda [] [("title", "Tagged"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number-of author])]
   kept <- act db people "delete" cast.edda [at author 1] []
   added <- act db tags "new" cast.edda [] [("name", "Sound")]
   again <- act db tags "new" cast.eno [] [("name", "sound")]
   by-editor <- act db tags "delete" cast.edda [at (first-id added) 1] []
-  tagged <- act db publications "edit" cast.edda [at (first-id made) 1] [("tags", ids-text [number (first-id added)])]
+  tagged <- act db publications "edit" cast.edda [at (first-id made) 1] [("tags", ids-text [number-of (first-id added)])]
   untagged <- act db tags "delete" cast.ada [at (first-id added) 1] []
   left <- seen-by db publications cast.edda (first-id made)
   [("a draft can be deleted",
       [assert-eq "done" "done" (told gone)
       , assert-eq "it doesn't exist any more" "nothing" (title-in after)
-      , assert-eq "the ID isn't used again" True (number next > number id)
+      , assert-eq "the ID isn't used again" True (number-of next > number-of id)
       ])
   , ("entries to which others refer can't be deleted", [assert-eq "an author" "Kept Author: invalid : Other entries still refer to this, so it can't be deleted." (told kept)])
   , ("tags",
@@ -653,7 +652,7 @@ own-statement db cast = do
   _ <- doing-quietly db events "publish" cast.eno (first-id made)
   let
     event = first-id made
-    talk = \title day speakers -> [("title", title), ("given_on", day), ("event_id", string/from-i64 (number event)), ("speakers", ids-text (map (\id -> number id) speakers))]
+    talk = \title day speakers -> [("title", title), ("given_on", day), ("event_id", id-text event), ("speakers", ids-text (map (\id -> number-of id) speakers))]
   undated <- act db talks "new" cast.eno [] (talk "Undated" "" [])
   second <- act db talks "new" cast.eno [] (talk "Second" "2026-05-02" [hidden, open])
   first <- act db talks "new" cast.eno [] (talk "First" "2026-05-01" [hidden])
@@ -684,19 +683,19 @@ many-links db cast = do
   few <- act db tags "new" cast.ada [] [("name", "Few")]
   many <- act db tags "new" cast.ada [] [("name", "Many")]
   author <- person-called db cast.edda "Prolific"
-  made <- act db publications "new" cast.edda [] [("title", "Copy"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number author]), ("tags", ids-text [number (first-id few), number (first-id many)])]
-  let original = Put (Whole (number (first-id made)))
+  made <- act db publications "new" cast.edda [] [("title", "Copy"), ("kind", "book"), ("year", "2020"), ("authors", ids-text [number-of author]), ("tags", ids-text [number-of (first-id few), number-of (first-id many)])]
+  let original = Put (Whole (number-of (first-id made)))
   copied <- transaction db (\_ -> each-ok (change db)
     [[Say "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 229) INSERT INTO publication (owner_id, state, title, kind, year, changed_at) SELECT owner_id, 'published', 'Copy ' || i, kind, year, changed_at FROM n CROSS JOIN publication WHERE id = ", original]
-    , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT id, ", Put (Whole (number (first-id many))), Say " FROM publication WHERE title LIKE 'Copy %'"]
+    , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT id, ", Put (Whole (number-of (first-id many))), Say " FROM publication WHERE title LIKE 'Copy %'"]
     , [Say "INSERT INTO tag (name) SELECT 'Tag ' || id FROM publication WHERE title LIKE 'Copy %'"]
     , [Say "INSERT INTO publication_tag (publication_id, tag_id) SELECT ", original, Say ", id FROM tag WHERE name LIKE 'Tag %'"]
     ])
   in-list <- find-rows db tags cast.edda ({ ..everything, words = "many" })
   for-edda <- one db tags cast.edda (first-id many)
   for-vera <- one db tags cast.vera (first-id many)
-  all-of-them <- find-rows db publications cast.vera ({ ..everything, only = [("tags", string/from-i64 (number (first-id many)))] })
-  replaced <- act db publications "edit" cast.edda [at (first-id made) 1] [("tags", ids-text [number (first-id few)])]
+  all-of-them <- find-rows db publications cast.vera ({ ..everything, only = [("tags", id-text (first-id many))] })
+  replaced <- act db publications "edit" cast.edda [at (first-id made) 1] [("tags", ids-text [number-of (first-id few)])]
   renamed <- act db publications "edit" cast.edda [at (first-id made) 1] [("title", "Copy 0")]
   [("links with many rows",
       [assert-eq "there are many" "" (either explain (\_ -> "") copied)
