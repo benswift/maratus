@@ -62,9 +62,9 @@ const handy = (page, address, { click } = page) => Object.assign(page, {
    */
   signInWithPasskey: () => page.click(withPasskey).catch(() => {}),
   async signIn(password) {
-    await page.fill("#email", "admin@example.org");
-    await page.fill("#password", password);
-    await page.click(".edit button");
+    await page.fill("#f-email", "admin@example.org");
+    await page.fill("#f-password", password);
+    await page.click('form[action="/sign-in"] .buttons button');
   },
   /** The errors in the console of the page, apart from responses with these statuses. */
   complaints: (...expected) => page.problems.filter((one) => !expected.some((status) => one.includes(`status of ${status} `))),
@@ -122,7 +122,7 @@ async function device(page) {
 async function withoutScript(browser, address) {
   const page = handy(await browser.open(address + "/sign-in"), address);
   const seen = () => page.run(() => [
-    Math.round(document.querySelector("#password").getBoundingClientRect().y),
+    Math.round(document.querySelector("#f-password").getBoundingClientRect().y),
     ...["form[data-passkey]", ".shows"].map((selector) => document.querySelector(selector)).map((one) => one.checkVisibility({ visibilityProperty: true })),
   ].join());
   const usual = await seen(), [at] = usual.split(",");
@@ -259,7 +259,7 @@ async function withPassword(browser, address, link) {
   check("the button for passkeys", await page.run(() => document.querySelector("form[data-passkey]").checkVisibility({ visibilityProperty: true })));
   await page.signIn("five other words, and a comma");
   await page.says(".notice", "The email address or the password isn't right.");
-  check("the address is still in the field", await page.run(() => document.querySelector("#email").value), "admin@example.org");
+  check("the address is still in the field", await page.run(() => document.querySelector("#f-email").value), "admin@example.org");
   await page.signIn(words);
   await page.arrives("/");
   check("a password", await page.count(".dishes button"), 3);

@@ -77,7 +77,7 @@ const edda = browser();
   for (const called of ["", "ada", "ada atproto", "ada.local", "ada.example", "-a.org", "a..org", "127.0.0.1", "ada.org/x", "ada.org:80", "ada@atproto.org", "a.org?x", `${"a".repeat(64)}.org`])
     check(`“${called.slice(0, 20)}”`, short(await begin(browser(), called)), "422 This isn't a complete handle. It has at least one dot, as in ada.bsky.social.");
   check("a handle that doesn't exist", short(await begin(edda, "nobody.atproto.org")), notFound("nobody.atproto.org"));
-  check("the handle is still in the form", (await wait(edda)).text, /name="called" value="nobody\.atproto\.org"/);
+  check("the handle is still in the form", (await wait(edda)).text, /value="nobody\.atproto\.org" id="f-called"/);
 }
 
 // An account that hasn't been added, and adding it

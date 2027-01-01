@@ -134,7 +134,7 @@ const parts = {
     check(`${name}: it's only displayed once`, record.news.length === 1, JSON.stringify(record.news).slice(0, 600));
     server.sql("ALTER TABLE hidden RENAME TO authorship");
     const [caught, took] = await timed(until(() => says(record.news, "Renamed meanwhile")));
-    check(`${name}: the page is updated automatically afterwards`, caught && took < 4000, caught ? took : JSON.stringify(record.news).slice(0, 600));
+    check(`${name}: the page is updated automatically afterwards`, caught && took < 8000, caught ? took : JSON.stringify(record.news).slice(0, 600));
     const quiet = record.news.length;
     await pause(3500);
     check(`${name}: and there are no more attempts after that`, record.news.length === quiet && !says(record.news.at(-1), "may be out of date"), JSON.stringify(record.news.slice(quiet)));

@@ -25,13 +25,12 @@ import maratus/resource/addresses (list-address, new-address, row-address)
 import maratus/resource/declared (
   can-narrow, inputs-of, links-in, references, shown-to, target-of, title-input, used-as
 )
-import maratus/resource/look (
-  Bad, Good, Notice, Quiet, notice-part, option-list, shown-cell, titled
-)
+import maratus/resource/look (option-list, shown-cell)
 import maratus/resource/reading (
   Search, again, choices, find-rows, numbers, order-of, page-size, titles
 )
 import maratus/resource/visit (trouble-text)
+import maratus/ui (Bad, Good, Notice, Quiet, notice, page-links, tabs, titled)
 import maratus/words (whole-number, with-article, without-end, without-start)
 
 export Listing (..), listing, submitted
@@ -67,7 +66,7 @@ listing db about search notice actor = View
   , news = \news state -> heard db about actor news state
   , topics = \_ -> about.name : others about
   , title = \state -> titled state.notice about.many
-  , show = \state -> html!{<div class="page">{show-listing (shown-to actor about) actor state}</div>}
+  , show = \state -> html!{<div class="page" phx-hook="maratus-page">{show-listing (shown-to actor about) actor state}</div>}
   }
 
 -- | The other resources with rows that are displayed here or that are used in a calculated field.
@@ -245,17 +244,17 @@ count-of list = foldl (\count _ -> wrapping-add-i64 count 1) 0 list
 show-listing: Resource actor t -> actor -> Listing t -> Html
 show-listing about actor state = case maybe None (\name -> action-called about name) state.asks of
   Some doing -> question about doing state
-  None -> html!{
+  None -> let pages = maybe 1 identity (checked-div-i64 (wrapping-add-i64 state.total (wrapping-sub-i64 page-size 1)) page-size) in html!{
     <header class="head">
       <h1>{about.many}</h1>
       {adding-links about actor}
     </header>
-    {notice-part state.notice}
-    {tabs about state}
+    {notice state.notice}
+    {views about state}
     {search-form about state}
     @if {state.total /= state.found} {{moved about state}}
     {rows-form about state}
-    {page-links about state}
+    {page-links state.search.page pages (\page -> list-address about ({ ..state.search, page }))}
   }
 
 adding-links: Resource actor t -> actor -> Html
@@ -272,8 +271,8 @@ moved about state = html!{<p class="notice">The list has changed since you opene
 
 -- | The number of rows for each option, as links for filtering the list. If no option is chosen and
 -- all rows have the same one, there are no links.
-tabs: Resource actor t -> Listing t -> Html
-tabs about state = case used-as Tallied about of
+views: Resource actor t -> Listing t -> Html
+views about state = case used-as Tallied about of
   [] -> html!{}
   input : _ ->
     let
@@ -284,22 +283,12 @@ tabs about state = case used-as Tallied about of
         In _ (Options all) -> all
         _ -> []
       all = foldl (\sum (_, count) -> wrapping-add-i64 sum count) 0 state.tally
-      tab = \option label count -> html!{<li>{link-to-list about ({ ..state.search, only = append others (if option == "" then [] else [(name, option)]), page = 1 }) (option == chosen) label} <span class="count">{count}</span></li>}
+      address = \option -> list-address about ({ ..state.search, only = append others (if option == "" then [] else [(name, option)]), page = 1 })
+      tab = \option label count -> (html!{{label} <span class="count">{count}</span>}, address option)
       used = filter (\(_, count) -> count > 0) state.tally
     in if chosen == "" && is-empty (drop 1 used) then html!{}
-      else html!{
-        <nav class="tabs" aria-labelledby="tabs-name">
-          <span class="name" id="tabs-name">{input.label}</span>
-          <ul role="list">
-            {tab "" "All" all}
-            @for (option, label) in {options} {{tab option label (maybe 0 identity (lookup option state.tally))}}
-          </ul>
-        </nav>
-      }
-
-link-to-list: Resource actor t -> Search -> (is-here: Bool) -> (label: String) -> Html
-link-to-list about search is-here label =
-  html!{<a href={list-address about search} aria-current={if is-here then Some "true" else None}>{label}</a>}
+      else tabs input.label (address chosen)
+        (tab "" "All" all : map (\(option, label) -> tab option label (maybe 0 identity (lookup option state.tally))) options)
 
 search-form: Resource actor t -> Listing t -> Html
 search-form about state =
@@ -313,7 +302,7 @@ search-form about state =
     <search>
       <form class="search" method="get" action={"/" <> about.name}>
         @for (name, text) in {kept} {<input type="hidden" name={name} value={text}>}
-        <label class="name" for="search-q">Search</label>
+        <label for="search-q">Search</label>
         <div class="value">
           <input type="search" id="search-q" name="q" value={search.words}>
           {map (\one -> filter-field one state) (filters about)}
@@ -407,21 +396,6 @@ table-row about can-tick state seen =
         <th scope="row"><a href={row-address about.name id}>{seen.title}</a></th>
         @for one in {columns about} {<td data-label={one.label}>{shown-cell about.name one seen}</td>}
       </tr>
-    }
-
-page-links: Resource actor t -> Listing t -> Html
-page-links about state =
-  let
-    search = state.search
-    pages = maybe 1 identity (checked-div-i64 (wrapping-add-i64 state.total (wrapping-sub-i64 page-size 1)) page-size)
-    to = \page label -> html!{<a href={list-address about ({ ..search, page })}>{label}</a>}
-  in if pages <= 1 && search.page == 1 then html!{}
-    else html!{
-      <nav class="pages" aria-label="Pages">
-        @if {search.page > 1} {{to (wrapping-sub-i64 search.page 1) "Previous page"}}
-        <span>Page {search.page} of {pages}</span>
-        @if {search.page < pages} {{to (wrapping-add-i64 search.page 1) "Next page"}}
-      </nav>
     }
 
 -- | The confirmation for an action, with the rows on which it's performed.

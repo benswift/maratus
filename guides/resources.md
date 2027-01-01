@@ -318,10 +318,11 @@ loans = Resource
 ```
 
 The table to which `loan.book-id` refers is known from the migration. In a form,
-people choose one of the books that they can see, and elsewhere the title of the
-book is displayed as a link to its page. For every reference, there has to be a
-resource with the other table in `sections`. If the rows of that table shouldn't
-have pages, set `has-pages = False` there. Only their titles are displayed then.
+people choose one of the books that they can see. If there are more than 50, they
+can search for it in the same field. Elsewhere, the title of the book is
+displayed as a link to its page. For every reference, there has to be a resource
+with the other table in `sections`. If the rows of that table shouldn't have
+pages, set `has-pages = False` there. Only their titles are displayed then.
 
 With `back-link "Loans"`, a list with this label is added to the page of each
 book. People can also filter the loans by a book, as in `/loans?book_id=12`.
@@ -608,10 +609,12 @@ messages are sent for your own statements. The topic for a single book, as on
 the page of that book, is `topic-of "books" id`.
 
 `visited` and the other functions for custom pages are in
-[maratus/resource/pages](../src/maratus/resource/pages.cinch): `notice-part` for
-the result of an action, `trouble-text` for the reason why an action failed,
-`shown-references` for a list of links to rows, and `row-address` for the
-address of a row.
+[maratus/resource/pages](../src/maratus/resource/pages.cinch): `trouble-text`
+for the reason why an action failed, `shown-references` for a list of links to
+rows, and `row-address` for the address of a row. The fields, tabs and messages
+of the generated pages are components of
+[maratus/ui](../src/maratus/ui.cinch), which you can also use in pages of your
+own.
 
 ## Performing actions from code
 

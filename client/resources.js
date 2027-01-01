@@ -18,7 +18,7 @@
   // The address contains the name of the action that was just performed, as in `?did=edit`. It's
   // removed after the message has been displayed, so that the message isn't displayed again after a
   // reload.
-  hooks["maratus-notices"] = {
+  hooks["maratus-page"] = {
     reconnected() {
       const address = new URL(location.href);
       if (!address.searchParams.has("did")) return;

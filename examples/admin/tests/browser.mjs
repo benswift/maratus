@@ -43,7 +43,8 @@ const handy = (browser, server, page, close = page.close) => Object.assign(page,
    * in the other functions here before a page is left or a button is pressed.
    */
   async agrees() {
-    const wrong = await page.differences();
+    // The select field in a combo box is hidden from screen readers by the script.
+    const wrong = (await page.differences()).filter((one) => !/select: (tabindex|aria-hidden) is/.test(one));
     if (wrong.length) throw new Error(`${await page.run(() => location.href)} isn't what the server sent:\n${wrong.slice(0, 5).join("\n")}`);
   },
   async visit(path) {
@@ -77,6 +78,12 @@ const handy = (browser, server, page, close = page.close) => Object.assign(page,
     field.selectedIndex = at;
     field.dispatchEvent(new Event("input", { bubbles: true }));
   }, selector, label),
+  /** Choose an option of a combo box by typing its label. */
+  async pick(selector, label) {
+    await page.run((selector) => document.querySelector(selector).closest("combo-box").querySelector("[role=combobox]").focus(), selector);
+    await page.type(label);
+    await page.press("Enter");
+  },
   /** Press the first button with a label that starts like this. */
   async push(label) {
     await page.agrees();
@@ -222,8 +229,7 @@ const parts = {
     const shown = () => edda.run(() => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join());
     const before = saved(), hidden = await eno.run(() => document.querySelector("h1").textContent);
     const added = await edda.run(() => [...document.querySelector("#f-authors-add").options].at(-1).label);
-    await edda.choose("#f-authors-add", added);
-    await edda.click('button[value="add:authors"]');
+    await edda.pick("#f-authors-add", added);
     await edda.says("#f-authors ol", added);
     await eno.push("Back to draft");
     await edda.until((hidden) => !document.querySelector("#f-authors").textContent.includes(hidden), { given: [hidden] });
@@ -235,7 +241,7 @@ const parts = {
     await eno.says(".notices", "Published.");
     await edda.visit(`/publications/${paper}/edit`);
     await edda.click("#f-authors li:last-child button[value^='drop:']");
-    await edda.until((before) => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join() === before && document.activeElement.id === "f-authors-add", { given: [before] });
+    await edda.until((before) => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).join() === before && document.activeElement.closest("combo-box")?.contains(document.querySelector("#f-authors-add")), { given: [before] });
     await edda.save();
     await Promise.all([edda.close(), eno.close()]);
   },
@@ -480,8 +486,7 @@ const parts = {
     await edda.fill("#f-year", "2026");
     const authors = await edda.run(() => [...document.querySelector("#f-authors-add").options].slice(2, 5).map((one) => one.label));
     for (const author of authors) {
-      await edda.choose("#f-authors-add", author);
-      await edda.click('button[value="add:authors"]');
+      await edda.pick("#f-authors-add", author);
       await edda.says("#f-authors ol", author);
     }
     await edda.click("button.main");
@@ -577,8 +582,7 @@ const parts = {
     const [edda, eno, vera] = await Promise.all([person(browser, server, 2), person(browser, server, 3), person(browser, server, 1)]);
     const add = async (page, path, link, title, id) => {
       await page.visit(path);
-      await page.choose(`#f-${link}-add`, title);
-      await page.click(`button[value="add:${link}"]`);
+      await page.pick(`#f-${link}-add`, title);
       await page.until((selector) => document.querySelector(selector), { given: [`#f-${link}-${id}`] });
       await page.save();
     };
@@ -597,6 +601,60 @@ const parts = {
     await vera.says("#row-3", "Nadia Petrova");
     check(`${name}: the speaker is displayed in the list once their entry is published`, true);
     await Promise.all([edda.close(), eno.close(), vera.close()]);
+  },
+
+  async "more choices than are listed"(browser, server, name) {
+    const many = (start) => `SELECT 3, 'published', '${start} ' || (one.id * 100 + other.id), one.changed_at FROM person one CROSS JOIN person other WHERE one.id <= 3 AND other.id <= 20`;
+    server.sql(`INSERT INTO person (owner_id, state, name, changed_at) ${many("Reader")}`);
+    server.sql(`INSERT INTO event (owner_id, state, title, changed_at, starts_on) ${many("Seminar").replace(" FROM", ", '2027-03-01' FROM")}`);
+    const [edda, eno, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 3), person(browser, server, 4)]);
+    await edda.visit("/publications/4/edit");
+    const last = await edda.run(() => [...document.querySelector("#f-authors-add").options].at(-1).label);
+    check(`${name}: the number of choices is limited`, last === "Only the first 50 are listed.", last);
+    const plain = (page) => page.run(() => [...document.querySelectorAll("#f-authors combo-box :is([type=search], button)")].map((one) => one.checkVisibility()).join());
+    check(`${name}: the search field and the buttons for browsers without scripts aren't displayed`, await plain(edda) === "false,false,false", await plain(edda));
+    const names = (page) => page.run(() => [...document.querySelectorAll("#f-authors li > span")].map((one) => one.textContent).slice(-2).join());
+    for (const one of ["Reader 320", "Reader 215"]) {
+      // Enter is pressed before the server has responded to the search.
+      await edda.pick("#f-authors-add", one.toLowerCase());
+      await edda.says("#f-authors ol", one);
+    }
+    check(`${name}: rows are added that are only found by a search`, await names(edda) === "Reader 320,Reader 215", await names(edda));
+    await edda.save();
+    check(`${name}: and saved`, (await edda.run(() => document.querySelector("main").innerText)).includes("Reader 320\nReader 215"));
+
+    await eno.visit("/talks/3/edit");
+    const event = () => eno.run(() => {
+      const select = document.querySelector("#f-event_id");
+      return [select.closest("combo-box").querySelector("[role=combobox]").value, select.selectedOptions[0].label, select.options.length].join();
+    });
+    await eno.pick("#f-event_id", "seminar 320");
+    // An empty option, the chosen one, the first 50, and the text about the others
+    const wanted = "Seminar 320,Seminar 320,53";
+    await eno.until(() => {
+      const { options, selectedOptions } = document.querySelector("#f-event_id");
+      return options.length === 53 && selectedOptions[0].label === "Seminar 320";
+    });
+    check(`${name}: a row is chosen that is only found by a search`, await event() === wanted, await event());
+    await ada.visit("/talks/3/edit");
+    await ada.fill("#f-title", "Renamed by Ada");
+    await ada.save();
+    await eno.until(() => document.querySelector("#f-title").value === "Renamed by Ada");
+    check(`${name}: it's still chosen after an update`, await event() === wanted, await event());
+    await eno.save();
+    await eno.says("main", "Seminar 320");
+    check(`${name}: and also saved`, true);
+    if (!isFirefox) {
+      await edda.send("Emulation.setScriptExecutionDisabled", { value: true });
+      await edda.navigate(`${server.address}/publications/5/edit`);
+      await edda.until(() => location.pathname === "/publications/5/edit" && document.readyState === "complete");
+      check(`${name}: without scripts, they are`, await plain(edda) === "true,true,true", await plain(edda));
+      await edda.send("Emulation.setScriptExecutionDisabled", { value: false });
+    }
+    for (const table of ["authorship WHERE person_id IN (SELECT id FROM person WHERE name LIKE 'Reader %')", "person WHERE name LIKE 'Reader %'"]) server.sql(`DELETE FROM ${table}`);
+    server.sql("UPDATE talk SET event_id = NULL WHERE id = 3");
+    server.sql("DELETE FROM event WHERE title LIKE 'Seminar %'");
+    await Promise.all([edda.close(), eno.close(), ada.close()]);
   },
 
   async "the programme"(browser, server, name) {
@@ -706,20 +764,20 @@ const parts = {
     await edda.click('a[href="/people/6/portrait"]');
     await edda.until(() => location.pathname === "/people/6/portrait");
     await edda.until(connected);
-    await edda.attach("#f-file", big);
-    const said = await edda.run(() => document.querySelector("#f-file").validationMessage);
+    await edda.attach("#f-portrait", big);
+    const said = await edda.run(() => document.querySelector("#f-portrait").validationMessage);
     await edda.push("Save");
     await pause(200);
     check(`${name}: a file with too many bytes isn't sent`, said === "The size of this file is 2.1 MB, and the maximum is 2 MB." && server.uploads().length === 0, said);
 
-    await edda.attach("#f-file", small);
-    await edda.run(() => { window.input = document.querySelector("#f-file"); });
+    await edda.attach("#f-portrait", small);
+    await edda.run(() => { window.input = document.querySelector("#f-portrait"); });
     const version = await edda.run(value, "[name='form.version']");
     await ada.visit("/people/6/edit");
     await ada.fill("#f-name", "Renamed meanwhile");
     await ada.save();
     await edda.says("h1", "Portrait of Renamed meanwhile");
-    check(`${name}: a file is still selected after somebody else has changed the person`, await edda.run(() => input === document.querySelector("#f-file") && input.files[0].name.startsWith("small-")) && await edda.run(value, "[name='form.version']") === String(Number(version) + 1));
+    check(`${name}: a file is still selected after somebody else has changed the person`, await edda.run(() => input === document.querySelector("#f-portrait") && input.files[0].name.startsWith("small-")) && await edda.run(value, "[name='form.version']") === String(Number(version) + 1));
     await edda.save();
     await edda.until(() => document.querySelector(".picture")?.naturalWidth === 60);
     check(`${name}: the picture is displayed on the page of the person`, await edda.run(() => document.querySelector(".picture").alt === "Renamed meanwhile"));

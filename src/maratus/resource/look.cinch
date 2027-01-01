@@ -25,38 +25,12 @@ import maratus/resource/form (
   Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, checksum, press-text, theirs-in
 )
 import maratus/times (from-utc, shown-time, time-zone)
+import maratus/ui (Choice, Control, Field, Group, Kind, Line)
+import maratus/ui as ui
 
-export Notice (..), notice-part, titled
 export shown-cell, shown-references, reference-list, pages-of
 export differences
-export Offer (..), no-offer, field-part, field-id, first-button, option-list
-
--- Notices
-
--- | A message on a page after an action.
-data Notice
-  | Quiet
-  | Good String
-  | Bad String
-
--- | The element also exists if there is no message, because a live region may not be announced by
--- screen readers if it's added together with its text.
-notice-part: Notice -> Html
-notice-part notice = html!{<div class="notices" role="status" phx-hook="maratus-notices">{notice-text notice}</div>}
-
-notice-text: Notice -> Html
-notice-text notice = case notice of
-  Quiet -> html!{}
-  Good text -> html!{<p class="notice good">{text}</p>}
-  Bad text -> html!{<p class="notice bad"><span class="unseen">Problem: </span>{text}</p>}
-
--- | The title of a page, preceded by the message. Screen readers read the title when a page is
--- opened, but don't announce a message that is part of the page from the start.
-titled: Notice -> (title: String) -> String
-titled notice title = case notice of
-  Quiet -> title
-  Good text -> string/concat-all [text, " ", title]
-  Bad text -> string/concat-all ["Problem: ", text, " ", title]
+export Offer (..), no-offer, most-choices, field-part, first-button, option-list
 
 -- Values
 
@@ -221,64 +195,54 @@ first-button = html!{<button class="unseen" name="form.do" value="save" tabindex
 
 -- | A field with its label, help text and error, or the rows of a link. `preview` is the rendered
 -- Markdown if the preview is open. `is-next` is whether the field is focused after the response.
-field-part: Input actor r -> Entry -> Offer -> (preview: Option Html) -> (is-next: Bool) -> Html
+field-part: Input actor r -> Entry -> Offer -> (preview: Option Html) -> (is-next: Bool) -> Field
 field-part about entry offer preview is-next =
   let
-    name = entry.name
-    shared = attributes about entry (is-next && is-none (theirs-in entry))
-    more = after-field about entry offer is-next
-  in case about.source of
-    Through link -> picks-part about link entry offer is-next
-    In _ Tick -> html!{
-      <div class="field tick">
-        <div class="name">{label-of about}{help-of about}</div>
-        <div class="value">
-          <input type="hidden" name={name} value="no">
-          <input type="checkbox" value="yes" checked={entry.typed == "yes"} {shared}>{started entry}
-          {more}
-        </div>
-      </div>
-    }
-    In _ Markdown -> html!{
-      <div class="field wide">
-        <div class="name">{label-of about}{help-of about}</div>
-        <div class="value">
-          {editor entry shared}{started entry}
-          {more}
-          {press-button (Show name) (if is-some preview then "Hide the preview" else "Preview") ("of " <> about.label)}
-          {map (\content -> html!{<div class="preview">{content}</div>}) preview}
-        </div>
-      </div>
-    }
-    _ -> html!{
-      <div class="field">
-        <div class="name">{label-of about}{help-of about}</div>
-        <div class="value">
-          {control about entry offer shared}
-          {more}
-        </div>
-      </div>
+    id = field-id entry.name
+    theirs = theirs-in entry
+    -- If there is another value to choose from, the button for it is focused.
+    is-here = is-next && is-none theirs
+    (base, zone, after) = case about.source of
+      Through _ -> (html!{}, None, html!{})
+      In _ Clock -> (started entry, Some (id <> "-zone"), html!{})
+      In _ Markdown -> (started entry, None, preview-part about preview)
+      _ -> (started entry, None, html!{})
+  in Field
+    { ..ui/field about.label entry.name entry.typed
+    , kind = kind-of about entry offer is-here
+    , hint = about.help
+    , problem = entry.problem
+    , is-needed = about.is-needed
+    , attributes = [html-attr "autofocus" is-here, html-attr "inputmode" (if is-number about then Some "numeric" else None)]
+    , more = html!{{base}{map (\value -> theirs-of about.label entry (read-out about offer value) is-next) theirs}{after}}
+    , described-by = cat-options [map (\_ -> id <> "-theirs") theirs, zone]
     }
 
--- | The checksum of the value on which the input is based. It has to be directly next to the field,
--- so that the client script doesn't update it while there is a change in the field to which the
--- server hasn't responded.
+is-number: Input actor r -> Bool
+is-number about = case about.source of
+  In _ Number -> True
+  _ -> False
+
+-- | The element for entering or selecting the value.
+kind-of: Input actor r -> Entry -> Offer -> (is-next: Bool) -> Kind
+kind-of about entry offer is-next = case about.source of
+  Through link -> Group (picks-part link entry offer is-next)
+  -- If the box isn't checked, only the hidden field is sent.
+  In _ Tick -> Control (\shared -> html!{<input type="hidden" name={entry.name} value="no"><input type="checkbox" value="yes" checked={entry.typed == "yes"} {shared}>})
+  In _ Lines -> ui/Lines
+  In _ Markdown -> Control (editor entry)
+  In _ Email -> Line "email"
+  In _ Calendar -> Line "date"
+  In _ Clock -> Control (\shared -> html!{<input type="datetime-local" step="any" phx-utc value={entry.typed} {shared}> <span class="quiet" id={field-id entry.name <> "-zone"}>{time-zone}</span>})
+  In _ (Options options) -> Choice (append (others about entry options) options)
+  In _ (Refers to) -> reference-field about entry to offer
+  _ -> Line "text"
+
+-- | The checksum of the value on which the input is based. It has to be in the same element as the
+-- field, so that the client script doesn't update it while there is a change in the field to which
+-- the server hasn't responded.
 started: Entry -> Html
 started entry = html!{<input type="hidden" name={"form.was." <> entry.name} value={entry.base}>}
-
-label-of: Input actor r -> Html
-label-of about = html!{<label for={field-id about.name}>{about.label}@if {about.is-needed} { <span class="needed">required</span>}</label>}
-
-help-of: Input actor r -> Html
-help-of about = html!{{map (\help -> html!{<p class="help" id={field-id about.name <> "-help"}>{help}</p>}) about.help}}
-
--- | The elements after a field: its error, and the value that was saved by others.
-after-field: Input actor r -> Entry -> Offer -> (is-next: Bool) -> Html
-after-field about entry offer is-next =
-  html!{{problem-of entry}{map (\theirs -> theirs-of about.label entry (read-out about offer theirs) is-next) (theirs-in entry)}}
-
-problem-of: Entry -> Html
-problem-of entry = html!{{map (\why -> html!{<p class="problem" id={field-id entry.name <> "-problem"}><span class="unseen">Problem: </span>{why}</p>}) entry.problem}}
 
 theirs-of: (label: String) -> Entry -> (theirs: Option Html) -> (is-next: Bool) -> Html
 theirs-of label entry theirs is-next = html!{
@@ -306,75 +270,25 @@ read-out about offer text =
     Through _ -> shown (titles-of offer text)
 
 titles-of: Offer -> (ids: String) -> String
-titles-of offer text = string/join (map (\id -> maybe "one that you can't see" identity (lookup id offer.names)) (ids-in text)) ", "
+titles-of offer text = string/join (map (title-in offer) (ids-in text)) ", "
 
--- | The attributes for all kinds of fields, including the IDs of the elements that describe it, and
--- whether there is an error.
-attributes: Input actor r -> Entry -> (is-next: Bool) -> List HtmlAttr
-attributes about entry is-next =
-  let
-    id = field-id entry.name
-    by = concat-map identity
-      [ (if is-some about.help then [id <> "-help"] else [])
-      , (if is-some entry.problem then [id <> "-problem"] else [])
-      , (if is-some (theirs-in entry) then [id <> "-theirs"] else [])
-      , (case about.source of
-          In _ Clock -> [id <> "-zone"]
-          _ -> [])
-      ]
-  in
-    [ html-attr "id" id
-    , html-attr "name" entry.name
-    , html-attr "required" about.is-needed
-    , html-attr "autofocus" is-next
-    , html-attr "aria-describedby" (if is-empty by then None else Some (string/join by " "))
-    , html-attr "aria-invalid" (map (\_ -> "true") entry.problem)
-    ]
+title-in: Offer -> (id: I64) -> String
+title-in offer id = maybe hidden-row identity (lookup id offer.names)
 
--- | A field for entering or selecting a value. A field with a search is in a separate element,
--- because the search words aren't a change of the value.
-control: Input actor r -> Entry -> Offer -> List HtmlAttr -> Html
-control about entry offer shared =
-  let line = \kind digits -> html!{<input type={kind} inputmode={if digits then Some "numeric" else None} value={entry.typed} {shared}>{started entry}}
-  in case about.source of
-    In _ Lines -> html!{<textarea rows="5" {shared}>{"\n" <> entry.typed}</textarea>{started entry}}
-    In _ Email -> line "email" False
-    In _ Number -> line "text" True
-    In _ Calendar -> line "date" False
-    In _ Clock -> html!{<input type="datetime-local" step="any" phx-utc value={entry.typed} {shared}>{started entry} <span class="quiet" id={field-id entry.name <> "-zone"}>{time-zone}</span>}
-    In _ (Options options) -> html!{{choose about entry options shared}{started entry}}
-    In _ (Refers to) -> html!{{search-for entry.name to offer}<div class="choice">{choose about entry (map (\(id, title) -> (string/from-i64 id, title)) (with-chosen entry offer)) shared}{started entry}</div>}
-    _ -> line "text" False
+hidden-row: String
+hidden-row = "one that you can't see"
 
--- | A select field. There is an empty option if the value isn't required, or if nothing is
--- selected.
-choose: Input actor r -> Entry -> List (String, String) -> List HtmlAttr -> Html
-choose about entry options shared =
+-- | The options in addition to those of the input: an empty one if the value isn't required or if
+-- nothing is selected, and the current value if it isn't one of them.
+others: Input actor r -> Entry -> List (String, String) -> List (String, String)
+others about entry options =
   let
     is-known = any (\(option, _) -> option == entry.typed) options
     none = if about.is-needed && is-known then [] else [("", if about.is-needed then "Choose one" else "None")]
-    unknown = if is-known || entry.typed == "" then [] else [(entry.typed, "one that you can't see")]
-  in html!{<select {shared}>{option-list entry.typed (concat-map identity [none, unknown, options])}</select>}
+  in append none (if is-known || entry.typed == "" then [] else [(entry.typed, hidden-row)])
 
 option-list: (chosen: String) -> List (String, String) -> Html
 option-list chosen options = html!{@for (option, label) in {options} {<option value={option} selected={option == chosen}>{label}</option>}}
-
--- | The choices, including the current value of the form even if it isn't found by the search.
-with-chosen: Entry -> Offer -> List (I64, String)
-with-chosen entry offer =
-  let missing = filter-map (\id -> if any (\(one, _) -> one == id) offer.choices then None else maybe None (\title -> Some (id, title)) (lookup id offer.names)) (ids-in entry.typed)
-  in append missing offer.choices
-
-search-for: String -> Target actor -> Offer -> Html
-search-for name to offer =
-  if not offer.has-more && offer.search == "" then html!{}
-    else html!{
-      <div class="find">
-        <label for={field-id name <> "-find"}>Find {to.one}</label>
-        <input type="search" id={field-id name <> "-find"} name={"form.find." <> name} value={offer.search}>
-        {press-button (Show name) "Find" to.one}
-      </div>
-    }
 
 -- | An editor for Markdown: a text area with buttons that are only displayed by the client script,
 -- because it contains their functions.
@@ -392,27 +306,84 @@ editor entry shared = html!{
   </markdown-editor>
 }
 
+preview-part: Input actor r -> (preview: Option Html) -> Html
+preview-part about preview = html!{
+  {press-button (Show about.name) (if is-some preview then "Hide the preview" else "Preview") ("of " <> about.label)}
+  {map (\content -> html!{<div class="preview">{content}</div>}) preview}
+}
+
+-- Other rows
+
+-- | The maximum number of choices. If there are more, the field also has a search.
+most-choices: Nat
+most-choices = 50
+
+-- | A field for choosing another row. With a search, it's a combo box.
+reference-field: Input actor r -> Entry -> Target actor -> Offer -> Kind
+reference-field about entry to offer =
+  let
+    found = as-options offer.choices
+    -- The current row, if it isn't found by the search
+    missing = filter (\(id, _) -> is-none (lookup id offer.choices)) (filter-map (\id -> map (\title -> (id, title)) (lookup id offer.names)) (ids-in entry.typed))
+    kept = as-options missing
+    empty = others about entry (append kept found)
+  in if has-search offer
+    then Control (\shared -> searched entry.name to offer html!{
+      <select {shared}>
+        {option-list entry.typed empty}
+        @for (id, title) in {kept} {<option value={id} selected data-kept>{title}</option>}
+        {option-list entry.typed found}
+        {not-all offer}
+      </select>
+    })
+    else Choice (concat-map identity [empty, kept, found])
+
+as-options: List (I64, String) -> List (String, String)
+as-options rows = map (\(id, title) -> (string/from-i64 id, title)) rows
+
+has-search: Offer -> Bool
+has-search offer = offer.has-more || offer.search /= ""
+
+not-all: Offer -> Html
+not-all offer = html!{@if {offer.has-more} {<option disabled>Only the first {most-choices} are listed.</option>}}
+
+-- | A combo box of `maratus/ui` for this select field, where the choices are searched on the server.
+-- The search field and the buttons are only displayed if there are no scripts.
+searched: (name: String) -> Target actor -> Offer -> (choice: Html) -> Html
+searched name to offer choice = html!{
+  <combo-box phx-hook="maratus-combo">
+    @if {has-search offer} {
+      <div class="find" phx-key="find">
+        <label for={field-id name <> "-find"}>Find {to.one}</label>
+        <input type="search" id={field-id name <> "-find"} name={"form.find." <> name} value={offer.search} phx-debounce="150" autocomplete="off">
+        {press-button (Show name) "Find" to.one}
+      </div>
+    }
+    {choice}
+    <div phx-update="ignore"></div>
+  </combo-box>
+}
+
 -- | The rows of a link: the current ones in order, and a field for adding one.
-picks-part: Input actor r -> Link actor -> Entry -> Offer -> (is-next: Bool) -> Html
-picks-part about link entry offer is-next =
+picks-part: Link actor -> Entry -> Offer -> (is-next: Bool) -> Html
+picks-part link entry offer is-next =
   let
     name = entry.name
     chosen = ids-in entry.typed
-    is-ordered = is-some link.place
     free = filter (\(id, _) -> not (elem id chosen)) offer.choices
-    title = \id -> maybe "one that you can't see" identity (lookup id offer.names)
+    id = field-id name <> "-add"
   in html!{
-    <div class="field picks" id={field-id name} role="group" aria-labelledby={field-id name <> "-name"} tabindex="-1">
-      <div class="name"><span id={field-id name <> "-name"}>{about.label}</span>{help-of about}</div>
-      <div class="value">
-        <div><input type="hidden" name={name <> "[]"} value="">{started entry}{picked name title is-ordered chosen}</div>
-        {after-field about entry offer is-next}
-        {search-for name link.to offer}
-        <div class="add">
-          <label for={field-id name <> "-add"}>Another {link.to.one}</label>
-          <select id={field-id name <> "-add"} name={"form.add." <> name} autofocus={is-next && is-none (theirs-in entry)}>{option-list offer.picked (("", "Choose one") : map (\(id, one) -> (string/from-i64 id, one)) free)}</select>
+    <div class="picks">
+      <div><input type="hidden" name={name <> "[]"} value="">{started entry}{picked name (title-in offer) (is-some link.place) chosen}</div>
+      <div class="add">
+        <label for={id}>Another {link.to.one}</label>
+        {searched name link.to offer html!{
+          <select id={id} name={"form.add." <> name} autofocus={is-next}>
+            {option-list offer.picked (("", "Choose one") : as-options free)}
+            {not-all offer}
+          </select>
           {press-button (Add name) "Add" link.to.one}
-        </div>
+        }}
       </div>
     </div>
   }
@@ -422,21 +393,22 @@ picked name title is-ordered chosen =
   let
     first = take 1 chosen
     last = take 1 (reverse chosen)
-  in if is-empty chosen then html!{<p class="quiet">None yet.</p>}
-    else html!{
-      <ol class={if is-ordered then "ordered" else "plain"} role="list">
-        @for id in {chosen} {
-          <li id={field-id name <> "-" <> string/from-i64 id}>
-            <input type="hidden" name={name <> "[]"} value={id}>
-            <span>{title id}</span>
-            <div class="buttons">
-              @if {is-ordered} {{move-button (Raise name id) "Up" (title id) (elem id first)}{move-button (Lower name id) "Down" (title id) (elem id last)}}
-              {press-button (Drop name id) "Remove" (title id)}
-            </div>
-          </li>
-        }
-      </ol>
+    all = html!{
+      @for id in {chosen} {
+        <li id={field-id name <> "-" <> string/from-i64 id}>
+          <input type="hidden" name={name <> "[]"} value={id}>
+          <span>{title id}</span>
+          <div class="buttons">
+            @if {is-ordered} {{move-button (Raise name id) "Up" (title id) (elem id first)}{move-button (Lower name id) "Down" (title id) (elem id last)}}
+            {press-button (Drop name id) "Remove" (title id)}
+          </div>
+        </li>
+      }
     }
+  in case () of
+    _ | is-empty chosen -> html!{<p class="quiet">None yet.</p>}
+    _ | is-ordered -> html!{<ol class="picked" role="list">{all}</ol>}
+    _ -> html!{<ul class="picked" role="list">{all}</ul>}
 
 -- | A button for moving a row of a link. The first one can't be moved up and the last one can't be
 -- moved down. Their buttons aren't removed, because one of them may be focused.

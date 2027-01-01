@@ -7,6 +7,7 @@
 -- there is a version of the row that hasn't been displayed yet.
 import algebra/semigroup
 import data/list (nub)
+import data/option (cat-options)
 import data/string as string
 import effect/stm (STM)
 
@@ -33,14 +34,13 @@ import maratus/resource/form (
   blamed, changed, checked, conflicts, entry-called, left, merged, mistakes, opened, other, press-of,
   pressed, same-row, sent, text-of, theirs-in, typed-into
 )
-import maratus/resource/look (
-  Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer,
-  notice-part, titled
-)
+import maratus/resource/look (Offer, field-part, first-button, most-choices, no-offer)
 import maratus/resource/reading (choices, one, titles)
 import maratus/resource/record (rendered)
 import maratus/resource/visit (trouble-text)
 import maratus/terminal (log)
+import maratus/ui (Bad, Field, Good, Notice, Quiet, notice, titled)
+import maratus/ui as ui
 import maratus/words (with-article)
 
 export Editing (..), editing, After (..), submitted
@@ -128,13 +128,6 @@ links-of: Resource actor t -> Action actor t -> List String
 links-of about doing = map (\(name, _) -> name) (links-in (inputs-of about doing))
 
 -- Choices
---
--- The maximum number of choices that are displayed in a field. If there are more, the field also
--- has a search.
-
--- | The maximum number of choices for a field without a search.
-most-choices: Nat
-most-choices = 50
 
 -- | The choices for these inputs, in place of the previous ones.
 loaded: Db r -> actor -> List (String, Target actor) -> Editing t -> [IO, STM] Result Failure (List (String, Offer))
@@ -237,7 +230,7 @@ submitted db about doing actor given before = do
       after <- shown-or-not about name now
       Again after []
     _ -> do
-      let offers = map (\(name, offer) -> (name, if press == Add name then Offer { ..offer, picked = "" } else offer)) now.offers
+      let offers = map (\(name, offer) -> (name, if press == Add name then Offer { ..offer, picked = "", search = "" } else offer)) now.offers
       after <- renewed db about doing actor now ({ ..now, form = pressed check press given now.form, offers, next = after-press press })
       Again after []
 
@@ -374,7 +367,7 @@ show-editing: Resource actor t -> Action actor t -> Editing t -> Html
 show-editing about doing state =
   let back = maybe (everything-address about) (\seen -> row-address about.name (number-of seen.id)) state.seen
   in html!{
-    <div class="page">
+    <div class="page" phx-hook="maratus-page">
       <nav class="trail" aria-label="Back">
         <a href={everything-address about}>{about.many}</a>
         @if {state.standing /= Gone} {{map (\seen -> html!{<span aria-hidden="true">›</span> <a href={back}>{seen.title}</a>}) state.seen}}
@@ -394,13 +387,13 @@ form-node about doing back state =
     label = if doing.name == "edit" then "Save" else doing.label
   in html!{
     <h1>{heading-of about doing state}</h1>
-    {notice-part state.notice}
+    {notice state.notice}
     @if {state.is-tried} {{problems about form}}
     {map (\question -> html!{<p>{question}</p>}) doing.asks}
-    <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.standing == Finished then "no" else "yes"}>
+    <form id="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.standing == Finished then "no" else "yes"}>
       <div hidden><input type="hidden" name="form.version" value={form.version}></div>
       {first-button}
-      {map (\one -> field-node one state) (inputs-of about doing)}
+      {cat-options (map (\one -> field-for one state) (inputs-of about doing))}
       {if state.standing == Refused then html!{<p class="notice bad">You can't do this any more. What you've typed is still here to copy.</p>} else save-buttons doing label back}
     </form>
   }
@@ -414,22 +407,22 @@ save-buttons doing label back = html!{
   </p>
 }
 
-field-node: Input actor t -> Editing t -> Html
-field-node input state =
+field-for: Input actor t -> Editing t -> Option Field
+field-for input state =
   let
     name = input.name
     more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup name seen.links) state.seen)
-  in if more > 0 then html!{<div class="field"><p class="name">{input.label}</p><p class="value quiet">There are too many entries to change them here.</p></div>}
-    else html!{{map (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (state.next == Some name)) (entry-called name state.form)}}
+    offer = maybe no-offer identity (lookup name state.offers)
+  in if more > 0 then Some (ui/group input.label name html!{<p class="quiet">There are too many entries to change them here.</p>})
+    else map (\entry -> field-part input entry offer (lookup name state.previews) (state.next == Some name)) (entry-called name state.form)
 
 -- | The errors of the form in the order of the fields, with links to them.
 problems: Resource actor t -> Form -> Html
-problems about form =
-  let wrong = concat-map (\entry -> append
-    (if is-some (theirs-in entry) then [(entry.name, "Choose which text to keep.")] else [])
-    (maybe [] (\why -> [(entry.name, why)]) entry.problem)) form.entries
-  in if is-empty wrong then html!{}
-    else html!{<ul class="problems">@for (name, why) in {wrong} {<li><a href={"#" <> field-id name}>{label-of about name}</a>: {why}</li>}</ul>}
+problems about form = ui/problems (concat-map (\entry ->
+  let
+    one = ui/field (label-of about entry.name) entry.name ""
+    choose = map (\_ -> "Choose which text to keep.") (theirs-in entry)
+  in map (\why -> ui/wrong why one) [choose, entry.problem]) form.entries)
 
 -- | What the person has typed for a row that doesn't exist any more, so that it can be copied.
 left-over: Resource actor t -> Action actor t -> Editing t -> Html
@@ -440,11 +433,6 @@ left-over about doing state =
     <p role="status">Somebody has just deleted this {about.one}, or you can't see it any more.</p>
     @if {not (is-empty mine)} {
       <p>This is what you had typed:</p>
-      @for entry in {mine} {
-        <div class="field">
-          <label class="name" for={field-id entry.name}>{label-of about entry.name}</label>
-          <div class="value"><textarea id={field-id entry.name} rows="4" readonly>{entry.typed}</textarea></div>
-        </div>
-      }
+      <div>{map (\entry -> ui/text-area (label-of about entry.name) entry.name entry.typed |> ui/attributes [html-attr "readonly" True]) mine}</div>
     }
   }

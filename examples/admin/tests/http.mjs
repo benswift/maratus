@@ -1488,6 +1488,45 @@ const parts = {
     );
   },
 
+  async "more choices than are listed, without scripts"(server, name) {
+    const { Edda } = await everyone(server);
+    server.sql(
+      "INSERT INTO person (owner_id, state, name, changed_at) SELECT 3, 'published', 'Reader ' || (one.id * 100 + other.id), one.changed_at FROM person one CROSS JOIN person other WHERE one.id <= 3 AND other.id <= 20",
+    );
+    const [[reader]] = server.sql("SELECT id FROM person WHERE name = 'Reader 320'"),
+      path = "/publications/4/edit",
+      first = (await Edda.request("GET", path)).text,
+      given = {
+        "form.version": hidden(first, "form.version"),
+        title: "On long lists",
+        "form.find.authors": "reader 320",
+      };
+    check(
+      `${name}: only the first choices are listed`,
+      optionsOf(first, "f-authors-add").length < 50 && first.includes("Only the first 50 are listed."),
+      optionsOf(first, "f-authors-add").length,
+    );
+    const press = async (what, more = {}) =>
+      (await Edda.request("POST", path, { form: { ...given, ...more, "form.do": what } })).text;
+    const found = await press("show:authors");
+    check(
+      `${name}: after “Find”, the rows that were found are listed`,
+      sorted(optionsOf(found, "f-authors-add")) === reader &&
+        found.includes('value="On long lists"') &&
+        /<input type="search"[^>]* value="reader 320"/.test(found),
+      sorted(optionsOf(found, "f-authors-add")),
+    );
+    const added = await press("add:authors", { "form.add.authors": reader });
+    check(
+      `${name}: after “Add”, the row is in the list, and the search is empty`,
+      added.includes(`<input type="hidden" name="authors[]" value="${reader}">`) &&
+        /<input type="search"[^>]* value=""/.test(added) &&
+        !optionsOf(added, "f-authors-add").includes(Number(reader)),
+      added.slice(added.indexOf('id="f-authors"'), added.indexOf('id="f-authors"') + 800),
+    );
+    server.sql("DELETE FROM person WHERE name LIKE 'Reader %'");
+  },
+
   async "more linked rows than are displayed on a page"(server, name) {
     const vera = await visitor(server, 1);
     server.sql(
