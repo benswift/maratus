@@ -18,6 +18,7 @@ import data/string as string
 import effect/stm (STM)
 import text/http (WireRequest)
 import text/http as http
+import text/scan as scan
 
 import maratus/accounts/attempt (Settings)
 import maratus/accounts/attempt as at
@@ -26,20 +27,22 @@ import maratus/accounts/pages (
 )
 import maratus/accounts/pages as pages
 import maratus/accounts/schema (Account, account-token-kind)
-import maratus/accounts/store (Atproto, Newcomer, account-called, first-email, holder-of, is-unused)
+import maratus/accounts/store (
+  Atproto, Newcomer, account-called, first-email, holder-of, is-unused, owner-of
+)
 import maratus/accounts/store as store
 import maratus/data (Command, Db, Failure, Id, Lookup, Rejected, explain, id-text, query)
 import maratus/html
 import syntax maratus/html as html
 import maratus/program as program
-import maratus/resource/visit (Visit, usual-uploads, visited)
+import maratus/resource/visit (Caller, Visit, WithKey, usual-uploads, visited)
 import maratus/serve (Answer, App, Around, Reply, answered, redirect)
 import maratus/terminal (Words, complain, misused, option, say)
 import maratus/words (split, without-end)
 
 export Accounts (..), accounts, signed-in, who
 export Atproto (..), Newcomer (..), Settings (..), atproto, open-to-all
-export begin, Link (..), link, link-button
+export begin, Link (..), link, link-button, by-key
 export start
 export Visit (..), visited
 
@@ -55,14 +58,18 @@ data Accounts a person = {
   -- | Who can create links for other people. Anybody with a link can sign in with it, so these
   -- people can sign in to any account.
   may-invite: person -> Bool,
+  -- | Who can create keys on their account page. A program with a key can use the API with the
+  -- permissions of that person.
+  may-have-keys: person -> Bool,
   -- | Whether people can also sign in with an atproto account, such as one of Bluesky, and how.
   atproto: Option (Atproto a),
 }
 
 -- | Accounts with this statement for looking up a person. Sessions last for two weeks, and nobody
--- can create links on a page. Links can still be created with the command `link` of the program.
+-- can create links or keys on a page. Links can still be created with the command `link` of the
+-- program.
 accounts: (find: Id a -> Lookup person) -> Accounts a person
-accounts find = Accounts { find, days = 14, may-invite = \_ -> False, atproto = None }
+accounts find = Accounts { find, days = 14, may-invite = \_ -> False, may-have-keys = \_ -> False, atproto = None }
 
 -- | Signing in with an atproto account, for people who have added it to their account here. `name`
 -- is the name of this application, which is displayed to them on the server of the account. In
@@ -108,6 +115,7 @@ signed-in known db layout request use = do
           { db, request, around = layout person, days = known.days, tokens
           , holder = map (\(account, _) -> account) holder
           , may-invite = maybe False known.may-invite person
+          , may-have-keys = maybe False known.may-have-keys person
           , atproto = map for-pages known.atproto
           }) path
         None -> Reply (redirect (sign-in-first request))
@@ -135,6 +143,25 @@ held known db session = do
     Some account -> do
       people <-? query db (known.find (same account))
       Ok (map (\person -> (account, person)) (head people))
+
+-- | For the API: the person with the key in the header `Authorization` of a request. It's checked
+-- for each request whether the account is active, and whether the person can have keys.
+by-key: Accounts a person -> Caller r person
+by-key known = WithKey (\db request -> case key-in request of
+  None -> Ok None
+  Some key -> do
+    found <-? owner-of db key
+    case found of
+      None -> Ok None
+      Some account -> do
+        people <-? query db (known.find (same account))
+        Ok (find known.may-have-keys people))
+
+-- | The key in a header such as `Authorization: Bearer maratus_…`.
+key-in: WireRequest -> Option String
+key-in request = case map (\text -> split " " (scan/string-strip text)) (http/req-header request "Authorization") of
+  Some [scheme, key] | scan/string-downcase-ascii scheme == "bearer" -> Some key
+  _ -> None
 
 -- | Sign in somebody who has proved their identity in another way, and redirect them to `to`. This
 -- address can come from a form, because an address on another site is replaced by `/`. The result

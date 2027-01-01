@@ -1,5 +1,5 @@
--- The pages for accounts: for signing in, for changing how somebody signs in, and for creating
--- links. They're plain HTML, and work without scripts, except for passkeys, which require
+-- The pages for accounts: for signing in, for changing how somebody signs in, for creating links,
+-- and for keys. They're plain HTML, and work without scripts, except for passkeys, which require
 -- `client/accounts.js`.
 import algebra/semigroup
 import data/bytes as bytes
@@ -21,9 +21,10 @@ import maratus/accounts/passkey (domain, id-in)
 import maratus/accounts/password (shortest)
 import maratus/accounts/schema (Account, account-token-kind)
 import maratus/accounts/store (
-  Atproto, AtprotoAccountsRow, Back, Confirmed, PasskeysRow, PersonRow, Tokens, about, add,
+  Atproto, AtprotoAccountsRow, Back, Confirmed, KeysRow, PasskeysRow, PersonRow, Tokens, about, add,
   attempt-of, begin-attempt, choose-password, confirmed, end, finish, follow, has-mailbox,
-  holder-of, is-locked-out, link, person-of, remove-atproto, remove-passkey, remove-password,
+  holder-of, is-locked-out, keys-of, link, new-key, person-of, remove-atproto, remove-key,
+  remove-passkey, remove-password,
   returned, sent-away, start-over, tidy, to-add-passkey, to-sign-in, unless-known, ways,
   with-passkey, with-password
 )
@@ -53,6 +54,8 @@ data Asked (r: Region) = {
   holder: Option (Id Account),
   -- | Whether this person can create links for others.
   may-invite: Bool,
+  -- | Whether this person can create keys for the API.
+  may-have-keys: Bool,
   -- | The settings for signing in with an atproto account, if that's possible.
   atproto: Option (Atproto Account),
 }
@@ -107,6 +110,11 @@ answer-to asked path = case (http/req-method asked.request, path) of
     who <-? recent asked
     asking asked (Some who)
   ("POST", ["account", "atproto", did, "remove"]) -> changed asked "no-atproto" (\who _ -> remove-atproto asked.db asked.days who did)
+  ("POST", ["account", "keys"]) -> creating-key asked
+  ("POST", ["account", "keys", id, "remove"]) -> changed asked "no-key" (\who _ -> do
+    key <-? from-option NotFound (id-from id)
+    _ <-? remove-key asked.db who key
+    Ok asked.tokens)
   ("POST", ["account", "others"]) -> changed asked "others" (\who _ -> start-over asked.db asked.days who)
   ("GET", ["account", "links", id]) -> invitation asked id
   ("POST", ["account", "links", id]) -> inviting asked id
@@ -454,6 +462,30 @@ invited asked id = do
     Some account | asked.may-invite -> about asked.db account
     _ -> Err NotFound
 
+-- Keys for the API
+
+-- | Create a key, and display it once.
+creating-key: Asked r -> [IO, STM] Result Failure Answer
+creating-key asked = with-origin asked (\_ -> do
+  who <-? recent asked
+  let name = scan/string-strip (given asked "name")
+  case () of
+    _ | not asked.may-have-keys -> Err NotFound
+    _ | name == "" || string/length name > longest-name -> account-page asked who 422 (Bad "Enter a name for the key, with at most 100 characters.") "" ""
+    _ -> do
+      key <-? new-key asked.db who name
+      Ok (with-page asked 200 "Your new key" Quiet html!{
+        <p>Copy the key now. It isn't shown again.</p>
+        <p class="buttons">
+          <input id="key" value={key} aria-label="Key" readonly>
+          <button type="button" data-copies="key" data-needs-script>Copy</button>
+          <a class="button" href="/account">Back to your account</a>
+        </p>
+      }))
+
+longest-name: Nat
+longest-name = 100
+
 -- The page of somebody's own account
 
 -- | Change something in the account, set the cookies with the new tokens, and redirect to the page
@@ -477,6 +509,7 @@ done-text did = case did of
   "no-password" -> Good "The password is removed, and you're signed out everywhere else."
   "atproto" -> Good "You can sign in with this atproto account from now on."
   "no-atproto" -> Good "The atproto account is removed, and you're signed out everywhere else."
+  "no-key" -> Good "The key is removed, and can't be used any more."
   "others" -> Good "You're signed out everywhere else."
   _ -> Quiet
 
@@ -486,6 +519,7 @@ account-page: Asked r -> Confirmed -> (status: Nat) -> Notice -> (gone: String) 
 account-page asked who status notice gone called = do
   let person = person-of who
   has <-? ways asked.db person.id
+  known-keys <-? (if asked.may-have-keys then keys-of asked.db person.id else Ok [])
   unknown <-? unless-known asked.db gone
   Ok (with-page asked status "Your account" notice html!{
     <p>{person.name}{if has-mailbox person then ", " <> person.email else ""}</p>
@@ -530,6 +564,19 @@ account-page asked who status notice gone called = do
         @if {has.has-password} {<form method="post" action="/account/password/remove"><button>Remove the password</button></form>}
       </div>
     </section>}
+    @if {asked.may-have-keys} {<section class="linked">
+      <h2>API keys</h2>
+      <div class="text">
+        @if {is-empty known-keys} {
+          <p>A program with one of your keys can use the API of this site with your permissions.</p>
+        } @else {
+          <form method="post"><ul role="list">{map key-item known-keys}</ul></form>
+        }
+        <form method="post" action="/account/keys">
+          <p class="buttons"><label for="key-name">Name</label> <input id="key-name" name="name" maxlength={string/from-nat longest-name} autocomplete="off" required> <button>Create a key</button></p>
+        </form>
+      </div>
+    </section>}
     <section class="linked">
       <h2>Other devices</h2>
       <form method="post" action="/account/others"><button>Sign out everywhere else</button></form>
@@ -549,6 +596,14 @@ atproto-item one = html!{
   <li>
     <span id={"atproto-" <> one.did}>{one.name}, added {shown-day one.added-at}{maybe html!{, never used} (\used -> html!{, last used {shown-day used}}) one.used-at}</span>
     <button formaction={string/concat-all ["/account/atproto/", encode one.did, "/remove"]} aria-describedby={"atproto-" <> one.did}>Remove</button>
+  </li>
+}
+
+key-item: KeysRow -> Html
+key-item one = html!{
+  <li>
+    <span id={"key-" <> id-text one.id}>{one.name}, added {shown-day one.added-at}{maybe html!{, never used} (\used -> html!{, last used {shown-day used}}) one.used-at}</span>
+    <button formaction={string/concat-all ["/account/keys/", id-text one.id, "/remove"]} aria-describedby={"key-" <> id-text one.id}>Remove</button>
   </li>
 }
 

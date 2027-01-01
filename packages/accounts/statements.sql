@@ -116,6 +116,31 @@ UPDATE account_password SET failures = 0, next_at = :now WHERE account_id = :acc
 -- open: account_password
 DELETE FROM account_password WHERE account_id = :account;
 
+-- Keys for the API
+
+-- name: add-key
+-- open: account_key
+INSERT INTO account_key (account_id, name, digest, added_at) VALUES (:account, :name, :digest, :now);
+
+-- name: keys
+-- open: account_key
+SELECT id, name, added_at, used_at FROM account_key WHERE account_id = :account ORDER BY id;
+
+-- The account to which a key belongs, if it's active.
+-- name: key-with
+-- open: account, account_key
+SELECT account_key.id, account_key.account_id, account_key.used_at
+FROM account_key JOIN account ON account.id = account_key.account_id
+WHERE account_key.digest = :digest AND account.active;
+
+-- name: use-key
+-- open: account_key
+UPDATE account_key SET used_at = :now WHERE id = :id;
+
+-- name: forget-key
+-- open: account_key
+DELETE FROM account_key WHERE id = :id AND account_id = :account;
+
 -- Atproto accounts
 
 -- name: atproto-accounts

@@ -93,3 +93,16 @@ CREATE TABLE account_attempt (
 
 CREATE INDEX account_attempt_account_id_idx ON account_attempt (account_id);
 CREATE INDEX account_attempt_ends_at_idx ON account_attempt (ends_at);
+
+-- The keys with which programs use the API on behalf of a person. Only the SHA-256 digest of a key is
+-- stored, as for tokens.
+CREATE TABLE account_key (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    digest TEXT NOT NULL CONSTRAINT account_key_digest_key UNIQUE,
+    added_at INTEGER NOT NULL,
+    used_at INTEGER
+) STRICT;
+
+CREATE INDEX account_key_account_id_idx ON account_key (account_id);

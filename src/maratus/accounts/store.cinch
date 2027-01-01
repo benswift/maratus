@@ -1,5 +1,6 @@
 -- The accounts in the database: sessions, links and challenges that can only be used once,
--- passkeys, passwords, and atproto accounts. The tables are in `packages/accounts/migrations`.
+-- passkeys, passwords, atproto accounts, and keys for the API. The tables are in
+-- `packages/accounts/migrations`.
 --
 -- Tokens are random, and only the digest of a token is stored in the database. If a failure is
 -- relevant for the person, it's a `Rejected` with a message.
@@ -23,13 +24,14 @@ import maratus/data (
 import maratus/data/table (OneOf)
 import maratus/terminal (log)
 
-export Account, PersonRow (..), PasskeysRow (..), AtprotoAccountsRow (..)
+export Account, PersonRow (..), PasskeysRow (..), AtprotoAccountsRow (..), KeysRow (..)
 export has-mailbox, holder-of, about, account-called, first-email, is-unused
 export Tokens (..), begin, end, start-over, tidy, link, follow
 export Confirmed, confirmed, person-of
 export to-sign-in, with-passkey, unless-known, with-password
 export Ways (..), ways, is-locked-out, to-add-passkey, add, choose-password, remove-passkey,
   remove-password, remove-atproto
+export new-key, keys-of, owner-of, remove-key
 export Atproto (..), Newcomer (..), begin-attempt, attempt-of, attempt-with, sent-away, Back (..),
   returned, move, finish
 
@@ -471,6 +473,38 @@ finish db offered days before holder token target attempt proven = do
               begin db days before person.id
             [] -> Err (Rejected "You can't create an account here."))
   outcome
+
+-- Keys for the API
+
+-- | Create a key for an account, and return it. `name` is for the list on the page of the account.
+new-key: Db r -> Confirmed -> (name: String) -> [IO, STM] Result Failure String
+new-key db (Confirmed person) name = do
+  secret <- random/hex 32
+  time <- now
+  let key = "maratus_" <> secret
+  _ <-? run db (add-key (AddKeyParams { account = person.id, name, digest = digest-of key, now = time }))
+  Ok key
+
+keys-of: Db r -> Id Account -> [IO, STM] Result Failure (List KeysRow)
+keys-of db account = query db (keys account)
+
+-- | The account to which a key belongs, if it's active. The time of the last use is only stored once
+-- an hour, so that most requests don't change the database.
+owner-of: Db r -> (key: String) -> [IO, STM] Result Failure (Option (Id Account))
+owner-of db key = do
+  time <- now
+  found <-? query db (key-with (digest-of key))
+  case found of
+    one : _ | maybe True (\used -> after 3600 used <= time) one.used-at -> do
+      noted <- run db (use-key (UseKeyParams { now = Some time, id = one.id }))
+      ignore noted
+      Ok (Some one.account-id)
+    _ -> Ok (map (\one -> one.account-id) (head found))
+
+remove-key: Db r -> Confirmed -> Id AccountKey -> [IO, STM] Result Failure Unit
+remove-key db (Confirmed person) id = do
+  gone <-? run db (forget-key (ForgetKeyParams { id, account = person.id }))
+  if gone == 0 then Err NotFound else Ok ()
 
 -- The ways to sign in
 
