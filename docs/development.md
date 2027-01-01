@@ -3,6 +3,7 @@
 ```sh
 mise run test                 # the tests of the framework, two minutes with 24 cores
 mise run test browser         # one of them
+mise run test examples        # those in the comments of the framework
 mise run test:release         # the same tests with release builds, four minutes
 mise run test:guides          # the commands and files in the guides, three minutes
 mise run test:slides          # the package for slides, one minute

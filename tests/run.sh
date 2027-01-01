@@ -2,18 +2,18 @@
 # Build and run the tests of the framework: tests/run.sh [NAME]... With RELEASE=1, the test programs
 # are releases. The names are library, parts, system, arriving, markdown, highlight, form, uploads,
 # accounts, signing-in, passkeys, story, fields, connection, assets, live, floods, downloads, site,
-# code, messages, browser, data, refuse and schema. Without a name, all of these are run. `pages`
-# stands for all tests with connections or browsers, and `programs` for the others. `slides` stands
-# for the tests of packages/slides: decks, talks and printing. guides is the test of the
-# instructions in the guides. These are only run if they're named. With `command` or `counter`, a
-# program is built that other tests also use. With `library`, the library for development builds is
-# compiled if it isn't up to date, which takes two minutes. For data, signing-in, schema and
-# guides, separate PostgreSQL servers are started. Chrome is required for browser, passkeys, decks,
-# fields, printing and guides, and can be set with CHROME. browser, passkeys, decks and fields are
-# also run in Firefox if it's installed. JOBS is the number of programs that are compiled in
-# parallel. By default, this is one for each processor and for each 3 GB of memory, but at most 12.
-# With fewer than 12, tests with measurements, a browser or their own compilation run one after the
-# other.
+# code, messages, browser, data, refuse, schema and examples, which are those in the comments and
+# guides of the framework. Without a name, all of these are run. `pages` stands for all tests with
+# connections or browsers, and `programs` for the others. `slides` stands for the tests of
+# packages/slides: decks, talks and printing. guides is the test of the instructions in the guides.
+# These are only run if they're named. With `command`, `counter` or `docs`, a program is built that
+# other tests also use. With `library`, the library for development builds is compiled if it isn't
+# up to date, which takes two minutes. For data, signing-in, schema and guides, separate PostgreSQL
+# servers are started. Chrome is required for browser, passkeys, decks, fields, printing and guides,
+# and can be set with CHROME. browser, passkeys, decks and fields are also run in Firefox if it's
+# installed. JOBS is the number of programs that are compiled in parallel. By default, this is one
+# for each processor and for each 3 GB of memory, but at most 12. With fewer than 12, tests with
+# measurements, a browser or their own compilation run one after the other.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
@@ -65,6 +65,7 @@ alone() {
 run() {
     case "$1" in
         command) sh tools/build.sh command/main.cinch bin/maratus ;;
+        docs) built command && sh -c "cd packages/docs && ../../bin/maratus build" ;;
         # All other tests also pass without the library, but every development build takes longer.
         library)
             sh tools/library.sh
@@ -92,11 +93,12 @@ run() {
         browser) built command && built counter && alone node tests/browser.mjs bin/maratus "$bin/counter" ;;
         data) built command && alone env CINCH_LEAK_CHECK=1 sh tests/both.sh data ;;
         refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
+        examples) built docs && alone packages/docs/build/dev/maratus-docs check . ;;
         schema) built command && alone node tests/schema.mjs bin/maratus ;;
         decks) built command && alone sh -c "cd packages/slides && maratus test decks && node tests/decks.mjs build/tests/decks '$bin/talks'" ;;
         talks) built command && alone uv run packages/slides/tests/site.py bin/maratus ;;
         printing) built command && alone uv run packages/slides/tests/command.py bin/maratus ;;
-        guides) built command && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
+        guides) built docs && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
         *) echo "there's no test called $1" >&2 && return 2 ;;
     esac
 }
@@ -124,7 +126,7 @@ start() {
     } &
 }
 
-programs="library parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema"
+programs="library parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema examples"
 pages="fields live floods downloads browser passkeys"
 slides="decks talks printing"
 [ $# -gt 0 ] || set -- programs pages
@@ -138,8 +140,9 @@ for name; do
         *) set -- "$@" "$name" ;;
     esac
 done
-rm -f "$bin/command.result" "$bin/counter.result"
-case " $* " in *" site "* | *" code "* | *" messages "* | *" signing-in "* | *" browser "* | *" passkeys "* | *" decks "* | *" talks "* | *" printing "* | *" data "* | *" refuse "* | *" schema "* | *" guides "*) start command ;; esac
+rm -f "$bin/command.result" "$bin/counter.result" "$bin/docs.result"
+case " $* " in *" site "* | *" code "* | *" messages "* | *" signing-in "* | *" browser "* | *" passkeys "* | *" decks "* | *" talks "* | *" printing "* | *" data "* | *" refuse "* | *" schema "* | *" examples "* | *" guides "*) start command ;; esac
+case " $* " in *" examples "* | *" guides "*) start docs ;; esac
 case " $* " in *" live "* | *" floods "* | *" browser "*) start counter ;; esac
 # The programs don't depend on each other, so they're built in parallel.
 for name in "$@"; do start "$name"; done
