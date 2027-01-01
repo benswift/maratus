@@ -484,7 +484,14 @@ are-alike: Char -> Char -> Bool
 are-alike one other = one == other || not (stands-alone one || stands-alone other)
 
 stands-alone: Char -> Bool
-stands-alone char = elem char ['*', '_', '~', '\n']
+stands-alone char = is-some (line-end char) || elem char ['*', '_', '~']
+
+-- | The character reference for the end of a line. Within text, it can only be represented like this.
+line-end: Char -> Option String
+line-end char = case () of
+  _ | char == '\n' -> Some "&#10;"
+  _ | char == '\r' -> Some "&#13;"
+  _ -> None
 
 with-runs: Place -> (after: Char) -> Written -> (runs: List (List Char)) -> Written
 with-runs place after written runs = case runs of
@@ -493,18 +500,18 @@ with-runs place after written runs = case runs of
 
 with-run: Place -> (next: Char) -> Written -> (run: List Char) -> Written
 with-run place next written run = case run of
-  -- A line that ends within text can only be represented with a character reference.
-  char : _ | char == '\n' -> raw (repeated (length-nat run) "&#10;") written
-  char : _ | stands-alone char ->
-    let (opens, closes) = flanks char written.before next
-    in with-piece (Run char (length-nat run) opens closes) char written
+  char : _ | stands-alone char -> case line-end char of
+    Some reference -> raw (repeated (length-nat run) reference) written
+    None ->
+      let (opens, closes) = flanks char written.before next
+      in with-piece (Run char (length-nat run) opens closes) char written
   _ -> with-piece (Words place.in-brackets (string/pack run)) (maybe written.before identity (last run)) written
 
 -- | The first character of the following runs, in which `~` is skipped.
 next-of: (after: Char) -> (runs: List (List Char)) -> Char
 next-of after runs = case runs of
   (char : _) : rest | is-tilde char -> next-of after rest
-  (char : _) : _ -> if char == '\n' then '&' else char
+  (char : _) : _ -> if is-some (line-end char) then '&' else char
   _ -> after
 
 -- | The start of a line with a backslash if it would otherwise be parsed as a list, a heading or
@@ -643,7 +650,7 @@ with-few marks text found = case text of
   char : rest ->
     let next = maybe '*' identity (head rest)
     in with-few marks rest (case () of
-      _ | char == '\n' -> append (reverse (string/unpack "&#10;")) found
+      _ | is-some (line-end char) -> append (reverse (string/unpack (maybe "" identity (line-end char)))) found
       -- Character references are parsed first by cmark in this case, even after a backslash.
       _ | char == '&' && is-reference rest -> append (reverse (string/unpack "&amp;")) found
       _ | elem char marks || char == '\\' && is-ascii-punctuation next -> char : '\\' : found
