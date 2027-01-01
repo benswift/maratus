@@ -75,6 +75,7 @@ CASES = {
     "a constructor after a letter of two bytes": ('wrong: Int\nwrong = case ("é", Taken 1) of\n  _ -> 1\n', "2:20", "unknown name Taken. It's in maratus/live and maratus/data, as in: import maratus/live (Taken)"),
     "a name with its module": ('wrong: Int\nwrong = string/length "a"\n', "2:9", "unknown name string/length. Write: import data/string as string"),
     "a name that isn't in the module": ("import maratus/data (Step)\n\nwrong: Int\nwrong = 1\n", "1:8", "`maratus/data` has no member `Step` to import (as `Step`). It's in maratus/live, maratus/testing/story and data/producer, as in: import maratus/live (Step)"),
+    "a module that doesn't exist": ("import fruit/nowhere\n\nwrong: Int\nwrong = 1\n", "1:1", "there's no module called fruit/nowhere"),
     "a name that doesn't exist": ("wrong: Int\nwrong = nothing-there\n", "2:9", "unknown name nothing-there"),
     # Markup
     "a name in markup": (HTML + "wrong: List String -> Html\nwrong names = html!{\n  <ul>\n    @for name in {names} {\n      <li>{nam}</li>\n    }\n  </ul>\n}\n", "8:12", "unknown name nam"),
