@@ -1,7 +1,12 @@
 -- Errors in source files, and results that can contain them.
 import algebra/semigroup
+import data/char (code, is-ascii-digit)
 import data/list (nub, sort-by)
+import data/string as string
+import text/scan as scan
 import text/show (nat-to-string)
+
+import maratus/words (split)
 
 export Problem (..), problem, describe
 export Checked, both, all-of, in-file, by-line
@@ -14,12 +19,27 @@ data Problem = { file: String, line: Nat, column: Nat, what: String }
 problem: (file: String) -> (line: Nat) -> (what: String) -> Problem
 problem file line what = Problem { file, line, column = 0, what }
 
--- | A single line in the format of compilers, so that editors can open the location.
+-- | A single line in the format of compilers, so that editors can open the location. It can contain
+-- text from files by somebody else, and a terminal runs commands that start with a control
+-- character, so there's a `�` in place of each one, except for tabs and the ends of lines. Colours,
+-- which can be in the output of other programs, are removed.
 --
 --   > describe (problem "about.md" 3 "there's no title")
 --   "about.md:3: there's no title"
 describe: Problem -> String
-describe found = place found <> found.what
+describe found = string/pack (map (\char -> if is-control char then '\u{fffd}' else char) (string/unpack (without-colours (place found <> found.what))))
+
+-- | Each colour is a command such as `ESC[1;31m`, and some programs add `ESC[K` to it.
+without-colours: String -> String
+without-colours text = case split "\u{1b}[" text of
+  [] -> text
+  first : rest -> string/concat-all (first : map (\part ->
+    let after = scan/string-drop-while (\char -> is-ascii-digit char || char == ';') part
+    in if scan/string-starts-with "m" after || scan/string-starts-with "K" after then string/slice-bytes after 1 (string/byte-length after)
+      else "\u{1b}[" <> part) rest)
+
+is-control: Char -> Bool
+is-control char = code char < 32 && char /= '\n' && char /= '\t' || code char > 126 && code char < 160
 
 place: Problem -> String
 place found = case () of
