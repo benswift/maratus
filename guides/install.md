@@ -64,6 +64,23 @@ There are further commands for [databases](databases.md) (`maratus schema` and
 `maratus slides` in the package for [slides](../packages/slides/README.md), and
 are available in the projects that depend on the package.
 
+## The manual of the installed version
+
+Run this command in a project to generate the manual of the version of Maratus
+that you have installed. It contains these guides and a page for each module:
+
+```sh skip
+maratus docs dependencies
+```
+
+This takes a minute or two. Open `build/manuals/index.html` in a browser
+afterwards. If the project depends on other packages, their manuals are included
+as well.
+
+Every page is also available as Markdown for coding agents, starting with
+`build/manuals/llms.txt`. In a new project, they're told about it in
+`AGENTS.md`.
+
 ## package.toml
 
 The manifest of a project with a Cinch program is `package.toml`:

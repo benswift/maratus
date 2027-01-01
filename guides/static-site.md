@@ -9,9 +9,10 @@ cd garden
 maratus dev
 ```
 
-The new project consists of two pages and `site.toml`, which contains the
-settings of the site. The address of the development server is
-`http://localhost:4000`. Open pages are reloaded when you save a file.
+The new project consists of two pages, `site.toml` with the settings of the
+site, and `AGENTS.md` with instructions for coding agents. The address of the
+development server is `http://localhost:4000`. Open pages are reloaded when you
+save a file.
 
 ## Pages
 

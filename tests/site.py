@@ -117,6 +117,7 @@ def plain(home: Path) -> None:
     code, said = run(home, "new", "garden")
     check("new", code == 0 and "maratus dev" in said, said)
     check("an existing project isn't replaced by new", run(home, "new", "garden")[0] == 1)
+    check("new: the instructions for coding agents", (home / "garden/AGENTS.md").read_text().startswith("# garden\n"))
     # At any time, the dates in these two time zones are different
     for zone, ahead in (("EAST-14", 14), ("WEST12", -12)):
         dates = [f"{datetime.now(UTC) + timedelta(hours=ahead):%Y-%m-%d}"]
