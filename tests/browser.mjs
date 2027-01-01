@@ -4,9 +4,11 @@
 //     node tests/browser.mjs COMMAND COUNTER [PART]...
 //
 // COMMAND is maratus, and COUNTER is the compiled tests/programs/counter.cinch. The parts are dev,
-// live, notes and forms.
+// live, notes, leaving and forms.
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chrome, whichChrome } from "./tools/chrome.mjs";
@@ -337,6 +339,36 @@ async function noting(browser) {
 }
 
 /**
+ * A page that doesn't exist any more after its button was pressed, while the next page is still being
+ * loaded from a slow server.
+ */
+async function leaving(browser) {
+  const server = await start(counter, ["0"]);
+  const slow = createServer(({ url }, response) => setTimeout(() => {
+    if (url.endsWith("-page")) response.writeHead(200, { "content-type": "text/html" }).end("<h1>Next</h1>");
+    else response.writeHead(204).end();
+  }, 800)).listen(0, "127.0.0.1");
+  await once(slow, "listening");
+  const other = `http://127.0.0.1:${slow.address().port}`;
+  /** The heading of the page that is displayed after the button was pressed, and the time in ms. */
+  const leave = async (next) => {
+    const page = await browser.open(`${server.address}/leaving?to=${other + next}`);
+    await page.until(connected);
+    // Until then, Chrome ignores any input.
+    await page.until(() => performance.getEntriesByName("first-contentful-paint").length > 0);
+    await page.run(() => document.querySelector("#leave").focus());
+    await page.press("Enter");
+    const time = await page.until(() => !["Leaving", undefined].includes(document.querySelector("h1")?.textContent));
+    return { heading: await page.run(() => document.querySelector("h1").textContent), time };
+  };
+  const [one, none] = await Promise.all([leave("/a-page"), leave("/nothing")]);
+  check("leaving: the page isn't reloaded while the next one is being loaded", one.heading === "Next", `${one.heading}, ${one.time} ms`);
+  check("leaving: it's reloaded after some seconds if there is no next page", none.heading === "Not found" && none.time > 4000, `${none.heading}, ${none.time} ms`);
+  slow.close();
+  await server.stop();
+}
+
+/**
  * Forms that are also saved by others. Input is sent to the server a second after the last key.
  */
 async function forming(browser) {
@@ -444,7 +476,7 @@ try {
     where = name;
     const browser = await open(), own = join(folder, name);
     mkdirSync(own);
-    const parts = { dev: developing, live: living, notes: noting, forms: forming };
+    const parts = { dev: developing, live: living, notes: noting, leaving, forms: forming };
     for (const [part, run] of Object.entries(parts))
       if (!words.length || words.includes(part)) await run(browser, own).catch((error) => check(error.message, false, error.stack));
     await browser.close();

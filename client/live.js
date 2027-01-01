@@ -736,6 +736,12 @@
     if (held) held = [];
   };
 
+  /** When the browser last started to load another page */
+  let leftAt = -Infinity;
+  globalThis.navigation?.addEventListener("navigate", ({ destination }) => {
+    if (!destination.sameDocument) leftAt = performance.now();
+  });
+
   /**
    * Reload the page, and once more after five seconds if that didn't help. After that, the page
    * isn't reloaded any more, because the same would be repeated endlessly.
@@ -743,6 +749,12 @@
   const reload = () => {
     isOver = true;
     if (socket) leave();
+    // Another page that is being loaded would be cancelled, such as the one after a form.
+    const rest = leftAt + 5000 - performance.now();
+    if (rest > 0) {
+      mark("connecting");
+      return setTimeout(reload, rest);
+    }
     // If there are unsaved changes, somebody can also cancel the reload.
     mark("refused");
     const { time, count } = JSON.parse(sessionStorage.getItem("maratus-reload")) ?? {};
