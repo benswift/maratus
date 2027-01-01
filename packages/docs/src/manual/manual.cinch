@@ -25,7 +25,7 @@ import manual/cinchdoc (
   Doc, Field, Listing, Module, Package, Source, cinchdoc, from-json, package
 )
 import manual/code (cinch)
-import manual/names (is-file, is-module, is-package, is-version)
+import manual/names (is-file, is-module, is-package, is-picture, is-version)
 import manual/places (Entry, Part, Places, entries, module-address, place, places, source-address)
 import manual/places as address
 import manual/prose (
@@ -35,7 +35,7 @@ import manual/prose (
 import manual/scheme (module-of, pieces, variables)
 
 export Manual (..), Source-code (..), Chapter (..), Item (..), Guide (..), Passage (..),
-  Remarkable (..), Lost (..), load, own-chapter, brief-of
+  Remarkable (..), Lost (..), described, load, own-chapter, brief-of
 
 data Manual = {
   about: Package,
@@ -88,15 +88,25 @@ data Remarkable = { at: String, line: Option Nat, what: String }
 -- | A broken link, in a guide or in the comments of a module.
 data Lost = { at: String, line: Option Nat, address: String }
 
--- | Load a folder with data. Without a `package.json`, the files have to be those that are written
--- by `cinch doc extract` for some modules. The links to other manuals can depend on the package.
-load: (folder: String) -> (links: Package -> List address/Link) -> [IO] Checked Manual
-load folder links = do
+-- | The package in a folder with data. Without a `package.json`, the files have to be those that are
+-- written by `cinch doc extract` for some modules.
+described: (folder: String) -> [IO] Checked Package
+described folder = do
+  odd <- files/irregular folder
+  _ <-? without (map (\name -> problem (under folder name) 0 "this isn't a regular file, so the data of a manual can't contain it") odd)
   known <- files/exists (under folder "package.json")
   about <-? (if known then from-json package (under folder "package.json") else extracted folder)
-  _ <-? (case faults folder about of
-    [] -> Ok ()
-    found -> Err found)
+  _ <-? without (faults folder about)
+  Ok about
+
+without: List Problem -> Checked Unit
+without found = if is-empty found then Ok () else Err found
+
+-- | Load a folder with data. The links to other manuals can depend on the package.
+load: (folder: String) -> (links: Package -> List address/Link) -> [IO] Checked Manual
+load folder links = do
+  about <-? described folder
+  known <- files/exists (under folder "package.json")
   modules <-? all-of (each (module-in folder known) (filter (\entry -> entry.exposed && is-none entry.problem) about.modules))
   sources <- filter-map identity (each (source-in folder) about.modules)
   found-pages <- filter-map identity (each (page-in folder) about.guides)
@@ -104,7 +114,7 @@ load folder links = do
   let
     shown = map (\page -> (page, entries page)) modules
     places = address/places about (links about) shown
-    pictures = filter (\name -> is-file name && not (elem name about.guides)) (map (\file -> file.name) files-there)
+    pictures = filter (\name -> is-file name && is-picture name) (map (\file -> file.name) files-there)
     pages = in-order found-pages
     leads = target-of about (map (\page -> page.file) pages) pictures
   chapters <- each (chapter places (\name -> leads (file-of about name))) shown

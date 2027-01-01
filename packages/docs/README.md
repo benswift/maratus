@@ -25,6 +25,8 @@ With `docs all`, a manual is generated for each package in the folder, in
 `public/NAME/VERSION`, and an index of the packages. Types from another package
 are links to the manual of that package. The result for each package is in
 `results.json`, and the exit status is 1 if there is a package without a manual.
+In such a folder, the same names are possible as in Cinch's registry, such as
+`somebody/some-thing`, and versions such as `1.0.0`.
 
 With `docs dependencies`, this is done for the packages that a project depends
 on, in the versions that it's compiled with. For a site without a program, this
@@ -36,7 +38,8 @@ To publish a new version of a package, run `docs all` again with the same
 `--out`. The manuals of other versions and packages in this folder aren't
 changed, and don't have to be generated again, which would require the revision
 of Cinch from that time. If the folder isn't on the same computer, for example
-in a CI job, copy it there first.
+in a CI job, copy it there first, with the hidden file `.maratus`. This is the
+list of all generated files. No other files are replaced or removed.
 
 Every page contains a menu with all versions, and the revision of Cinch that
 each one was checked with. It leads to the same page of the other version, or to
@@ -104,14 +107,34 @@ the sources, the guides and JSON files.
 
 In the second step, the pages are generated from this folder, without running
 anything from it. The whole folder is treated as untrusted: HTML in comments and
-guides is escaped, links can't contain scripts, and a name for which the path
-would be outside the manual is an error. Images can be PNG, JPEG, GIF, WebP or
-AVIF. SVG files are omitted, because they can contain scripts. The pages also
-have a content security policy, so only the script of the manual can be run.
+guides is escaped, links can't contain scripts, and a symbolic link or a name
+for which the path would be outside the manual is an error. Images can be PNG,
+JPEG, GIF, WebP or AVIF, and no other files are published. SVG files are
+omitted, because they can contain scripts. The pages also have a content
+security policy, so only the script of the manual can be run.
 
 The second step is also possible with the output of `cinch doc extract` from the
 compiler. There is a note in such a manual that the signatures haven't been
 type-checked.
+
+### Packages by other people
+
+Code from the package is run in the first step, so use an isolated environment
+for it, without credentials. Before the second step, check what can't be known
+from the data:
+
+- whether its author is allowed to publish this version of the package. The name
+  and the version are in `package.json`. If two folders contain the same ones,
+  only the first is used.
+- whether the pages can be generated with limited time and memory. Text that is
+  nested or repeated thousands of times can take minutes. Do this for each
+  package alone, because the manuals of all packages would otherwise be missing:
+
+  ```sh
+  CINCH_HEAP_LIMIT=2G timeout 60 maratus docs pages DATA --out /tmp/manual
+  ```
+
+### Parsers
 
 The syntax highlighting is based on the parser that is also used in editors, so
 types and constructors have different colours, and so does the HTML in
@@ -129,5 +152,7 @@ In `mise run test:docs`, the manual of the package in `tests/package` is
 generated and tested in Chrome and Firefox, both from a local disk and from a
 folder on a server. Pages are also generated from its Markdown files, to check
 that these contain the same text. Scripts are then injected into all data of the
-manual, to check that none of them is run. The package in `tests/examples`
-contains examples of all kinds, including some with errors.
+manual, to check that none of them is run. In `tests/untrusted.mjs`, the data
+contains links to other files, names of other packages, and text that takes a
+lot of time. The package in `tests/examples` contains examples of all kinds,
+including some with errors.

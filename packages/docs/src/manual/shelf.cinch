@@ -14,17 +14,18 @@ import maratus/files (under)
 import maratus/files as files
 import maratus/html
 import syntax maratus/html as html
-import maratus/problem (Checked, problem)
+import maratus/problem (Checked, Problem, problem)
 import maratus/site/output (Copy, File, From, Moved, Output, Page)
 import maratus/words (split, without-end)
 
 import manual/cinchdoc (Package, array, object)
 import manual/markdown as markdown
+import manual/names (is-folder, is-number)
 import manual/pages (Result, with-relative)
 import manual/places (Link)
 import manual/versions (Edition, folder, last-part, newest, newest-first, script)
 
-export Volume (..), Lost (..), folders-in, neighbours, shelf, counted
+export Volume (..), Lost (..), folders-in, fitting, neighbours, shelf, counted
 
 data Volume = { about: Package, result: Result }
 
@@ -94,6 +95,27 @@ folder-of-one value = case value of
     _ -> [])
   _ -> []
 
+-- | The packages whose manuals can be in the same folder, with an error for each of the others. The
+-- name and the version are the address, so they have to be different for all of them.
+fitting: List (Checked Package) -> List (Checked Package)
+fitting packages =
+  let (_, found) = foldl (\(seen, found) one -> case one of
+        Err problems -> (seen, Err problems : found)
+        Ok about -> case misfit seen about of
+          Some what -> (seen, Err [problem "" 0 what] : found)
+          None -> (table/insert-str (place-of about) () seen, Ok about : found)) (table/empty, []) packages
+  in reverse found
+
+misfit: table/HashMap String Unit -> Package -> Option String
+misfit seen about = case () of
+  _ | not (is-folder about.name) -> Some (string/concat-all
+    ["\"", about.name, "\" can't be the name of a package in a folder with several manuals. Use a name like somebody/something, with lower-case letters, digits, - and _"])
+  _ | about.version /= "" && not (is-number about.version) -> Some (string/concat-all
+    ["\"", about.version, "\" can't be a version in a folder with several manuals. Use a version like 1.0.0"])
+  _ | is-some (table/lookup-str (place-of about) seen) -> Some (string/concat-all
+    ["there's another package with this name and version: ", about.name, " ", about.version])
+  _ -> None
+
 -- | The links from the pages of one manual to all manuals.
 neighbours: List Package -> Package -> List Link
 neighbours all about =
@@ -108,11 +130,9 @@ place-of about = folder about.name about.version
 -- | The new manuals, those that are already in the folder, and the pages with the packages and their
 -- versions.
 shelf: (files: List (String, Bytes)) -> List Volume -> (kept: List (Edition, List Output)) -> List Lost -> List Output
-shelf styles volumes kept lost =
+shelf styles volumes kept missing =
   let
-    in-order = sort-by (comparing (\one -> place-of one.about)) volumes
-    (whole, twice) = without-twins in-order table/empty [] []
-    missing = append lost twice
+    whole = sort-by (comparing (\one -> place-of one.about)) volumes
     old = filter (\(one, _) -> not (any (\new -> place-of new.about == folder one.name one.version) whole)) kept
     editions = append (map edition-of whole) (map (\(one, _) -> one) old)
     names = sort-by (comparing identity) (nub (map (\one -> one.name) editions))
@@ -138,13 +158,6 @@ edition-of one = Edition
 -- | The number of problems in a manual that was just generated.
 faults-of: List Volume -> Edition -> Nat
 faults-of volumes one = maybe 0 (\volume -> length-nat volume.result.problems) (find (\volume -> place-of volume.about == folder one.name one.version) volumes)
-
-without-twins: List Volume -> table/HashMap String Unit -> List Volume -> List Lost -> (List Volume, List Lost)
-without-twins left seen whole twice = case left of
-  [] -> (reverse whole, reverse twice)
-  one : rest | is-some (table/lookup-str (place-of one.about) seen) ->
-    without-twins rest seen whole (Lost { folder = one.about.name, why = "there's another package with this name and version" } : twice)
-  one : rest -> without-twins rest (table/insert-str (place-of one.about) () seen) (one : whole) twice
 
 inside: (folder: String) -> Output -> Output
 inside place output = case output of

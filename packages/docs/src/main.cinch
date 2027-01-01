@@ -14,7 +14,7 @@ import maratus/problem (Checked, all-of, describe, problem)
 import maratus/process as process
 import maratus/program (serving)
 import maratus/project (framework, manifest-name, packages)
-import maratus/site/output (write-all)
+import maratus/site/output (faults, write-all)
 import maratus/site/preview (show-folder, work-on)
 import maratus/terminal (
   Flag, Known, With, Words, arguments, complain, complain-of, has, misused, option, say, understood
@@ -22,12 +22,12 @@ import maratus/terminal (
 import maratus/theme (style-sheet)
 import maratus/words (after, after-last, before, replace, without-end, without-start)
 
-import manual/cinchdoc (Package, from-json, package)
-import manual/manual (load)
+import manual/cinchdoc (Package)
+import manual/manual (described, load)
 import manual/pages (Result, pages)
 import manual/places (Link)
 import manual/read (Reading, read, seen-from)
-import manual/shelf (Lost, Volume, counted, folders-in, neighbours, shelf)
+import manual/shelf (Lost, Volume, counted, fitting, folders-in, neighbours, shelf)
 import manual/versions (kept-in)
 
 main: [IO, STM] Int
@@ -144,7 +144,7 @@ only-pages words = do
     ([folder], Some out) -> do
       (_, made) <-? pages-of asked [] folder
       finish out made
-    (first : rest, Some out) -> together asked out (first : rest) []
+    (first : rest, Some out) -> together asked out (map (\folder -> (folder, folder)) (first : rest)) []
     _ -> Ok misused
 
 -- | Generate the manuals of all packages in some folders. Each package is read in a separate
@@ -186,7 +186,7 @@ several asked without-examples into found = do
   say ("Reading " <> counted (length-nat folders) "package")
   results <- process/outputs-of 4 (under work "logs") (map (\(folder, place) -> program folder place) (zip folders places))
   lost <- each (told work) (filter (\(_, (status, _)) -> status /= 0) (zip folders results))
-  together asked out (filter-map (\(place, (status, _)) -> if status == 0 then Some place else None) (zip places results)) lost
+  together asked out (filter-map (\((folder, place), (status, _)) -> if status == 0 then Some (folder, place) else None) (zip (zip folders places) results)) lost
 
 -- | The folders that aren't inside one of the output folders of this program.
 outside: (written: List String) -> (folders: List String) -> [IO] List String
@@ -210,16 +210,25 @@ told work (folder, (_, said)) = do
   complain (folder <> ": " <> scan/string-strip said)
   Lost { folder = after-last "/" folder, why = seen-from whole (replace (work <> "/") "" (scan/string-strip said)) }
 
--- | Write several manuals to one folder, with links between them.
-together: Words -> (out: String) -> (folders: List String) -> List Lost -> [IO] Checked Int
+-- | Write several manuals to one folder, with links between them. Each one is listed with the folder
+-- of the package for messages, and the folder with the data. An error in one of them has no effect
+-- on the others.
+together: Words -> (out: String) -> (folders: List (String, String)) -> List Lost -> [IO] Checked Int
 together asked out folders lost = do
-  about <- each (\one -> from-json package (under one "package.json")) folders
-  made <- each (pages-of asked (filter-map to-option about)) folders
+  found <- each (\(_, folder) -> described folder) folders
   let
-    volumes = filter-map (\one -> map (\(about, result) -> Volume { about, result }) (to-option one)) made
-    more = append (filter-map (\(folder, one) -> case one of
-      Err problems -> Some (Lost { folder = after-last "/" (files/folder-of folder), why = seen-from folder (scan/join "\n" (map describe problems)) })
-      Ok _ -> None) (zip folders made)) lost
+    packages = fitting found
+    beside = filter-map to-option packages
+  made <- each (\((_, folder), one) -> case one of
+    Err problems -> Err problems
+    Ok _ -> volume asked beside folder) (zip folders packages)
+  let
+    volumes = filter-map to-option made
+    failed = filter-map (\((name, folder), one) -> case one of
+      Err problems -> Some (name, seen-from folder (scan/join "\n" (map describe problems)))
+      Ok _ -> None) (zip folders made)
+    more = append (map (\(name, why) -> Lost { folder = after-last "/" (maybe name identity (without-end "/" name)), why }) failed) lost
+  each (\(name, why) -> complain (name <> ": " <> why)) failed
   styles <-? own-files
   kept <-? kept-in out
   done <-? write-all out (shelf (filter (\(address, _) -> address /= "/manual.js") styles) volumes kept more)
@@ -228,6 +237,13 @@ together asked out folders lost = do
   say (out <> ": " <> counted (length-nat volumes) "manual" <> " with " <> counted done.pages "page"
     <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
   Ok (if is-empty more then 0 else 1)
+
+volume: Words -> (beside: List Package) -> (folder: String) -> [IO] Checked Volume
+volume asked beside folder = do
+  (about, result) <-? pages-of asked beside folder
+  case faults result.outputs of
+    [] -> Ok (Volume { about, result })
+    found -> Err found
 
 -- | Serve the manual, and generate it again after each change in the package.
 develop: List String -> [IO, STM] Int
