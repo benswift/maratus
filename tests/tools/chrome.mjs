@@ -41,14 +41,18 @@ export async function chrome({ flags = [] } = {}) {
   // of Chrome remain on the disk when it's killed, so they're stored in the profile. On macOS,
   // Chrome doesn't update a window that is behind others, unless this is turned off. With the last
   // option, the key for the cookies isn't stored in the keychain of macOS, for which a confirmation
-  // can be required.
+  // can be required. On Linux, Chrome waits at its start until the message buses of the system and of
+  // the session have responded, so it's started without them.
   const child = spawn(program, [
     "--headless=new", "--no-sandbox", "--remote-debugging-pipe", "--no-first-run",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
     "--disable-background-timer-throttling", "--use-mock-keychain",
     ...flags, `--user-data-dir=${profile}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: profile } });
+  ], {
+    stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
+    env: { ...process.env, TMPDIR: profile, DBUS_SESSION_BUS_ADDRESS: "disabled:", DBUS_SYSTEM_BUS_ADDRESS: "disabled:" },
+  });
   const gone = new Promise((done) => child.once("exit", done));
   process.once("exit", () => {
     child.kill("SIGKILL");
@@ -56,7 +60,10 @@ export async function chrome({ flags = [] } = {}) {
   });
 
   const answers = new Map(), pages = new Map();
-  let last = 0, held = "";
+  let last = 0, held = "", said = "";
+  child.stderr.setEncoding("utf8").on("data", (data) => {
+    said = (said + data).slice(-2000);
+  });
   // These pipes are closed when Chrome ends. All waiting commands then fail.
   for (const end of [3, 4]) child.stdio[end].on("error", () => {});
   child.stdio[4].setEncoding("utf8");
@@ -79,7 +86,7 @@ export async function chrome({ flags = [] } = {}) {
     const id = ++last;
     const late = setTimeout(() => {
       answers.delete(id);
-      failed(new Error(`${method}: no response from Chrome in 30 s ${JSON.stringify(params).slice(0, 200)}`));
+      failed(new Error(`${method}: no response from Chrome in 30 s ${JSON.stringify(params).slice(0, 200)}\n${said}`));
     }, 30_000).unref();
     answers.set(id, { done, failed, method, late });
     child.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
