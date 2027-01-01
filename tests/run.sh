@@ -1,12 +1,13 @@
 #!/bin/sh
 # Build and run the tests of the framework: tests/run.sh [NAME]... With RELEASE=1, the test programs
-# are releases. The names are parts, system, arriving, markdown, highlight, form, uploads,
+# are releases. The names are library, parts, system, arriving, markdown, highlight, form, uploads,
 # accounts, signing-in, passkeys, story, fields, connection, assets, live, floods, downloads, site,
 # code, messages, browser, data, refuse and schema. Without a name, all of these are run. `pages`
 # stands for all tests with connections or browsers, and `programs` for the others. `slides` stands
 # for the tests of packages/slides: decks, talks and printing. guides is the test of the
 # instructions in the guides. These are only run if they're named. With `command` or `counter`, a
-# program is built that other tests also use. For data, signing-in, schema and
+# program is built that other tests also use. With `library`, the library for development builds is
+# compiled if it isn't up to date, which takes two minutes. For data, signing-in, schema and
 # guides, separate PostgreSQL servers are started. Chrome is required for browser, passkeys, decks,
 # fields, printing and guides, and can be set with CHROME. browser, passkeys, decks and fields are
 # also run in Firefox if it's installed. JOBS is the number of programs that are compiled in
@@ -64,6 +65,11 @@ alone() {
 run() {
     case "$1" in
         command) sh tools/build.sh command/main.cinch bin/maratus ;;
+        # All other tests also pass without the library, but every development build takes longer.
+        library)
+            sh tools/library.sh
+            [ -n "$(sh tools/library.sh --folder)" ] || { echo "No program can use the library" && return 1; }
+            ;;
         parts) program parts && "$bin/parts" ;;
         system) program system && uv run tests/system.py "$bin/system" ;;
         arriving) program arriving && "$bin/arriving" ;;
@@ -120,7 +126,7 @@ start() {
     } &
 }
 
-programs="parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema"
+programs="library parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema"
 pages="fields live floods downloads browser passkeys"
 slides="decks talks printing"
 [ $# -gt 0 ] || set -- programs pages
