@@ -201,16 +201,20 @@ const take = async (page, [verb, label, given]) => {
   else await page.click(selector);
 };
 
-/** A step for this field or button that is possible now. */
-const stepFor = async (page, label, random) => {
+/**
+ * A step for this field or button that is possible now. `isShared` is whether others have changed
+ * the fields.
+ */
+const stepFor = async (page, label, random, isShared) => {
   if (isButton(label)) return ["click", label];
   const now = await page.run(contentOf, selectors[label]);
   if (now === null) return null;
   if (isText(label)) return ["fill", label, random.oneOf(words.filter((text) => text !== now))];
-  // Only the first time at which the clocks show 02:30 can be entered.
+  // Only the first time at which the clocks show 02:30 can be entered. If others may have set the
+  // second one, the same text stands for that one.
   if (isTime(label)) {
     const known = Object.keys(times).filter((time) => time !== "2026-04-04T16:30" && times[time] !== now);
-    return ["fill", label, random.oneOf(known)];
+    return ["fill", label, random.oneOf(known.filter((time) => !isShared || time !== "2026-04-04T15:30"))];
   }
   if (isPick(label)) {
     const options = await page.run(optionsOf, selectors[label]);
@@ -221,10 +225,10 @@ const stepFor = async (page, label, random) => {
 };
 
 /** One of these steps, or Enter in the field that was filled in last. */
-const nextStep = async (page, last, labels, random) =>
+const nextStep = async (page, last, labels, random, isShared = false) =>
   last?.[0] === "fill" && !/Long|Line/.test(last[1]) && random.below(5) === 0
     ? ["enter"]
-    : labels.length > 0 && stepFor(page, random.oneOf(labels), random);
+    : labels.length > 0 && stepFor(page, random.oneOf(labels), random, isShared);
 
 // The same steps in both
 
@@ -281,17 +285,21 @@ const compared = async (page, address, name, random, given = []) => {
   const story = [],
     labels = few(everything, random);
   let turn = 0,
-    isOn = true;
+    isOn = true,
+    isShared = false;
   while (story.length < (given.length || steps)) {
     const step =
       given[story.length] ??
       [["others"], [isOn ? "disconnect" : "reconnect"]][random.below(isOn ? 9 : 5)] ??
-      (await nextStep(page, story.at(-1)?.step, labels, random));
+      (await nextStep(page, story.at(-1)?.step, labels, random, isShared));
     // In stories, clicks aren't possible while the page isn't connected.
     if (!step || (!isOn && (step[0] === "enter" || isButton(step[1])))) continue;
     if (step[0] === "others") await fetch(`${address}/others?${name}`, { method: "POST" });
     else await take(page, step);
-    if (step[0] === "others" || step[1] === "Give") turn = (turn + 1) % 4;
+    if (step[0] === "others" || step[1] === "Give") {
+      turn = (turn + 1) % 4;
+      isShared = true;
+    }
     if (step[0].endsWith("connect")) isOn = step[0] === "reconnect";
     if (isOn)
       await page.until(
@@ -392,7 +400,9 @@ const late = async (page, address, name, number, random) => {
       !(step[2] === "no" && !isOn) &&
       !(step[0] === "enter" && number % 2 === 0) &&
       !(step[1] === "Way a" && last("Way")?.[1] === "Way c") &&
-      !(/Reason|Until/.test(step[1]) && last("Pick")?.[2] !== "three");
+      !(/Reason|Until/.test(step[1]) && last("Pick")?.[2] !== "three") &&
+      // If they're still there, their contents would be part of the next event.
+      !(isOn && step[1] === "Pick" && step[2] === "three" && !(await page.run(isAnswered)));
     if (isFit) {
       await take(page, step);
       story.push(step);
@@ -532,7 +542,10 @@ const early = async (browser, address, name, random) => {
     const label = random.oneOf(labels);
     const isTaken = story.some(([_, other]) => other === label || (isWay(other) && isWay(label)));
     const step = !isTaken && (await stepFor(page, label, random));
-    if (step) story.push(step);
+    // All changes are in the same event, so the fields for this option aren't added if there's a
+    // "no" in it.
+    const all = [...story, step || []], isLost = all.some(([, , given]) => given === "no") && all.some(([, other, given]) => other === "Pick" && given === "three");
+    if (step && !isLost) story.push(step);
   }
   await page.before(`(...given) => (${takeEarly})(...given, ${put})`, story, selectors);
   await visit(page, `${address}/?${name}`);
