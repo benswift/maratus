@@ -28,7 +28,8 @@ for the next time.
 | --- | --- |
 | `migrations/sqlite/0001-accounts.sql` | the tables for accounts, sessions, passkeys, passwords and keys |
 | `statements.sql` | the SQL statements, including `member` for looking up a person |
-| `src/members.cinch` | the permissions, and the resource for the accounts, which admins manage at `/accounts` |
+| `src/members.cinch` | the permissions |
+| `src/people.cinch` | the resource for the accounts, which admins manage at `/accounts` |
 | `src/site.cinch` | the routes, and the layout with the menu |
 
 ## The current user
@@ -211,8 +212,8 @@ which is displayed to people when they sign in. In `src/main.cinch`, import
 another version of `start`:
 
 ```diff title="src/members.cinch"
--import maratus/accounts (Accounts, accounts, link-button)
-+import maratus/accounts (Accounts, accounts, atproto, link-button)
+-import maratus/accounts (Accounts, accounts)
++import maratus/accounts (Accounts, accounts, atproto)
 …
 -members = Accounts { ..accounts member, may-invite = is-admin }
 +members = Accounts { ..accounts member, may-invite = is-admin, atproto = Some (atproto "Canteen") }
