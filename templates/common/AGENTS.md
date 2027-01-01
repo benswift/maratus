@@ -12,12 +12,15 @@ which takes one or two minutes.
 
 Start with `build/manuals/llms.txt`, and follow the link to `benswift/maratus`.
 For the language, read the guide "Cinch for web developers". To find a function
-by its name or type, search `names.md` in the folder of that manual.
+by its name or type, search `names.md` in the folder of that manual. Cinch's
+standard library isn't part of it, so search the source in
+`$CINCH_HOME/packages/stdlib`.
 
 ## Commands
 
 - `maratus check`: find errors in the program, the content and the links
 - `maratus test`: run the programs in `tests`
+- `maratus build`: write the site to `dist`, or compile the application
 - `maratus dev`: serve the project at `http://localhost:4000`, and update it
   after each change
 - `maratus --help`: list the other commands
