@@ -109,6 +109,9 @@ async function making() {
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
   const start = readFileSync(join(out, "index.html"), "utf8");
+  const beside = (name) => [...readFileSync(join(out, name), "utf8").matchAll(/<a rel="(prev|next)" href="([^"]*)">(.*?)<\/a>/g)].map(([, ...one]) => one.join(" "));
+  same("there are links between the guides in the order of the menu", ["index.html", "docs/guide.html", "docs/about.html", "docs/deep/note.html", "changelog.html"].map(beside), [
+    [], ["next about.html Next: About areas"], ["prev guide.html Previous: Using shapes", "next deep/note.html Next: A note"], ["prev ../about.html Previous: About areas"], []]);
   check("a link to another file of the package isn't in the report, although it has no address", !report.includes("package.toml") && start.includes("\nthe manifest, something"), /<p><a[^>]*>The guide.*?<\/p>/s.exec(start)?.[0]);
   const names = files(out);
   check("there are no files from outside the package", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
@@ -402,6 +405,17 @@ async function using(browser, root, where) {
   await page.run(() => { const field = document.querySelector("#Search"); field.focus(); field.value = "zzzzzz"; field.dispatchEvent(new InputEvent("input", { bubbles: true })); });
   await page.until(() => !!document.querySelector("#Results .none"));
   check(`${where}: there's a message if nothing is found`, true);
+  // The clipboard of this computer isn't changed.
+  const copied = async (block) => {
+    await page.run(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+    await page.click(`${block} > .copy`);
+    await page.until(() => !!window.copied);
+    return page.run((block) => [window.copied, document.querySelector(`${block} > .copy`).textContent], block);
+  };
+  await page.go(root + "index.html");
+  same(`${where}: a code block can be copied`, await copied(".copyable"), ["import shapes (Shape, Square, area)\n\nsize: F64\nsize = area (Square 2.0)", "Copied"]);
+  await page.go(root + "modules/shapes.html");
+  same(`${where}: an example is copied without its result`, await copied("#v-area .example"), ["area (Square 2.0)", "Copied"]);
   same(`${where}: nothing complains`, page.problems, []);
   await page.close();
 }

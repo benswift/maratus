@@ -1,5 +1,5 @@
-// The search field of a manual, the menu with the versions of the package, and some additional
-// functions for the main menu. Everything else on a page works without this script. Without it,
+// The search field of a manual, the menu with the versions of the package, the buttons for copying
+// code, and some additional functions for the main menu. Everything else on a page works without this script. Without it,
 // submitting the search form opens the list of all names, and there's a link to a page with all
 // versions.
 //
@@ -181,6 +181,29 @@ if (CSS.supports("scroll-target-group: auto")) {
     for (const link of menu.querySelectorAll(".names a")) link.toggleAttribute("data-here", link === current), link === current ? link.setAttribute("aria-current", "true") : link.removeAttribute("aria-current");
   };
   document.addEventListener("scrollend", sync);
+}
+
+// The buttons for copying code. In an example, the results aren't copied. On a touch screen, people
+// select the text instead. The clipboard isn't available on a page from another computer without
+// HTTPS.
+
+if (navigator.clipboard && matchMedia("(any-hover: hover)").matches) {
+  for (const block of document.querySelectorAll("#Content :is(.example, pre[tabindex]:not(.source pre))")) {
+    const parts = block.matches("pre") ? [block] : [...block.querySelectorAll(":scope > pre")];
+    const button = made("button", { type: "button", class: "copy" }, "Copy");
+    let reset;
+    button.addEventListener("click", async () => {
+      const text = parts.map((part) => part.textContent.trimEnd()).join("\n\n");
+      button.textContent = status.textContent = await navigator.clipboard.writeText(text).then(() => "Copied", () => "Not copied");
+      clearTimeout(reset);
+      reset = setTimeout(() => { button.textContent = "Copy"; status.textContent = ""; }, 2000);
+    });
+    if (block.matches("pre")) {
+      const around = made("div", { class: "copyable" });
+      block.replaceWith(around);
+      around.append(block, button);
+    } else block.append(button);
+  }
 }
 
 // The versions of the package
