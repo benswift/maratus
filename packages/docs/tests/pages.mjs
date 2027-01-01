@@ -520,17 +520,16 @@ async function withoutScripts(browser) {
   await page.send("Emulation.setScriptExecutionDisabled", { value: true });
   await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
   // The scripts of the page are disabled, but those of this test are still run.
-  await page.send("Page.navigate", { url: pathToFileURL(join(out, "modules/shapes.html")).href });
-  await page.until(() => document.readyState === "complete" && !!document.querySelector("#Menu"));
+  await page.go(pathToFileURL(join(out, "modules/shapes.html")).href);
   check("without scripts: the menu is hidden on a phone", await page.run(() => document.querySelector("#Menu").getClientRects().length === 0));
   await click(".menu-button");
   await page.until(() => document.querySelector("#Menu").matches(":popover-open"));
   check("without scripts: it's displayed with the button", await page.run(() => document.querySelector("#Menu a").getClientRects().length > 0));
   check("without scripts: the page fits on a phone", await page.run(() => document.documentElement.scrollWidth <= innerWidth), String(await page.run(() => document.documentElement.scrollWidth)));
   await click("#Menu .more a");
-  await page.until(() => location.pathname.endsWith("/names.html"));
+  await page.until(() => document.readyState === "complete" && location.pathname.endsWith("/names.html"));
   check("without scripts: all names are on a page", await page.run(() => document.querySelectorAll(".summary.all a").length >= 15));
-  await page.navigate(pathToFileURL(join(out, "changelog.html")).href);
+  await page.go(pathToFileURL(join(out, "changelog.html")).href);
   const shown = () => document.querySelector(".contents a").checkVisibility({ contentVisibilityAuto: true });
   check("without scripts: the table of contents is closed on a phone", !await page.run(shown));
   await click(".contents summary");
@@ -538,9 +537,9 @@ async function withoutScripts(browser) {
   await click(".contents summary");
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1300, height: 900, deviceScaleFactor: 1, mobile: false });
   check("without scripts: it's always open on a large screen", await page.run(shown) && !await page.run(() => document.querySelector(".contents details").open));
-  await page.navigate(pathToFileURL(join(out, "names.html")).href);
+  await page.go(pathToFileURL(join(out, "names.html")).href);
   check("without scripts: this page is linked from the search", await page.run(() => new URL(document.querySelector("#Search").form.action).pathname === location.pathname));
-  await page.navigate(pathToFileURL(join(markup, "modules/markup.html")).href);
+  await page.go(pathToFileURL(join(markup, "modules/markup.html")).href);
   await page.until(() => !!document.querySelector("#v-note iframe").contentDocument?.querySelector(".note"));
   same("without scripts: the height of a frame can be changed by hand", await page.run(() => {
     const frame = document.querySelector("#v-note iframe");
