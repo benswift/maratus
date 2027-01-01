@@ -92,6 +92,14 @@ WRITTEN = [
     ("[^b] [^a]\n\n[^a]: c\n\n    d\n[^b]: e", "[^b] [^a]\n\n[^b]: e\n\n[^a]:\n    c\n\n    d\n"),
     # The end of a line within text
     ("a&#10;# b&#13;# c *d&#13;&#10;e* [f](<g&#10;h&#13;i> 'j&#13;k')", 'a&#10;# b&#13;# c _d&#13;&#10;e_ [f](<g&#10;h&#13;i> "j&#13;k")\n'),
+    # HTML with several lines
+    ('a <b title="\n    # c\n">d</b>\n\ne <!--\n\tf -->\n===', 'a <b title="\n    # c\n    ">d</b>\n\n# e <!-- f -->\n'),
+    # What could be parsed as the definition of a link
+    ("\\[`a`]: /b\n\n- \\[c\nd]: /e\n\n\\[f] g: h", "\\[`a`]: /b\n\n- \\[c\n  d]: /e\n\n[f] g: h\n"),
+    # An empty item below text
+    ("- a\n  - &#10;", "- a\n\n  -\n"),
+    # A table with long rows isn't aligned
+    (f"| a | b |\n|--:|---|\n| {'c' * 98} | d |\n", f"|   a | b   |\n| --: | --- |\n| {'c' * 98} | d   |\n"),
     (":::tip[a *b*]\nc\n:::\n\nd <!-- e -->", "a _b_\n\nc\n\nd <!-- e -->\n"),
     ("", ""),
 ]

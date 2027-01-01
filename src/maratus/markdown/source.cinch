@@ -89,7 +89,8 @@ are-one first second = case (first, second) of
 needs-room: Block -> Block -> Bool
 needs-room first second = case (first, second) of
   (Paragraph _, Paragraph _) -> True
-  (Paragraph _, Items (Some number) _ _) -> number /= 1
+  -- The marker of an empty item could also be parsed as the line below a heading.
+  (Paragraph _, Items number _ items) -> maybe False (_ /= 1) number || maybe False (\item -> is-empty item.content) (head items)
   (Quote _, Paragraph _) -> True
   (Quote _, Quote _) -> True
   (Items _ _ _, Paragraph _) -> True
@@ -159,8 +160,14 @@ fenced info code =
   let
     mark = if scan/string-contains "`" info then "~" else "`"
     row = repeated (larger 3 (longest mark code + 1)) mark
-    lines = if code == "" then [] else split "\n" (maybe code identity (without-last-end code))
+    text = same-ends code
+    lines = if text == "" then [] else split "\n" (maybe text identity (without-last-end text))
   in concat-map identity [[row <> literal [] info], lines, [row]]
+
+-- | The text with the same character at the end of each line. In Markdown, a line can also end with
+-- a carriage return.
+same-ends: String -> String
+same-ends text = replace "\r" "\n" (replace "\r\n" "\n" text)
 
 without-last-end: String -> Option String
 without-last-end text =
@@ -176,7 +183,7 @@ longest mark text =
 
 -- | Unchanged HTML. The spaces before it could be parsed as those of a list.
 html-lines: String -> List String
-html-lines source = split "\n" (scan/string-strip source)
+html-lines source = split "\n" (scan/string-strip (same-ends source))
 
 -- | An item with its marker, and its blocks on the following lines. After the checkbox of a task,
 -- any kind of block is possible.
@@ -203,12 +210,14 @@ note-lines note =
     [line] -> [string/concat-all [mark, " ", line]]
     lines -> mark : map (indented "    ") lines
 
--- | A table with aligned columns.
+-- | A table. The columns are only aligned if its rows aren't long, because every cell would
+-- otherwise get as many spaces as the longest one in its column has characters.
 table-lines: List Alignment -> List (List (List Inline)) -> List String
 table-lines aligned rows =
   let
     texts = map (map (\cell -> replace "|" "\\|" (text-of one-line cell))) rows
-    widths = map (foldl (\most text -> larger most (width-of text)) 3) (transpose texts)
+    widest = map (foldl (\most text -> larger most (width-of text)) 3) (transpose texts)
+    widths = if foldl (\all width -> all + width) 0 widest > 100 then map (\_ -> 3) widest else widest
     columns = zip (append aligned (map (\_ -> Unaligned) (drop (length-nat aligned) widths))) widths
     row = \cells -> string/concat-all ["| ", scan/join " | " cells, " |"]
     lines = map (\cells -> row (zip-with padded columns cells)) texts
@@ -385,8 +394,16 @@ data Written = {
 
 text-of: Place -> List Inline -> String
 text-of place content =
-  let written = with-each place '\n' (Written { pieces = [], before = '\n', fresh = not place.one-line, first = True }) (trimmed content)
-  in source-of (reverse written.pieces)
+  let
+    shown = trimmed content
+    written = with-each place '\n' (Written { pieces = [], before = '\n', fresh = not place.one-line, first = True }) shown
+    source = source-of (reverse written.pieces)
+    -- This would be parsed as the definition of a link. The brackets can contain code or line
+    -- breaks, so the whole paragraph has to be searched.
+    is-definition = not place.one-line && scan/string-starts-with "[" source && scan/string-contains "]:" source
+  in case shown of
+    Text _ : _ | is-definition -> "\\" <> source
+    _ -> source
 
 with-each: Place -> (after: Char) -> Written -> List Inline -> Written
 with-each place after written content = case content of
@@ -396,11 +413,20 @@ with-each place after written content = case content of
 -- | The first character of the following text according to the rules of the parser, in which `~` is
 -- skipped. For everything other than text, it's punctuation.
 first-of: (after: Char) -> List Inline -> Char
-first-of after content = list/foldr (\inline after -> case inline of
-  LineEnd -> '\n'
-  Struck inside -> first-of after inside
-  Text text -> maybe after identity (find (\char -> not (is-tilde char)) (string/unpack text))
-  _ -> '[') after content
+first-of after content = maybe after identity (first-in content)
+
+first-in: List Inline -> Option Char
+first-in content = case content of
+  [] -> None
+  LineEnd : _ -> Some '\n'
+  Struck inside : rest -> first-some (first-in inside) rest
+  Text text : rest -> first-some (find (\char -> not (is-tilde char)) (string/unpack text)) rest
+  _ -> Some '['
+
+first-some: Option Char -> (rest: List Inline) -> Option Char
+first-some found rest = case found of
+  Some char -> Some char
+  None -> first-in rest
 
 -- | The same for the last character.
 last-of: (before: Char) -> List Inline -> Char
@@ -429,7 +455,9 @@ with-one place after written inline = case inline of
   LineEnd -> if place.one-line then raw " " written else next-line written
   LineBreak -> if place.one-line then raw "<br>" written else next-line (raw "\\" written)
   CodeText code -> raw (code-span code) written
-  HtmlInline source -> raw source written
+  -- A line of a tag or a comment could be parsed as the start of a block, except after four spaces,
+  -- which are removed by the parser.
+  HtmlInline source -> raw (replace "\n" (if place.one-line then " " else "\n    ") (same-ends source)) written
   Emphasis content -> emphasised place after written [('_', 1), ('*', 1)] "em" content
   Strong content -> emphasised place after written [('*', 2), ('_', 2)] "strong" content
   Struck content -> emphasised place after written [('~', 2)] "del" content
@@ -543,8 +571,7 @@ guarded first whole text =
     _ | only ['-', ':', '|', ' '] && scan/string-contains "-" text -> at 0
     _ | only ['=', ' '] && not first -> at 0
     _ | only ['*', ' '] || only ['_', ' '] -> each-escaped text text
-    -- A link reference definition, and the checkbox of a task
-    _ | first && scan/string-starts-with "[" text && scan/string-contains "]:" text -> at 0
+    -- The checkbox of a task
     _ | first && any (\box -> scan/string-starts-with box text) ["[ ]", "[x]", "[X]"] -> at 0
     _ -> ("", text)
 
@@ -703,8 +730,9 @@ is-host part =
 
 -- | Code between backticks, one more than the longest sequence of backticks in it.
 code-span: String -> String
-code-span code =
+code-span text =
   let
+    code = replace "\n" " " (same-ends text)
     row = repeated (longest "`" code + 1) "`"
     has = \test -> test "`" code
     is-spaced = scan/string-starts-with " " code && scan/string-ends-with " " code && scan/string-strip code /= ""
