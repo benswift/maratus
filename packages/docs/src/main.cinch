@@ -13,6 +13,7 @@ import maratus/files as files
 import maratus/problem (Checked, all-of, describe, problem)
 import maratus/process as process
 import maratus/program (serving)
+import maratus/project (framework, manifest-name, packages)
 import maratus/site/output (write-all)
 import maratus/site/preview (show-folder, work-on)
 import maratus/terminal (
@@ -51,6 +52,7 @@ run words = case words of
   "serve" : rest -> Ok (serve rest)
   "check" : rest -> check rest
   "all" : rest -> all-in rest
+  "dependencies" : rest -> needed-by rest
   -- This is the last step of `maratus build`, and nothing else is required.
   "build" : _ -> Ok 0
   _ -> make words
@@ -73,6 +75,10 @@ usage = """
     generate the manuals of all packages in some folders, with a page that lists them. The
     packages are those in packages.toml, or all folders with a package.toml if there's no such
     file
+  maratus docs dependencies [PROJECT] [--out FOLDER]
+    generate the manuals of the packages that a project depends on, such as Maratus, in the
+    installed versions. They're written to build/manuals there, or to FOLDER. Their examples
+    aren't run
 
   A manual is generated in two steps. In the first one, the package is compiled, and its
   compile-time rules and examples are run, so only use this for packages that you trust. For the
@@ -146,25 +152,41 @@ only-pages words = do
 all-in: List String -> [IO] Checked Int
 all-in words = do
   asked <- understood known words
-  out <- absolute (maybe (under (first-of asked) "build/docs") identity (option "out" asked))
-  itself <- process/itself
-  let
-    trees = if is-empty asked.plain then ["."] else asked.plain
-    work = out <> ".work"
+  let trees = if is-empty asked.plain then ["."] else asked.plain
   if is-some (option "source" asked) && length-nat trees /= 1 then do
       complain "--source is only possible with a single folder"
       Ok misused
     else do
       found <-? all-of (each folders-in trees)
-      folders <- outside [out <> "/", work <> "/"] (concat found)
-      let
-        places = map (\at -> under work (nat-to-string at <> "/data")) (iterate (length-nat folders) (_ + 1) 1)
-        program = \folder place -> append [maybe "" identity itself, "read", folder, "--out", place]
-          (append (if has "no-examples" asked then ["--no-examples"] else []) (source-in asked (top-of (first-of asked)) folder))
-      say ("Reading " <> counted (length-nat folders) "package")
-      results <- process/outputs-of 4 (under work "logs") (map (\(folder, place) -> program folder place) (zip folders places))
-      lost <- each (told work) (filter (\(_, (status, _)) -> status /= 0) (zip folders results))
-      together asked out (filter-map (\(place, (status, _)) -> if status == 0 then Some place else None) (zip places results)) lost
+      several asked (has "no-examples" asked) "build/docs" (concat found)
+
+-- | Generate the manuals of the packages that a project depends on. For a site without a program,
+-- this is only Maratus.
+needed-by: List String -> [IO] Checked Int
+needed-by words = do
+  asked <- understood known words
+  is-coded <- files/exists (under (first-of asked) manifest-name)
+  folders <-? (if is-coded then map (\(_, others) -> map (.folder) others) (packages (first-of asked)) else do
+    found <- framework
+    maybe (Err [problem manifest-name 0 "there's no such file, and Maratus isn't found. Set MARATUS_HOME to its folder"])
+      (\(home, _) -> Ok [home]) found)
+  several asked True "build/manuals" folders
+
+-- | Generate the manuals of these packages, in this folder unless there is another one in `--out`.
+several: Words -> (without-examples: Bool) -> (into: String) -> (folders: List String) -> [IO] Checked Int
+several asked without-examples into found = do
+  out <- absolute (maybe (under (first-of asked) into) identity (option "out" asked))
+  itself <- process/itself
+  let work = out <> ".work"
+  folders <- outside [out <> "/", work <> "/"] found
+  let
+    places = map (\at -> under work (nat-to-string at <> "/data")) (iterate (length-nat folders) (_ + 1) 1)
+    program = \folder place -> append [maybe "" identity itself, "read", folder, "--out", place]
+      (append (if without-examples then ["--no-examples"] else []) (source-in asked (top-of (first-of asked)) folder))
+  say ("Reading " <> counted (length-nat folders) "package")
+  results <- process/outputs-of 4 (under work "logs") (map (\(folder, place) -> program folder place) (zip folders places))
+  lost <- each (told work) (filter (\(_, (status, _)) -> status /= 0) (zip folders results))
+  together asked out (filter-map (\(place, (status, _)) -> if status == 0 then Some place else None) (zip places results)) lost
 
 -- | The folders that aren't inside one of the output folders of this program.
 outside: (written: List String) -> (folders: List String) -> [IO] List String

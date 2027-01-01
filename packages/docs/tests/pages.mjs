@@ -26,7 +26,8 @@ const same = (name, found, wanted) => check(name, JSON.stringify(found) === JSON
 
 /** Run the program until it ends. */
 const docs = (...words) => docsIn(here, ...words);
-const docsIn = (cwd, ...words) => new Promise((done) => execFile(program, words, { cwd, maxBuffer: 2 ** 26 },
+const docsIn = (cwd, ...words) => docsWith({}, cwd, ...words);
+const docsWith = (env, cwd, ...words) => new Promise((done) => execFile(program, words, { cwd, env: { ...process.env, ...env }, maxBuffer: 2 ** 26 },
   (error, stdout, stderr) => done({ status: error?.code ?? 0, said: stdout + stderr })));
 
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -545,6 +546,16 @@ async function many() {
   same("there are no broken links in the Markdown files of the packages", danglingInMarkdown(result), []);
   check("all packages are on the first page", ["test/clash", "test/plain", "test/uses", "again", "torn"].every((name) => index.includes(name)));
   same("a package can depend on others", uses.refused, []);
+
+  const needed = await docsIn(join(tree, "uses"), "dependencies"), manuals = join(tree, "uses/build/manuals");
+  same("the manuals of the packages that a project depends on", [needed.status, files(manuals).filter((name) => name.endsWith("0.1.0/llms.txt"))], [0, ["test/kit/0.1.0/llms.txt", "test/plain/0.1.0/llms.txt"]]);
+  // A site without a program only depends on Maratus.
+  put("../maratus/package.toml", manifest("benswift/maratus", ["plain"]));
+  put("../maratus/src/plain.cinch", "-- | Another number.\nexport two\n\ntwo: Int\ntwo = 2\n");
+  put("../garden/content/index.md", "# A garden\n");
+  const garden = join(folder, "garden"), only = await docsWith({ MARATUS_HOME: join(folder, "maratus") }, garden, "dependencies");
+  same("or only the manual of Maratus for a site without a program", [only.status, files(join(garden, "build/manuals")).filter((name) => name.endsWith("0.1.0/llms.txt"))], [0, ["benswift/maratus/0.1.0/llms.txt"]]);
+  rmSync(join(tree, "uses/build"), { recursive: true });
   // A repository whose latest revision has been pushed, according to Git's remote-tracking
   // branches.
   const git = (...words) => execFileSync("git", ["-C", tree, "-c", "user.name=Vera", "-c", "user.email=vera@example.org", ...words], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();

@@ -14,6 +14,7 @@ maratus docs path/to/package                 # write the manual to path/to/packa
 maratus docs dev path/to/package             # serve it, and update open pages after a change
 maratus docs check path/to/package           # run the examples, and print all problems
 maratus docs all path/to/packages --out public
+maratus docs dependencies path/to/project    # write the manuals of its dependencies to build/manuals there
 ```
 
 [Documenting a package](guides/documentation.md) is the guide for writing
@@ -24,6 +25,10 @@ With `docs all`, a manual is generated for each package in the folder, in
 `public/NAME/VERSION`, and an index of the packages. Types from another package
 are links to the manual of that package. The result for each package is in
 `results.json`, and the exit status is 1 if there is a package without a manual.
+
+With `docs dependencies`, this is done for the packages that a project depends
+on, in the versions that it's compiled with. For a site without a program, this
+is only Maratus. Their examples aren't run.
 
 ## Versions
 
