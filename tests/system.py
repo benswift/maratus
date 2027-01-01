@@ -93,6 +93,7 @@ def listing(home: Path) -> None:
     status, said, _ = run("below", tree)
     found = [(int(size), int(changed), name.encode()) for size, changed, name in (line.split(" ", 2) for line in said.splitlines())]
     check("the files below a folder, in order", status == 0 and found == expected(os.fsencode(tree)), said[:2000])
+    check("the links and other special files below a folder", run("irregular", tree)[1].splitlines() == ["a/around", "a folder", "a link", "broken", *(["pipe"] if LINUX else [])], run("irregular", tree))
     check("a link to a parent folder is only followed to a limited depth", max(name.count(b"/") for _, _, name in found) <= 66)
     many = home / "many"
     many.mkdir()
