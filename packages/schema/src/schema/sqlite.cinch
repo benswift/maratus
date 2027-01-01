@@ -19,7 +19,7 @@ import checker/migrations (Known, history)
 import checker/parse (Grammar, grammar)
 import checker/schema (Ordinary, Reference, Schema)
 import checker/schema as schema
-import checker/source (Place, Source, Typing, error-line)
+import checker/source (Input, Place, Source, Typing, error-line)
 import checker/source as source
 import checker/stand-ins (stand-in-for)
 import checker/syntax (Calls, Creates, Expr, Is, Named, read)
@@ -58,9 +58,10 @@ facts-on: Ref (Conn ReadWrite) -> List (String, String) -> (statements: String) 
 facts-on db files statements = do
   _ <-? explained (stand-in-for db [may-see])
   _ <-? each-ok (run db) files
-  broken <-? explained (broken-in db [may-see] files)
+  let inputs = map (\(path, text) -> Input { path, text }) files
+  broken <-? explained (broken-in db [may-see] inputs)
   _ <-? unless-any broken
-  past <- history db [may-see] files files (Known { before = "", released = None })
+  past <- history db [may-see] inputs inputs (Known { before = None, released = None })
   migrations <-? map-err (map from-checker) past
   stored <-? explained (schema/read db [may-see])
   raises <-? explained (raised db)
@@ -287,11 +288,11 @@ statement-of rules all types notes one =
   let
     wrong why = problem one.place.file one.place.line (one.name <> why)
     values-of = \fields -> all-of (map (\(at, field) -> case held-by types field of
-      Ok holds -> Ok (Value { name = without-sign field.sql, holds, is-optional = field.held.nullable })
-      Err what -> Err [wrong (": " <> (if field.sql == "" then "column " <> string/from-nat (at + 1) else field.sql) <> what)]) (indexed fields))
+      Ok holds -> Ok (Value { name = maybe "" without-sign field.sql, holds, is-optional = field.held.nullable })
+      Err what -> Err [wrong (": " <> maybe ("column " <> string/from-nat (at + 1)) identity field.sql <> what)]) (indexed fields))
     note = find (\its -> its.name == one.name) notes
-    parts = \sql -> pieces-of sql (map (\field -> field.sql) one.takes)
-    pieces = case (map uses-in (read rules (marked 0 (tokens one.sql))), by-name one.sql (map (\field -> field.sql) one.gives)) of
+    parts = \sql -> pieces-of sql (filter-map (\field -> field.sql) one.takes)
+    pieces = case (map uses-in (read rules (marked 0 (tokens one.sql))), by-name one.sql (map (\field -> maybe "" identity field.sql) one.gives)) of
       (Some found, Ok sql) | not found.is-strange ->
         with-policies wrong (maybe [] (\its -> its.open) note) one.sql (map (in-schema all) found.uses) (parts sql)
       (Some _, Err why) -> Err [wrong why]
