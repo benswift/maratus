@@ -4,12 +4,13 @@
 //
 //     node tests/examples.mjs PROGRAM
 import { execFile } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const program = resolve(process.argv[2]);
-const folder = mkdtempSync(join(tmpdir(), "examples-"));
+// On macOS, the temporary folder is a symbolic link, and its real path is in the error messages.
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "examples-")));
 process.once("exit", () => rmSync(folder, { recursive: true, force: true }));
 
 let failed = 0;
