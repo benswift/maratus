@@ -324,7 +324,7 @@ seen-by now one = case one.tab of
 -- The page of this person as it would be after loading it again
 renewed: World -> Person -> Open -> [IO, STM] Result String Open
 renewed now one open = do
-  outcome <- load (World { ..now, people = [one] }) one (get open.address) 10
+  outcome <- load (World { ..now, people = [one] }) one (get open.address) most-steps
   case outcome of
     Done there -> case tab-of one.name there of
       Showing fresh -> Ok fresh
@@ -333,6 +333,10 @@ renewed now one open = do
     Wrong why -> Err why
 
 -- Requests
+
+-- | The maximum number of redirects after a request, and of messages that are caused by another one.
+most-steps: Nat
+most-steps = 10
 
 -- | Send a request, follow redirects, and open the page that is returned.
 load: World -> Person -> WireRequest -> (left: Nat) -> [IO, STM] Outcome
@@ -439,11 +443,11 @@ send now one open settled event = case open.live of
     let
       is-done = reaction.failed == None
       shown = shown-again is-done (if is-done then Open { ..open, screen = settled open.screen } else open) live reaction.session
-    after <- spread reaction.messages one.name 10 (with-person ({ ..one, tab = Showing shown }) now)
+    after <- spread reaction.messages one.name most-steps (with-person ({ ..one, tab = Showing shown }) now)
     case reaction.next of
       Stay -> Done after
       Go address -> go-to after (somebody one.name after) open address
-      Reload -> load after (somebody one.name after) (get open.address) 10
+      Reload -> load after (somebody one.name after) (get open.address) most-steps
   _ -> Impossible "the page isn't connected"
 
 shown-again: (is-answer: Bool) -> Open -> Connected -> Session -> Open
@@ -454,7 +458,7 @@ shown-again is-answer open live session =
 go-to: World -> Person -> Open -> (link: String) -> [IO, STM] Outcome
 go-to now one open link = case led-to open.address link of
   Some address | address == open.address && scan/string-contains "#" link -> Done now
-  Some address -> load now one (get address) 10
+  Some address -> load now one (get address) most-steps
   None -> if any (\start -> is-some (without-start start link)) ["http:", "https:", "//"]
     then Done (with-person ({ ..one, tab = Other-site link }) now)
     -- For example, a `mailto:` link is opened in another program
@@ -503,7 +507,7 @@ loaded-again now one open left = if left == 0 then now else do
 
 -- | Go to an address, in the same way as if it was typed into the browser.
 visit: (address: String) -> Step
-visit address = deed ("visit " <> quoted address) (\place now -> load now (somebody place.who now) (get address) 10)
+visit address = deed ("visit " <> quoted address) (\place now -> load now (somebody place.who now) (get address) most-steps)
 
 -- | Click a link, a button or another clickable element. A part of the name is enough if there is
 -- no element with exactly this name.
@@ -571,8 +575,8 @@ submitted now one open all form button =
       (None, _) -> Impossible "the form is submitted to another site"
       (Some address, Some method) | method == "post" || method == "POST" -> load now one
         (http/req-with-header (http/new-request "POST" address (string/to-bytes (url-encoded data-given)))
-          "Content-Type" "application/x-www-form-urlencoded") 10
-      (Some address, _) -> load now one (get (before "?" address <> "?" <> url-encoded data-given)) 10
+          "Content-Type" "application/x-www-form-urlencoded") most-steps
+      (Some address, _) -> load now one (get (before "?" address <> "?" <> url-encoded data-given)) most-steps
 
 url-encoded: List (String, String) -> String
 url-encoded pairs = string/join (map (\(name, value) -> query-escape-text name <> "=" <> query-escape-text value) pairs) "&"
@@ -676,7 +680,7 @@ enter = deed "enter" (\place now -> with-page place now (\one open -> do
 
 -- | Load the page again.
 reload: Step
-reload = deed "reload" (\place now -> with-page place now (\one open -> load now one (get open.address) 10))
+reload = deed "reload" (\place now -> with-page place now (\one open -> load now one (get open.address) most-steps))
 
 -- | Interrupt the connection of a live page. The page stays the same, and doesn't receive any
 -- messages.
@@ -712,9 +716,9 @@ reconnect = deed "reconnect" (\place now -> with-page place now (\one open -> ca
               next = Open { ..open, screen, live = Some (Connected { session, around, waiting = None }) }
             sent-again (with-person ({ ..one, tab = Showing next }) now) one.name open.address coming
           Err why | is-passing why -> Impossible "the page can't be displayed now"
-          Err _ -> load now one (get open.address) 10
+          Err _ -> load now one (get open.address) most-steps
       -- There's something else at this address now, which is loaded instead.
-      _ -> load now one (get open.address) 10
+      _ -> load now one (get open.address) most-steps
   None -> Impossible (if is-some open.live then "the page is already connected" else "the page isn't live")))
 
 -- The events that are sent after a reconnection, in order, until one of them leads to another
@@ -737,7 +741,7 @@ sent-again now who address events =
 meanwhile: (what: String) -> (Unit -> [IO, STM] List Message) -> Step
 meanwhile what act = deed ("meanwhile " <> quoted what) (\_ now -> do
   messages <- act ()
-  after <- spread messages "" 10 now
+  after <- spread messages "" most-steps now
   Done after)
 
 -- Checks
