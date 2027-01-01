@@ -40,6 +40,12 @@ to other people, and don't store real data in it. Everything else about
 of the framework with passkeys and passwords instead, remove the two routes for
 `/sign-in` from `src/admin/site.cinch`.
 
+## History
+
+All actions are [recorded](../../guides/history.md), also those with which the
+sample data is added. Only admins can see the entries, which are at `/history`
+and on the page of each row.
+
 ## API
 
 The [JSON API](../../guides/api.md) is at `/api`, with a description at
@@ -56,6 +62,7 @@ curl "http://localhost:4000/api/people?sort=-joined_on" -H "Authorization: Beare
 | `migrations/sqlite`, `migrations/postgres` | the tables. In the next build after a change here or in `statements.sql`, the tables of both databases are compared, the statements are checked on each, and `src/admin/schema.cinch` is generated |
 | `src/admin/resources.cinch` | the resources, with their labels, validation, relationships, lists and actions, and `sections`, the list of all of them |
 | `src/admin/rights.cinch` | the three roles, with the rows that people can see and change |
+| `src/admin/entries.cinch` | the resource for the history |
 | `src/admin/site.cinch` | the routes and the layout |
 | `src/admin/programme.cinch` | a handwritten page, the programme of an event at `/events/2/programme`, with a separate statement in `statements.sql` |
 | `src/admin/seed.cinch` | the sample data |

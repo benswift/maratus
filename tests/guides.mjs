@@ -260,7 +260,11 @@ async function follow(name, home) {
 }
 
 /** The guides that continue with the project of another one. */
-const goesOn = { testing: "live-application/lunch", api: "resources/shelf" };
+const goesOn = {
+  testing: "live-application/lunch",
+  api: "resources/shelf",
+  history: "accounts/canteen",
+};
 
 let browser;
 const open = async (address) => (await (browser ??= chrome())).open(address);
@@ -396,6 +400,32 @@ const checks = {
     for (const [method, path] of [["GET", "/api/loans"], ["GET", "/api/books"], ["POST", "/api/books"]])
       found.push(await status(method, path));
     expect("only books can be read at the end", found.join() === "404,200,405", found);
+  },
+  async history({ server, expect }) {
+    const page = await open(/sign in as admin@example\.org, open (\S+)/.exec(server.said)[1]);
+    await page.click("main button");
+    await page.until(() => location.pathname === "/account");
+    // The last change is compiled by `maratus dev`. A page can't be opened while the application is
+    // restarted.
+    const end = performance.now() + 90_000;
+    do {
+      if (performance.now() > end) throw new Error(`the last change isn't served:\n${server.said}`);
+      await new Promise((done) => setTimeout(done, 200));
+      await page.go(`${server.address}/accounts`).catch(() => {});
+    } while (!(await page.run(() => document.querySelector("main table")?.innerText.includes("Last change"))));
+    await page.go(`${server.address}/accounts/1/edit`);
+    await page.click("#f-name");
+    await page.type(" Lovelace");
+    await page.click("main button.main");
+    await page.until(() => document.querySelector(".entries"));
+    const text = () => page.run((space) => document.querySelector("main").innerText.replace(new RegExp(space, "g"), " "), "\\s+");
+    const row = await text();
+    expect("the change is on the page of the account", /Edit by Admin Lovelace, [^]*Name from Admin to Admin Lovelace/.test(row), row);
+    await page.go(`${server.address}/history`);
+    const all = await text();
+    expect("and in the list", /Admin Lovelace Accounts Edit Admin Lovelace/.test(all), all);
+    await page.go(`${server.address}/accounts`);
+    expect("the time of the last change is a calculated field", await page.run(() => document.querySelectorAll("tbody time").length === 1), await text());
   },
   async "site-with-a-program"({ read, expect }) {
     const page = (name) => read(`dist/${name}index.html`);

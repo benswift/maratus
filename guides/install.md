@@ -59,8 +59,8 @@ which takes a minute or two to compile. An optimised application is in
 `build/release`, and can be started with `maratus serve --release`.
 
 There are further commands for [databases](databases.md) (`maratus schema` and
-`maratus postgres`), [resources](resources.md) (`maratus resource`), and manuals
-of Cinch packages (`maratus docs`). Others are part of packages, such as
+`maratus postgres`), [resources](resources.md) (`maratus resource` and
+`maratus history`), and manuals of Cinch packages (`maratus docs`). Others are part of packages, such as
 `maratus slides` in the package for [slides](../packages/slides/README.md), and
 are available in the projects that depend on the package.
 

@@ -16,6 +16,8 @@
   Concurrent edits of the same row are merged field by field.
 - **A JSON API** for the resources, with an OpenAPI description, and keys with
   the permissions of a person.
+- **A history of changes** for the resources: who performed which action and
+  when, with the values before and after it.
 - **Accounts** with passkeys, passwords and single-use links, stored in the
   database of the application.
 - **Tests without a browser**: stories about what people do, and a search
@@ -32,9 +34,6 @@ Cinch compilers. With the newer one, which is written in Cinch, modules are
 compiled separately, but Maratus can't be built with it yet. In a trial with a
 compiler process that stayed in memory, a rebuild took 1.5 seconds. The missing
 features belong in Cinch itself.
-
-**A history of changes** for resources: who changed a row, when, and from which
-values to which.
 
 ## Later
 

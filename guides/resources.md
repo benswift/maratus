@@ -409,6 +409,8 @@ The open pages with this book are updated after the action. For the list of
 loans, there has to be a further message, which is sent with
 `telling ["loans"]`.
 
+To record every action on a resource, add a [history](history.md).
+
 To set a column to a value that depends on the person or on the time, use
 `recording`. In the [admin example](../examples/admin/README.md), whoever adds a
 row becomes the owner:
