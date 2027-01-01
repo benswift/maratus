@@ -5,7 +5,7 @@
 -- have no effect on the others.
 import algebra/semigroup
 import data/json (JStr)
-import data/list (concat, indexed, length-nat, zip)
+import data/list (concat, indexed, length-nat, nub, zip)
 import data/nat as nat
 import data/string as string
 import effect/clock (monotonic-ns)
@@ -20,9 +20,9 @@ import maratus/files as files
 import maratus/problem (Checked, Problem, describe, problem)
 import maratus/process as process
 import maratus/project (Package)
-import maratus/words (before, natural-number, split, without-start)
+import maratus/words (before, natural-number, replace, split, without-start)
 
-import manual/cinchdoc (Example)
+import manual/cinchdoc (Example, View)
 import manual/code (is-declaration)
 import manual/display (instances-in)
 import manual/transcript (Step, same)
@@ -37,6 +37,8 @@ data Session = {
   at: String,
   -- | The module that is imported for all of these examples. In a guide, this is an empty string.
   home: String,
+  -- | The imports of syntaxes such as `html!` in the module that contains the comment.
+  syntaxes: List String,
   -- | The examples, each with its line in the file.
   steps: List (Nat, Step),
 }
@@ -92,9 +94,12 @@ data Origin
 type Failure = (Nat, String)
 
 -- | The number of an example, and its result, or the reason why there is none.
-type Outcome = (Nat, Result Wrong String)
+type Outcome = (Nat, Result Wrong Found)
 
 data Wrong = { why: String, output: String }
+
+-- | The result of an example as text, and whether it's HTML.
+data Found = { text: String, is-html: Bool }
 
 -- | Run all examples.
 results: Setting -> List Session -> [IO] List Example
@@ -107,7 +112,7 @@ results setting sessions = if is-empty sessions then [] else do
   case ran of
     Ok known -> concat-map (\one -> filter-map (example one.session known) one.parts) scripts
     Err problems -> [Example
-      { owner = "", at = "", line = None, name = "", passed = False
+      { owner = "", at = "", line = None, name = "", passed = False, view = None
       , said = "the examples can't be compiled\n\n" <> scan/join "\n" (map describe problems) }]
 
 outcomes: Setting -> List Script -> [IO] Checked (List Outcome)
@@ -121,19 +126,20 @@ outcomes setting scripts = do
 
 -- | There is no outcome for an import or a definition without an error, and for all examples below
 -- one with an error. Below the reason for a failure is the example with its actual result, which can
--- be copied to the comment.
+-- be copied to the comment. This isn't necessary for HTML.
 example: Session -> List Outcome -> Part -> Option Example
 example session known part =
   let
-    outcome = \passed said -> Some (Example { owner = session.owner, at = session.at, line = Some part.line, name = "", passed, said })
+    outcome = \passed said view -> Some (Example { owner = session.owner, at = session.at, line = Some part.line, name = "", passed, said, view })
     wrong = \why below -> outcome False (string/concat-all
-      [why, "\n\n> ", scan/join "\n> " (split "\n" part.step.input), if below == "" then "" else "\n" <> below])
+      [why, "\n\n> ", scan/join "\n> " (split "\n" part.step.input), if below == "" then "" else "\n" <> below]) None
   in case lookup part.number known of
     None -> None
     Some (Err one) -> wrong one.why one.output
-    Some (Ok result) | same result part.step.result -> outcome True ""
-    Some (Ok result) | part.step.result == "" -> wrong "there's no result below this example" result
-    Some (Ok result) -> wrong "the result is different" result
+    Some (Ok result) | same result.text part.step.result -> outcome True "" None
+    Some (Ok result) | part.step.result == "" && result.is-html -> outcome True "" (Some (View { input = part.step.input, html = result.text }))
+    Some (Ok result) | part.step.result == "" -> wrong "there's no result below this example" result.text
+    Some (Ok result) -> wrong "the result is different" result.text
 
 -- The scripts
 
@@ -335,7 +341,13 @@ source program one =
     code = \margin part -> map (\line -> (Input part.number, margin <> line)) (split "\n" part.step.input)
     instances = filter (\(number, _) -> not (is-empty parts) && not (elem number program.hidden)) one.instances
     home = one.session.home
-    is-imported = home == "" || any (\part -> take 2 (scan/string-words part.step.input) == ["import", home]) (of-kind Import)
+    imported = map (\part -> scan/string-words part.step.input) (of-kind Import)
+    is-imported = home == "" || any (\words -> take 2 words == ["import", home]) imported
+    -- For markup, its module has to be imported as well. An import can't be repeated.
+    syntaxes = nub (concat-map (\line -> case scan/string-words line of
+      ["import", "syntax", from, "as", name] | any (\part -> scan/string-contains (name <> "!") part.step.input) parts ->
+        filter (\other -> other /= "import " <> home && not (elem (scan/string-words other) imported)) ["import " <> from, line]
+      _ -> []) one.session.syntaxes)
     call = \part -> concat
       [[(Input part.number, string/concat-all ["  manual-values/example manual-first ", nat-to-string part.number, " (\\_ -> manual-values/shown ("])]
       , code "    " part
@@ -344,6 +356,7 @@ source program one =
   in concat
     [frame ["-- The examples of " <> one.session.owner, "import manual-examples/types as manual-types", "import manual-examples/values as manual-values", "import text/show as manual-show"]
     , if is-imported then [] else frame ["import " <> home]
+    , frame syntaxes
     , concat-map (code "") (of-kind Import)
     , frame ["", "export run-examples", ""]
     , concat-map (code "") (of-kind Definition)
@@ -390,16 +403,23 @@ run program log waiting found = case waiting of
     run program log (filter (\number -> is-none (lookup number more)) waiting) more
 
 -- | The complete results in the output, and the start of one that isn't complete.
-printed: (said: String) -> (List (Nat, String), Option (Nat, String))
+printed: (said: String) -> (List (Nat, Found), Option (Nat, String))
 printed said =
   let
     pieces = map (split "\u{1f}") (drop 1 (split "\u{1e}" said))
     number = \words -> maybe 0 identity (natural-number words)
   in
     (filter-map (\piece -> case piece of
-        [at, output, result, _] -> Some (number at, if result == "()" && output /= "" then output else output <> result)
+        [at, output, result, _] -> Some (number at, found-in output result)
         _ -> None) pieces
     , find-map (\piece -> case piece of
         [at, words] -> Some (number at, words)
         _ -> None) pieces
     )
+
+-- | The result of an example that may also have printed something. HTML has a mark at the start,
+-- which is removed here. If it's part of another value, such as a list, it's only text.
+found-in: (output: String) -> (result: String) -> Found
+found-in output result = Found
+  { text = if result == "()" && output /= "" then output else output <> replace "\u{1d}" "" result
+  , is-html = output == "" && scan/string-starts-with "\u{1d}" result }

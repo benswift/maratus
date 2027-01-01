@@ -1,6 +1,7 @@
 // Test the manual of tests/package, which intentionally contains errors, links to files outside the
 // package, and scripts in its texts. The package is read with the compiler, the pages are
-// generated, and then tested in Chrome and Firefox.
+// generated, and then tested in Chrome and Firefox. The same is done for tests/markup, which
+// contains examples with HTML.
 //
 //     node tests/pages.mjs PROGRAM
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -34,7 +35,7 @@ const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const files = (root) => globSync("**/*", { cwd: root }).filter((name) => statSync(join(root, name)).isFile()).sort();
 
 // A copy, with a link to a file outside the package that must not be published.
-const source = join(folder, "package"), data = join(folder, "data"), out = join(folder, "out");
+const source = join(folder, "package"), data = join(folder, "data"), out = join(folder, "out"), markup = join(folder, "markup");
 cpSync(join(here, "package"), source, { recursive: true });
 writeFileSync(join(folder, "secret.md"), "# A secret of this computer\n");
 writeFileSync(join(folder, "secret.png"), readFileSync(join(source, "docs/square.png")));
@@ -309,6 +310,33 @@ function poisoned(value, key = "") {
   return typeof value === "string" && shown.includes(key) ? value + attack + (key === "markdown" ? "" : lines) : value;
 }
 
+/** The HTML of an example that tries to run scripts, or to replace the page. */
+const framed = `</section></body></html>${attack}<svg onload="parent.hurt=1"></svg><script>document.title = parent.hurt = "1"</script>
+<a href="https://example.invalid/" target="_top">a</a> <a href="javascript:parent.hurt=1">b</a> <a href="#part">c</a>
+<form action="https://example.invalid/"><input name="q" autofocus><button>d</button></form>
+<iframe srcdoc="<script>parent.parent.hurt=1</script>"></iframe><object data="data:text/html,<script>parent.hurt=1</script>"></object>
+<meta http-equiv="refresh" content="0;url=https://example.invalid/"><base href="https://example.invalid/" target="_self">
+<style>body { color: rgb(1, 2, 3) }</style><p style="color: rgb(1, 2, 3)">e</p>`;
+
+/** No script in the frame is run, and neither the page nor the content of the frame is replaced. */
+async function hostileFrame(browser, address, where) {
+  const page = await browser.open(address);
+  const found = () => page.run((address) => {
+    const inside = document.querySelector(".example iframe").contentDocument;
+    return { hurt: window.hurt ?? null, moved: location.href !== address, inside: inside?.URL ?? null, title: inside?.title, links: inside?.querySelectorAll("a").length,
+      focused: document.activeElement !== document.body, styled: [inside.body, inside.querySelector("p")].filter((one) => getComputedStyle(one).color === "rgb(1, 2, 3)").length };
+  }, address);
+  const wanted = { hurt: null, moved: false, inside: "about:srcdoc", title: "", links: 3, focused: false, styled: 0 };
+  await new Promise((done) => setTimeout(done, 300));
+  same(`${where}: nothing in the HTML of an example is run`, await found(), wanted);
+  for (const which of [0, 1, 2, 3]) {
+    await page.run((which) => [...document.querySelector(".example iframe").contentDocument.querySelectorAll("a, button")][which].click(), which);
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  same(`${where}: and neither links nor forms have any effect`, await found(), wanted);
+  await page.close();
+}
+
 async function hostile(browser) {
   const bad = join(folder, "bad"), result = join(folder, "bad-out");
   cpSync(data, bad, { recursive: true });
@@ -341,7 +369,8 @@ async function hostile(browser) {
     writeFileSync(join(bad, name), JSON.stringify({ ...poisoned(page), declarations: [...declarations, ...declarations] }));
   }
   for (const name of globSync("sources/**/*.cinch", { cwd: bad })) writeFileSync(join(bad, name), `${attack}\n${readFileSync(join(bad, name))}`);
-  writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n\n\`\`\`cinch\n> ${attack}\n${attack}\n> 1\n<b>${attack}\n\`\`\`\n`);
+  writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n\n\`\`\`cinch\n> ${attack}\n${attack}\n> 1\n<b>${attack}\n\`\`\`\n\n\`\`\`cinch\n> framed\n\`\`\`\n`);
+  writeFileSync(join(bad, "package.json"), JSON.stringify({ ...json(join(bad, "package.json")), examples: [{ owner: "README.md", passed: true, view: { input: "framed", html: framed } }] }));
   const made = await docs("pages", bad, "--out", result);
   check("pages with malicious data are generated", made.status === 0, made.said);
   const rendered = files(result).filter((name) => /\.(md|txt)$/.test(name)).map((name) => [name, withoutCode(readFileSync(join(result, name), "utf8"))]);
@@ -354,7 +383,7 @@ async function hostile(browser) {
     await page.go(pathToFileURL(join(result, name)).href);
     const found = await page.run(() => ({
       hurt: window.hurt ?? null,
-      made: document.querySelectorAll("script:not([src$='manual.js']), iframe, [onerror], img[src=x], object, embed, form:not([role=search])").length,
+      made: document.querySelectorAll("script:not([src$='manual.js']), iframe:not([sandbox='allow-same-origin']), [onerror], img[src=x], object, embed, form:not([role=search])").length,
       links: [...document.querySelectorAll("a[href], img[src]")].map((one) => one.href ?? one.src).filter((address) => !/^(https?|mailto|file):/.test(address)),
     }));
     check(`the data is displayed as text in ${name}`, !found.hurt && found.made === 0 && found.links.length === 0, JSON.stringify(found));
@@ -426,6 +455,46 @@ async function using(browser, root, where) {
   await page.close();
 }
 
+/** The results of examples with HTML, which are displayed in frames. */
+async function framing(browser, root, where) {
+  const page = await browser.open(root + "modules/markup.html", { width: 1300, height: 900 });
+  /** The frame in the entry with this ID, and its content. */
+  const state = (id) => page.run((id) => {
+    const frame = document.querySelector(`#${id} iframe`), inside = frame.contentDocument, root = inside.documentElement;
+    const { top, bottom } = (inside.querySelector("dialog[open]") ?? inside.body).getBoundingClientRect();
+    return { height: frame.clientHeight, isFilled: Math.abs(bottom - frame.clientHeight) <= 1, isSeen: top >= 0 && bottom <= frame.clientHeight, isScrolled: root.scrollHeight > root.clientHeight, at: Math.round(scrollY) };
+  }, id);
+  const act = (id, selector) => page.run((id, selector) => document.querySelector(`#${id} iframe`).contentDocument.querySelector(selector).click(), id, selector);
+  /** Wait until a frame has another height. */
+  const resized = async (id, { height }) => {
+    await page.until((id, height) => document.querySelector(`#${id} iframe`).clientHeight !== height, { given: [id, height] });
+    return state(id);
+  };
+  await page.until(() => [...document.querySelectorAll(".example iframe")].every((one) => one.style.blockSize && one.contentDocument.styleSheets.length === 3));
+  same(`${where}: the HTML of an example is displayed with the styles of the package`, await page.run(() => {
+    const inside = document.querySelector("#v-note iframe").contentDocument, note = inside.querySelector(".note"), styles = getComputedStyle(note);
+    return [note.textContent, styles.borderInlineStartWidth, styles.fontFamily === getComputedStyle(document.body).fontFamily];
+  }), ["Hello", "7px", true]);
+  const frames = await Promise.all(["v-note", "v-fold", "v-question", "v-page"].map(state));
+  same(`${where}: every frame is as high as its content`, frames.map((one) => [one.isFilled, one.isScrolled]), Array(4).fill([true, false]));
+  same(`${where}: a complete page has its own language and title`, await page.run(() => { const inside = document.querySelector("#v-page iframe").contentDocument; return [inside.documentElement.lang, inside.title, inside.querySelectorAll("h1").length]; }), ["de", "Hallo", 1]);
+  await page.run(() => scrollTo(0, document.documentElement.scrollHeight));
+  const closed = await state("v-fold");
+  await act("v-fold", "summary");
+  const open = await resized("v-fold", closed);
+  check(`${where}: a frame gets higher with its content`, open.height >= closed.height + 700 && open.isFilled && !open.isScrolled, JSON.stringify([closed, open]));
+  await act("v-fold", "summary");
+  same(`${where}: and lower again`, { ...await resized("v-fold", open), at: closed.at }, closed);
+  const before = await state("v-question");
+  await act("v-question", "button");
+  const dialog = await resized("v-question", before);
+  check(`${where}: an open dialog is completely visible`, dialog.isSeen && dialog.height > 300, JSON.stringify([before, dialog]));
+  await act("v-question", "dialog button");
+  same(`${where}: after closing it, the frame has the same height as before`, await resized("v-question", dialog), before);
+  same(`${where}: there are no messages in the console`, page.problems, []);
+  await page.close();
+}
+
 /** Serve a folder below /some/where/, and record all requests for files outside of it. */
 async function serving(root) {
   const strays = [];
@@ -469,6 +538,12 @@ async function withoutScripts(browser) {
   check("without scripts: it's always open on a large screen", await page.run(shown) && !await page.run(() => document.querySelector(".contents details").open));
   await page.navigate(pathToFileURL(join(out, "names.html")).href);
   check("without scripts: this page is linked from the search", await page.run(() => new URL(document.querySelector("#Search").form.action).pathname === location.pathname));
+  await page.navigate(pathToFileURL(join(markup, "modules/markup.html")).href);
+  await page.until(() => !!document.querySelector("#v-note iframe").contentDocument?.querySelector(".note"));
+  same("without scripts: the height of a frame can be changed by hand", await page.run(() => {
+    const frame = document.querySelector("#v-note iframe");
+    return [frame.clientHeight, getComputedStyle(frame).resize, frame.contentDocument.querySelector(".note").textContent];
+  }), [192, "vertical", "Hello"]);
   await page.close();
 }
 
@@ -660,9 +735,9 @@ async function choosing(browser, root, where) {
   await small.close();
 }
 
-/** The development server, on which the manual is updated after a change. */
-async function developing(browser) {
-  const child = spawn(program, ["dev", source, "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
+/** Start the development server for a package. */
+async function served(folder) {
+  const child = spawn(program, ["dev", folder, "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
   process.once("exit", () => child.kill());
   let said = "";
   const address = await new Promise((done, stop) => {
@@ -671,7 +746,27 @@ async function developing(browser) {
     child.stderr.on("data", hear);
     child.once("exit", () => stop(new Error(said)));
   });
-  const page = await browser.open(address + "/modules/shapes.html");
+  return { address, stop: () => child.kill() };
+}
+
+/** A change to a stylesheet is also applied in the frames with the results of examples. */
+async function restyling(browser) {
+  const there = join(folder, "restyled"), file = join(there, "client/parts.css");
+  cpSync(join(here, "markup"), there, { recursive: true });
+  writeFileSync(join(there, "package.toml"), readFileSync(join(there, "package.toml"), "utf8").replace("../../../..", join(here, "../../..")));
+  const { address, stop } = await served(there), page = await browser.open(address + "/modules/markup.html");
+  await page.until(() => !!document.querySelector("#v-note iframe")?.style.blockSize, { limit: 60_000 });
+  await page.run(() => { window.kept = true; });
+  writeFileSync(file, readFileSync(file, "utf8").replace("7px", "9px"));
+  await page.until(() => getComputedStyle(document.querySelector("#v-note iframe").contentDocument.querySelector(".note")).borderInlineStartWidth === "9px", { limit: 60_000 });
+  check("dev: a change to a stylesheet is applied in examples without reloading the page", await page.run(() => window.kept === true));
+  stop();
+  await page.close();
+}
+
+/** The development server, on which the manual is updated after a change. */
+async function developing(browser) {
+  const { address, stop } = await served(source), page = await browser.open(address + "/modules/shapes.html");
   await page.until(() => document.querySelector("#v-undocumented") !== null, { limit: 60_000 });
   const file = join(source, "src/shapes.cinch"), before = readFileSync(file, "utf8");
   writeFileSync(file, before.replace("\nundocumented: Int", "\n-- | Not any more.\nundocumented: Int"));
@@ -682,10 +777,11 @@ async function developing(browser) {
   same("dev: the Markdown files are updated too", [answer.headers.get("content-type"), (await answer.text()).includes("\n\nNot any more.\n"), list.headers.get("content-type")],
     ["text/markdown; charset=utf-8", true, "text/plain; charset=utf-8"]);
   writeFileSync(file, before);
-  child.kill();
+  stop();
   await page.close();
 }
 
+const marked = docs(join(here, "markup"), "--out", markup);
 await reading();
 await making();
 await markdown();
@@ -693,6 +789,7 @@ await colours();
 await extracted();
 await many();
 await versions();
+check("the manual of a package with HTML in its examples is generated", (await marked).status === 0, (await marked).said);
 if (!whichChrome()) {
   console.log("Chrome wasn't found, so the pages weren't tested in a browser. Set CHROME to use one");
   process.exit(failed ? 1 : 0);
@@ -706,21 +803,31 @@ const copy = mkdtempSync(join(cache, "manual-"));
 process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
 cpSync(out, join(copy, "one"), { recursive: true });
 cpSync(shelf, join(copy, "shelf"), { recursive: true });
+cpSync(markup, join(copy, "markup"), { recursive: true });
 try {
-  const server = await serving(out), several = await serving(shelf);
+  const server = await serving(out), several = await serving(shelf), examples = await serving(markup);
   for (const [name, one] of [["Chrome", browser], ["Firefox", other]]) {
     if (!one) continue;
     await using(one, pathToFileURL(join(copy, "one")).href + "/", `${name}, from a disk`);
     await using(one, server.root, `${name}, in a folder of a site`);
     await choosing(one, pathToFileURL(join(copy, "shelf")).href + "/", `${name}, from a disk`);
     await choosing(one, several.root, `${name}, in a folder of a site`);
+    await framing(one, pathToFileURL(join(copy, "markup")).href + "/", `${name}, from a disk`);
+    await framing(one, examples.root, `${name}, in a folder of a site`);
   }
-  same("in a folder of a site: no files outside of the folder are requested", [...server.strays, ...several.strays], []);
-  server.stop();
-  several.stop();
+  same("in a folder of a site: no files outside of the folder are requested", [...server.strays, ...several.strays, ...examples.strays], []);
+  for (const one of [server, several, examples]) one.stop();
   await withoutScripts(browser);
   await hostile(browser);
-  await developing(browser);
+  cpSync(join(folder, "bad-out"), join(copy, "bad"), { recursive: true });
+  const bad = await serving(join(copy, "bad"));
+  for (const [name, one] of [["Chrome", browser], ["Firefox", other]]) {
+    if (!one) continue;
+    await hostileFrame(one, pathToFileURL(join(copy, "bad/index.html")).href, `${name}, from a disk`);
+    await hostileFrame(one, bad.root + "index.html", `${name}, in a folder of a site`);
+  }
+  bad.stop();
+  await Promise.all([developing(browser), restyling(browser)]);
 } finally {
   await browser.close();
   await other?.close();

@@ -5,7 +5,7 @@ import data/hash-map as table
 import data/list (concat, length-nat, nub)
 import text/scan as scan
 
-import maratus/addresses (is-relative, link-to, linked-file, parts)
+import maratus/addresses (is-relative, link-to, linked-file, parts, relative)
 import maratus/content (source)
 import maratus/decode (or-else, text)
 import maratus/each (each)
@@ -25,12 +25,12 @@ import manual/cinchdoc (
   Doc, Field, Listing, Module, Package, Source, cinchdoc, from-json, package
 )
 import manual/code (cinch)
-import manual/names (is-file, is-module, is-package, is-picture, is-version)
+import manual/names (is-file, is-module, is-package, is-picture, is-style, is-version)
 import manual/places (Entry, Part, Places, entries, module-address, place, places, source-address)
 import manual/places as address
 import manual/prose (
   Lead, Nowhere, Said, Scope, To, Without-address, all-words, as-written, coloured, lost-in,
-  nothing, prepared, said
+  nothing, prepared, said, with-sources
 )
 import manual/scheme (module-of, pieces, variables)
 
@@ -46,6 +46,8 @@ data Manual = {
   guides: List Guide,
   -- | The images in guides, with their paths on the disk.
   pictures: List (String, String),
+  -- | The stylesheets for examples, in the same form.
+  styles: List (String, String),
   lost: List Lost,
   remarks: List Remarkable,
 }
@@ -111,20 +113,37 @@ load folder links = do
   sources <- filter-map identity (each (source-in folder) about.modules)
   found-pages <- filter-map identity (each (page-in folder) about.guides)
   files-there <- files/below (under folder "guides")
+  styles-there <- files/below (under folder "styles")
   let
+    styles = filter (\name -> any (\file -> file.name == name) styles-there) about.styles
+    views = views-of about
+    seen = \address owner scope -> Scope
+      { ..scope, views = maybe table/empty identity (table/lookup-str owner views)
+      , styles = map (relative address) (append (map style-address styles) ["/frame.css"]) }
     shown = map (\page -> (page, entries page)) modules
     places = address/places about (links about) shown
     pictures = filter (\name -> is-file name && is-picture name) (map (\file -> file.name) files-there)
     pages = in-order found-pages
     leads = target-of about (map (\page -> page.file) pages) pictures
-  chapters <- each (chapter places (\name -> leads (file-of about name))) shown
-  guides <- each (\page -> guide (outside places (leads page.file)) page) pages
+  chapters <- each (chapter places (\name -> leads (file-of about name)) seen) shown
+  guides <- each (\page -> guide (seen (guide-address page.file) page.file (outside places (leads page.file))) page) pages
   Ok (Manual
     { about, places, chapters, sources, guides
     , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
+    , styles = map (\name -> (style-address name, under folder ("styles/" <> name))) styles
     , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
         (concat-map lost-of chapters)
     , remarks = concat-map remarks-of modules })
+
+-- | The results that are displayed as in a browser, by the code of the example. They're listed by
+-- the name of the declaration, module or guide with the text.
+views-of: Package -> table/HashMap String (table/HashMap String String)
+views-of about = foldl (\found one -> maybe found (\view ->
+  let others = maybe table/empty identity (table/lookup-str one.owner found)
+  in table/insert-str one.owner (table/insert-str view.input view.html others) found) one.view) table/empty about.examples
+
+style-address: (name: String) -> String
+style-address name = "/styles/" <> link-to name
 
 faults: String -> Package -> List Problem
 faults folder one =
@@ -134,6 +153,7 @@ faults folder one =
     , if one.version == "" || is-version one.version then [] else [wrong ("\"" <> one.version <> "\" isn't a valid version")]
     , filter-map (\entry -> if is-module entry.name then None else Some (wrong ("\"" <> entry.name <> "\" isn't a valid name for a module"))) one.modules
     , filter-map (\name -> if is-file name then None else Some (wrong ("\"" <> name <> "\" isn't a valid name for a guide"))) one.guides
+    , filter-map (\name -> if is-file name && is-style name then None else Some (wrong ("\"" <> name <> "\" isn't a valid name for a stylesheet"))) one.styles
     , maybe [] (\source -> if is-web source.address then [] else [wrong ("\"" <> source.address <> "\" isn't a valid address for the source")]) one.source
     ]
 
@@ -149,7 +169,7 @@ extracted folder = do
     else Ok (Package
       { name = maybe "package" identity (last (filter (\part -> part /= "") (split "/" folder))), version = "", compiler = "", source = None
       , modules = map (\name -> Listing { name, file = name <> ".cinchdoc", exposed = True, problem = None }) names
-      , guides = [], files = [], others = [], borrowed = [], examples = [] })
+      , guides = [], files = [], others = [], borrowed = [], examples = [], styles = [] })
 
 module-in: String -> (whole: Bool) -> Listing -> [IO] Checked Module
 module-in folder whole one = do
@@ -190,15 +210,19 @@ lost-of one =
 file-of: Package -> (name: String) -> String
 file-of about name = maybe "" (\one -> one.file) (find (\one -> one.name == name) about.modules)
 
+-- | Add the results of `views-of` to the scope of a text, which is on the page with this address.
+type With-views = (address: String) -> (owner: String) -> Scope -> Scope
+
 -- | `leads` returns the address for a link in a comment of a module.
-chapter: Places -> (leads: String -> String -> Lead) -> (Module, List Entry) -> [IO] Chapter
-chapter known leads (page, inside) = do
+chapter: Places -> (leads: String -> String -> Lead) -> With-views -> (Module, List Entry) -> [IO] Chapter
+chapter known leads seen (page, inside) = do
   let
     near = table/from-pairs (append (concat-map (near-parts known) inside)
       (filter-map (\entry -> map (\to -> (entry.declaration.name, to)) (place known entry.declaration.id)) (reverse inside)))
-    scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name }
-  intro <- comment scope page.doc
-  items <- each (item leads scope) inside
+    scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name, views = table/empty, styles = [] }
+    here = seen (module-address page.name)
+  intro <- comment (here page.name scope) page.doc
+  items <- each (item leads here scope) inside
   Chapter { page, intro, items }
 
 -- | The constructors, methods and operations, for references in comments.
@@ -212,16 +236,17 @@ comment scope found = case found of
   Some one -> said scope one.markdown
   None -> nothing
 
-item: (leads: String -> String -> Lead) -> Scope -> Entry -> [IO] Item
-item leads scope entry = do
+item: (leads: String -> String -> Lead) -> (seen: String -> Scope -> Scope) -> Scope -> Entry -> [IO] Item
+item leads seen scope entry = do
   let
     one = entry.declaration
     home = module-of one.id
     inside = Scope { ..scope, leads = leads (if home == "" then scope.home else home), taken = one.name : append (variables (pieces one.scheme)) (map (\member -> member.name) one.members) }
   written <- (if one.scheme == "" && one.written /= "" then first-line-of one.written else None)
-  text <- comment inside one.doc
+  text <- comment (seen one.id inside) one.doc
   tags <- each (\tag -> (tag.kind, tag.name, said inside tag.words)) (maybe [] (\doc -> doc.tags) one.doc)
-  parts <- each (\part -> (part, comment (Scope { ..inside, taken = append (variables (pieces part.member.scheme)) inside.taken }) part.member.doc)) entry.parts
+  parts <- each (\part -> (part, comment (seen (one.id <> "." <> part.member.name)
+    (Scope { ..inside, taken = append (variables (pieces part.member.scheme)) inside.taken })) part.member.doc)) entry.parts
   Item { entry, written, text, tags, parts }
 
 first-line-of: (code: String) -> [IO] Option Html
@@ -304,18 +329,18 @@ guide scope page = do
     (plain-first, plain-rest) = without-title page.plain.content
     title = if page.title /= "" then page.title else maybe (plain-name page.file) text-in first
     heading = maybe (Node { line = 0, block = Heading 1 None [Text title] }) identity
-    shown = \content notes -> coloured (with-anchors (prepared scope (Document { content, notes })))
+    shown = \content notes -> coloured scope (with-anchors (prepared scope (Document { content, notes })))
   top <- shown [heading first] []
   html <- shown rest page.document.notes
   Guide
     { file = page.file, address = guide-address page.file, title, heading = top, html
-    , document = prepared scope (Document { ..page.plain, content = heading plain-first : plain-rest })
+    , document = with-sources scope (prepared scope (Document { ..page.plain, content = heading plain-first : plain-rest }))
     , contents = filter (\one -> one.level == 2 || one.level == 3) (sections page.document)
     , passages = passages page.document.content (Passage { id = "", title, words = "" }) [] }
 
 -- | The scope for a guide, which doesn't belong to a module.
 outside: Places -> (leads: String -> Lead) -> Scope
-outside places leads = Scope { places, home = "", near = table/empty, taken = [], leads }
+outside places leads = Scope { places, home = "", near = table/empty, taken = [], leads, views = table/empty, styles = [] }
 
 plain-name: String -> String
 plain-name file = after-last "/" (maybe file identity (without-end ".md" file))

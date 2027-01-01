@@ -148,6 +148,80 @@ If an example needs a complete program, use a block that starts with
 ` ```cinch test `. It's described in the
 [reference of Cinch](https://github.com/iand675/cinch/blob/main/reference/28-documentation.md).
 
+## Examples with HTML
+
+If the result of an example is HTML, leave it out. In the manual, the example is
+then displayed as in a browser, with the source of the HTML below it. Here is a
+list of ingredients for the pages of a website:
+
+```diff title="package.toml"
+-modules = [{ path = "src/kitchen.cinch" }]
++modules = [
++  { path = "src/kitchen.cinch" },
++  { name = "kitchen/page", path = "src/kitchen/page.cinch" },
++]
++
++[dependencies]
++"benswift/maratus" = "0.1.0"
++
++[maratus.docs]
++styles = ["benswift/maratus/client/theme.css", "client/kitchen.css"]
+```
+
+```cinch title="src/kitchen/page.cinch"
+-- | Parts of pages with recipes.
+import maratus/html
+import syntax maratus/html as html
+
+import kitchen (Amount)
+
+export ingredients
+
+-- | The ingredients with their weights.
+--
+--   > import kitchen (Amount)
+--   > ingredients
+--   >   [ Amount { grams = 300, of-what = "flour" }
+--   >   , Amount { grams = 90, of-what = "butter" }
+--   >   ]
+ingredients: List Amount -> Html
+ingredients amounts = html!{
+  <ul class="ingredients">
+    @for one in {amounts} {<li><b>{one.grams} g</b> {one.of-what}</li>}
+  </ul>
+}
+```
+
+```css title="client/kitchen.css"
+.ingredients {
+  padding: 1rem 2rem;
+  border: 1px solid;
+}
+```
+
+```sh
+maratus docs check
+```
+
+```text
+5 examples passed, no problems
+```
+
+The stylesheets in `styles` are only for these examples, and are linked in this
+order. The path of one in a dependency starts with the name of that package.
+Without any stylesheets, the HTML has the default styles of the browser.
+
+These rules apply to HTML:
+
+- `html!{…}` can be used in the examples of any module that imports it. In a
+  guide, both of its imports are required, as at the top of this module
+- a complete page has to start with `<!doctype html>` or `<html>`. Anything else
+  is displayed as a part of a page
+- a dialog, a menu with `popover` and a `<details>` element can be opened, but
+  scripts, forms and links have no effect
+- images and fonts of the package aren't included
+- if there's a result in the comment, it's compared and displayed as text
+
 ## Reading the manual
 
 ```sh

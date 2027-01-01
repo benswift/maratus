@@ -63,6 +63,9 @@ To remove a version, delete its folder, and run `docs all` again.
   pages of the manual. Links between them, to modules and to images are
   converted to links to the corresponding pages. A link to a line of a module,
   such as `src/shapes.cinch#L20`, leads to its source.
+- The stylesheets for examples with HTML are listed in `package.toml`, as `styles`
+  in the section `[maratus.docs]`. The path of one in a dependency starts with the
+  name of that package, such as `benswift/maratus/client/theme.css`.
 - A link to any other file is converted to a link to the repository of the
   package, if the package is a clean checkout of a pushed revision, or if the URL
   is specified with `--source`. Without a URL, only the text of the link is
@@ -85,6 +88,11 @@ so are those for types that are defined in an example. If the program can't be
 compiled, the modules are checked separately to find all examples with errors,
 and the program is compiled without these. An example that crashes or takes
 longer than five seconds has no effect on the others.
+
+A result of the type `Html` from `maratus/html` is displayed in a frame, unless
+there's a result in the comment or the guide. The height of the frame is adjusted
+to its content by the script of the manual. The HTML is also included as text, and
+in the Markdown version of the page.
 
 ## Markdown files
 
@@ -109,9 +117,11 @@ In the second step, the pages are generated from this folder, without running
 anything from it. The whole folder is treated as untrusted: HTML in comments and
 guides is escaped, links can't contain scripts, and a symbolic link or a name
 for which the path would be outside the manual is an error. Images can be PNG,
-JPEG, GIF, WebP or AVIF, and no other files are published. SVG files are
-omitted, because they can contain scripts. The pages also have a content
-security policy, so only the script of the manual can be run.
+JPEG, GIF, WebP or AVIF, and no other files are published, except for the
+stylesheets of examples. SVG files are omitted, because they can contain scripts.
+The pages also have a content security policy, so only the script of the manual
+can be run. The HTML of an example and its stylesheets are only used in a frame
+with the attribute `sandbox`, in which scripts, forms and links are disabled.
 
 The second step is also possible with the output of `cinch doc extract` from the
 compiler. There is a note in such a manual that the signatures haven't been
@@ -155,4 +165,4 @@ that these contain the same text. Scripts are then injected into all data of the
 manual, to check that none of them is run. In `tests/untrusted.mjs`, the data
 contains links to other files, names of other packages, and text that takes a
 lot of time. The package in `tests/examples` contains examples of all kinds,
-including some with errors.
+including some with errors, and the one in `tests/markup` examples with HTML.

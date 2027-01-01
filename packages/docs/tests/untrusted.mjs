@@ -48,6 +48,13 @@ async function otherFiles() {
   data("files", {}, Object.fromEntries([["guides/README.md", `# Files\n\n${names.map((name) => `[${name}](${name})`).join(" ")}\n`], ...names.map((name) => [`guides/${name}`, "<script>1</script>"])]));
   const made = await pages("files", "--out", "files-out");
   same("only the pictures among the other files are published", [made.status, files("files-out").filter((name) => name.startsWith("files/"))], [0, ["files/picture.png"]]);
+  data("styles", { styles: ["client/one.css", "gone.css"] }, { "styles/client/one.css": "p {}", "styles/two.css": "p {}", "styles/page.html": "<script>1</script>" });
+  const styled = await pages("styles", "--out", "styles-out");
+  same("and only the stylesheets in the list", [styled.status, files("styles-out").filter((name) => name.startsWith("styles/"))], [0, ["styles/client/one.css"]]);
+  const wrong = ["../secret.css", "/etc/one.css", "page.html", "a b\u0000.css"];
+  data("wrong-styles", { styles: wrong });
+  const named = await pages("wrong-styles", "--out", "wrong-styles-out");
+  check("a path that isn't one of a stylesheet in the package is an error", named.status === 1 && named.said.split("isn't a valid name for a stylesheet").length === wrong.length + 1 && !existsSync(join(folder, "wrong-styles-out")), named.said);
   same("and there are no links to the others", [...text("files-out/index.html").matchAll(/href="(files[^"]*)"/g)].map(([, to]) => to), ["files/picture.png"]);
 
   put("secret.txt", "a secret of this computer");
@@ -140,9 +147,13 @@ async function texts() {
   same("a comment can't contain the heading of another declaration", [made.status, headings("forged-out/modules/plain.md").filter((line) => line.startsWith("## "))], [0, ["## area", "## check", "## add", "## grow"]]);
   same("or change a link in another comment", page.split("\n").filter((line) => line.startsWith("[")), []);
 
+  const withHtml = (html) => ({ "guides/README.md": "```cinch\n> one\n```\n", "package.json": JSON.stringify({ name: "test/plain", version: "1.0.0", guides: ["README.md"],
+    examples: [{ owner: "README.md", passed: true, view: { input: "one", html } }] }) });
   const costly = {
     "a table with a wide cell and many rows": [{ "guides/README.md": `|${"x".repeat(40_000)}|\n|-|\n${"|y|\n".repeat(10_000)}` }, 0],
     "many pieces of code in a paragraph": [{ "guides/README.md": "`a` ".repeat(12_000) }, 0],
+    "HTML with thousands of levels, and an open tag and comment": [withHtml(`${"<div>".repeat(20_000)}${"<p title='".repeat(10_000)}${"<!--".repeat(10_000)}`), 0],
+    "HTML with thousands of `<` that don't start a tag": [withHtml("a < ".repeat(40_000)), 0],
     "many references to a long text": [{ "package.json": `{"name": "test/plain", "version": "1.0.0", "files": [&a "${"x".repeat(300_000)}"${", *a".repeat(100_000)}]}` }, 1],
   };
   await Promise.all(Object.entries(costly).map(async ([what, [others, status]], at) => {

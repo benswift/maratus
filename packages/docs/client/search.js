@@ -206,6 +206,45 @@ if (navigator.clipboard && matchMedia("(any-hover: hover)").matches) {
   }
 }
 
+// The frames around the results of examples. The height of each one is that of its content, also after
+// something in it was opened. Without scripts, all of them have the same height, and can be resized.
+
+/** Adjust the height of a frame. A dialog or a menu that is open isn't part of the page's height. */
+function fit(frame) {
+  const page = frame.contentDocument, { documentElement: root, defaultView: view } = page;
+  const open = [...page.querySelectorAll("dialog[open], :popover-open")];
+  const resize = (size) => { frame.style.blockSize = `${Math.min(Math.ceil(size), 3000)}px`; };
+  // The position in the manual would change if the page were shorter in the meantime.
+  const around = frame.parentElement;
+  around.style.minBlockSize = `${around.offsetHeight}px`;
+  resize(0);
+  let size = root.scrollHeight;
+  if (open.length) {
+    // Its height is limited by that of the window, and its position can depend on it.
+    resize(800);
+    size = Math.max(size, ...open.map((one) => Math.max(one.offsetHeight, one.scrollHeight) + 64));
+    resize(size);
+    size = Math.max(size, ...open.map((one) => one.getBoundingClientRect().bottom + 16));
+  }
+  // The second part is the height of a horizontal scrollbar.
+  resize(size + view.innerHeight - root.clientHeight);
+  around.style.minBlockSize = "";
+}
+
+for (const frame of document.querySelectorAll(".example iframe")) {
+  let sizes;
+  const start = () => {
+    sizes?.disconnect();
+    const page = frame.contentDocument;
+    if (page?.URL !== "about:srcdoc" || !page.body) return;
+    frame.style.resize = "none";
+    sizes = new ResizeObserver(() => requestAnimationFrame(() => { if (frame.contentDocument === page) fit(frame); }));
+    for (const one of [page.documentElement, page.body, ...page.body.children, ...page.querySelectorAll("dialog, [popover]")]) sizes.observe(one);
+  };
+  frame.addEventListener("load", start);
+  if (frame.contentDocument?.readyState === "complete") start();
+}
+
 // The versions of the package
 
 const versions = document.querySelector("#Versions");

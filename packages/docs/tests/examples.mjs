@@ -1,5 +1,6 @@
-// Run the examples of tests/examples, which intentionally contain errors, and test how they're
-// displayed.
+// Run the examples of tests/examples and tests/markup, which intentionally contain errors, and test
+// how they're displayed. In tests/markup, the results are HTML. How browsers display it is tested in
+// pages.mjs.
 //
 //     node tests/examples.mjs PROGRAM
 import { execFile } from "node:child_process";
@@ -32,7 +33,12 @@ for (const name of ["small", "quiet"]) {
 }
 writeFileSync(join(folder, "small/pear.svg"), "<svg/>");
 writeFileSync(join(folder, "small/README.md"), `${text("small/README.md")}\n[The manifest](package.toml), [its source](src/fruit.cinch#L2),\n[nothing](gone.md) and ![a pear](pear.svg)\n`);
-const [made, checked, without] = await Promise.all([docs("fruit", "--out", "out"), docs("check", "small"), docs("check", "quiet", "--no-examples", "--json")]);
+// And one with the paths of stylesheets that can't be used
+cpSync(join(import.meta.dirname, "examples"), join(folder, "styled"), { recursive: true });
+writeFileSync(join(folder, "secret.css"), "");
+writeFileSync(join(folder, "styled/package.toml"), `${text("styled/package.toml")}\n[maratus.docs]\nstyles = ["../secret.css", "README.md", "gone.css"]\n`);
+const [made, checked, without, markup, styled] = await Promise.all([docs("fruit", "--out", "out"), docs("check", "small"), docs("check", "quiet", "--no-examples", "--json"),
+  docs(join(import.meta.dirname, "markup"), "--out", "markup"), docs("check", "styled")]);
 check("the manual is generated in spite of the errors", made.status === 0, made.said + made.wrong);
 
 const { examples } = JSON.parse(text("out/manual.json"));
@@ -72,6 +78,42 @@ same("links to missing files are reported, and images that aren't displayed", ch
   ["README.md:10: there's nothing at gone.md", "README.md:10: pear.svg isn't included, because SVG files can contain scripts"]);
 same("the exit status is 1 if there are any problems", [checked.said, checked.status], ["18 examples passed, 3 problems\n", 1]);
 same("with an option, no examples are run", [JSON.parse(without.said).examples, without.status], [{ passed: 0, failed: [] }, 0]);
+
+// HTML
+
+same("HTML doesn't need a result below the example", [markup.status, JSON.parse(text("markup/manual.json")).examples], [0, { passed: 8, failed: [
+  { at: "markup", line: 17, owner: "markup.note", name: "", why: 'the result is different\n\n> note "two"\n<p class="note">two</p>' },
+  { at: "markup", line: 24, owner: "markup.note", name: "", why: 'there\'s no result below this example\n\n> Some (note "c")\nSome (<p class="note">c</p>)' },
+] }]);
+const [parts, start] = ["markup/modules/markup.html", "markup/index.html"].map((name) => ({ name, frames: [...text(name).matchAll(/<iframe ([^>]*)><\/iframe>/g)].map(([, one]) =>
+  Object.fromEntries([...one.matchAll(/([a-z]+)="([^"]*)"/g)].map(([, name, value]) => [name, plain(value.replaceAll("<", "&lt;"))]))) }));
+same("it's displayed in a frame, apart from text and parts of other values", [parts, start].map(({ frames }) => frames.length), [4, 1]);
+same("no scripts can run in it", [...new Set([...parts.frames, ...start.frames].map((one) => one.sandbox))], ["allow-same-origin"]);
+const linked = ({ name, frames }) => [...new Set(frames.map((one) => [...one.srcdoc.matchAll(/<link rel="stylesheet" href="([^"]*)">/g)].map(([, to]) => join(name, "..", to)).join(" ")))];
+const sheets = ["markup/styles/benswift/maratus/client/theme.css", "markup/styles/client/parts.css", "markup/frame.css"];
+same("the stylesheets from the manifest are linked in the same order", [linked(parts), linked(start)], [[sheets.join(" ")], [sheets.join(" ")]]);
+same("and they're the original files", sheets.slice(0, 2).map(text), ["../../client/theme.css", "tests/markup/client/parts.css"].map((name) => readFileSync(join(import.meta.dirname, "..", name), "utf8")));
+same("a part of a page is in a section, and a complete page is unchanged", [parts.frames[0], parts.frames[3]].map((one) => one.srcdoc.split(/<link[^>]*>/).at(-1)),
+  ['</head><body><section><p class="note">Hello</p></section></body></html>', '<!doctype html>\n  <html lang="de"><head><title>Hallo</title></head>\n    <body><main><h1>Hallo</h1><p class="note">Welt</p></main></body></html>']);
+const source = `<details>
+  <summary>More</summary>
+  <div class="tall">
+    <p class="note">Hello</p>
+  </div>
+</details>
+<ul>
+  <li>A <b>bold</b> word</li>
+  <li title="1 > 0">and <code>code</code></li>
+</ul>
+<pre>one
+  two &gt; 1</pre>
+<hr>
+<p></p>`;
+same("the source is below it, with indentation", plain(text(parts.name).split("<summary>HTML</summary><pre")[2].split("</pre>")[0].replace(/^[^>]*>/, "")).trim(), source);
+check("and also in the Markdown version", text("markup/modules/markup.md").includes(`\n> }\n${source}\n\`\`\`\n`), text("markup/modules/markup.md"));
+check("in a guide too", text("markup/index.md").includes('\n> html!{{note "first"}{note "second"}}\n<p class="note">first</p>\n<p class="note">second</p>\n```\n'), text("markup/index.md"));
+same("a stylesheet has to be a CSS file of the package", [styled.status, styled.wrong.trim().replaceAll(join(folder, "styled/"), "").split("\n")],
+  [1, ["../secret.css", "README.md", "gone.css"].map((name) => `package.toml: there's no stylesheet ${name}`)]);
 
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);

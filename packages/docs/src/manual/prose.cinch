@@ -26,11 +26,12 @@ import maratus/words (
 
 import manual/code (named-cinch, with-cinch)
 import manual/examples (Ends, Fails, test)
+import manual/indented (indented)
 import manual/places (Places, place)
 import manual/transcript (Step, examples-in)
 
-export Scope (..), Lead (..), Said (..), nothing, said, parsed, prepared, coloured, as-written, lost-in,
-  brief-in, sentence-in, first-sentence, all-words
+export Scope (..), Lead (..), Said (..), nothing, said, parsed, prepared, coloured, with-sources,
+  as-written, lost-in, brief-in, sentence-in, first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
 data Scope = {
@@ -43,6 +44,10 @@ data Scope = {
   taken: List String,
   -- | The target of a link that is relative to this file.
   leads: String -> Lead,
+  -- | The results in this text that are displayed as in a browser, by the code of the example.
+  views: table/HashMap String String,
+  -- | The addresses of the stylesheets for these results, relative to the page.
+  styles: List String,
 }
 
 -- | What a link leads to.
@@ -81,10 +86,10 @@ said scope words = do
         lower = in-document (each-block (\node -> [Node { line = node.line, block = in-comment node.block }]))
         ready = \document -> named-cinch (prepared scope (lower document))
       shown <- ready styled
-      html <- coloured shown
+      html <- coloured scope shown
       document <- ready plain
       Said
-        { html, document, brief = brief-in styled, brief-html = html!{{map code-or-words (sentence-in styled)}}
+        { html, document = with-sources scope document, brief = brief-in styled, brief-html = html!{{map code-or-words (sentence-in styled)}}
         , words = all-words styled.content, lost = lost-in scope styled }
     -- If it can't be parsed, the original text is displayed.
     _ -> Said
@@ -171,24 +176,76 @@ prepared: Scope -> Document -> Document
 prepared scope document = in-document (each-block (parted (scope.home == ""))) (untrusted (linked scope document))
 
 -- | A text for an HTML page, with highlighted code.
-coloured: Document -> [IO] Html
-coloured document = do
-  found <- with-cinch (in-document (each-block with-results) document)
+coloured: Scope -> Document -> [IO] Html
+coloured scope document = do
+  found <- with-cinch (in-document (each-block (with-results scope)) document)
   markdown-html/document (with-wide-tables found)
 
+-- | What is displayed below an example.
+data Below
+  | Nothing-below
+  | Words String
+  -- | HTML, which is displayed as in a browser.
+  | Seen String
+
+below: Scope -> Step -> Below
+below scope step = if step.result /= "" then Words step.result
+  else maybe Nothing-below Seen (table/lookup-str step.input scope.views)
+
 -- | Examples in the notation of `manual/transcript` are displayed without the `>`, and with the
--- results below the code. The Markdown version contains them as they are.
-with-results: Node -> List Node
-with-results node =
+-- results below the code.
+with-results: Scope -> Node -> List Node
+with-results scope node =
   let
     block = \inner -> Node { line = node.line, block = inner }
-    below = \result ->
-      let language = if scan/string-starts-with "<" result then "html" else "cinch"
-      in if result == "" then []
-        else [block (Wrapped (\inner -> html!{<div class="result" role="group" aria-label="Result">{inner}</div>}) [block (Code language result)])]
-  in case maybe [] (\found -> by-result found []) (examples-in False node.block) of
+    result = \inner -> [block (Wrapped (\found -> html!{<div class="result" role="group" aria-label="Result">{found}</div>}) [inner])]
+    shown = \one -> case one of
+      Nothing-below -> []
+      Words words -> result (block (Code (if scan/string-starts-with "<" words then "html" else "cinch") words))
+      Seen html -> result (block (Wrapped (\source -> html!{{frame scope html}<details><summary>HTML</summary>{source}</details>}) [block (Code "html" (indented html))]))
+  in case maybe [] (\found -> by-result (map (\step -> (step, below scope step)) found) []) (examples-in False node.block) of
     [] -> [node]
-    found -> [block (Wrapped example-html (concat-map (\(code, result) -> block (Code "cinch" code) : below result) found))]
+    found -> [block (Wrapped example-html (concat-map (\(code, one) -> block (Code "cinch" code) : shown one) found))]
+
+-- | The Markdown version contains the examples as they are. If a result is displayed as in a browser
+-- on the HTML page, its source is added here.
+with-sources: Scope -> Document -> Document
+with-sources scope document = if table/size scope.views == 0 then document else in-document (each-block (\node -> case (node.block, examples-in False node.block) of
+  (Code language _, Some found) | any (\step -> is-seen (below scope step)) found ->
+    [Node { line = node.line, block = Code language (string/concat-all (map (transcript scope) found)) }]
+  _ -> [node])) document
+
+is-seen: Below -> Bool
+is-seen one = case one of
+  Seen _ -> True
+  _ -> False
+
+transcript: Scope -> Step -> String
+transcript scope step =
+  let
+    code = map (\line -> if line == "" then ">" else "> " <> line) (split "\n" step.input)
+    result = case below scope step of
+      Nothing-below -> []
+      Words words -> [words]
+      Seen html -> [indented html]
+  in scan/join "\n" (append code result) <> "\n"
+
+-- | A frame with some HTML, which isn't trusted. Because of `sandbox`, there are no scripts in it,
+-- and forms can't be sent. Links can't be followed either, because all of them are for a new window.
+-- The script of the manual can only adjust the height of the frame with `allow-same-origin`.
+frame: Scope -> (html: String) -> Html
+frame scope html =
+  let
+    start = scan/string-downcase-ascii (string/slice (scan/string-lstrip html) 0 9)
+    is-page = start == "<!doctype" || scan/string-starts-with "<html" start
+    above = html-string html!{
+      <meta name="color-scheme" content="light dark">
+      <base target="_blank">
+      @for one in {scope.styles} {<link rel="stylesheet" href={one}>}
+    }
+    page = if is-page then above <> html
+      else string/concat-all ["<html lang=\"en\"><head>", above, "</head><body><section>", html, "</section></body></html>"]
+  in html!{<iframe title="The result in a browser" sandbox="allow-same-origin" srcdoc={page}></iframe>}
 
 -- | Any other code is in the tab order, so that long lines can be scrolled with the keyboard. In
 -- examples, they're wrapped.
@@ -196,11 +253,11 @@ example-html: Html -> Html
 example-html inner = html!{<div class="example">{html-raw (replace "<pre tabindex=\"0\">" "<pre>" (html-string inner))}</div>}
 
 -- | The code up to each result, and the result.
-by-result: List Step -> (held: List Step) -> List (String, String)
+by-result: List (Step, Below) -> (held: List Step) -> List (String, Below)
 by-result found held = case found of
-  [] -> if is-empty held then [] else [(joined (reverse held), "")]
-  one : rest | one.result == "" -> by-result rest (one : held)
-  one : rest -> (joined (reverse (one : held)), one.result) : by-result rest []
+  [] -> if is-empty held then [] else [(joined (reverse held), Nothing-below)]
+  (one, Nothing-below) : rest -> by-result rest (one : held)
+  (one, result) : rest -> (joined (reverse (one : held)), result) : by-result rest []
 
 -- | The inputs, with an empty line before each one that isn't an import or the definition for the
 -- type above it.

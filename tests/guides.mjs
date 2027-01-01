@@ -310,6 +310,11 @@ const checks = {
     expect("the results are on the page of the module", module.includes(">780</span>") && !module.includes("example fails"), module);
     expect("the README leads to the name", (await page("")).includes('<a href="modules/kitchen.html#v-total">total weight</a>'), await page(""));
     expect("there's a Markdown version", (await page("modules/kitchen.md")).includes("> total dough\n390\n"), await page("modules/kitchen.md"));
+    const part = await open(`${server.address}/modules/kitchen/page.html`);
+    await part.until(() => {
+      const list = document.querySelector("#v-ingredients iframe")?.contentDocument?.querySelector(".ingredients");
+      return list?.textContent.includes("300 g flour") && getComputedStyle(list).borderTopStyle === "solid";
+    });
     expect("the manual is in the folder for its version", existsSync(join(folder, "public/edda/kitchen/0.1.0/index.html")));
   },
   async "static-site"({ folder, read, server, expect }) {

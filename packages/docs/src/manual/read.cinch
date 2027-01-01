@@ -13,6 +13,7 @@ import data/string as string
 import text/json as json
 import text/scan as scan
 import text/show (nat-to-string)
+import text/toml as toml
 
 import maratus/addresses (is-relative, link-to, linked-file, parts)
 import maratus/build (Order, check, check-each, checked-types, prepared)
@@ -28,7 +29,7 @@ import maratus/process as process
 import maratus/project (Listed, compiler, manifest-name, packages, packages-with)
 import maratus/project as project
 import maratus/site/output (File, write-all)
-import maratus/words (after, before, replace, split, without-end)
+import maratus/words (after, before, replace, split, without-end, without-start)
 
 import manual/cinchdoc (
   Alias, Data-type, Declaration, Doc, Example, Kind, Listing, Loan, Module, Other, Package, Remark,
@@ -37,13 +38,13 @@ import manual/cinchdoc (
 import manual/display (instances-for)
 import manual/examples (Test, run, tests)
 import manual/interface (Interface, Known, declarations, interface)
-import manual/names (is-file, is-module, is-package, is-picture, is-version)
+import manual/names (is-file, is-module, is-package, is-picture, is-style, is-version)
 import manual/prose (parsed)
 import manual/scheme (Name, module-of, pieces, short)
 import manual/session (Session, Setting, results)
 import manual/transcript (Step, examples-in)
 
-export Reading (..), read, seen-from
+export Reading (..), read, seen-from, style-places
 
 data Reading = {
   -- | The folder of the package.
@@ -87,6 +88,7 @@ read order = do
     _ -> Ok ())
   given <-? all-of (each (source-in folder) listed)
   guides <- guides-of folder
+  styles <-? styles-of folder needs
   more <- (if order.examples then for-examples checkout needs given guides else [])
   checks <-? check-all order folder more given (Checks { alone = [], refused = [] })
   places <-? types-of order checkout folder checks given
@@ -96,7 +98,7 @@ read order = do
   borrowed <- borrowed-by checkout folders (map (.name) given) modules
   examples <- (if order.examples then examples-of order one needs folders given modules guides else [])
   linked <- linked-files folder guides given modules
-  gathered order checkout folder one needs given checks.refused borrowed modules guides linked examples
+  gathered order checkout folder one needs given checks.refused borrowed modules guides linked examples styles
 
 -- | The modules of a package without a list of modules in its manifest.
 below-source: String -> [IO] List Listed
@@ -379,8 +381,8 @@ home-in-library checkout home name = if home /= "data/core" then home
 
 -- The rest of the package
 
-gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> (guides: List (String, Bytes)) -> (linked: List String) -> List Example -> [IO] Checked Package
-gathered order checkout folder one needs given refused borrowed modules guides linked examples = do
+gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> (guides: List (String, Bytes)) -> (linked: List String) -> List Example -> (styles: List (String, Bytes)) -> [IO] Checked Package
+gathered order checkout folder one needs given refused borrowed modules guides linked examples styles = do
   known-source <- (if is-some order.source then None else source-of folder)
   here <- git-says folder ["rev-parse", "HEAD", "--show-prefix"]
   library <- packages (checkout <> "/packages/stdlib")
@@ -402,12 +404,13 @@ gathered order checkout folder one needs given refused borrowed modules guides l
       , others = map (\other -> Other
           { name = other.name, version = other.version
           , modules = filter-map (\entry -> if entry.exposed then Some entry.name else None) other.modules }) others
-      , borrowed, examples }
+      , borrowed, examples, styles = map (\(name, _) -> name) styles }
   written <- write-all order.into (concat
     [[File "/package.json" (string/to-bytes (package-json about))]
     , map (\entry -> File ("/modules/" <> entry.name <> ".cinchdoc") (string/to-bytes (cinchdoc-json entry))) modules
     , map (\entry -> File ("/sources/" <> entry.name <> ".cinch") (string/to-bytes entry.words)) given
     , map (\(name, content) -> File ("/guides/" <> link-to name) content) guides
+    , map (\(name, content) -> File ("/styles/" <> link-to name) content) styles
     ])
   map (\_ -> about) written
 
@@ -432,6 +435,49 @@ guides-of folder = do
   pictures <- concat (each (\(name, content) -> links-in name (maybe "" identity (string/from-bytes content))) pages)
   shown <- files-in folder (filter (\name -> is-file name && is-picture name) (nub pictures))
   append pages shown
+
+-- | The stylesheets for the results of examples, in the order in which they're listed in the
+-- manifest. The name of each one starts with the name of a dependency if it's a file of that
+-- package:
+--
+--     [maratus.docs]
+--     styles = ["benswift/maratus/client/theme.css", "client/parts.css"]
+styles-of: (folder: String) -> (needs: List project/Package) -> [IO] Checked (List (String, Bytes))
+styles-of folder needs = do
+  names <- style-names folder
+  all-of (each (\name -> do
+    let (home, file) = style-place folder needs name
+    found <- (if is-file name && is-style name then files-in home [file] else [])
+    case found of
+      (_, content) : _ -> Ok (name, content)
+      [] -> Err [problem (under folder manifest-name) 0 ("there's no stylesheet " <> name)]) names)
+
+style-names: (folder: String) -> [IO] List String
+style-names folder = do
+  words <- files/read-text (under folder manifest-name)
+  let
+    within = \name value -> case value of
+      toml/TTable fields -> maybe (toml/TTable []) identity (lookup name fields)
+      _ -> toml/TTable []
+    about = maybe (toml/TTable []) identity (to-option (toml/decode (maybe "" identity words)))
+  case within "styles" (within "docs" (within "maratus" about)) of
+    toml/TArray found -> nub (filter-map (\one -> case one of
+      toml/TString name -> Some name
+      _ -> None) found)
+    _ -> []
+
+-- | The folder of the package with a stylesheet, and the path of the file there.
+style-place: (folder: String) -> (needs: List project/Package) -> (name: String) -> (String, String)
+style-place folder needs name = maybe (folder, name) identity
+  (find-map (\one -> map (\file -> (one.folder, file)) (without-start (one.name <> "/") name)) needs)
+
+-- | The files of these stylesheets, for detecting changes.
+style-places: (folder: String) -> [IO] List String
+style-places folder = do
+  found <- packages-with True folder
+  names <- style-names folder
+  let needs = maybe [] (\(_, others) -> others) (to-option found)
+  map (\name -> (\(home, file) -> under home file) (style-place folder needs name)) names
 
 -- | The files that exist and are inside the folder of the package, because a link can lead out of
 -- it.
@@ -610,7 +656,9 @@ in-passage one = do
     document = maybe (Document { content = [], notes = [] }) identity (to-option read)
     found = concat (filter-map (\node -> examples-in is-guide node.block) (all-blocks document))
     lines = drop (nat/saturating-sub one.line 1) (scan/string-lines one.file)
-  (Session { owner = one.owner, at = one.at, home = one.home, steps = with-lines found one.line lines }, tests document)
+  (Session
+    { owner = one.owner, at = one.at, home = one.home, steps = with-lines found one.line lines
+    , syntaxes = if is-guide then [] else filter (scan/string-starts-with "import syntax ") (scan/string-lines one.file) }, tests document)
 
 -- | Each example with its line, which is the next one that ends with the first line of the input.
 with-lines: List Step -> (at: Nat) -> (lines: List String) -> List (Nat, Step)

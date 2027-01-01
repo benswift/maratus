@@ -1,0 +1,148 @@
+-- HTML as people would write it, for displaying its source: an element that starts on a new line in
+-- a browser also does so here, and is indented. The HTML isn't trusted, and doesn't have to be
+-- valid.
+import algebra/semigroup
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+
+import maratus/scan (is-in-word, later, past, starts, while)
+import maratus/words (pieces)
+
+export indented
+
+data Part
+  | Opening String
+  | Closing String
+  -- | Text, or a tag that is displayed within a line.
+  | Inline String
+  -- | An element on a line of its own: one without any content, or one with significant white space.
+  | Whole String
+
+data Written = {
+  -- | The complete lines, in reverse order.
+  lines: List String,
+  -- | The parts of the current line, in reverse order.
+  line: List String,
+  depth: Nat,
+  -- | Whether the current line ends with the next closing tag.
+  is-short: Bool,
+}
+
+-- | The same HTML with other white space. An element that only contains text is on a single line.
+indented: (html: String) -> String
+indented html =
+  let
+    (parts, _) = foldl with-end ([], False) (parts-from html (string/to-bytes html) 0 [])
+    written = ended (foldl with-part (Written { lines = [], line = [], depth = 0, is-short = False }) parts)
+  in scan/join "\n" (reverse written.lines)
+
+-- | Add whether the next tag closes an element to each part. The parts are in reverse order.
+with-end: (List (Part, Bool), Bool) -> Part -> (List (Part, Bool), Bool)
+with-end (found, is-end) part = ((part, is-end) : found, case part of
+  Closing _ -> True
+  Inline _ -> is-end
+  _ -> False)
+
+with-part: Written -> (Part, Bool) -> Written
+with-part written (part, is-end) = case part of
+  Inline text -> added text written
+  Whole text -> ended (added text (ended written))
+  Opening tag | is-end -> Written { ..added tag (ended written), is-short = True }
+  Opening tag ->
+    let next = ended (added tag (ended written))
+    in Written { ..next, depth = next.depth + 1 }
+  Closing tag | written.is-short -> ended (added tag written)
+  Closing tag ->
+    let before = ended written
+    in ended (added tag (Written { ..before, depth = nat/saturating-sub before.depth 1 }))
+
+added: String -> Written -> Written
+added text written = if text == " " && is-empty written.line then written else Written { ..written, line = text : written.line }
+
+-- | Start a new line. The indentation is limited, because there can be thousands of levels.
+ended: Written -> Written
+ended written = case written.line of
+  [] -> Written { ..written, is-short = False }
+  parts ->
+    let
+      margin = string/repeat (if written.depth < 20 then written.depth else 20) "  "
+      line = margin <> scan/string-strip (string/concat-all (reverse parts))
+    in Written { ..written, lines = line : written.lines, line = [], is-short = False }
+
+-- Reading
+
+-- | The parts from a position, in reverse order.
+parts-from: String -> Bytes -> (at: Nat) -> List Part -> List Part
+parts-from html code at found =
+  if at < bytes/len code then
+    let
+      (part, end) = part-at html code at
+      next = later (at + 1) end
+    in parts-from html code next (part : found)
+  else found
+
+-- | The part at a position, and the position after it.
+part-at: String -> Bytes -> (at: Nat) -> (Part, Nat)
+part-at html code at =
+  let
+    words = \end -> string/slice-bytes html at end
+    is-closing = starts code at "</"
+    name-start = if is-closing then at + 2 else at + 1
+    name-end = while (\one -> is-in-word one || one == 45) code name-start
+    name = scan/string-downcase-ascii (string/slice-bytes html name-start name-end)
+  in case () of
+    _ | starts code at "<!--" ->
+      let end = past code at "-->"
+      in (Inline (words end), end)
+    _ | not (starts code at "<") || name == "" ->
+      let end = while (_ /= 60) code (at + 1)
+      in (Inline (squeezed (words end)), end)
+    _ ->
+      let
+        tag-end = after-tag code name-end
+        end = if elem name ["pre", "script", "style", "textarea"] && not is-closing then after-tag code (past code tag-end ("</" <> name)) else tag-end
+      in (kind-of name is-closing (words end), end)
+
+kind-of: (name: String) -> (is-closing: Bool) -> String -> Part
+kind-of name is-closing = case () of
+  _ | is-inline name -> Inline
+  _ | is-closing -> Closing
+  _ | elem name ["pre", "script", "style", "textarea", "area", "base", "col", "embed", "hr", "link", "meta", "source", "track"] -> Whole
+  _ -> Opening
+
+-- | The position after the `>` of a tag. There can be another one in the value of an attribute.
+after-tag: Bytes -> (at: Nat) -> Nat
+after-tag code at =
+  if at < bytes/len code then
+    let here = while (\one -> one /= 62 && one /= 34 && one /= 39) code at
+    in if starts code here ">" then here + 1
+      else
+        let
+          end = past code (here + 1) (if starts code here "\"" then "\"" else "'")
+          next = later (at + 1) end
+        in after-tag code next
+  else bytes/len code
+
+-- | Text with single spaces, also at the start and the end if there are any.
+squeezed: String -> String
+squeezed text = case pieces text of
+  [] -> " "
+  words ->
+    let
+      size = string/byte-length text
+      start = string/slice-bytes text 0 1
+      end = string/slice-bytes text (nat/saturating-sub size 1) size
+    in string/concat-all [if is-space start then " " else "", scan/join " " words, if is-space end then " " else ""]
+
+is-space: String -> Bool
+is-space one = elem one [" ", "\n", "\t", "\r"]
+
+-- | The elements that are displayed within a line. In browsers, this is also the default for custom
+-- elements, whose names contain a hyphen.
+is-inline: (name: String) -> Bool
+is-inline name = scan/string-contains "-" name || elem name
+  ["a", "abbr", "b", "bdi", "bdo", "br", "button", "cite", "code", "data", "del", "dfn", "em", "i", "img", "input", "ins"
+  , "kbd", "label", "mark", "meter", "output", "progress", "q", "s", "samp", "small", "span", "strong", "sub", "sup"
+  , "time", "u", "var", "wbr"]
