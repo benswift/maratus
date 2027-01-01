@@ -17,7 +17,7 @@ import maratus/words (after, before, natural-number, replace, split, without-end
 import schema/pieces (mark-name)
 import schema/postgres/values (functions, operators)
 
-export Said (..), Mistake (..), answers, rows-of, pairs-of, statement-name
+export Said (..), Mistake (..), tables-from, with-statements, rows-of, pairs-of, statement-name
 
 -- | The output of psql: the rows of the results, each with a word that identifies the query, and
 -- the errors in the statements, by number.
@@ -25,10 +25,37 @@ data Said = { rows: List (List String), mistakes: List (String, Mistake) }
 
 data Mistake = { what: String, line: Option Nat }
 
--- | Run the migrations, and query the tables and the statements. The types of the parameters can be
--- passed for each statement.
-answers: List (String, String) -> List (String, Option (List String)) -> [IO] Result (List Problem) Said
-answers files statements = do
+-- | Run the migrations, and query the tables.
+tables-from: List (String, String) -> [IO] Result (List Problem) Said
+tables-from files = do
+  (said, status, complaints) <-? output (\to-file -> concat
+    [["\\set ON_ERROR_STOP on\n"]
+    , concat-map (\(at, (_, sql)) -> [about ("file " <> string/from-nat at), run sql]) (indexed files)
+    , [about "tables", to-file, catalog]
+    ])
+  let in-files = filter-map (\(at, (file, _)) -> map (\one -> problem file (maybe 0 identity one.line) one.what) (lookup ("file " <> string/from-nat at) said.mistakes)) (indexed files)
+  case in-files of
+    [] | status == 0 -> Ok said
+    [] -> Err [problem "" 0 (scan/string-strip complaints)]
+    problems -> Err problems
+
+-- | The same with the results for some statements. The types of the parameters can be passed for
+-- each of them.
+with-statements: Said -> List (String, Option (List String)) -> [IO] Result (List Problem) Said
+with-statements tables statements = do
+  (said, _, _) <-? output (\to-file -> concat
+    [[to-file]
+    , map (\name -> "CREATE FUNCTION " <> name <> "(anyelement) RETURNS boolean LANGUAGE sql AS 'SELECT true';\n") (marks-in (map (\(sql, _) -> sql) statements))
+    , concat-map (\(at, (sql, types)) -> prepared (statement-name at) sql types) (indexed statements)
+    , [about "types", of-statements]
+    ])
+  Ok (Said { rows = append tables.rows said.rows, mistakes = said.mistakes })
+
+-- | Run a script with psql, and return the output with the exit status and with the text of all
+-- messages. The argument of the function is the command after which results are written to the file
+-- that is read here.
+output: (script: String -> List String) -> [IO] Result (List Problem) (Said, Nat, String)
+output script = do
   socket <- env/lookup "POSTGRES_SOCKET"
   bin <- env/lookup "POSTGRES_BIN"
   case (socket, bin) of
@@ -37,7 +64,7 @@ answers files statements = do
         folder = folder-of file
         asking = folder <> "/schema.sql"
         rows = folder <> "/schema.txt"
-      written <- write asking (string/to-bytes (script rows files statements))
+      written <- write asking (string/to-bytes (string/concat-all (script ("\\o '" <> replace "'" "''" rows <> "'\n"))))
       _ <-? map-err (\why -> [problem "" 0 (asking <> ": " <> why)]) written
       (status, complaints) <- output-of
         [programs <> "/psql", "-X", "-q", "-A", "-t", "-F", field-mark, "-h", folder, "-U", "admin", "-d", "postgres", "-f", asking]
@@ -45,11 +72,8 @@ answers files statements = do
       let
         parts = map (\part -> (before "\n" part, maybe "" identity (after "\n" part))) (split row-mark complaints)
         mistakes = filter-map (\(name, words) -> map (\one -> (name, one)) (mistake words)) parts
-        in-files = filter-map (\(at, (file, _)) -> map (\one -> problem file (maybe 0 identity one.line) one.what) (lookup ("file " <> string/from-nat at) mistakes)) (indexed files)
-      case in-files of
-        [] | status == 0 -> Ok (Said { mistakes, rows = map (split field-mark) (map (\row -> maybe row identity (without-end "\n" row)) (drop 1 (split row-mark (maybe "" identity found)))) })
-        [] -> Err [problem "" 0 (scan/string-strip complaints)]
-        problems -> Err problems
+        results = map (\row -> maybe row identity (without-end "\n" row)) (drop 1 (split row-mark (maybe "" identity found)))
+      Ok (Said { mistakes, rows = map (split field-mark) results }, status, complaints)
     _ -> Err [problem "" 0 "there's no PostgreSQL server for this. Use `maratus schema`, so that one is started"]
 
 field-mark: String
@@ -79,17 +103,9 @@ run sql = "SELECT " <> quoted sql <> " \\gexec\n"
 quoted: String -> String
 quoted sql = "$maratus_schema$" <> sql <> "$maratus_schema$"
 
-script: (rows: String) -> List (String, String) -> List (String, Option (List String)) -> String
-script rows files statements =
-  let about = \name -> "\\warn " <> row-mark <> name <> "\n"
-  in string/concat-all (concat
-    [["\\set ON_ERROR_STOP on\n"]
-    , concat-map (\(at, (_, sql)) -> [about ("file " <> string/from-nat at), run sql]) (indexed files)
-    , [about "tables", "\\set ON_ERROR_STOP off\n\\o '", replace "'" "''" rows, "'\n", catalog]
-    , map (\name -> "CREATE FUNCTION " <> name <> "(anyelement) RETURNS boolean LANGUAGE sql AS 'SELECT true';\n") (marks-in (map (\(sql, _) -> sql) statements))
-    , concat-map (\(at, (sql, types)) -> prepared about (statement-name at) sql types) (indexed statements)
-    , [about "types", of-statements]
-    ])
+-- | The command that writes a name to the errors, for the messages after it.
+about: (name: String) -> String
+about name = "\\warn " <> row-mark <> name <> "\n"
 
 statement-name: Nat -> String
 statement-name at = "maratus_statement_" <> string/from-nat at
@@ -102,8 +118,8 @@ marks-in statements = filter (\name -> any (\sql -> scan/string-contains name sq
 -- | If the types of a statement aren't known, it's prepared twice. The types of the parameters are
 -- read after the first time. For a parameter next to a small number, PostgreSQL would choose a
 -- smaller type, but in a program, it's always a `bigint`.
-prepared: (about: String -> String) -> (name: String) -> (sql: String) -> Option (List String) -> List String
-prepared about name sql types =
+prepared: (name: String) -> (sql: String) -> Option (List String) -> List String
+prepared name sql types =
   let
     guess = name <> "_guess"
     again = string/concat-all
@@ -124,7 +140,7 @@ catalog: String
 catalog = string/concat-all
   [<<~'SQL'
     SELECT E'\x1ecolumn', t.oid, t.relname, t.relkind IN ('v', 'm'), a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),
-      a.attnotnull, a.atthasdef OR a.attidentity <> '',
+      a.attnotnull, a.atthasdef OR a.attidentity <> '', a.attgenerated <> '',
       -- The table to whose ID a column refers: the table itself, or the one in the foreign key
       (SELECT p.relname FROM pg_constraint c JOIN pg_class p ON p.oid = CASE c.contype WHEN 'p' THEN c.conrelid ELSE c.confrelid END
         JOIN pg_attribute k ON k.attrelid = p.oid AND k.attname = 'id'
@@ -172,6 +188,12 @@ catalog = string/concat-all
     FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_class p ON p.oid = c.confrelid
     WHERE t.relnamespace = 'public'::regnamespace AND c.contype = 'f' ORDER BY c.oid;
 
+    -- The unique indexes that apply to all rows
+    SELECT E'\x1ekey', i.indrelid, (SELECT string_agg(k.number::text, ',' ORDER BY k.at)
+      FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k (number, at) WHERE k.at <= i.indnkeyatts)
+    FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
+    WHERE t.relnamespace = 'public'::regnamespace AND i.indisunique AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL;
+
     SELECT E'\x1eview', c.oid, r.ev_action FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('v', 'm') AND r.rulename = '_RETURN' ORDER BY c.oid;
     SQL
@@ -190,13 +212,13 @@ of-statements = <<~'SQL'
   SQL
 
 -- | The rows of a result.
-rows-of: Said -> (about: String) -> List (List String)
-rows-of said about = filter-map (\row -> case row of
-  word : rest | word == about -> Some rest
+rows-of: Said -> (query: String) -> List (List String)
+rows-of said query = filter-map (\row -> case row of
+  word : rest | word == query -> Some rest
   _ -> None) said.rows
 
 -- | The rows of a result with two columns.
-pairs-of: Said -> (about: String) -> List (String, String)
-pairs-of said about = filter-map (\row -> case row of
+pairs-of: Said -> (query: String) -> List (String, String)
+pairs-of said query = filter-map (\row -> case row of
   [one, other] -> Some (one, other)
-  _ -> None) (rows-of said about)
+  _ -> None) (rows-of said query)

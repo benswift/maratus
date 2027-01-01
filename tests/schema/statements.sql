@@ -229,3 +229,41 @@ SELECT author_id FROM book GROUP BY author_id HAVING author_id IS NOT NULL;
 -- name: either-of
 -- open: book
 SELECT author_id, mood, pages FROM book WHERE author_id IN (:one, :two) AND mood NOT IN ('sad') AND NOT pages > 3;
+
+-- Calculated fields with each type of value
+
+-- name: author.books
+-- open: book
+SELECT count(*) FROM book WHERE book.author_id = author.id;
+
+-- name: author.newest
+-- open: book
+SELECT id FROM book WHERE author_id = author.id ORDER BY changed_at DESC, id DESC LIMIT 1;
+
+-- name: author.changed-at
+-- open: book
+SELECT max(changed_at) FROM book WHERE author_id = author.id;
+
+-- name: author.is-read
+-- open: book
+SELECT EXISTS (SELECT 1 FROM book WHERE author_id = author.id AND is_lent);
+
+-- name: author.is-adult
+SELECT born_on < :today AND :now > :now;
+
+-- name: book.author-name
+-- open: author
+SELECT name FROM author WHERE author.id = book.author_id;
+
+-- name: book.author-born-on
+-- open: author
+SELECT author.born_on FROM author WHERE author.id = book.author_id;
+
+-- name: book.usual-mood
+SELECT coalesce(mood, 'none');
+
+-- name: book.only-mood
+SELECT mood;
+
+-- name: book.twice
+SELECT CAST(pages * 2 AS BIGINT);

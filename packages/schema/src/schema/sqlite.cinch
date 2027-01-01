@@ -10,31 +10,37 @@ import data/string as string
 import text/scan as scan
 
 import maratus/each (each-ok)
-import maratus/problem (Checked, Problem, all-of, both, problem)
+import maratus/problem (Checked, Problem, all-of, both, by-line, problem)
+import maratus/words (without-start)
 
 import checker/bindings (Field, Statement-binding, bindings)
 import checker/checks (checked)
 import checker/functions (Argument, Declared, OfRow)
+import checker/infer (clauses-of, given-by, outermost)
 import checker/migrations (Known, history)
 import checker/parse (Grammar, grammar)
+import checker/rows (AnyNumber)
 import checker/schema (Ordinary, Reference, Schema)
 import checker/schema as schema
-import checker/source (Input, Place, Source, Typing, error-line)
+import checker/source (Asked, Given, Input, Place, Source, Typing, error-line)
 import checker/source as source
 import checker/stand-ins (stand-in-for)
-import checker/syntax (Calls, Creates, Expr, Is, Named, read)
+import checker/syntax (Calls, Creates, Expr, Is, Named, Reads, read)
 import checker/tokens (Token, is-literal, is-sign, is-word, named, tokens)
 import checker/uses (broken-in)
 import checker/values (class-name)
 import checker/values as values
+import schema/calculations (
+  Asking, as-statement, askings, calculated-from, separated, several-rows, with-calculated
+)
 import schema/comments (Note, comments-in, notes-in)
 import schema/facts (
-  Column, Constraint, Day, Facts, Flag, Holds, IdOf, Migration, Moment, OneOf, Statement, Table,
-  Value, Whole, Words
+  Calculated, Column, Constraint, Day, Facts, Flag, Holds, IdOf, Migration, Moment, OneOf,
+  Statement, Table, Value, Whole, Words
 )
 import schema/facts as facts
 import schema/module (type-in)
-import schema/pieces (by-name, marked, pieces-of)
+import schema/pieces (by-name, marked, parameters-in, pieces-of)
 import schema/policies (Use, with-policies)
 import schema/sqlite/uses (conditions, uses-in)
 import sqlite (Conn, Error, ReadWrite)
@@ -72,14 +78,25 @@ facts-on db files statements = do
     ordinary = filter (\one -> one.shape == Ordinary && not (scan/string-starts-with "sqlite_" one.name)) all.tables
   tables <-? all-of (map (table-of rules all comments raises) ordinary)
   let
-    (asked, misread) = source/read "statements.sql" statements
+    (source, misread) = source/read "statements.sql" statements
+    (asked, queries) = separated source.statements
     types = concat-map typings tables
-  (bound, wrong) <- bindings db stored (Source { tables = [], types = map (\(one, _) -> one) types, functions = [], statements = asked.statements })
-  _ <-? unless-any (append misread wrong)
-  let known = append (map (\(one, holds) -> (maybe "" identity one.typed, holds)) types) [("Bool", Flag), ("Date", Day), ("Timestamp", Moment)]
-  stated <-? all-of (map (statement-of rules all known (notes-in statements)) bound.statements)
+    around = Around
+      { rules, all, notes = notes-in statements
+      , types = append (map (\(one, holds) -> (maybe "" identity one.typed, holds)) types) [("Bool", Flag), ("Date", Day), ("Timestamp", Moment)] }
+    source-for = \some -> Source { tables = [], types = map (\(one, _) -> one) types, functions = [], statements = some }
+  (bound, wrong) <- bindings db stored (source-for asked)
+  let stated = if is-empty misread && is-empty wrong then all-of (map (statement-of around) bound.statements)
+        else Err (map from-checker (append misread wrong))
+  computed <- (case askings tables queries of
+    Err problems -> Err problems
+    Ok some -> do
+      (found, unfit) <- bindings db stored (source-for (map checkable (indexed some)))
+      if is-empty unfit then all-of (map (calculated-of around) (zip some found.statements))
+        else Err (map (\one -> from-checker (with-name (indexed some) one)) unfit))
+  (ready, fields) <-? by-line (both (map (\one other -> (one, other)) stated) computed)
   Ok (Facts
-    { tables, statements = stated, shape = maybe "" identity migrations.shape, postgres = []
+    { tables = with-calculated fields tables, statements = ready, shape = maybe "" identity migrations.shape, postgres = []
     , sqlite = map (\one -> Migration { name = one.name, checksum = one.checksum, fingerprint = one.fingerprint, sql = one.sql }) migrations.steps })
 
 -- | Run an action with the database, and convert an error to a problem.
@@ -125,7 +142,7 @@ table-of rules all comments raises table =
       Err problems -> Err problems
       Ok found -> Ok (Table
         { name = table.name, comment = said (lookup table.name comments), columns = found
-        , references = map (reference-in all) table.references, rules = rules-of table found raises })
+        , references = map (reference-in all) table.references, rules = rules-of table found raises, calculated = [] })
 
 reference-in: Schema -> Reference -> facts/Reference
 reference-in all one = facts/Reference
@@ -141,7 +158,7 @@ column-of all table allowed comments column =
     None -> Err [problem "migrations/sqlite" 0 (name <> " is " <> column.declared <> ". Use INTEGER or TEXT")]
     Some holds -> Ok (Column
       { name = column.name, holds, is-optional = column.value.null, comment = maybe [] identity (lookup name comments)
-      , has-default = column.numbers-rows || column.generated || column.default /= None
+      , has-default = column.numbers-rows || column.generated || column.default /= None, is-generated = column.generated
       , texts = (case holds of
           OneOf _ _ -> texts
           _ -> [])
@@ -283,23 +300,77 @@ typings table = filter-map (\column ->
 
 -- Statements
 
-statement-of: Grammar -> Schema -> (types: List (String, Holds)) -> List Note -> Statement-binding -> Checked Statement
-statement-of rules all types notes one =
+-- | What is known about the database and about the types in it, and the comments of the statements.
+data Around = { rules: Grammar, all: Schema, types: List (String, Holds), notes: List Note }
+
+statement-of: Around -> Statement-binding -> Checked Statement
+statement-of around one =
   let
     wrong why = problem one.place.file one.place.line (one.name <> why)
-    values-of = \fields -> all-of (map (\(at, field) -> case held-by types field of
-      Ok holds -> Ok (Value { name = maybe "" without-sign field.sql, holds, is-optional = field.held.nullable })
-      Err what -> Err [wrong (": " <> maybe ("column " <> string/from-nat (at + 1)) identity field.sql <> what)]) (indexed fields))
-    note = find (\its -> its.name == one.name) notes
+    values-of = \fields -> all-of (map (value-of around wrong) (indexed fields))
+    note = find (\its -> its.name == one.name) around.notes
     parts = \sql -> pieces-of sql (filter-map (\field -> field.sql) one.takes)
-    pieces = case (map uses-in (read rules (marked 0 (tokens one.sql))), by-name one.sql (map (\field -> maybe "" identity field.sql) one.gives)) of
-      (Some found, Ok sql) | not found.is-strange ->
-        with-policies wrong (maybe [] (\its -> its.open) note) one.sql (map (in-schema all) found.uses) (parts sql)
+    pieces = case (uses-of around one.sql, by-name one.sql (map (\field -> maybe "" identity field.sql) one.gives)) of
+      (Some uses, Ok sql) -> with-policies wrong (maybe [] (\its -> its.open) note) one.sql uses (parts sql)
       (Some _, Err why) -> Err [wrong why]
-      _ -> Err [wrong " contains syntax that isn't supported here, so it can't be checked who may see which rows"]
+      (None, _) -> Err [wrong unsupported]
     made takes gives found = Statement
       { name = one.name, comment = maybe [] (\its -> its.comment) note, is-reading = one.reads-only, takes, gives, row = one.row, pieces = found }
   in both (both (map made (values-of one.takes)) (values-of one.gives)) pieces
+
+unsupported: String
+unsupported = " contains syntax that isn't supported here, so it can't be checked who may see which rows"
+
+value-of: Around -> (wrong: String -> Problem) -> (Nat, Field) -> Checked Value
+value-of around wrong (at, field) = case held-by around.types field of
+  Ok holds -> Ok (Value { name = maybe "" without-sign field.sql, holds, is-optional = field.held.nullable })
+  Err what -> Err [wrong (": " <> maybe ("column " <> string/from-nat (at + 1)) identity field.sql <> what)]
+
+-- | The tables in a statement, or `None` if it can't be parsed.
+uses-of: Around -> (sql: String) -> Option (List Use)
+uses-of around sql = case map uses-in (read around.rules (marked 0 (tokens sql))) of
+  Some found | not found.is-strange -> Some (map (in-schema around.all) found.uses)
+  _ -> None
+
+-- Calculated fields
+
+-- | The query for the checker: with a valid name, which is replaced in the messages by `with-name`,
+-- and with the types of the parameters.
+checkable: (Nat, Asking) -> Asked
+checkable (at, one) =
+  let
+    statement = as-statement one
+    given = \name class typed -> Given { name = Some name, holds = Some class, typed = Some typed, nullable = False }
+    types = [(":now", given "now" values/Whole "Timestamp"), (":today", given "today" values/Words "Date")]
+  in Asked { ..statement, name = name-for at, takes = filter-map (\name -> lookup name types) (parameters-in statement.sql) }
+
+name-for: Nat -> String
+name-for at = "calculated" <> string/from-nat at
+
+with-name: List (Nat, Asking) -> source/Problem -> source/Problem
+with-name all found = source/Problem { ..found, why = foldl (\why (at, one) ->
+  maybe why (\rest -> one.asked.name <> ": " <> rest) (without-start (name-for at <> ": ") why)) found.why all }
+
+calculated-of: Around -> (Asking, Statement-binding) -> Checked (Asking, Calculated)
+calculated-of around (one, binding) =
+  let wrong why = problem one.asked.place.file one.asked.place.line (one.asked.name <> why)
+  in case (uses-of around one.asked.sql, all-of (map (value-of around wrong) (indexed binding.gives))) of
+    (_, Err problems) -> Err problems
+    (Some _, _) | can-repeat around one -> Err [wrong several-rows]
+    (Some uses, Ok [value]) -> map (\its -> (one, its)) (calculated-from around.notes one uses value)
+    _ -> Err [wrong unsupported]
+
+-- | Whether there can be more than one row for a row of the table.
+can-repeat: Around -> Asking -> Bool
+can-repeat around one =
+  let parsed = \sql -> read around.rules (tokens sql)
+  in case (parsed ("SELECT 1 FROM \"" <> one.table <> "\""), parsed one.asked.sql) of
+    (Some (Reads outside), Some query) -> case outside.arms of
+      [(_, arm)] ->
+        let (_, count) = given-by (clauses-of (outermost around.rules around.all) arm) query
+        in count == AnyNumber
+      _ -> False
+    _ -> False
 
 -- | The use of a table with the name from the migrations.
 in-schema: Schema -> Use -> Use

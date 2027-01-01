@@ -14,7 +14,8 @@ CREATE TABLE option (
 
 CREATE TABLE module (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    line_2 text NOT NULL DEFAULT ''
+    line_2 text NOT NULL DEFAULT '',
+    size bigint NOT NULL GENERATED ALWAYS AS (length(line_2)) STORED
 );
 
 CREATE TABLE date (

@@ -32,6 +32,8 @@ const projects = { sqlite: ['sqlite'], postgres: ['postgres'], both: ['sqlite', 
 
 // Another statement in place of `latest-loan`, and a new migration for each database
 const instead = (sql) => [own, 'SELECT max(lent_at) AS latest FROM loan WHERE may_see(loan.id);', sql]
+// Another query for the calculated field `thing.times-lent`
+const calculated = (sql, name = 'thing.times-lent', notes = '') => [own, '-- name: thing.times-lent\nSELECT count(*) FROM loan WHERE loan.thing_id = thing.id AND may_see(loan.id);', `-- name: ${name}\n${notes}${sql}`]
 const migration = (name, sql) => ['sqlite', 'postgres'].map((engine) => [`migrations/${engine}/0005-${name}.sql`, null, sql])
 const view = migration('view', 'CREATE VIEW named AS SELECT id, name FROM thing;\n')
 // After a valid change to a statement, the only message is that the module isn't up to date.
@@ -102,6 +104,25 @@ const cases = [
   ['an INSERT without the names of the columns', [[own, '-- open: date\nINSERT INTO date (date) VALUES (:date) RETURNING date;', '-- open: pair\nINSERT INTO pair VALUES (1, 2);']], /^statements\.sql:\d+: add-date: the names of the columns are missing in an INSERT\./],
   ['a statement about the tables themselves', [instead('DROP TABLE loan;')], /^statements\.sql:\d+: latest-loan: /],
   ['a function that only exists on SQLite', [[own, 'max(lent_at) AS latest', "CAST(strftime('%s', 'now') AS INTEGER) AS latest"]], /latest-loan: error on PostgreSQL: function strftime/, 'both'],
+  ['a calculated field', [calculated('SELECT max(id) FROM loan WHERE thing_id = thing.id AND may_see(loan.id);')], fine],
+  ['one for a table that doesn\'t exist', [calculated('SELECT 1;', 'things.count')], /^statements\.sql:\d+: things\.count: there's no table things\. The tables are booking, date, field, loan, .*, thing\s*$/],
+  ['one with a name that isn\'t possible', [calculated('SELECT 1;', 'thing.timesLent')], /^statements\.sql:\d+: thing\.timesLent: the name of a calculated field is that of a table and that of the field, as in book\.times-lent\./],
+  ['one with a keyword as its name', [calculated('SELECT 1;', 'thing.where')], /thing\.where: the name of a calculated field .* can't be a reserved word of Cinch/],
+  ['one with the name of a column', [calculated('SELECT 1;', 'thing.parent-id')], /^statements\.sql:\d+: thing\.parent-id: the table has a column with this name\s*$/],
+  ['two with the same name', [calculated('SELECT 1;', 'thing.last-state')], /^statements\.sql:\d+: thing\.last-state: there are two queries with this name\s*$/],
+  ['one with a parameter', [calculated('SELECT count(*) FROM loan WHERE thing_id = thing.id AND id > :least AND may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: :least isn't possible here\. The parameters of a calculated field are :now and :today\s*$/],
+  ['one with the name of a row', [calculated('SELECT 1;', undefined, '-- row: Times\n')], /thing\.times-lent: "-- takes:" and "-- row:" aren't possible for a calculated field/],
+  ['one with a *', [calculated('SELECT * FROM loan WHERE may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: write the name of the column in place of the \*\s*$/],
+  ['one with several columns', [calculated('SELECT id, state FROM loan WHERE thing_id = thing.id AND may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: (sub-select returns 2 columns|subquery must return only one column)/],
+  ['one with several rows', [calculated('SELECT id FROM loan WHERE thing_id = thing.id AND may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: there can be several rows for the query\. Use an aggregate such as max, or add ORDER BY and LIMIT 1\s*$/],
+  ['one without a policy', [calculated('SELECT count(*) FROM loan WHERE thing_id = thing.id;')], /^statements\.sql:\d+: thing\.times-lent: there's no rule for who may see loan\. Add may_see\(loan\.id\) to the conditions, or the line "-- open: loan" if everybody may\s*$/],
+  ['one with a policy for its own table', [calculated('SELECT thing.id > 1 AND may_see(thing.id);')], /^statements\.sql:\d+: thing\.times-lent: may_see\(thing\.id\) doesn't refer to a table of the statement/],
+  ['one with a column that doesn\'t exist', [calculated('SELECT count(*)\nFROM loan\nWHERE thing_id = thing.idd\n  AND may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: (no such column: thing\.idd|column thing\.idd does not exist)/],
+  ['one with a value of another type', [calculated('SELECT avg(id) FROM loan WHERE thing_id = thing.id AND may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: times_lent is REAL\. Use INTEGER or TEXT\s*$/, 'sqlite'],
+  ['the same on PostgreSQL', [calculated('SELECT avg(id) FROM loan WHERE thing_id = thing.id AND may_see(loan.id);')], /^statements\.sql:\d+: thing\.times-lent: times_lent is numeric\. Use bigint, .*, as in CAST\(… AS bigint\)\s*$/, 'postgres'],
+  ['one with another type on PostgreSQL', [calculated('SELECT sum(id) FROM loan WHERE thing_id = thing.id AND may_see(loan.id);')], /thing\.times-lent: times_lent is numeric on PostgreSQL, and has to be bigint/, 'both'],
+  ['one that is a change', [calculated('DELETE FROM loan WHERE may_see(loan.id) RETURNING id;')], /^statements\.sql:\d+: thing\.times-lent: .*syntax error/],
+  ['a generated column on one side', [['migrations/postgres/0003-names.sql', "size bigint NOT NULL GENERATED ALWAYS AS (length(line_2)) STORED", 'size bigint NOT NULL DEFAULT 0']], /module\.size is a generated column only on SQLite/, 'both'],
   ['a statement with other types on PostgreSQL', [[own, 'max(lent_at) AS latest', 'sum(id) AS latest']], /latest is numeric on PostgreSQL, and has to be bigint/, 'both'],
 ]
 
@@ -176,7 +197,7 @@ async function changes() {
     const file = join(folder, made)
     const update = (env) => run('sh', [tool, '--if-changed'], { cwd: folder, env: { ...process.env, ...env } })
     const same = async () => assert.equal((await update({ POSTGRES_BIN: '/nowhere' })).stdout, '')
-    assert.match((await update()).stdout, /^src\/schema\.cinch: 9 tables and 9 statements/)
+    assert.match((await update()).stdout, /^src\/schema\.cinch: 9 tables, 6 calculated fields and 9 statements/)
     assert.equal(readFileSync(file, 'utf8'), modules[project])
     await same()
 

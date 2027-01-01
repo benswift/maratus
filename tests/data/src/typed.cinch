@@ -13,17 +13,17 @@ import maratus/data (
   transaction
 )
 import maratus/data/search (has-words)
-import maratus/data/sql (Say, Texts, Words, change, rows, transaction-or)
+import maratus/data/sql (Say, Texts, Whole, Wholes, Words, change, rows, transaction-or)
 import maratus/data/table (
-  Condition, Everything, Nothing, OneOf, Only, Reach, add-row, all-of, among, at-least, at-most,
-  both, change-rows, count-rows, either-of, give, has, is, its, less, more, narrowed, not-so,
-  remove-rows, scoped, written
+  Condition, Everything, Nothing, OneOf, Only, Reach, add-row, all-of, among, as-seen, at-least,
+  at-most, both, change-rows, count-rows, either-of, give, has, is, its, less, more, narrowed,
+  not-so, place, remove-rows, scoped, written
 )
 import schema (
   AddOptionParams, CountingParams, FieldTable, Loan, LoansOfParams, OptionRow, OptionTable,
   OptionType, Thing, add-date, add-option, bring-back, counting, field, field-table, forget-loans,
-  joined, latest-loan, loan, loan-state, loan-table, loans-of, option, option-table, option-type,
-  options-of, table, table-table, thing, thing-table
+  joined, latest-loan, loan, loan-state, loan-table, loans-of, module-columns, module-columns-table,
+  option, option-table, option-type, options-of, table, table-table, thing, thing-table
 )
 
 export typed
@@ -35,11 +35,12 @@ typed db = do
     Err why -> gives "rows for the conditions" (Ok ()) (Err why)
     Ok made -> do
       a <- conditions db made
-      b <- statements db made
-      c <- writes db
-      d <- odd-names db
-      e <- after-rebuild db
-      concat [a, b, c, d, e, texts-of-ids made]
+      b <- calculated db
+      c <- statements db made
+      d <- writes db
+      e <- odd-names db
+      f <- after-rebuild db
+      concat [a, b, c, d, e, f, texts-of-ids made]
 
 data Made = { ladder: Id Thing, late: Id Loan, early: Id Loan }
 
@@ -131,6 +132,28 @@ sees table row = case table of
 sees-all: Sees
 sees-all _ row = written (scoped (Everything: Reach Thing)) row
 
+-- | Calculated fields in conditions, where all rows count, and as values for somebody.
+calculated: Db r -> [IO, STM] List String
+calculated db = do
+  a <- meets db "a number of rows" (is thing.times-lent 0) ["50% paint", "50 nails", "Zoë-Élise"]
+  b <- meets db "more than one" (more thing.times-lent 1) ["ladder"]
+  c <- meets db "one of some numbers" (among thing.times-lent [1, 2]) ["ladder", "rope_1"]
+  d <- meets db "a value of another row" (is thing.parent-name (Some "ladder")) ["50% paint", "50 nails"]
+  e <- meets db "one without another row" (is thing.parent-name None) ["ladder", "rope_1", "Zoë-Élise"]
+  f <- meets db "the last one of several rows" (is thing.last-state (Some loan-state.not-found)) ["rope_1"]
+  g <- meets db "the current day" (has loan-table loan.thing-id (is loan.is-late (Some True))) ["ladder"]
+  h <- meets db "the current time" (has loan-table loan.thing-id (is loan.is-lent True)) ["ladder", "rope_1"]
+  i <- meets db "a search in a calculated field" (has-words [thing.name.column, thing.parent-name.column] "ladder 50%") ["50% paint"]
+  let
+    value = \which -> place "thing" (which thing.times-lent.column)
+    wanted = [[Say "SELECT "], value (as-seen sees), [Say ", "], value (as-seen sees-all), [Say ", "], value identity, [Say " FROM thing WHERE name = 'ladder'"]]
+  seen <- rows db [Wholes, Wholes, Wholes] (concat wanted)
+  concat [a, b, c, d, e, f, g, h, i
+    , expect "only rows that somebody can see are counted, and none if it isn't known who it is" (case seen of
+        Ok [[Whole 1, Whole 2, Whole 0]] -> True
+        _ -> False)
+    ]
+
 statements: Db r -> Made -> [IO, STM] List String
 statements db made = do
   let given = LoansOfParams { name = "ladder", except = loan-state.not-found }
@@ -188,9 +211,14 @@ odd-names db = do
   found <- query db (options-of sees-all option-type.type2026)
   cases <- count-rows db option-table Everything (either-of (is option.type-col option-type.type-case) (is option.type-col option-type.not-yet))
   fields <- query db joined
+  sized <- (do
+    _ <-? add-row db module-columns-table [give module-columns.line2 "four"]
+    count-rows db module-columns-table Everything (is module-columns.size 4))
   changed <- (do
     id <-? add-row db table-table [give table.seats 4]
-    run db (counting (CountingParams { seats = 5, id })))
+    count <-? run db (counting (CountingParams { seats = 5, id }))
+    large <-? count-rows db table-table Everything (is table.is-large True)
+    Ok (count, large))
   concat
     [expect "values that aren't valid as names" (case added of
         Ok [(one, True), (other, False)] -> one == OneOf "2026" && other == OneOf ""
@@ -204,7 +232,10 @@ odd-names db = do
         _ -> False)
     , gives "none of the others" (Ok 0) cases
     , gives "a statement that's called joined" (Ok [1]) fields
-    , gives "a table that's called table, and a statement that's called counting" (Ok 1) changed
+    , gives "a generated column" (Ok 1) sized
+    , expect "a table that's called table, and a statement that's called counting" (case changed of
+        Ok (1, 1) -> True
+        _ -> False)
     ]
 
 in-short: OptionRow -> (OneOf OptionType, Bool)

@@ -164,11 +164,22 @@ value around tree = case tree of
       _ -> unknown
   _ -> unknown
 
--- | Whether the result of a query is always one row, because it's an aggregate over all rows.
+-- | Whether the result of a query is always one row: for an aggregate over all rows, and for values
+-- without a condition, if there is one row in each part of the FROM.
 has-one-row: Tree -> Bool
 has-one-row tree = case tree of
-  Made _ fields -> said "hasAggs" fields == "true"
-    && all (\name -> is-empty (part name fields)) ["groupClause", "groupingSets", "havingQual", "limitCount", "limitOffset", "setOperations"]
+  Made _ fields ->
+    let
+      is-whole = all (\name -> is-empty (part name fields)) ["groupClause", "groupingSets", "havingQual", "limitCount", "limitOffset", "setOperations"]
+      is-unconditional = all (\one -> case one of
+        Made _ from -> is-empty (part "quals" from)
+        _ -> False) (part "jointree" fields)
+      -- For each part of the FROM, whether it's a query with one row
+      sources = concat-map (\(name, entries) -> if name /= "rtable" then [] else map (\entry -> case entry of
+        Made _ its -> any (\(field, trees) -> field == "subquery" && not (is-empty trees) && all (\one -> has-one-row one) trees) its
+        _ -> False) entries) fields
+      is-single = said "hasTargetSRFs" fields /= "true" && is-unconditional && all identity sources
+    in is-whole && (said "hasAggs" fields == "true" || is-single)
   _ -> False
 
 column-at: Around -> Fields -> Known

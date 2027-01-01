@@ -35,3 +35,27 @@ INSERT INTO date (date) VALUES (:date) RETURNING date;
 -- name: counting
 -- open: table
 UPDATE "table" SET seats = :seats WHERE id = :id;
+
+-- Calculated fields: a number of rows that aren't all visible, values from another row, values that
+-- depend on the current day and time, and one for a table with an odd name
+
+-- How often a thing was lent
+-- name: thing.times-lent
+SELECT count(*) FROM loan WHERE loan.thing_id = thing.id AND may_see(loan.id);
+
+-- name: thing.last-state
+-- open: loan
+SELECT state FROM loan WHERE thing_id = thing.id ORDER BY lent_at DESC, loan.id DESC LIMIT 1;
+
+-- name: thing.parent-name
+-- open: thing
+SELECT above.name FROM thing AS above WHERE above.id = thing.parent_id;
+
+-- name: loan.is-late
+SELECT state = 'out' AND due_on < :today;
+
+-- name: loan.is-lent
+SELECT lent_at <= :now;
+
+-- name: table.is-large
+SELECT seats > 4;

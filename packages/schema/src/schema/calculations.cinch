@@ -1,0 +1,106 @@
+-- The queries of calculated fields in statements.sql, such as `-- name: book.times-lent`. Each of
+-- them returns a single value for a row of the table, and the columns of the row can be used in it.
+import algebra/semigroup
+import data/list (concat, indexed, nub)
+import text/scan as scan
+
+import maratus/problem (Checked, Problem, all-of, problem)
+import maratus/words (replace, split)
+
+import checker/names (field-name, is-value-name)
+import checker/source (Asked)
+import checker/tokens (named, tokens)
+import schema/comments (Note)
+import schema/facts (Calculated, Given, Piece, PutNow, PutToday, Table, Value)
+import schema/module (value-of)
+import schema/pieces (by-name, parameters-in, pieces-of)
+import schema/policies (Use, with-policies)
+
+export Asking (..), separated, askings, as-statement, calculated-from, with-calculated, several-rows
+
+-- | The query of a calculated field: the name of the table, the name of the value in SQL, such as
+-- `times_lent`, and the columns of the table that are used in the query.
+data Asking = { asked: Asked, table: String, name: String, uses: List String }
+
+-- | The ordinary statements of a file, and the queries of calculated fields. Their names contain a
+-- dot.
+separated: List Asked -> (List Asked, List Asked)
+separated all =
+  let is-calculated = \one -> scan/string-contains "." one.name
+  in (filter (\one -> not (is-calculated one)) all, filter is-calculated all)
+
+-- | The table and the name for each of these queries, or the errors in them that don't depend on the
+-- database.
+askings: List Table -> List Asked -> Checked (List Asking)
+askings tables all = all-of (map (\(at, one) -> asking tables (map (\other -> other.name) (take at all)) one) (indexed all))
+
+asking: List Table -> (before: List String) -> Asked -> Checked Asking
+asking tables before one =
+  let
+    wrong = wrong-in one
+    (owner, field) = case split "." one.name of
+      [owner, field] -> (owner, field)
+      _ -> ("", "")
+  in case find (\table -> value-of table.name == owner) tables of
+    _ | not (is-value-name field) ->
+      Err [wrong ": the name of a calculated field is that of a table and that of the field, as in book.times-lent. It consists of lower-case letters and digits, with dashes between the words, and can't be a reserved word of Cinch"]
+    None -> Err [wrong (": there's no table " <> owner <> ". The tables are " <> scan/join ", " (map (\table -> value-of table.name) tables))]
+    Some table ->
+      let
+        words = map scan/string-downcase-ascii (filter-map named (tokens one.sql))
+        names = map (\column -> column.name) table.columns
+        others = filter (\name -> not (elem name parameters)) (parameters-in one.sql)
+        problems = map wrong (concat
+          [if elem field (map field-name names) then [": the table has a column with this name"] else []
+          , if elem one.name before then [": there are two queries with this name"] else []
+          , if is-empty one.takes && one.row == None then [] else [": \"-- takes:\" and \"-- row:\" aren't possible for a calculated field"]
+          , map (\name -> ": " <> name <> " isn't possible here. The parameters of a calculated field are " <> scan/join " and " parameters) others
+          , if by-name one.sql [] == Ok one.sql then [] else [": write the name of the column in place of the *"]
+          ])
+      in if not (is-empty problems) then Err problems else Ok (Asking
+        { asked = one, table = table.name, name = replace "-" "_" field
+        , uses = filter (\name -> elem (scan/string-downcase-ascii name) words) names })
+
+wrong-in: Asked -> (why: String) -> Problem
+wrong-in one why = problem one.place.file one.place.line (one.name <> why)
+
+-- | The time and the day at which a query is run.
+parameters: List String
+parameters = [":now", ":today"]
+
+-- | A statement with the value for all rows of the table. The query is part of it in the same form
+-- as in a program, which is that of `place` in `maratus/data/table`. Its first line is the first
+-- line of the statement, so that the line numbers in error messages are right.
+as-statement: Asking -> Asked
+as-statement one =
+  let
+    quoted = \name -> "\"" <> name <> "\""
+    column = \name -> quoted one.table <> "." <> quoted name <> " AS " <> quoted name
+    row = if is-empty one.uses then "1" else scan/join ", " (map column one.uses)
+  in Asked { ..one.asked, sql = "SELECT (SELECT (" <> one.asked.sql <> "\n) FROM (SELECT " <> row <> ") AS " <> quoted one.table
+    <> ") AS " <> quoted one.name <> " FROM " <> quoted one.table }
+
+-- | A calculated field from its query, the tables that are used there, and the type of the value.
+calculated-from: List Note -> Asking -> List Use -> Value -> Checked Calculated
+calculated-from notes one uses value =
+  let
+    note = find (\its -> its.name == one.asked.name) notes
+    made pieces = Calculated
+      { name = one.name, comment = maybe [] (\its -> its.comment) note, holds = value.holds, is-optional = value.is-optional
+      , uses = one.uses, tables = nub (map (\use -> use.table) uses), pieces = map with-clock pieces }
+  in map made (with-policies (wrong-in one.asked) (maybe [] (\its -> its.open) note) one.asked.sql uses (pieces-of one.asked.sql parameters))
+
+with-clock: Piece -> Piece
+with-clock piece = case piece of
+  Given 0 -> PutNow
+  Given _ -> PutToday
+  _ -> piece
+
+-- | The end of an error message about a query.
+several-rows: String
+several-rows = ": there can be several rows for the query. Use an aggregate such as max, or add ORDER BY and LIMIT 1"
+
+-- | The tables with their calculated fields.
+with-calculated: List (Asking, Calculated) -> List Table -> List Table
+with-calculated all tables = map (\table -> Table
+  { ..table, calculated = filter-map (\(one, its) -> if one.table == table.name then Some its else None) all }) tables

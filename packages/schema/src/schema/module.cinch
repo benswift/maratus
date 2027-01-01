@@ -13,11 +13,12 @@ import maratus/words (replace, split, without-end)
 
 import checker/names (apart, field-name, type-name)
 import schema/facts (
-  Column, Day, Facts, Flag, Given, Holds, IdOf, Migration, Moment, OneOf, Piece, Said, Seen,
-  Statement, Table, Value, Whole, Words
+  Calculated, Column, Day, Facts, Flag, Given, Holds, IdOf, Migration, Moment, OneOf, Piece, PutNow,
+  PutToday, Said, Seen, Statement, Table, Value, Whole, Words
 )
 
-export module-of, same-options, type-in, is-made, is-from, tag, value-of, listed, wrapped, literal
+export module-of, same-options, type-in, texts-in, is-made, is-from, tag, value-of, listed, wrapped
+export literal
 
 -- | The text of the module, and the names that would be defined twice in it. The checksum is that
 -- of the SQL from which the module is generated.
@@ -73,7 +74,7 @@ imports =
   , "import maratus/data as db"
   , "import maratus/data/sql (Say)"
   , "import maratus/data/sql as sql"
-  , "import maratus/data/table (Field, OneOf, Table)"
+  , "import maratus/data/table (Calculated, Calculation, Field, OneOf, Table)"
   , "import maratus/data/table as table"
   ]
 
@@ -81,24 +82,28 @@ imports =
 
 body: Facts -> List (List String)
 body facts = concat
-  [[["-- Tables"]], concat-map table facts.tables
+  [[["-- Tables"]], concat-map (table facts.tables) facts.tables
   , if is-empty facts.statements then [] else ["-- Statements"] : statements [] facts.statements
   , [["-- Migrations"], migrations facts]
   ]
 
-table: Table -> List (List String)
-table one =
+table: (all: List Table) -> Table -> List (List String)
+table all one =
   let
     type-of = tag one.name
     value = value-of one.name
     record = type-name value <> "Fields"
     columns = zip (apart (map (\column -> field-name column.name) one.columns)) one.columns
     values = map (\(name, column) -> ([], name, type-in column.holds column.is-optional)) columns
-    slots = map (\(name, column) -> (column.comment, name
-      , "Field " <> type-of <> " " <> bracketed (type-in column.holds column.is-optional))) columns
+    of-type = \start holds is-optional -> start <> " " <> type-of <> " " <> bracketed (type-in holds is-optional)
+    slots = append
+      (map (\(name, column) -> (column.comment, name
+        , of-type (if column.is-generated then "Calculated" else "Field") column.holds column.is-optional)) columns)
+      (map (\its -> (its.comment, field-name its.name, of-type "Calculated" its.holds its.is-optional)) one.calculated)
   in concat
     [[append (documented one.comment) (record-of type-of values), record-of record slots
-      , (value <> ": " <> record) : fields (value <> " = " <> record) 2 (map (field-of one.name) columns)
+      , (value <> ": " <> record) : fields (value <> " = " <> record) 2
+        (append (map (field-of one.name) columns) (map (calculation all one.name) one.calculated))
       , concat
         [[value <> "-table: Table " <> type-of, value <> "-table = Table", "  { name = " <> literal one.name]
         , filled "  , columns =" (map (\(name, _) -> value <> "." <> name <> ".column") columns)
@@ -112,12 +117,41 @@ table one =
 field-of: (table: String) -> (String, Column) -> String
 field-of table (name, column) = scan/join " |> " (concat
   [[name <> " = table/field " <> literal table <> " " <> literal column.name <> " " <> held column.holds column.is-optional]
-  , if column.has-default then ["table/with-default"] else []
-  , if is-empty column.texts then [] else ["table/one-of [" <> scan/join ", " (map literal column.texts) <> "]"]
+  , if column.has-default && not column.is-generated then ["table/with-default"] else []
+  , one-of column.texts
   , case column.holds of
       IdOf parent | not (column.name == "id" && parent == table) -> ["table/referring-to " <> literal parent]
       _ -> []
+  , if column.is-generated then ["table/generated"] else []
   ])
+
+one-of: (texts: List String) -> List String
+one-of texts = if is-empty texts then [] else ["table/one-of [" <> scan/join ", " (map literal texts) <> "]"]
+
+-- | A calculated field with its query. The possible strings are those of the column from which the
+-- value is read.
+calculation: (all: List Table) -> (table: String) -> Calculated -> String
+calculation all table one =
+  let
+    policy = if has-policy one.pieces then "sees" else "_"
+    lines = concat
+      [[field-name one.name <> " = table/calculated " <> literal table <> " " <> literal one.name <> " " <> held one.holds one.is-optional <> " (Calculation"]
+      , listed-at 10 "      { uses =" (map literal one.uses)
+      , listed-at 10 "      , tables =" (map literal one.tables)
+      , query 10 ("      , sql = \\" <> policy <> " -> ") [] one.pieces
+      , ["      })"]
+      ]
+    more = case one.holds of
+      IdOf parent -> ["table/referring-to " <> literal parent]
+      _ -> one-of (texts-in all one.holds)
+  in scan/join " |> " (scan/join "\n" lines : more)
+
+-- | The possible strings of a value that is read from a column.
+texts-in: List Table -> Holds -> List String
+texts-in all holds = case holds of
+  OneOf owner name -> concat-map (\table -> if table.name /= owner then []
+    else concat-map (\column -> if column.name == name then column.texts else []) table.columns) all
+  _ -> []
 
 -- | The possible values of a column, if they're listed in the table.
 choices: (table: String) -> (String, Column) -> List (List String)
@@ -176,11 +210,9 @@ statement rows one =
     has-params = length-of one.takes > 1
     slots values = map (\(name, value) -> ([], name, type-in value.holds value.is-optional)) (named values)
     row = maybe (maybe "Unit" (\value -> bracketed (type-in value.holds value.is-optional)) (head one.gives)) identity one.row
-    has-policy = any (\piece -> case piece of
-      Seen _ _ -> True
-      _ -> False) one.pieces
+    is-restricted = has-policy one.pieces
     counts = not one.is-reading && is-empty one.gives
-    takes = append (if has-policy then ["Sees"] else []) (case named one.takes of
+    takes = append (if is-restricted then ["Sees"] else []) (case named one.takes of
       [] -> []
       [(name, value)] -> ["(" <> name <> ": " <> type-in value.holds value.is-optional <> ")"]
       _ -> [params])
@@ -188,7 +220,7 @@ statement rows one =
       _ | one.is-reading -> "Lookup " <> row
       _ | counts -> "Command I64"
       _ -> "Command (List " <> row <> ")"
-    start = scan/join " " (concat [[one.name], if has-policy then ["sees"] else [], if is-empty one.takes then [] else ["given"], ["= "]])
+    start = scan/join " " (concat [[one.name], if is-restricted then ["sees"] else [], if is-empty one.takes then [] else ["given"], ["= "]])
     columns = map (\value -> held value.holds value.is-optional) one.gives
   in concat
     [if has-params then [record-of params (slots one.takes)] else []
@@ -198,13 +230,13 @@ statement rows one =
     , [concat
       [documented one.comment
       , [one.name <> ": " <> scan/join " -> " (append takes [result])]
-      , if counts then ending ")" (query (start <> "db/counting (") one)
+      , if counts then ending ")" (query 6 (start <> "db/counting (") one.takes one.pieces)
         else ending (if one.is-reading then "" else ")") (concat
           [[start <> (if one.is-reading then "" else "db/returning (") <> "Lookup"]
           , case one.row of
               Some name -> combined "  { columns = " name columns
               None -> ["  { columns = " <> maybe "pure ()" ("table/column " <> _) (head columns)]
-          , query "  , sql = " one
+          , query 6 "  , sql = " one.takes one.pieces
           , ["  }"]
           ])
       ]]
@@ -224,11 +256,17 @@ ending after lines = case reverse lines of
 named: List Value -> List (String, Value)
 named values = map (\value -> (field-name value.name, value)) values
 
+-- | Whether there is a `may_see` in the SQL.
+has-policy: List Piece -> Bool
+has-policy pieces = any (\piece -> case piece of
+  Seen _ _ -> True
+  _ -> False) pieces
+
 -- | The SQL with the values, with one line for each line of the statement.
-query: (start: String) -> Statement -> List String
-query start one =
-  let lines = foldl (\so-far piece -> with-piece (named one.takes) so-far piece) [[]] one.pieces
-  in listed (start <> "sql/joined") (concat-map (\line -> wrapped 8 (reverse line)) (reverse lines))
+query: (indent: Nat) -> (start: String) -> (takes: List Value) -> List Piece -> List String
+query indent start takes pieces =
+  let lines = foldl (\so-far piece -> with-piece (named takes) so-far piece) [[]] pieces
+  in listed-at indent (start <> "sql/joined") (concat-map (\line -> wrapped (indent + 2) (reverse line)) (reverse lines))
 
 -- | Add a piece to the last line. Both the lines and the parts of each line are in reverse order.
 with-piece: List (String, Value) -> List (List String) -> Piece -> List (List String)
@@ -237,6 +275,8 @@ with-piece takes lines piece = case piece of
   Given at -> case drop at takes of
     (field, value) : _ -> on-last ("table/put " <> held value.holds value.is-optional <> " given" <> (if length-of takes > 1 then "." <> field else "")) lines
     [] -> lines
+  PutNow -> on-last "[sql/PutNow]" lines
+  PutToday -> on-last "[sql/PutToday]" lines
   Said words -> foldl (\so-far (at, line) ->
     let text = if at == 0 then line else "\n" <> line
     in if at == 0 then (if text == "" then so-far else on-last (say text) so-far) else [say text] : so-far) lines (indexed (split "\n" words))
@@ -274,10 +314,10 @@ tag table =
 
 taken: List String
 taken =
-  ["Array", "Bool", "Bytes", "Char", "Code", "Command", "Cons", "Date", "Err", "F32", "F64", "False", "Field", "I8", "I16", "I32", "I64", "Id"
-  , "Int", "Later", "Lazy", "List", "Lookup", "Managed", "Migration", "Migrations", "Mut", "Name", "Nat", "Nil", "None", "Ok", "OneOf", "Option"
-  , "Owned", "Query", "Ref", "Result", "Rule", "Say", "Secret", "Sees", "Sigma", "Some", "String", "Symbol", "Syntax", "Table", "Tensor"
-  , "Thunk", "Timestamp", "True", "U8", "U16", "U32", "U64", "Unit"]
+  ["Array", "Bool", "Bytes", "Calculated", "Calculation", "Char", "Code", "Command", "Cons", "Date", "Err", "F32", "F64", "False", "Field"
+  , "I8", "I16", "I32", "I64", "Id", "Int", "Later", "Lazy", "List", "Lookup", "Managed", "Migration", "Migrations", "Mut", "Name", "Nat"
+  , "Nil", "None", "Ok", "OneOf", "Option", "Owned", "Query", "Ref", "Result", "Rule", "Say", "Secret", "Sees", "Sigma", "Some", "String"
+  , "Symbol", "Syntax", "Table", "Tensor", "Thunk", "Timestamp", "True", "U8", "U16", "U32", "U64", "Unit"]
 
 -- | The name for the columns of a table. For a keyword, a second word is added, as in
 -- `module-columns`.
@@ -344,14 +384,18 @@ spaces count = string/concat-all (map (\_ -> " ") (take count (string/unpack "  
 
 -- | A list on one line if there is enough space, or otherwise with one line for each item.
 listed: (start: String) -> List String -> List String
-listed start all =
+listed = listed-at 6
+
+listed-at: (indent: Nat) -> (start: String) -> List String -> List String
+listed-at indent start all =
   let
     short = start <> " [" <> scan/join ", " all <> "]"
     is-one-line = not (scan/string-contains "\n" short)
+    space = spaces indent
   in case all of
     _ | is-one-line && string/length short <= width -> [short]
-    [only] | is-one-line -> [start, "      [" <> only <> "]"]
-    _ -> concat [[start], map (\(at, one) -> "      " <> (if at == 0 then "[" else ", ") <> one) (indexed all), ["      ]"]]
+    [only] | is-one-line -> [start, space <> "[" <> only <> "]"]
+    _ -> concat [[start], map (\(at, one) -> space <> (if at == 0 then "[" else ", ") <> one) (indexed all), [space <> "]"]]
 
 -- | Put as many items on each line as possible, if this much space is already used on the line.
 wrapped: (beside: Nat) -> List String -> List String

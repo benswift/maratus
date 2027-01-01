@@ -1,0 +1,110 @@
+-- Whether there can be more than one row in the result of a query, from the syntax tree of
+-- PostgreSQL.
+--
+-- A table in a FROM is settled if the result can only contain one of its rows: if the columns of a
+-- unique index are equal to values that are the same in the whole result. These can be constants,
+-- columns of a query around it, or columns of other settled tables. If all tables are settled,
+-- there's only one row.
+import data/list (indexed, zip)
+import data/string as string
+
+import schema/postgres/trees (Made, Several, Tree, Word, part, said)
+import schema/postgres/uses (conditions)
+
+export Unique (..), is-single
+
+data Unique = {
+  -- | The numbers of the columns in each unique index, with the number of the table.
+  keys: List (String, List String),
+  -- | The numbers of the operators that are called `=`.
+  equals: List String,
+}
+
+-- | Whether a query has at most one row.
+is-single: Unique -> Tree -> Bool
+is-single known tree = case tree of
+  Made _ fields ->
+    let
+      has = \name -> not (is-empty (part name fields))
+      is-aggregate = said "hasAggs" fields == "true" && not (has "groupClause" || has "groupingSets")
+      -- The keys of each part of the FROM. A query with one row has a key without any columns.
+      sources = concat-map (\(name, entries) -> if name /= "rtable" then [] else map (\entry -> case entry of
+        Made _ its | said "rtekind" its == "0" ->
+          filter-map (\(table, columns) -> if table == said "relid" its then Some columns else None) known.keys
+        Made _ its -> if any (\(field, trees) -> field == "subquery" && not (is-empty trees) && all (\one -> is-single known one) trees) its then [[]] else []
+        _ -> []) entries) fields
+      used = concat-map (\one -> (joined known one).tables) (part "jointree" fields)
+      ties = concat-map (\one -> (joined known one).ties) (part "jointree" fields)
+      numbers = map (\(at, _) -> string/from-nat (at + 1)) (indexed sources)
+      settled = foldl (\found _ -> settled-by ties found (zip numbers sources)) [] sources
+      is-plain = not (has "setOperations" || said "hasTargetSRFs" fields == "true")
+    in any (\one -> is-one one) (part "limitCount" fields) || is-plain && (is-aggregate || all (\table -> elem table settled) used)
+  _ -> False
+
+-- | A column of a table that is equal to a value, and the tables of the same query that are used in
+-- the value.
+data Tie = { table: String, column: String, reads: List String }
+
+-- | The tables for which the columns of a key are equal to something that only depends on the tables
+-- in `found`.
+settled-by: List Tie -> (found: List String) -> List (String, List (List String)) -> List String
+settled-by ties found sources =
+  let is-tied table column = any (\tie -> tie.table == table && tie.column == column && all (\one -> elem one found) tie.reads) ties
+  in filter-map (\(table, keys) -> if any (\key -> all (\column -> is-tied table column) key) keys then Some table else None) sources
+
+-- | The tables in a part of a FROM, and the columns that are equal to a value in all of its rows.
+data Joined = { tables: List String, ties: List Tie }
+
+joined: Unique -> Tree -> Joined
+joined known tree = case tree of
+  Made "RANGETBLREF" fields -> Joined { tables = [said "rtindex" fields], ties = [] }
+  Made _ fields ->
+    let
+      parts = concat-map (\(side, trees) -> if elem side ["larg", "rarg", "fromlist"] then map (\one -> (side, joined known one)) trees else []) fields
+      -- In a left, a full and a right join, all rows of these sides are included, even if the
+      -- condition isn't true for them.
+      kept = maybe [] identity (lookup (said "jointype" fields) [("1", ["larg"]), ("2", ["larg", "rarg"]), ("3", ["rarg"])])
+      tables = \all -> concat-map (\(_, one) -> one.tables) all
+      decided = tables (filter (\(side, _) -> not (elem side kept)) parts)
+      here = filter (\tie -> elem tie.table decided) (concat-map (\one -> tied known one) (concat-map conditions (part "quals" fields)))
+    in Joined { tables = tables parts, ties = append here (concat-map (\(_, one) -> one.ties) parts) }
+  _ -> Joined { tables = [], ties = [] }
+
+-- | The columns that are equal to a value if a condition is true.
+tied: Unique -> Tree -> List Tie
+tied known condition = case condition of
+  Made "OPEXPR" fields | elem (said "opno" fields) known.equals -> case part "args" fields of
+    [one, other] ->
+      let tie = \column value -> map (\(table, at) -> Tie { table, column = at, reads = reads 0 value }) (column-in column)
+      in filter-map identity [tie one other, tie other one]
+    _ -> []
+  _ -> []
+
+column-in: Tree -> Option (String, String)
+column-in tree = case tree of
+  Made "VAR" fields | said "varlevelsup" fields == "0" -> Some (said "varno" fields, said "varattno" fields)
+  Made "RELABELTYPE" fields -> case part "arg" fields of
+    [Made "VAR" its] | said "varlevelsup" its == "0" -> Some (said "varno" its, said "varattno" its)
+    _ -> None
+  _ -> None
+
+-- | The tables of a query whose columns are used in a value, which is this many queries further in.
+reads: (depth: Nat) -> Tree -> List String
+reads depth tree = case tree of
+  Word _ -> []
+  Several all -> concat-map (\one -> reads depth one) all
+  Made "VAR" fields -> if said "varlevelsup" fields == string/from-nat depth then [said "varno" fields] else []
+  Made kind fields ->
+    let inside = if kind == "QUERY" then depth + 1 else depth
+    in concat-map (\(_, trees) -> concat-map (\one -> reads inside one) trees) fields
+
+-- | Whether a limit is the number 1, which is represented by its bytes, as in `8 [ 1 0 0 0 0 0 0 0 ]`.
+is-one: Tree -> Bool
+is-one tree = case tree of
+  Made "CONST" fields -> case drop 2 (part "constvalue" fields) of
+    Word "1" : others -> all (\one -> case one of
+      Word word -> word == "0" || word == "]"
+      _ -> False) others
+    _ -> False
+  Made "FUNCEXPR" fields -> any (\(name, trees) -> name == "args" && any (\one -> is-one one) trees) fields
+  _ -> False

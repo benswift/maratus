@@ -1,7 +1,7 @@
 -- The first version of a resource for a table, which is written by `maratus resource`.
 --
--- There is an input for each column. How it's used in the list and in the forms depends on the type
--- of the column, and for some strings and times on the name.
+-- There is an input for each column and each calculated field. How it's used in the list and in the
+-- forms depends on the type, and for some strings and times on the name.
 import algebra/semigroup
 import data/list (concat, nub, sort, zip)
 import data/string as string
@@ -10,13 +10,13 @@ import text/scan as scan
 import maratus/problem (Problem, problem)
 
 import checker/names (apart, field-name, is-value-name)
-import schema/facts (Column, Day, Flag, IdOf, Moment, OneOf, Table, Whole, Words)
-import schema/module (listed, literal, tag, value-of, wrapped)
+import schema/facts (Column, Flag, IdOf, Moment, Seen, Table, Words)
+import schema/module (listed, literal, tag, texts-in, value-of, wrapped)
 
 export First (..), resource-for
 
 -- | A resource: its name, the name of the value in the module, the text of the module, and the other
--- tables to which the table refers.
+-- tables for which there have to be resources.
 data First = { name: String, value: String, text: String, parents: List String }
 
 -- | The first version of a resource with this name. `schema` is the generated module with the tables.
@@ -29,7 +29,7 @@ resource-for name schema tables wanted = case find (\one -> one.name == wanted) 
     (None, _, _) -> no-id table
     (_, None, _) -> wrong (wanted <> " has no column version, which is required for detecting concurrent changes. Add it in a migration:\n\n  ALTER TABLE " <> wanted <> " ADD COLUMN version INTEGER NOT NULL DEFAULT 1;\n\nOn PostgreSQL, the type is bigint")
     (_, _, None) -> wrong (wanted <> " has no string column for the title of a row." <> for-links)
-    (_, _, Some title) -> Ok (written name schema table title)
+    (_, _, Some title) -> Ok (written name schema (with-computed tables table) title)
 
 wrong: String -> Result Problem a
 wrong words = Err (problem "" 0 words)
@@ -43,6 +43,13 @@ for-links = " For a table between two others, use `linked` in the resource for o
 column-called: String -> Table -> Option Column
 column-called name table = find (\one -> one.name == name) table.columns
 
+-- | The table with its calculated fields as further columns, which can't be set.
+with-computed: List Table -> Table -> Table
+with-computed all table = Table
+  { ..table, columns = append table.columns (map (\one -> Column
+      { name = one.name, holds = one.holds, is-optional = one.is-optional, has-default = True, is-generated = True
+      , texts = texts-in all one.holds, comment = one.comment }) table.calculated) }
+
 -- | The column by which people can recognise a row: `name` or `title`, or otherwise the first string
 -- that is required.
 title-of: Table -> Option Column
@@ -53,11 +60,18 @@ title-of table =
     (_, first : _) -> Some first
     _ -> None
 
--- | The other tables to which a table refers.
+-- | The other tables to which a table refers, or of which the visible rows are used in a calculated
+-- field.
 parents-of: Table -> List String
-parents-of table = nub (concat-map (\one -> case one.holds of
-  IdOf parent | parent /= table.name -> [parent]
-  _ -> []) table.columns)
+parents-of table =
+  let
+    referred = concat-map (\one -> case one.holds of
+      IdOf parent -> [parent]
+      _ -> []) table.columns
+    seen = concat-map (\one -> concat-map (\piece -> case piece of
+      Seen name _ -> [name]
+      _ -> []) one.pieces) table.calculated
+  in filter (_ /= table.name) (nub (append referred seen))
 
 -- | An expression for the resource, as the functions that are applied one after the other.
 type Steps = List String
@@ -114,6 +128,7 @@ input-for title field one =
     is-required = one.name == title.name || (one.holds == Words && not one.is-optional && not one.has-default)
     start = "input " <> literal (label-for one) <> " " <> field
   in case one.holds of
+    _ | one.is-generated -> if is-long one then [start, "shaped Markdown"] else [start]
     Moment | elem (last-word one) when-changed -> ["stamped " <> literal (label-for one) <> " " <> field]
     Moment | is-added one -> [start, "only-shown"]
     Words -> concat
@@ -123,7 +138,7 @@ input-for title field one =
 
 -- | Whether a time is that of the creation of a row, which is set automatically.
 is-added: Column -> Bool
-is-added one = one.holds == Moment && elem (last-word one) when-added
+is-added one = one.holds == Moment && not one.is-generated && elem (last-word one) when-added
 
 -- | Whether the name is one of those that are often used for long texts.
 is-long: Column -> Bool
@@ -152,18 +167,19 @@ when-added = ["added", "created", "inserted"]
 when-changed: List String
 when-changed = ["changed", "modified", "updated"]
 
--- | Up to four columns are in the list, in addition to the title. People can filter it by the
--- options, and the first column with options is tallied. The page of a row to which this one refers
--- contains a list with the label `many`. If there are two references to the same table, there is
--- only a list for the first one.
+-- | Up to four columns are in the list, in addition to the title, and all calculated fields. People
+-- can filter it by the options, and the first column with options is tallied. The page of a row to
+-- which this one refers contains a list with the label `many`. If there are two references to the
+-- same table, there is only a list for the first one.
 with-uses: (many: String) -> (title: Column) -> List (Column, Steps) -> List Steps
 with-uses many title inputs =
   let
     columns = map (\(one, _) -> one) inputs
     is-in = \some one -> any (\other -> other.name == one.name) some
-    shown = take 4 (filter (\one -> one.name /= title.name && not (is-long one)) columns)
+    can-show = filter (\one -> one.name /= title.name && not (is-long one)) columns
+    shown = append (take 4 (filter (\one -> not one.is-generated) can-show)) (filter (\one -> one.is-generated) can-show)
     tallied = take 1 (filter is-choice columns)
-    linked = first-of-each [] columns
+    linked = first-of-each [] (filter (\one -> not one.is-generated) columns)
     use-of = \one -> case one.holds of
       IdOf _ | is-in linked one -> ["back-link " <> literal many]
       IdOf _ -> ["filtered"]
