@@ -13,9 +13,10 @@ import syntax maratus/html as html
 import maratus/markdown/headings (Section)
 import maratus/site/links (broken)
 import maratus/site/output (Copy, File, Output, Page)
-import maratus/words (before)
+import maratus/problem (Problem, problem)
+import maratus/words (after, before, replace)
 
-import manual/chapter (chapter-page, instances)
+import manual/chapter (chapter-page, failures, instances)
 import manual/cinchdoc (Package, Source, array, counted, is-instance, line-json, object)
 import manual/index (index)
 import manual/manual (Chapter, Guide, Item, Lost, Manual, Source-code, brief-of, own-chapter)
@@ -33,8 +34,8 @@ data Result = {
   -- | One or two sentences about the package.
   brief: String,
   summary: Json,
-  -- | The number of modules with errors, broken links, and examples that fail.
-  faults: Nat,
+  -- | The modules with errors, the broken links, and the examples that fail.
+  problems: List Problem,
 }
 
 -- | `is-listed` is whether there is a list of all versions beside the folder of this manual. `files`
@@ -49,7 +50,7 @@ pages is-listed files manual =
     -- Every page is followed by its Markdown version.
     known-texts = concat
       [ [first-page about manual, markdown/first-page manual]
-      , concat-map (\one -> [guide-page about one, markdown/guide-page manual one]) (filter (\one -> one.address /= "/index.html") manual.guides)
+      , concat-map (\one -> [guide-page manual about one, markdown/guide-page manual one]) (filter (\one -> one.address /= "/index.html") manual.guides)
       , concat-map (\one -> [chapter-page manual about known one, markdown/module-page manual known one]) manual.chapters
       , concat-map with-source usual
       , [names-page about manual, markdown/names-page manual]
@@ -74,12 +75,32 @@ pages is-listed files manual =
       , ("modules", array JStr (map (\one -> one.page.name) manual.chapters)), ("names", counted (length-nat shown)), ("documented", counted documented)
       , ("refused", array (\one -> object [("module", JStr one.name), ("why", JStr (maybe "" identity one.problem))]) refused)
       , ("broken", array (\one -> object [("at", JStr one.at), ("line", line-json one.line), ("address", JStr one.address)]) lost)
-      , ("examples", object [("passed", counted (length-nat (filter (\one -> one.passed) manual.about.examples))), ("failed", counted (length-nat failed))])
+      , ("examples", object
+          [ ("passed", counted (length-nat (filter (\one -> one.passed) manual.about.examples)))
+          , ("failed", array (\one -> object
+              [("at", JStr one.at), ("line", line-json one.line), ("owner", JStr one.owner), ("name", JStr one.name), ("why", JStr one.said)]) failed)
+          ])
       ]
     all-texts = append texts [report-page about manual lost shown]
   in Result
     { outputs = concat [map with-relative all-texts, others, [File "/manual.json" (string/to-bytes (json/print summary))]]
-    , brief = brief manual, summary, faults = length-nat refused + length-nat lost + length-nat failed }
+    , brief = brief manual, summary
+    , problems = concat
+        [ map (\one -> problem "" 0 (maybe "" identity one.problem)) refused
+        , map (\one -> problem (file-of manual one.at) (maybe 0 identity one.line) (string/concat-all ["there's nothing at ", one.address])) lost
+        , map (\one -> problem (file-of manual one.at) (maybe 0 identity one.line) (string/concat-all [if one.name == "" then "" else one.name <> ": ", indented one.said])) failed
+        ]
+    }
+
+-- | The path of a module in the package. Other names are paths already.
+file-of: Manual -> (at: String) -> String
+file-of manual at = maybe at (\one -> one.file) (find (\one -> one.name == at) manual.about.modules)
+
+-- | A message in which the code or the output is indented.
+indented: (said: String) -> String
+indented said = case after "\n\n" said of
+  Some rest -> string/concat-all [before "\n\n" said, "\n\n  ", replace "\n" "\n  " rest]
+  None -> said
 
 -- | A page whose links work in any folder, and also if it's opened from a disk.
 with-relative: Output -> Output
@@ -102,7 +123,7 @@ first-page about manual =
   let
     readme = find (\one -> one.address == "/index.html") manual.guides
     start = case readme of
-      Some guide -> guide-html guide (append guide.contents [Section { id = "Modules", title = "Modules", level = 2 }])
+      Some guide -> guide-html manual guide (append guide.contents [Section { id = "Modules", title = "Modules", level = 2 }])
       None -> html!{<h1>{about.name}</h1><p class="about">{as-markdown "/index.html"}</p>}
   in sheet about (Sheet
     { address = "/index.html", title = about.name, brief = brief manual, names = []
@@ -117,20 +138,20 @@ first-page about manual =
       }
     })
 
-guide-page: Around -> Guide -> Output
-guide-page about guide = sheet about (Sheet
-  { address = guide.address, title = guide.title, brief = first-words guide, names = [], content = guide-html guide guide.contents })
+guide-page: Manual -> Around -> Guide -> Output
+guide-page manual about guide = sheet about (Sheet
+  { address = guide.address, title = guide.title, brief = first-words guide, names = [], content = guide-html manual guide guide.contents })
 
 -- | The title, and below it the text with a table of contents beside it.
-guide-html: Guide -> List Section -> Html
-guide-html guide sections = html!{
+guide-html: Manual -> Guide -> List Section -> Html
+guide-html manual guide sections = html!{
   {guide.heading}
   <section>
     <div class="beside">
       <p class="about">{as-markdown guide.address}</p>
       {contents-of sections}
     </div>
-    <div class="text">{guide.html}</div>
+    <div class="text">{failures manual guide.file}{guide.html}</div>
   </section>
 }
 
@@ -229,9 +250,11 @@ report-page about manual lost shown =
             {section-of "Broken links" (map (lost-html manual) lost)}
             <h2 id="Examples">Examples</h2>
             <p>
-              @if {is-empty manual.about.examples} {The examples weren't run.} @else {{passed} of {length-nat manual.about.examples} examples passed.}
+              @if {is-empty manual.about.examples} {No examples were run.} @else {{passed} of {length-nat manual.about.examples} examples passed.}
             </p>
-            <ul>@for one in {failed} {<li><code>{one.owner}</code>, {one.name}<pre>{one.said}</pre></li>}</ul>
+            <ul>@for one in {failed} {
+              <li>@if {one.at /= ""} {{place-html manual one.at one.line}@if {one.name /= ""} {, {one.name}}: }{before "\n\n" one.said}{map (\code -> html!{<pre>{code}</pre>}) (after "\n\n" one.said)}</li>
+            }</ul>
             {section-of "Not included in this manual" (map (\one -> html!{<li>{place-html manual one.at one.line}: {one.what}</li>}) manual.remarks)}
             <h2>Without a comment</h2>
             <p>{length-nat bare} of {length-nat shown} names don't have a comment.</p>

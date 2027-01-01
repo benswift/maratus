@@ -18,14 +18,15 @@ import maratus/markdown/tree (
 )
 import maratus/markdown/untrusted (untrusted)
 import maratus/theme (with-wide-tables)
-import maratus/words (before, pieces, split, whole-number, without-end, without-start)
+import maratus/words (before, pieces, replace, split, whole-number, without-end, without-start)
 
 import manual/code (named-cinch, with-cinch)
 import manual/examples (Ends, Fails, test)
 import manual/places (Places, place)
+import manual/transcript (Step, examples-in)
 
-export Scope (..), Said (..), nothing, said, prepared, coloured, as-written, lost-in, brief-in,
-  first-sentence, all-words
+export Scope (..), Said (..), nothing, said, prepared, coloured, as-written, with-examples, lost-in,
+  brief-in, first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
 data Scope = {
@@ -130,19 +131,58 @@ in-comment block = case block of
 
 -- | The steps that are the same for all texts and for both versions of a page.
 prepared: Scope -> Document -> Document
-prepared scope document = in-document (each-block parted) (untrusted (linked scope document))
+prepared scope document = in-document (each-block (parted (scope.home == ""))) (untrusted (linked scope document))
 
 -- | A text for an HTML page, with highlighted code.
 coloured: Document -> [IO] Html
 coloured document = do
-  found <- with-cinch document
+  found <- with-cinch (in-document (each-block with-results) document)
   markdown-html/document (with-wide-tables found)
 
--- | For an example that can be run, the program is displayed, followed by the other sections with a
--- title for each.
-parted: Node -> List Node
-parted node = case node.block of
+-- | Examples in the notation of `manual/transcript` are displayed without the `>`, and with the
+-- results below the code. The Markdown version contains them as they are.
+with-results: Node -> List Node
+with-results node =
+  let
+    block = \inner -> Node { line = node.line, block = inner }
+    below = \result ->
+      let language = if scan/string-starts-with "<" result then "html" else "cinch"
+      in if result == "" then []
+        else [block (Wrapped (\inner -> html!{<div class="result" role="group" aria-label="Result">{inner}</div>}) [block (Code language result)])]
+  in case maybe [] (\found -> by-result found []) (examples-in False node.block) of
+    [] -> [node]
+    found -> [block (Wrapped example-html (concat-map (\(code, result) -> block (Code "cinch" code) : below result) found))]
+
+-- | Any other code is in the tab order, so that long lines can be scrolled with the keyboard. In
+-- examples, they're wrapped.
+example-html: Html -> Html
+example-html inner = html!{<div class="example">{html-raw (replace "<pre tabindex=\"0\">" "<pre>" (html-string inner))}</div>}
+
+-- | The code up to each result, and the result.
+by-result: List Step -> (held: List Step) -> List (String, String)
+by-result found held = case found of
+  [] -> if is-empty held then [] else [(joined (reverse held), "")]
+  one : rest | one.result == "" -> by-result rest (one : held)
+  one : rest -> (joined (reverse (one : held)), one.result) : by-result rest []
+
+-- | The inputs, with an empty line before each one that isn't an import or the definition for the
+-- type above it.
+joined: List Step -> String
+joined found = case found of
+  [] -> ""
+  [one] -> one.input
+  one : next : rest ->
+    let
+      start = \step -> maybe "" identity (head (scan/string-words step.input))
+      is-near = start one == "import" && start next == "import" || start one == start next <> ":"
+    in string/concat-all [one.input, if is-near then "\n" else "\n\n", joined (next : rest)]
+
+-- | For an example that is a complete program, the program is displayed, followed by the other
+-- sections with a title for each.
+parted: (is-guide: Bool) -> Node -> List Node
+parted is-guide node = case node.block of
   Code info content -> (case test info content of
+    None | is-some (examples-in is-guide node.block) -> [Node { line = node.line, block = Code "cinch" content }]
     None -> [node]
     Some one ->
       let

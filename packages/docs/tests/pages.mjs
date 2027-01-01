@@ -42,7 +42,7 @@ symlinkSync("../../secret.png", join(source, "docs/linked.png"));
 
 async function reading() {
   // The folder for the data doesn't exist yet.
-  const read = await docsIn(folder, "read", "package", "--examples", "--out", "data");
+  const read = await docsIn(folder, "read", "package", "--out", "data");
   check("the data of the package is generated", read.status === 0, read.said);
   const about = json(join(data, "package.json"));
   same("the name and version are those of the manifest", [about.name, about.version], ["test/shapes", "1.2.0"]);
@@ -51,8 +51,8 @@ async function reading() {
   check("an error in a module, with the position", problems["shapes/broken"]?.startsWith("src/shapes/broken.cinch:5:9: this is a String, and an Int is needed here"), problems["shapes/broken"]);
   check("a module that depends on it is also left out", problems["shapes/above"]?.includes("shapes/broken"), problems["shapes/above"]);
   same("the other modules are included", [problems.shapes, problems["shapes/round"], problems["shapes/plain"]], [null, null, null]);
-  same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "square", true], ["shapes.corner", "wrong", false], ["shapes.described", "misspelt", false]]);
-  same("a section with a misspelt name is an error", about.examples[2].said, 'There\'s no section "expected"');
+  same("examples run", about.examples.map(({ owner, name, passed }) => [owner, name, passed]), [["shapes.area", "", true], ["shapes.area", "square", true], ["shapes.corner", "wrong", false], ["shapes.described", "misspelt", false]]);
+  same("a section with a misspelt name is an error", about.examples[3].said, 'there\'s no section "expected"');
   const names = files(data);
   check("no files outside the package are read", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
   check("the path of the package isn't on any page", !names.some((name) => readFileSync(join(data, name), "utf8").includes(folder)));
@@ -94,7 +94,8 @@ async function making() {
   const made = await docs("pages", data, "--out", out);
   check("the pages are generated", made.status === 0, made.said);
   const manual = json(join(out, "manual.json"));
-  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples], [["shapes", "shapes/round", "shapes/plain"], 18, 16, { passed: 1, failed: 2 }]);
+  same("the modules, and the numbers of names, comments and examples, are in manual.json", [manual.modules, manual.names, manual.documented, manual.examples.passed, manual.examples.failed.map(({ owner }) => owner)],
+    [["shapes", "shapes/round", "shapes/plain"], 18, 16, 2, ["shapes.corner", "shapes.described"]]);
   same("and also the modules with errors", manual.refused.map((one) => one.module), ["shapes/broken", "shapes/above"]);
   same("there are no broken links", dangling(out), []);
   const circle = /<section class="entry" id="t-Circle">.*?<\/section>/s.exec(readFileSync(join(out, "modules/shapes/round.html"), "utf8"))?.[0];
@@ -328,7 +329,7 @@ async function hostile(browser) {
     writeFileSync(join(bad, name), JSON.stringify({ ...poisoned(page), declarations: [...declarations, ...declarations] }));
   }
   for (const name of globSync("sources/**/*.cinch", { cwd: bad })) writeFileSync(join(bad, name), `${attack}\n${readFileSync(join(bad, name))}`);
-  writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n`);
+  writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n\n\`\`\`cinch\n> ${attack}\n${attack}\n> 1\n<b>${attack}\n\`\`\`\n`);
   const made = await docs("pages", bad, "--out", result);
   check("pages with malicious data are generated", made.status === 0, made.said);
   const rendered = files(result).filter((name) => /\.(md|txt)$/.test(name)).map((name) => [name, withoutCode(readFileSync(join(result, name), "utf8"))]);

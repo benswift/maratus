@@ -1,0 +1,78 @@
+-- Examples in the notation of Cinch's REPL. Each line of the code starts with `>`, and the result is
+-- below it, written as in Cinch code:
+--
+--     > split "," "a,,b"
+--     ["a", "", "b"]
+--
+-- An import or a definition has no result, and can be used in all later examples of the same text.
+import algebra/semigroup
+import data/char as char
+import data/string as string
+import text/scan as scan
+
+import maratus/markdown/tree (Block, Code)
+import maratus/words (without-start)
+
+export Step (..), examples-in, same
+
+data Step = {
+  -- | The code, without the `>` at the start of each line.
+  input: String,
+  -- | The text below it, up to the next input.
+  result: String,
+}
+
+-- | The examples in a block, if it's code whose first line starts with `> `. In a guide, the
+-- language has to be given, as for all other code.
+examples-in: (is-guide: Bool) -> Block -> Option (List Step)
+examples-in is-guide block = case block of
+  Code language content | language == "cinch" || (language == "" && not is-guide) -> (case scan/string-lines content of
+    first : rest -> map (\code -> gathered rest (Open { code = [code], below = [] }) []) (without-start "> " first)
+    [] -> None)
+  _ -> None
+
+-- | An example that isn't complete yet, with its lines in reverse order.
+data Open = { code: List String, below: List String }
+
+gathered: List String -> Open -> (found: List Step) -> List Step
+gathered lines open found = case lines of
+  [] -> reverse (closed open : found)
+  line : rest -> case (if line == ">" then Some "" else without-start "> " line) of
+    None -> gathered rest (Open { ..open, below = line : open.below }) found
+    Some code | is-empty open.below && is-continued code -> gathered rest (Open { ..open, code = code : open.code }) found
+    Some code -> gathered rest (Open { code = [code], below = [] }) (closed open : found)
+
+-- | Whether a line belongs to the input above it. It's then indented, as in any Cinch code, or it
+-- starts with a closing bracket.
+is-continued: String -> Bool
+is-continued code = code == "" || any (\start -> scan/string-starts-with start code) [" ", ")", "]", "}"]
+
+closed: Open -> Step
+closed open = Step
+  { input = scan/string-rstrip (scan/join "\n" (reverse open.code))
+  , result = scan/string-strip (scan/join "\n" (reverse open.below)) }
+
+-- | Whether two results are equal, apart from the white space outside of strings. A long result can
+-- therefore be written on several lines.
+same: String -> String -> Bool
+same one other = string/pack (bare one) == string/pack (bare other)
+
+bare: String -> List Char
+bare text = reverse (squeezed (string/unpack text) False [])
+
+squeezed: List Char -> (is-quoted: Bool) -> (found: List Char) -> List Char
+squeezed text is-quoted found = case text of
+  [] -> found
+  mark : one : rest | is-quoted && mark == '\\' -> squeezed rest True (one : mark : found)
+  one : rest | is-quoted -> squeezed rest (one /= '"') (one : found)
+  one : rest | char/is-ascii-space one -> squeezed rest False (if is-between found rest then ' ' : found else found)
+  one : rest -> squeezed rest (one == '"') (one : found)
+
+-- | Whether the space between two words can't be left out.
+is-between: (before: List Char) -> (after: List Char) -> Bool
+is-between before after = case (before, after) of
+  (one : _, other : _) -> is-in-word one && is-in-word other
+  _ -> False
+
+is-in-word: Char -> Bool
+is-in-word one = char/is-ascii-alpha-numeric one || one == '-' || one == '_' || one == '\'' || one > '~'

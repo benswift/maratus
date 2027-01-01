@@ -1,0 +1,169 @@
+-- A module of the program in which the examples of a package are run: displaying values as they are
+-- written in Cinch. `manual/session` generates the other modules, and `manual/display` the instances
+-- for the types of the package.
+import algebra/semigroup
+import data/bytes as bytes
+import data/char as char
+import data/list (length-nat)
+import data/machine (f64-to-decimal)
+import data/nat as nat
+import data/string as string
+import effect/process as process
+import text/scan as scan
+import text/show (Show, show)
+
+export Shown, shown, applied, record, listed, optional, either, paired
+export example, first-example
+
+signature Shown a
+  shown: a -> String
+
+instance Shown String
+  shown text = "\"" <> string/concat-all (map (\one -> escaped '"' one) (string/unpack text)) <> "\""
+
+instance Shown Char
+  shown one = "'" <> escaped '\'' one <> "'"
+
+instance Shown Bool
+  shown one = show one
+
+instance Shown Unit
+  shown _ = "()"
+
+instance Shown Nat
+  shown number = show number
+
+instance Shown Int
+  shown number = show number
+
+instance Shown I8
+  shown number = show number
+
+instance Shown I16
+  shown number = show number
+
+instance Shown I32
+  shown number = show number
+
+instance Shown I64
+  shown number = show number
+
+instance Shown U8
+  shown number = show number
+
+instance Shown U16
+  shown number = show number
+
+instance Shown U32
+  shown number = show number
+
+instance Shown U64
+  shown number = show number
+
+instance Shown F64
+  shown number = without-exponent (maybe "" identity (string/from-bytes (f64-to-decimal number)))
+
+-- | There's no notation for bytes in Cinch. If they're a text, this is the call for creating them.
+instance Shown Bytes
+  shown content = case string/from-bytes content of
+    Some text -> applied "string/to-bytes" [shown text]
+    None -> "<" <> show (bytes/len content) <> " bytes>"
+
+instance Shown_List a: (s: Shown a) => Shown (List a)
+  shown items = listed (map shown items)
+
+instance Shown_Option a: (s: Shown a) => Shown (Option a)
+  shown found = optional shown found
+
+instance Shown_Result e a: (s: Shown e, t: Shown a) => Shown (Result e a)
+  shown found = either shown shown found
+
+instance Shown_Pair a b: (s: Shown a, t: Shown b) => Shown (a, b)
+  shown (one, two) = paired [shown one, shown two]
+
+instance Shown_Three a b c: (s: Shown a, t: Shown b, u: Shown c) => Shown (a, b, c)
+  shown (one, two, three) = paired [shown one, shown two, shown three]
+
+instance Shown_Four a b c d: (s: Shown a, t: Shown b, u: Shown c, v: Shown d) => Shown (a, b, c, d)
+  shown (one, two, three, four) = paired [shown one, shown two, shown three, shown four]
+
+escaped: (mark: Char) -> Char -> String
+escaped mark one = case one of
+  _ | one == mark || one == '\\' -> string/pack ['\\', one]
+  _ | one == '\n' -> "\\n"
+  _ | one == '\t' -> "\\t"
+  _ | one == '\r' -> "\\r"
+  _ | char/code one < 32 || char/code one == 127 -> "\\u{" <> hex (char/code one / 16) <> hex (char/code one % 16) <> "}"
+  _ -> string/pack [one]
+
+hex: Nat -> String
+hex digit = maybe "" (\one -> string/pack [one]) (nth digit (string/unpack "0123456789abcdef"))
+
+-- | The usual notation for a number such as `-2.5e-1`, unless it would have a lot of zeros.
+without-exponent: String -> String
+without-exponent text =
+  let
+    (start, exponent) = span (_ /= 'e') (string/unpack text)
+    digits = filter char/is-ascii-digit start
+    sign = if scan/string-starts-with "-" text then "-" else ""
+    places = whole (drop 1 exponent)
+    (before, after) = span-at places digits
+  in case exponent of
+    _ : first : _ | first == '-' && places <= 5 -> sign <> "0." <> string/pack (append (replicate (nat/saturating-sub places 1) '0') digits)
+    _ : first : _ | first /= '-' && places <= 15 -> sign <> string/pack before <> "." <> (if is-empty after then "0" else string/pack after)
+    _ -> text
+
+-- | The first digits, one more than `places`, and the others. Zeros are added if there are too few.
+span-at: (places: Nat) -> List Char -> (List Char, List Char)
+span-at places digits =
+  let more = append digits (replicate (nat/saturating-sub (places + 1) (length-nat digits)) '0')
+  in (take (places + 1) more, drop (places + 1) more)
+
+-- | A number from its digits, without any other characters.
+whole: List Char -> Nat
+whole text = foldl (\sum one -> maybe sum (\digit -> 10 * sum + digit) (char/digit-value one)) 0 text
+
+-- | A constructor with the text of its arguments, which are put in brackets if necessary.
+applied: (name: String) -> (arguments: List String) -> String
+applied name arguments = scan/join " " (name : map in-brackets arguments)
+
+in-brackets: String -> String
+in-brackets text = case string/unpack text of
+  first : _ | elem first ['"', '\'', '(', '['] -> text
+  first : _ | first == '-' || scan/string-contains " " text -> "(" <> text <> ")"
+  _ -> text
+
+record: (name: String) -> (fields: List (String, String)) -> String
+record name fields = if is-empty fields then name <> " {}"
+  else name <> " { " <> scan/join ", " (map (\(field, value) -> field <> " = " <> value) fields) <> " }"
+
+listed: List String -> String
+listed items = "[" <> scan/join ", " items <> "]"
+
+paired: List String -> String
+paired items = "(" <> scan/join ", " items <> ")"
+
+optional: (a -> String) -> Option a -> String
+optional shown-as found = case found of
+  None -> "None"
+  Some one -> applied "Some" [shown-as one]
+
+either: (e -> String) -> (a -> String) -> Result e a -> String
+either error-as shown-as found = case found of
+  Err one -> applied "Err" [error-as one]
+  Ok one -> applied "Ok" [shown-as one]
+
+-- | Run an example, and print its number, the output of the example itself, and the result, each
+-- followed by a control character. The examples before the first one are skipped, which is used for
+-- continuing after one that fails.
+example: (first: Nat) -> (number: Nat) -> (Unit -> [IO] String) -> [IO] Unit
+example first number act = if number < first then () else do
+  ioWrite (string/to-bytes ("\u{1e}" <> show number <> "\u{1f}"))
+  result <- act ()
+  ioWrite (string/to-bytes ("\u{1f}" <> result <> "\u{1f}"))
+
+-- | The number in the first argument of the program.
+first-example: [IO] Nat
+first-example = do
+  given <- process/args
+  whole (string/unpack (maybe "" identity (head (maybe [] identity (to-option given)))))

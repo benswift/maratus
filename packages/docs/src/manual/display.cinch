@@ -1,0 +1,259 @@
+-- Instances with which the results of examples are displayed as they are written in Cinch. They're
+-- generated from the checked types of the package and of its dependencies, so nothing has to be
+-- added to a type, such as `deriving (Show)`.
+--
+-- A type can be displayed if all of its constructors are public, and if the types of their fields
+-- can be displayed too. For any other type, its own instance of `Show` is used. The signature
+-- `Shown` for these instances is in `tools/values.cinch`.
+import algebra/semigroup
+import category/traversable (traverse)
+import data/list (concat, indexed, length-nat, nub)
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+
+import maratus/each (each)
+
+import manual/cinchdoc (Constructor, Data-type, Declaration, Field, Record-type, is-instance)
+import manual/interface (Interface, Known, declarations)
+import manual/scheme (
+  Applied, Constant, Free, Name, Named, Refined, Tree, Tuple, arguments, heads, module-of, parsed,
+  pieces, short
+)
+
+export instances-for
+
+-- | A type that is defined in a package.
+data Shape = {
+  id: String,
+  parameters: List String,
+  constructors: List Build,
+  -- | Whether its own instance of `Show` is used.
+  has-words: Bool,
+}
+
+-- | A constructor. Only the fields of a record have names.
+data Build = { name: String, fields: List (String, Tree) }
+
+-- | The source of a module with the instances for all types that are defined in these modules or
+-- that occur in the types of their functions, and for the types of the fields in these types. The
+-- first item contains the imports, and each of the others an instance. `open` returns the checked
+-- interface of a module and its source code, which can be empty.
+instances-for: (open: String -> [IO] Option (Interface, String)) -> (modules: List String) -> [IO] List String
+instances-for open modules = do
+  opened <- filter-map identity (each open modules)
+  found <- shapes-in open (nub (concat-map (\(interface, _) -> named interface) opened)) [] []
+  source (displayable found)
+
+named: Interface -> List String
+named interface = concat-map (\one -> one.id : names-in one.scheme) (filter (\one -> not (is-instance one)) (all-in interface))
+
+-- | The declarations without their comments.
+all-in: Interface -> List Declaration
+all-in interface = declarations (\_ _ -> Known { line = None, doc = None }) interface
+
+names-in: (scheme: String) -> List String
+names-in scheme = filter-map (\piece -> case piece of
+  Name name | not (elem name usual) -> Some name
+  _ -> None) (pieces scheme)
+
+-- | The types with an instance in `tools/values.cinch`, which also has those for tuples.
+usual: List String
+usual =
+  ["data/string.String", "data/core.List", "data/core.Option", "data/core.Result", "Bool", "Bytes", "Char", "F64"
+  , "I8", "I16", "I32", "I64", "Int", "Nat", "U8", "U16", "U32", "U64", "Unit"
+  ]
+
+-- Finding the types
+
+-- | The types with these names, and those of their fields.
+#[diverges]
+shapes-in: (open: String -> [IO] Option (Interface, String)) -> (waiting: List String) -> (seen: List String) -> List Shape -> [IO] List Shape
+shapes-in open waiting seen found = case waiting of
+  [] -> found
+  first : _ -> do
+    let
+      home = module-of first
+      (here, others) = partition (\name -> module-of name == home) waiting
+      known = append here seen
+    opened <- (if home == "" then None else open home)
+    let
+      shapes = maybe [] (\(interface, code) -> filter-map (shape-of interface code) here) opened
+      more = filter (\name -> not (elem name known) && not (elem name others)) (nub (concat-map fields-in shapes))
+    shapes-in open (append others more) known (append found shapes)
+
+shape-of: Interface -> (code: String) -> (id: String) -> Option Shape
+shape-of interface code id = do
+  one <-? find (\one -> one.id == id) (all-in interface)
+  let
+    parameters = map (\parameter -> parameter.name) one.parameters
+    shows = filter (\other -> heads other.target == (Some "text/show.Show", Some id)) interface.instances
+    -- An instance from `deriving (Show)` isn't used if there's another way, because the strings in a
+    -- value would be displayed without quotes. Such an instance has a name that isn't in the source.
+    is-own = any (\other -> scan/string-starts-with "_inst_" (short other.id) || scan/string-contains ("\ninstance " <> short other.id) code) shows
+    constructors = if one.hides || is-empty one.members then None else builds one
+  case constructors of
+    _ | not (one.kind == Data-type || one.kind == Record-type) || any (\parameter -> parameter.kind /= "Type") one.parameters -> None
+    Some found | not is-own -> Some (Shape { id, parameters, constructors = found, has-words = False })
+    _ -> if is-empty shows then None else Some (Shape { id, parameters, constructors = [], has-words = True })
+
+-- | The constructors, unless one of their types can't be parsed.
+builds: Declaration -> Option (List Build)
+builds one =
+  let (fields, constructors) = partition (\member -> member.role == Field) one.members
+  in if is-empty fields
+    then traverse (\constructor -> map (\types -> Build { name = constructor.name, fields = map (\field -> ("", field)) types }) (arguments constructor.scheme)) constructors
+    -- The constructor of a record is only listed if it has a different name than the type.
+    else map (\types -> [Build { name = maybe one.name (\constructor -> constructor.name) (head constructors), fields = zip (map (\field -> field.name) fields) types }])
+      (traverse (\field -> parsed field.scheme) fields)
+
+-- | The names of the types in the fields, without the usual ones.
+fields-in: Shape -> List String
+fields-in shape = nub (concat-map (\one -> concat-map (\(_, field) -> types-in field) one.fields) shape.constructors)
+
+types-in: Tree -> List String
+types-in found = case found of
+  Constant name -> if elem name usual then [] else [name]
+  Applied parts -> concat-map types-in parts
+  Tuple parts -> concat-map types-in parts
+  Named _ one -> types-in one
+  Refined _ one _ -> types-in one
+  _ -> []
+
+-- | The types whose fields can all be displayed.
+#[diverges]
+displayable: List Shape -> List Shape
+displayable shapes =
+  let
+    names = append usual (map (\one -> one.id) shapes)
+    kept = filter (\one -> all (\constructor -> all (\(_, field) -> fits names one.parameters field) constructor.fields) one.constructors) shapes
+  in if length-nat kept == length-nat shapes then shapes else displayable kept
+
+-- | Whether there is an instance for a type. There is none for functions.
+fits: (names: List String) -> (parameters: List String) -> Tree -> Bool
+fits names parameters found = case found of
+  Constant name -> elem name names
+  Free name -> elem name parameters
+  Applied parts -> all (fits names parameters) parts
+  Tuple parts -> length-nat parts <= 4 && all (fits names parameters) parts
+  Named _ one -> fits names parameters one
+  Refined _ one _ -> fits names parameters one
+  _ -> False
+
+-- Writing the instances
+
+-- | A type with its number in the names of the instances.
+data Numbered = {
+  number: Nat,
+  shape: Shape,
+  -- | The types whose values can contain a value of this type, and the other way round. They're
+  -- displayed by recursive functions.
+  around: List (String, Nat),
+}
+
+numbered: List Shape -> List Numbered
+numbered shapes =
+  let
+    inner = map (\one -> (one.id, reached shapes (fields-in one) [])) shapes
+    is-in = \one other -> maybe False (elem one) (lookup other inner)
+    numbers = map (\(number, one) -> (one.id, number)) (indexed shapes)
+  in map (\(number, shape) -> Numbered { number, shape, around = filter (\(id, _) -> is-in id shape.id && is-in shape.id id) numbers }) (indexed shapes)
+
+-- | These types, and all types that are in a field of them, and so on.
+#[diverges]
+reached: List Shape -> (waiting: List String) -> (found: List String) -> List String
+reached shapes waiting found = case waiting of
+  [] -> found
+  id : rest | elem id found -> reached shapes rest found
+  id : rest -> reached shapes (append (maybe [] fields-in (find (\one -> one.id == id) shapes)) rest) (id : found)
+
+-- | The module with the instances. If there is none for one of the types, there can't be one for
+-- those with a field of this type either.
+#[diverges]
+source: List Shape -> List String
+source shapes =
+  let
+    homes = nub (map (\one -> module-of one.id) shapes)
+    found = map (\one -> (one.shape, instance-for homes one)) (numbered shapes)
+    (missing, _) = partition (\(_, written) -> is-none written) found
+    imports = "import manual-examples/values as values" : "import text/show as show" : map (\home -> string/concat-all ["import ", home, " as ", alias homes home]) homes
+  in if is-empty missing then scan/join "\n" imports : filter-map (\(_, written) -> written) found
+    else source (displayable (filter (\one -> not (any (\(other, _) -> other.id == one.id) missing)) shapes))
+
+-- | The name of a module in the source. A digit can't follow a hyphen.
+alias: (homes: List String) -> (home: String) -> String
+alias homes home = "m" <> maybe "" (\(at, _) -> nat-to-string at) (find (\(_, one) -> one == home) (indexed homes))
+
+-- | The instance for a type. There is none if a recursive function would have to be called for a
+-- value inside another type than a list, an `Option` or a `Result`.
+instance-for: (homes: List String) -> Numbered -> Option String
+instance-for homes one = do
+  let
+    shape = one.shape
+    number = nat-to-string one.number
+    near = alias homes (module-of shape.id) <> "/"
+    whole = if is-empty shape.parameters then near <> short shape.id else string/concat-all ["(", near, scan/join " " (short shape.id : shape.parameters), ")"]
+    free = concat-map (\constructor -> concat-map (\(_, field) -> variables-in field) constructor.fields) shape.constructors
+    -- A parameter that isn't in any field can be a type without an instance.
+    used = filter (\name -> shape.has-words || elem name free) shape.parameters
+    class = if shape.has-words then "show/Show " else "values/Shown "
+    needed = if is-empty used then "" else string/concat-all
+      ["(", scan/join ", " (map (\(at, name) -> string/concat-all ["s", nat-to-string at, ": ", class, name]) (indexed used)), ") => "]
+    start = string/concat-all ["\n-- ", shape.id, "\ninstance ", scan/join " " ("Shown_" <> number : shape.parameters), ": ", needed, "values/Shown ", whole, "\n  shown it = "]
+  lines <-? traverse (alternative one.around near) shape.constructors
+  Some (string/concat-all (case () of
+    _ | shape.has-words -> [start, "show/show it"]
+    _ | is-empty one.around -> [start, "case it of\n    ", scan/join "\n    " lines]
+    -- The compiler can't prove for all of these functions that they end, and `#[diverges]` would be
+    -- an error for the others, so the depth is limited.
+    _ ->
+      [start, "shown-t", number, " 1000 it\n\nshown-t", number, ": ", needed, "(left: Nat) -> ", whole, " -> String\nshown-t", number
+      , " left it = if left == 0 then \"…\" else case it of\n  ", scan/join "\n  " lines
+      ]))
+
+variables-in: Tree -> List String
+variables-in found = case found of
+  Free name -> [name]
+  Applied parts -> concat-map variables-in parts
+  Tuple parts -> concat-map variables-in parts
+  Named _ one -> variables-in one
+  Refined _ one _ -> variables-in one
+  _ -> []
+
+-- | The line for a constructor in the `case`.
+alternative: (around: List (String, Nat)) -> (near: String) -> Build -> Option String
+alternative around near one = do
+  let fields = map (\(at, (name, field)) -> ("f" <> nat-to-string at, name, field)) (indexed one.fields)
+  texts <-? traverse (\(value, _, field) -> text-of around 0 value field) fields
+  let
+    pattern = near <> scan/join " " (one.name : map (\(value, _, _) -> value) fields)
+    shown = case one.fields of
+      [] -> string/concat-all ["\"", one.name, "\""]
+      (first, _) : _ -> string/concat-all
+        [if first == "" then "values/applied" else "values/record", " \"", one.name, "\" ["
+        , scan/join ", " (map (\((name, _), text) -> if name == "" then text else string/concat-all ["(\"", name, "\", ", text, ")"]) (zip one.fields texts)), "]"
+        ]
+  Some (pattern <> " -> " <> shown)
+
+-- | The expression for the text of a value.
+text-of: (around: List (String, Nat)) -> (depth: Nat) -> (value: String) -> Tree -> Option String
+text-of around depth value field =
+  let
+    inner = "v" <> nat-to-string depth
+    lambda = \text -> string/concat-all ["(\\", inner, " -> ", text, ")"]
+    is-around = any (\name -> is-some (lookup name around))
+    called = \name -> map (\number -> string/concat-all ["shown-t", nat-to-string number, " (left - 1) ", value]) (lookup name around)
+  in case field of
+    _ | not (is-around (types-in field)) -> Some ("values/shown " <> value)
+    Named _ one -> text-of around depth value one
+    Constant name -> called name
+    Applied [Constant "data/core.List", one] ->
+      map (\text -> string/concat-all ["values/listed (map ", lambda text, " ", value, ")"]) (text-of around (depth + 1) inner one)
+    Applied [Constant "data/core.Option", one] ->
+      map (\text -> string/concat-all ["values/optional ", lambda text, " ", value]) (text-of around (depth + 1) inner one)
+    Applied [Constant "data/core.Result", error, one] -> do
+      first <-? text-of around (depth + 1) inner error
+      second <-? text-of around (depth + 1) inner one
+      Some (string/concat-all ["values/either ", lambda first, " ", lambda second, " ", value])
+    Applied (Constant name : parts) | not (is-around (concat-map types-in parts)) -> called name
+    _ -> None

@@ -7,7 +7,8 @@ import category/functor ((<$>))
 import data/char as char
 import data/hash-map as table
 import data/json (JStr)
-import data/list (concat, nub, partition, sort-by)
+import data/list (concat, length-nat, nub, partition, sort-by)
+import data/nat as nat
 import data/string as string
 import text/json as json
 import text/scan as scan
@@ -21,6 +22,7 @@ import maratus/files (absolute, under)
 import maratus/files as files
 import maratus/markdown as markdown
 import maratus/markdown/links (targets)
+import maratus/markdown/tree (Document, all-blocks)
 import maratus/problem (Checked, Problem, all-of, describe, problem)
 import maratus/process as process
 import maratus/project (Listed, compiler, manifest-name, packages, packages-with)
@@ -32,10 +34,14 @@ import manual/cinchdoc (
   Alias, Data-type, Declaration, Doc, Example, Kind, Listing, Loan, Module, Other, Package, Remark,
   Signature, Source, array, cinchdoc-json, doc, from-json, known-line, object, package-json, remark
 )
-import manual/examples (run, tests)
+import manual/display (instances-for)
+import manual/examples (Test, run, tests)
 import manual/interface (Interface, Known, declarations, interface)
 import manual/names (is-file, is-module, is-package, is-version)
+import manual/prose (with-examples)
 import manual/scheme (Name, module-of, pieces, short)
+import manual/session (Session, Setting, results)
+import manual/transcript (Step, examples-in)
 
 export Reading (..), read, seen-from
 
@@ -84,8 +90,11 @@ read order = do
   places <-? types-of order checkout folder checks given
   comments <-? comments-of order checkout given
   modules <-? each-module places comments (filter (.exposed) given)
-  borrowed <- borrowed-by checkout places (map (.name) given) modules
-  gathered order checkout folder one needs given checks.refused borrowed modules
+  let folders = nub (filter-map (\(name, place) -> without-end (name <> ".cinchif") place) places)
+  borrowed <- borrowed-by checkout folders (map (.name) given) modules
+  guides <- guides-of folder
+  examples <- (if order.examples then examples-of order one needs folders given modules guides else [])
+  gathered order checkout folder one needs given checks.refused borrowed modules guides examples
 
 -- | The modules of a package without a list of modules in its manifest.
 below-source: String -> [IO] List Listed
@@ -171,8 +180,10 @@ with-failing given failing so-far = foldl (\held (name, what) ->
 
 without: List Given -> (name: String) -> (what: String) -> Checks -> Checks
 without given name what so-far =
-  let more = map (\one -> (one, if one == name then what else "This module depends on " <> name <> ", which contains an error."))
-        (filter (\one -> is-none (lookup one so-far.refused)) (users given [name]))
+  let
+    file = \one -> maybe "" (\entry -> entry.file) (find (\entry -> entry.name == one) given)
+    more = map (\one -> (one, if one == name then what else describe (problem (file one) 0 ("it depends on " <> name <> ", which contains an error"))))
+      (filter (\one -> is-none (lookup one so-far.refused)) (users given [name]))
   in Checks { ..so-far, refused = append so-far.refused more }
 
 imports-all: List Given -> Nat -> List String
@@ -313,17 +324,15 @@ by-line name found =
 
 -- What the types name from other packages
 
--- | Each of these names with its kind, and a module from which it's exported. `places` contains the
--- files with the types of the modules in this package. The files for all modules that they depend
--- on are in the same folders.
-borrowed-by: (checkout: String) -> (places: List (String, String)) -> (mine: List String) -> List Module -> [IO] List Loan
-borrowed-by checkout places mine modules = do
+-- | Each of these names with its kind, and a module from which it's exported. `folders` contains the
+-- files with the types of the modules in this package, and of all modules that they depend on.
+borrowed-by: (checkout: String) -> (folders: List String) -> (mine: List String) -> List Module -> [IO] List Loan
+borrowed-by checkout folders mine modules = do
   let
     schemes = concat-map (\entry -> concat-map (\one -> one.scheme : map (\member -> member.scheme) one.members) entry.declarations) modules
     names = nub (filter (\name -> module-of name /= "" && not (elem (module-of name) mine)) (concat-map (\scheme -> filter-map (\piece -> case piece of
       Name name -> Some name
       _ -> None) (pieces scheme)) (nub schemes)))
-    folders = nub (filter-map (\(name, place) -> without-end (name <> ".cinchif") place) places)
   prelude <- kinds-in (map (_ <> "prelude.cinchif") folders)
   concat (each (borrowed-from checkout folders names (map (\(id, _) -> id) prelude)) (nub (map module-of names)))
 
@@ -336,15 +345,23 @@ borrowed-from checkout folders names prelude home = do
 -- | The names that are exported from a module, each with its kind, from the first of these files
 -- that exists.
 kinds-in: List String -> [IO] List (String, Kind)
-kinds-in places = case places of
-  [] -> []
+kinds-in places = do
+  found <- first-interface places
+  maybe [] (\types -> concat
+    [map (\one -> (one.identity, Signature)) types.signatures
+    , map (\one -> (one.identity, Data-type)) types.types
+    , map (\one -> (one.identity, Alias)) types.aliases
+    ]) found
+
+-- | The interface in the first of these files that exists.
+first-interface: List String -> [IO] Option Interface
+first-interface places = case places of
+  [] -> None
   place : rest -> do
     read <- from-json interface place
     case read of
-      Err _ -> kinds-in rest
-      Ok types -> append
-        (map (\one -> (one.identity, Signature)) types.signatures)
-        (append (map (\one -> (one.identity, Data-type)) types.types) (map (\one -> (one.identity, Alias)) types.aliases))
+      Err _ -> first-interface rest
+      Ok types -> Some types
 
 -- | `data/core` contains declarations of types that are exported from other modules, such as `List`
 -- from `data/list`, and are documented there in the manual of the standard library.
@@ -358,15 +375,13 @@ home-in-library checkout home name = if home /= "data/core" then home
 
 -- The rest of the package
 
-gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> [IO] Checked Package
-gathered order checkout folder one needs given refused borrowed modules = do
+gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> (guides: List (String, Bytes)) -> List Example -> [IO] Checked Package
+gathered order checkout folder one needs given refused borrowed modules guides examples = do
   known-source <- (if is-some order.source then None else source-of folder)
   here <- git-says folder ["rev-parse", "HEAD", "--show-prefix"]
-  guides <- guides-of folder
   library <- packages (checkout <> "/packages/stdlib")
   -- A compiler with our patches mostly consists of links to the original checkout.
   revision <- git-says (checkout <> "/packages") ["rev-parse", "HEAD"]
-  examples <- (if order.examples then examples-of order folder modules guides else [])
   let
     source = maybe known-source (\address -> Some (case scan/string-lines here of
       revision : inside : _ -> Source { address, revision = Some revision, inside = plain-folder inside }
@@ -482,18 +497,97 @@ on-the-web revision inside origin =
 
 -- Examples
 
+-- | A comment or a guide that can contain examples.
+data Passage = {
+  -- | The qualified name of the declaration or the module, or the path of the guide.
+  owner: String,
+  -- | The module or the guide that contains the text.
+  at: String,
+  -- | The module that is imported for the examples, or an empty string for a guide.
+  home: String,
+  words: String,
+  -- | The file, and the line in it at which the text starts.
+  file: String,
+  line: Nat,
+}
+
 -- | Run the examples in the comments of public modules and in the guides.
-examples-of: Reading -> String -> List Module -> List (String, Bytes) -> [IO] List Example
-examples-of order folder modules guides = do
+examples-of: Reading -> (about: project/Package) -> (needs: List project/Package) -> (folders: List String) -> List Given -> List Module -> List (String, Bytes) -> [IO] List Example
+examples-of order about needs folders given modules guides = do
+  found <- each in-passage (once (filter (\one -> any (\sign -> scan/string-contains sign one.words) ["> ", "cinch test"])
+    (append (concat-map (comments-in given (map (.name) modules)) modules) (filter-map guide-in guides))) [])
   let
-    said = \owner doc -> maybe [] (\one -> [(owner, one.markdown)]) doc
-    in-comments = concat-map (\entry -> append (said entry.name entry.doc) (concat-map (\one ->
-      append (said one.id one.doc) (concat-map (\member -> said (one.id <> "." <> member.name) member.doc) one.members)) entry.declarations)) modules
-    in-guides = filter-map (\(name, content) -> if scan/string-ends-with ".md" name
-      then Some (name, maybe "" identity (string/from-bytes content)) else None) guides
-  found <- each (\(owner, words) -> do
-    document <- markdown/read markdown/usual words
-    each (run folder (under order.work "examples") owner) (case document of
-      Ok one -> tests one
-      Err _ -> [])) (filter (\(_, words) -> scan/string-contains "cinch test" words) (append in-comments in-guides))
-  concat found
+    sessions = filter (\one -> not (is-empty one.steps)) (map (\(one, _) -> one) found)
+    work = under order.work "examples"
+    packages = about : needs
+  values <- files/read-text (under order.tools "values.cinch")
+  instances <- (if is-empty sessions then [] else instances-for (\name -> opened folders packages name) (nub (concat-map imported sessions)))
+  itself <- project/framework
+  shown <- results (Setting
+    { packages, work, values = maybe "" identity values, instances
+    , linked = any (\one -> Some one.folder == map (\(folder, _) -> folder) itself) packages }) sessions
+  others <- each (\(session, test) -> do
+    done <- run about.folder (under work "test") session.owner test
+    Example { ..done, at = session.at, line = None }) (concat-map (\(one, found) -> map (\test -> (one, test)) found) found)
+  append shown others
+
+-- | The interface of a module, and its source code if it's in one of these packages.
+opened: (folders: List String) -> List project/Package -> (name: String) -> [IO] Option (Interface, String)
+opened folders packages name = do
+  types <- first-interface (map (\folder -> folder <> name <> ".cinchif") folders)
+  code <- (case find-map (\one -> map (\entry -> under one.folder entry.file) (find (\entry -> entry.name == name) one.modules)) packages of
+    Some file -> files/read-text file
+    None -> None)
+  map (\one -> (one, maybe "" identity code)) types
+
+-- | Each comment once, although the name can be exported from several modules.
+once: List Passage -> (found: List Passage) -> List Passage
+once passages found = case passages of
+  [] -> reverse found
+  one : rest -> once rest (if any (\other -> other.owner == one.owner) found then found else one : found)
+
+-- | The comments on the page of a module. That of a name from another module belongs to the page of
+-- that module, unless it's private.
+comments-in: List Given -> (public: List String) -> Module -> List Passage
+comments-in given public entry =
+  let
+    passage = \owner at doc -> maybe [] (\one -> [Passage
+      { owner, at, home = entry.name, words = one.markdown, line = one.line
+      , file = maybe "" (\source -> source.words) (find (\source -> source.name == at) given) }]) doc
+    is-here = \one -> module-of one.id == entry.name || not (elem (module-of one.id) public)
+  in append (passage entry.name entry.name entry.doc) (concat-map (\one ->
+    append (passage one.id (module-of one.id) one.doc)
+      (concat-map (\member -> passage (one.id <> "." <> member.name) (module-of one.id) member.doc) one.members)) (filter is-here entry.declarations))
+
+guide-in: (String, Bytes) -> Option Passage
+guide-in (name, content) = if not (scan/string-ends-with ".md" name) then None else
+  map (\words -> Passage { owner = name, at = name, home = "", words, file = words, line = 1 }) (string/from-bytes content)
+
+-- | The examples in a text: those that are run together, and the complete programs.
+in-passage: Passage -> [IO] (Session, List Test)
+in-passage one = do
+  let is-guide = one.home == ""
+  read <- markdown/read markdown/usual (if is-guide then one.words else with-examples one.words)
+  let
+    document = maybe (Document { content = [], notes = [] }) identity (to-option read)
+    found = concat (filter-map (\node -> examples-in is-guide node.block) (all-blocks document))
+    lines = drop (nat/saturating-sub one.line 1) (scan/string-lines one.file)
+  (Session { owner = one.owner, at = one.at, home = one.home, steps = with-lines found one.line lines }, tests document)
+
+-- | Each example with its line, which is the next one that ends with the first line of the input.
+with-lines: List Step -> (at: Nat) -> (lines: List String) -> List (Nat, Step)
+with-lines found at lines = case found of
+  [] -> []
+  one : rest ->
+    let
+      start = "> " <> before "\n" one.input
+      (others, here) = span (\line -> not (scan/string-ends-with start (scan/string-rstrip line))) lines
+      line = if is-empty here then at else at + length-nat others
+    in (line, one) : (if is-empty here then with-lines rest at lines else with-lines rest (line + 1) (drop 1 here))
+
+-- | The modules whose names are available in these examples.
+imported: Session -> List String
+imported one = filter (_ /= "") (one.home : filter-map (\(_, step) -> case scan/string-words step.input of
+  "import" : "syntax" : name : _ -> Some name
+  "import" : name : _ -> Some name
+  _ -> None) one.steps)

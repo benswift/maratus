@@ -65,22 +65,23 @@ usage = """
   maratus docs dev [PACKAGE] [--port NUMBER] [--everywhere]
     serve the manual, and generate it again after each change. It's only available on this
     computer, unless you add --everywhere
-  maratus docs check [PACKAGE]
-    print a summary of the manual and its problems as JSON. If there are any problems, the exit
-    status is 1
+  maratus docs check [PACKAGE] [--json]
+    run the examples, and print all problems: errors in modules, broken links, and examples that
+    fail, with their actual results. If there are any, the exit status is 1. With --json, a
+    summary of the manual is also included
   maratus docs all FOLDER... --out FOLDER
     generate the manuals of all packages in some folders, with a page that lists them. The
     packages are those in packages.toml, or all folders with a package.toml if there's no such
     file
 
   A manual is generated in two steps. In the first one, the package is compiled, and its
-  compile-time rules are run, so only use this for packages that you trust. For the second step,
-  only the data from the first one is read.
+  compile-time rules and examples are run, so only use this for packages that you trust. For the
+  second step, only the data from the first one is read.
 
   maratus docs read PACKAGE --out DATA
   maratus docs pages DATA... --out FOLDER
 
-    --examples               also run the examples, which start with ```cinch test
+    --no-examples            don't run the examples in the comments and guides
     --source ADDRESS         the address of the package on the web, for links to its files.
                              It's found automatically for a clean Git checkout that has been
                              pushed
@@ -88,7 +89,7 @@ usage = """
   """
 
 known: List Known
-known = [With "out" "FOLDER", With "source" "ADDRESS", With "link" "PACKAGE=ADDRESS", Flag "examples"]
+known = [With "out" "FOLDER", With "source" "ADDRESS", With "link" "PACKAGE=ADDRESS", Flag "no-examples"]
 
 -- | Generate the manual of a package. It's written to `build/docs`, unless there is another folder
 -- in `--out`.
@@ -97,24 +98,27 @@ make words = do
   asked <- understood known words
   let folder = first-of asked
   out <- absolute (maybe (under folder "build/docs") identity (option "out" asked))
-  made <-? made-from asked folder (out <> ".work")
+  (_, made) <-? made-from asked folder (out <> ".work")
   finish out made
 
 finish: (out: String) -> Result -> [IO] Checked Int
 finish out made = do
   done <-? write-all out made.outputs
-  say (out <> ": " <> counted done.pages "page" <> (if made.faults == 0 then "" else ", and "
-    <> counted made.faults "problem" <> " in report.html"))
+  say (out <> ": " <> counted done.pages "page" <> (if is-empty made.problems then "" else ", and "
+    <> counted (length-nat made.problems) "problem" <> " in report.html"))
   Ok 0
 
 check: List String -> [IO] Checked Int
 check words = do
-  asked <- understood known words
+  asked <- understood (Flag "json" : known) words
   let folder = first-of asked
   work <- absolute (under folder "build/docs.work")
-  made <-? made-from asked folder work
-  say (json/print made.summary)
-  Ok (if made.faults == 0 then 0 else 1)
+  (about, made) <-? made-from asked folder work
+  let passed = length-nat (filter (\one -> one.passed) about.examples)
+  _ <- (if has "json" asked then say (json/print made.summary) else do
+    each (\one -> complain (describe one <> (if scan/string-contains "\n" one.what then "\n" else ""))) made.problems
+    say (counted passed "example" <> " passed, " <> (if is-empty made.problems then "no problems" else counted (length-nat made.problems) "problem")))
+  Ok (if is-empty made.problems then 0 else 1)
 
 only-read: List String -> [IO] Checked Int
 only-read words = do
@@ -156,7 +160,7 @@ all-in words = do
       let
         places = map (\at -> under work (nat-to-string at <> "/data")) (iterate (length-nat folders) (_ + 1) 1)
         program = \folder place -> append [maybe "" identity itself, "read", folder, "--out", place]
-          (append (if has "examples" asked then ["--examples"] else []) (source-in asked (top-of (first-of asked)) folder))
+          (append (if has "no-examples" asked then ["--no-examples"] else []) (source-in asked (top-of (first-of asked)) folder))
       say ("Reading " <> counted (length-nat folders) "package")
       results <- process/outputs-of 4 (under work "logs") (map (\(folder, place) -> program folder place) (zip folders places))
       lost <- each (told work) (filter (\(_, (status, _)) -> status /= 0) (zip folders results))
@@ -197,8 +201,8 @@ together asked out folders lost = do
   styles <-? own-files
   kept <-? kept-in out
   done <-? write-all out (shelf (filter (\(address, _) -> address /= "/manual.js") styles) volumes kept more)
-  each (\one -> say (one.about.name <> " " <> one.about.version <> ": " <> counted one.result.faults "problem" <> " in its report.html"))
-    (filter (\one -> one.result.faults > 0) volumes)
+  each (\one -> say (one.about.name <> " " <> one.about.version <> ": " <> counted (length-nat one.result.problems) "problem" <> " in its report.html"))
+    (filter (\one -> not (is-empty one.result.problems)) volumes)
   say (out <> ": " <> counted (length-nat volumes) "manual" <> " with " <> counted done.pages "page"
     <> (if is-empty more then "" else ", and " <> counted (length-nat more) "package" <> " without one"))
   Ok (if is-empty more then 0 else 1)
@@ -210,7 +214,7 @@ develop words = do
   folder <- absolute (first-of asked)
   let sources = map (under folder _) ["package.toml", "src", "guides", "docs", "README.md", "CHANGELOG.md"]
   work-on sources (\_ -> do
-    result <-? made-from asked folder (under folder "build/docs.work")
+    (_, result) <-? made-from asked folder (under folder "build/docs.work")
     Ok result.outputs) asked
 
 -- | Serve an existing manual, without generating it again.
@@ -222,17 +226,16 @@ serve words = do
 first-of: Words -> String
 first-of asked = maybe "." identity (head asked.plain)
 
-made-from: Words -> (folder: String) -> (work: String) -> [IO] Checked Result
+made-from: Words -> (folder: String) -> (work: String) -> [IO] Checked (Package, Result)
 made-from asked folder work = do
   let data-folder = under work "data"
   _ <-? reading asked folder data-folder work
-  (_, made) <-? pages-of asked [] data-folder
-  Ok made
+  pages-of asked [] data-folder
 
 reading: Words -> String -> (into: String) -> (work: String) -> [IO] Checked Unit
 reading asked folder into work = do
   here <- home
-  result <- read (Reading { folder, into, work, tools = under here "tools", examples = has "examples" asked, source = option "source" asked })
+  result <- read (Reading { folder, into, work, tools = under here "tools", examples = not (has "no-examples" asked), source = option "source" asked })
   map (\_ -> ()) result
 
 -- | `beside` contains the packages whose manuals are in the same folder, including this one. It's
