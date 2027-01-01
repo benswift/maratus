@@ -368,7 +368,7 @@ for (const [name, status, headers] of [
   const script = (headers) => get("/_maratus/live.js", { headers }), first = await script({}), text = await first.text();
   const again = await script({ "If-None-Match": first.headers.get("etag") }), other = await script({ "If-None-Match": '"1"' });
   check("a script that hasn't changed isn't sent again", first.status === 200 && again.status === 304 && (await again.text()) === "" && other.status === 200, `${text.length} bytes`);
-  const names = ["live.js", "resources.js", "resources.css", "theme.css"];
+  const names = ["live.js", "ui.js", "resources.js", "ui.css", "resources.css", "theme.css"];
   const same = await Promise.all(names.map(async (name) => (await (await get(`/_maratus/${name}`)).text()) === readFileSync(new URL(`../client/${name}`, import.meta.url), "utf8")));
   check("the files are served unchanged", same.every(Boolean) && (await get("/_maratus/none.css")).status === 404, names.filter((_, at) => !same[at]).join());
 }

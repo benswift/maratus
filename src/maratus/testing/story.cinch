@@ -23,6 +23,7 @@ import text/cookie as cookie
 import text/http as http
 import text/http (WireRequest, WireResponse)
 import text/scan as scan
+import text/scan (string-ends-with)
 import text/show (nat-to-string)
 import text/url (query-escape-text)
 
@@ -581,10 +582,19 @@ submitted now one open all form button =
 url-encoded: List (String, String) -> String
 url-encoded pairs = string/join (map (\(name, value) -> query-escape-text name <> "=" <> query-escape-text value) pairs) "&"
 
--- | Type this text into the field with this label, in place of the current value.
+-- | Type this text into the field with this label, in place of the current value. In a combo box, an
+-- option that was found for the text can then be selected with `choose`.
 fill: (label: String) -> (text: String) -> Step
-fill label text = deed ("fill " <> quoted label <> " " <> quoted text) (\place now ->
-  in-field place now label (\one -> not (boxes "checkbox" one || boxes "radio" one || one.name == "select")) (\at -> typed at text))
+fill label text = deed ("fill " <> quoted label <> " " <> quoted text) (\place now -> with-part place now (\one open all part ->
+  case maybe None (in-combo-box all (boxes "search")) (to-option (labelled label (\each -> each.name == "select") all part)) of
+    Some words -> change now one open all words (typed words.at text open.screen)
+    None -> in-field place now label (\each -> not (boxes "checkbox" each || boxes "radio" each || each.name == "select")) (\at -> typed at text)))
+
+-- The first of the fields that are wanted in the same combo box as this select field
+in-combo-box: List Element -> (wanted: Element -> Bool) -> (select: Element) -> Option Element
+in-combo-box all wanted select = do
+  box <-? nearest (\each -> each.name == "combo-box") select
+  find (\each -> wanted each && is-in each.around box) all
 
 -- | Choose an option in the select field or the radio group with this label. If it's already
 -- selected, no event is sent, as in browsers.
@@ -595,12 +605,21 @@ choose label option = deed ("choose " <> quoted label <> " " <> quoted option) (
     group = filter (\each -> boxes "radio" each && any (is-group-called label all) each.around) part
   case (lists, group) of
     (Ok list, _) -> case find (\(value, words) -> words == option || value == option) (options list) of
-      Some (value, _) -> change now one open all list (picked list.at value open.screen)
+      Some (value, words) -> change now one open all list (chosen all list value words open.screen)
       None -> Impossible (quoted label <> " has no option " <> quoted option <> offered (map (\(_, words) -> words) (options list)))
     (Err why, []) -> Impossible why
     (_, _) -> case labelled option (boxes "radio") all group of
       Err why -> Impossible why
       Ok button -> change now one open all button (ticked button.at True open.screen)))
+
+-- Select an option. In a combo box, its label is also stored in the form, and there are no words to
+-- search for any more.
+chosen: List Element -> (list: Element) -> (value: String) -> (label: String) -> Screen -> Screen
+chosen all list value label screen =
+  let
+    is-label = \each -> boxes "hidden" each && maybe False (string-ends-with ".label") (given "name" each)
+    fill-in = \wanted text before -> maybe before (\each -> typed each.at text before) (in-combo-box all wanted list)
+  in picked list.at value (fill-in (boxes "search") "" (fill-in is-label label screen))
 
 is-group-called: String -> List Element -> Element -> Bool
 is-group-called label all one = case one.name of

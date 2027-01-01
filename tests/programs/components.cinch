@@ -1,0 +1,224 @@
+-- Pages with the components of `maratus/ui`, for tests/components.mjs. The address is printed when the
+-- server is ready.
+--
+-- The page at `/` is live. It has separate books for each test, as in `/?test=a%20dialog`, and no
+-- scripts with `/?scripts=no`. The one at `/plain` isn't live.
+import algebra/semigroup
+import data/list (length-nat)
+import data/string as string
+import data/time/duration (from-seconds)
+import effect/stm (STM, atomically, tvar-modify, tvar-new-io, tvar-read-io)
+import text/http as http
+import text/http (WireRequest)
+import text/scan as scan
+import text/show (nat-to-string)
+
+import maratus/html
+import syntax maratus/html as html
+import maratus/live (Event, Failure, Page, Step, View, page, stay, tell, view)
+import maratus/live as live
+import maratus/serve (Answer, App, Live, Reply, html-response, posted, run, usual-limits)
+import maratus/terminal (say)
+import maratus/ui as ui
+import maratus/ui (Bad, Good, Notice, Picker, Quiet)
+
+-- Books and people
+
+data Book = { title: String, by: String, year: Nat, is-lent: Bool }
+
+-- | The books of each test, by its name
+type Shelves = TVar (List (String, List Book))
+
+usual: List Book
+usual =
+  [ Book { title = "The Dispossessed", by = "Ursula K. Le Guin", year = 1974, is-lent = False }
+  , Book { title = "Kindred", by = "Octavia E. Butler", year = 1979, is-lent = True }
+  , Book { title = "Terra Nullius", by = "Claire G. Coleman", year = 2017, is-lent = False } ]
+
+books-of: Shelves -> (test: String) -> [IO, STM] List Book
+books-of shelves test = maybe usual identity (lookup test (tvar-read-io shelves))
+
+change: Shelves -> (test: String) -> (List Book -> List Book) -> [IO, STM] ()
+change shelves test new =
+  atomically (tvar-modify shelves (\all -> (test, new (maybe usual identity (lookup test all))) : filter (\(other, _) -> other /= test) all))
+
+-- | The ID and the name of each person, sorted by name
+people: List (String, String)
+people =
+  let
+    first = scan/string-words "Ada Anouk Bashir Beatriz Cem Chidi Dalia Edda Eno Farah Giulia Hana Ines Jonas Kofi Lena Malik Noor Olga Priya Quentin Rosa Sefa Tane Uma Vera Wei Ximena Yusuf Zoë"
+    last = scan/string-words "Abbott Baptiste Castellanos Dąbrowski Eriksen Fofanah Grünwald Haddad Ivanova Jónsdóttir Kaur Lindqvist Moana Nakamura Okafor Pereira Quispe Rahman Sørensen Tjapaltjarri"
+  in map (\(at, name) -> (nat-to-string at, name))
+    (zip (iterate 600 (\n -> n + 1) 1) (concat-map (\one -> map (\other -> one <> " " <> other) last) first))
+
+-- | The people whose names contain all of these words
+matching: (words: String) -> List (String, String)
+matching words =
+  let wanted = map scan/string-downcase-ascii (scan/string-words words)
+  in filter (\(_, name) -> let small = scan/string-downcase-ascii name in all (\word -> scan/string-contains word small) wanted) people
+
+languages: List (String, String)
+languages =
+  [ ("", "None"), ("ar", "Arabic"), ("bn", "Bengali"), ("cs", "Czech"), ("da", "Danish"), ("de", "German"), ("el", "Greek")
+  , ("en", "English"), ("es", "Spanish"), ("fi", "Finnish"), ("fr", "French"), ("hi", "Hindi"), ("is", "Icelandic")
+  , ("it", "Italian"), ("ja", "Japanese"), ("ko", "Korean"), ("mi", "Māori"), ("nl", "Dutch"), ("no", "Norwegian")
+  , ("pl", "Polish"), ("pt", "Portuguese"), ("sv", "Swedish"), ("sw", "Swahili"), ("tr", "Turkish"), ("vi", "Vietnamese") ]
+
+-- The live page
+
+data Shelf = {
+  test: String,
+  all: List Book,
+  reader: Picker,
+  title: String,
+  language: String,
+  format: String,
+  days: List String,
+  note: String,
+  notice: Notice,
+  problem: Option String,
+  -- | The name of each field that somebody has left
+  left: List String,
+}
+
+shelf: Shelves -> (test: String) -> Page
+shelf shelves test = page (View
+  { ..view "Books" (\_ -> opened test (books-of shelves test)) show-shelf
+  , topics = \now -> [now.test]
+  , news = \_ now -> Ok (Shelf { ..now, all = books-of shelves test })
+  , event = on-event shelves
+  })
+
+find: ui/Find
+find = \words -> Ok (matching words)
+
+opened: (test: String) -> List Book -> [IO, STM] Result Failure Shelf
+opened test all = do
+  reader <-? ui/picker find None
+  Ok (Shelf
+    { test, all, reader, title = "", language = "", format = "paper", days = ["sat"], note = "", notice = Quiet, problem = None, left = [] })
+
+on-event: Shelves -> Event -> Shelf -> [IO, STM] Result Failure (Step Shelf)
+on-event shelves event before = do
+  reader <-? ui/picked find "reader" event before.reader
+  let
+    sent = \name old -> maybe old identity (live/field name event)
+    now = Shelf
+      { ..before, reader, title = sent "title" before.title, language = sent "language" before.language
+      , format = sent "format" before.format, note = sent "note" before.note }
+  case event.name of
+    "save" | is-none reader.chosen -> stay (Shelf { ..now, notice = Bad "This isn't saved yet.", problem = Some "Choose a person." })
+    "save" -> stay (Shelf { ..now, notice = Good ("Lent to " <> maybe "" (\(_, name) -> name) reader.chosen <> "."), problem = None })
+    "add" | now.title == "" -> stay (Shelf { ..now, problem = None })
+    "add" -> do
+      change shelves now.test (\all -> append all [Book { title = now.title, by = "Somebody", year = 2027, is-lent = False }])
+      tell [now.test] (Shelf { ..now, title = "", all = books-of shelves now.test, notice = Good "Added." })
+    "clear" -> do
+      change shelves now.test (\_ -> [])
+      tell [now.test] (Shelf { ..now, all = [], notice = Good "Removed." })
+    "left" -> stay (Shelf { ..now, left = append now.left [sent "_target" "?"] })
+    _ -> stay now
+
+show-shelf: Shelf -> Html
+show-shelf now = html!{<main>
+  <h1>Books</h1>
+  {ui/notice now.notice}
+  <div class="buttons">
+    <button {ui/opens "add"}>Add a book</button>
+    {ui/menu "more" "More" [html!{<a href="/plain">Another page</a>}, html!{<button phx-click="clear">Remove all</button>}]}
+  </div>
+  {ui/tabs "Books" "/" [(html!{All <span class="count">{length-nat now.all}</span>}, "/"), (html!{Lent}, "/?state=lent")]}
+  {ui/table "Books"
+    [ ui/column "Title" (\book -> html!{<a href="/">{book.title}</a>})
+    , ui/column "By" (.by)
+    , ui/column "Year" (.year) |> ui/numbers
+    , ui/column "State" (\book -> if book.is-lent then "Lent" else "Here")
+    ] now.all |> ui/with-keys (.title)}
+  {ui/page-links 2 7 (\number -> "/?page=" <> string/from-i64 number)}
+  <h2>Lend a book</h2>
+  {ui/problems (fields now)}
+  <form id="lend" method="post" action="/" phx-change="typed" phx-submit="save">
+    {fields now}
+    <p class="buttons"><button class="main">Save</button></p>
+  </form>
+  <h2>The library</h2>
+  {ui/facts [ui/named "Opened" "9 to 5", ui/named "Books" (length-nat now.all), ui/named "Left" (string/join now.left " ")]}
+  {ui/dialog "add" "Add a book" html!{
+    <form phx-submit="add">
+      {ui/field "Title" "title" "" |> ui/needed |> ui/with-id "add-title"}
+      {ui/choice "Language" "language" "en" languages |> ui/searchable |> ui/with-id "add-language"}
+      <p class="buttons"><button class="main">Add</button> <button {ui/closes "add"}>Cancel</button></p>
+    </form>
+  }}
+</main>}
+
+fields: Shelf -> List ui/Field
+fields now =
+  [ ui/combo-box "Reader" "reader" now.reader |> ui/needed |> ui/hint "Somebody with a card" |> ui/wrong now.problem
+  , ui/choice "Language" "language" now.language languages |> ui/searchable |> ui/attributes [html-attr "phx-blur" "left"]
+  , ui/field "Due on" "due" "2027-02-14" |> ui/of-type "date"
+  , ui/radio-buttons "Format" "format" now.format [("paper", "Paper"), ("audio", "Audiobook")]
+  , ui/group "Days" "days" html!{
+      @for (day, name) in {[("sat", "Saturday"), ("sun", "Sunday")]} {
+        <label><input type="checkbox" name="days[]" value={day} checked={elem day now.days}> {name}</label>
+      }
+    }
+  , ui/text-area "Note" "note" now.note
+  , ui/checkbox "Send a reminder" "reminder" True
+  ]
+
+-- Other pages
+
+-- | A form that isn't on a live page. The address contains its values after it was sent.
+plain: (language: String) -> Html
+plain language = html!{
+  <main>
+    <h1>Languages</h1>
+    <form>
+      {ui/choice "Language" "language" language languages |> ui/searchable}
+      {ui/choice "Level" "level" "" [("a", "Beginner"), ("b", "Advanced")] |> ui/searchable |> ui/needed}
+      {ui/choice "Dialect" "dialect" "x" [("x", "Any")] |> ui/searchable |> ui/attributes [html-attr "disabled" True]}
+      <p class="buttons"><button class="main">Save</button> <button type="reset">Reset</button></p>
+    </form>
+  </main>
+}
+
+answer: Shelves -> WireRequest -> [IO, STM] Answer
+answer shelves request =
+  let
+    asked = \name -> maybe "" identity (http/req-query-param request name)
+    scripts = if asked "scripts" == "no" then html!{} else html!{<script defer src="/_maratus/live.js"></script>}
+    around = layout html!{{scripts}{if asked "scripts" == "no" then html!{<link rel="stylesheet" href="/_maratus/ui.css">} else ui/head}}
+    books = shelf shelves (asked "test")
+  in case (http/req-method request, http/req-path request) of
+    ("GET", "/") -> Live books around
+    ("POST", "/") -> do
+      after <- posted books "save" around request
+      after
+    ("GET", "/plain") -> Reply (html-response 200 (layout ui/head "Languages" (plain (asked "language"))))
+    _ -> Reply (http/response-text 404 "")
+
+layout: (head: Html) -> (title: String) -> Html -> Html
+layout head title content = html!{
+  <!doctype html>
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>{title}</title>
+      <link rel="icon" href="data:,">
+      <link rel="stylesheet" href="/_maratus/theme.css">
+      {head}
+    </head>
+    <body>{content}</body>
+  </html>
+}
+
+main: [IO, STM] Int
+main = do
+  shelves <- tvar-new-io []
+  let app = App
+        { port = 0, everywhere = False, cookie = "session", origins = [], limits = usual-limits, state = ()
+        , answer = \_ request -> answer shelves request, pace = from-seconds 1, every = \_ -> ((), []) }
+  ok <- run app (\port -> say (string/concat-all ["http://127.0.0.1:", string/from-i64 port]))
+  if is-some (to-option ok) then 0 else 1

@@ -413,7 +413,11 @@
     const report = () => {
       dropPending(field);
       if (!element.isConnected) return;
-      if (element.localName === "form") return sendChange(element, contentOfForm(element));
+      if (element.localName === "form") {
+        // The other changes that are waiting are also part of this event.
+        for (const one of pending.keys()) if (bound(one, "change") === element) dropPending(one);
+        return sendChange(element, contentOfForm(element));
+      }
       const texts = field.form ? textsOf(field.form) : textsOfField(field);
       sendChange(element, [...texts, ["_target", field.getAttribute("name") ?? ""]], field);
     };
@@ -639,6 +643,8 @@
     const form = isDone && event.isSubmit && event.focus === document.activeElement ? event.form : null;
     draw(isDone);
     form?.querySelector("[autofocus]")?.focus();
+    // A dialog is closed after a form in it, unless there is an error in one of the fields.
+    if (isDone && event.isSubmit && !event.form.querySelector('[aria-invalid="true"]')) event.form.closest("dialog[open]")?.close();
     if (!sent.length) returnLater = nothing;
     if (go) location.assign(go);
   };

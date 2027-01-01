@@ -27,6 +27,7 @@ import maratus/testing/story (
   visit, within
 )
 import maratus/times (from-utc, shown-time, time-zone, utc)
+import maratus/ui (Picker, combo-box, picked, picker)
 import maratus/words (after, before, split)
 
 main: [IO, STM] Int
@@ -83,6 +84,7 @@ notes-site notes is-told = \request ->
     ("GET", "/moody") -> LivePage moody layout
     ("GET", "/meeting") -> LivePage meeting layout
     ("GET", "/tags") -> LivePage tags layout
+    ("GET", "/lend") -> LivePage lend layout
     ("GET", "/list") -> LivePage (list notes who is-told) layout
     ("POST", "/clear") -> do
       atomically (tvar-modify notes (\_ -> []))
@@ -241,6 +243,23 @@ show-tags now = html!{
   <output>{string/join now " and "}</output>
 }
 
+-- | A page with a combo box for one of 200 people.
+lend: Page
+lend =
+  let found = \words -> Ok (filter (\(_, name) -> is-some (after words name)) (map (\id -> (nat-to-string id, "Person " <> nat-to-string id)) (iterate 200 (\id -> id + 1) 1)))
+  in page (View
+    { ..view "Lend" (\_ -> picker found None) show-lend
+    , event = \event now -> do
+        reader <-? picked found "reader" event now
+        stay reader
+    })
+
+show-lend: Picker -> Html
+show-lend reader = html!{
+  <form phx-change="choose">{combo-box "Reader" "reader" reader}</form>
+  <output>{maybe "nobody" (\(_, name) -> name) reader.chosen}</output>
+}
+
 -- Stories that succeed
 
 stories: List (String, List Step)
@@ -307,6 +326,12 @@ stories =
       , reads "#typed" ["text=Jam comment=Red _target=comment"], reads "input" ["Jam", "Red", ""] ])
   , ("several options that are selected again after a reconnection",
       [visit "/tags", click "Most", disconnect, reconnect, reads "output" ["a and b"], reads "select" ["a, b"]])
+  , ("a combo box",
+      [ visit "/lend", choose "Reader" "Person 2", reads "output" ["Person 2"], fill "Reader" "177", choose "Reader" "Person 177"
+      , reads "output" ["Person 177"], reads "[type=search]" [""], choose "Reader" "Person 3", choose "Reader" "None", reads "output" ["nobody"] ])
+  , ("an option of a combo box after a new connection",
+      [ visit "/lend", fill "Reader" "177", choose "Reader" "Person 177", disconnect, reconnect, reads "output" ["Person 177"]
+      , disconnect, choose "Reader" "Person 1", reconnect, reads "output" ["Person 1"] ])
   , ("an event with a redirect to another page", [visit "/list", click "Leave", at "/found?left"])
   , ("an event with a redirect to another site", [visit "/list", disconnect, fill "New note" "away", reconnect, at "https://example.org/"])
   , ("an unknown event", [visit "/list", click "Forged", titled "2 notes", up-to-date])

@@ -1,0 +1,495 @@
+-- Components for pages: fields, tables, dialogs, menus and others. They're functions that return
+-- HTML, or records that can be used in the braces of `html!`:
+--
+--   > import maratus/html
+--   > import syntax maratus/html as html
+--   > import maratus/ui as ui
+--   > html!{
+--   >   <form method="post">
+--   >     {ui/field "Title" "title" "Kindred" |> ui/needed}
+--   >     {ui/field "Email" "email" "" |> ui/of-type "email" |> ui/hint "Only for questions about the book"}
+--   >     <p class="buttons"><button class="main">Save</button></p>
+--   >   </form>
+--   > }
+--
+-- There's only a function if several elements have to be connected, such as a field with its label
+-- and its error message. For a button, write `<button class="main">`.
+--
+-- All of this can be used on any page, with the style sheets and scripts in `head`. Only a few details
+-- depend on the script. Without it, a combo box is an ordinary select field. On a live page, everything
+-- that somebody has typed or opened stays as it is when the page is updated.
+import algebra/semigroup
+import data/option (cat-options)
+import data/string as string
+import effect/stm (STM)
+import text/scan as scan
+
+import maratus/html
+import syntax maratus/html as html
+import maratus/live (Event, Failure)
+import maratus/live as live
+import maratus/made/client (ui-css, ui-js)
+import maratus/site/output (File, Output)
+
+export head, files
+export Field (..), Kind (..), field, text-area, choice, radio-buttons, checkbox, group
+export of-type, hint, needed, wrong, attributes, with-id, searchable
+export problems
+export combo-box, Picker (..), Find, picker, picked, refreshed
+export Notice (..), notice, titled
+export Table (..), Column (..), table, column, numbers, with-keys
+export facts, named, tabs, page-links
+export dialog, opens, closes, menu
+
+-- | The style sheet and the script for the `<head>` of a page that is served by `maratus/serve`.
+-- They have to be after the theme and after `live.js`:
+--
+--     <link rel="stylesheet" href="/_maratus/theme.css">
+--     <script defer src="/_maratus/live.js"></script>
+--     {ui/head}
+head: Html
+head = html-raw """
+  <link rel="stylesheet" href="/_maratus/ui.css">
+  <script defer src="/_maratus/ui.js"></script>
+  """
+
+-- | The same two files for a static site, at `/ui.css` and `/ui.js`. They have to be linked in the layout.
+files: List Output
+files = [File "/ui.css" (string/to-bytes ui-css), File "/ui.js" (string/to-bytes ui-js)]
+
+-- Fields
+
+-- | A field of a form with its label. Use one of the functions below, and change the rest with `|>`
+-- or as in `Field { ..one, more = html!{…} }`.
+data Field = {
+  label: String,
+  name: String,
+  value: String,
+  kind: Kind,
+  -- | The `id` of the element for the input. By default, it's `f-` and the name.
+  id: String,
+  hint: Option String,
+  problem: Option String,
+  is-needed: Bool,
+  -- | More attributes for the element for the input.
+  attributes: List HtmlAttr,
+  -- | Further elements below the error message, and the IDs of those that describe the field.
+  more: Html,
+  described-by: List String,
+}
+
+-- | The element for the input. The options of a list consist of a value and a label.
+data Kind
+  -- | An `<input>` with this `type`.
+  | Line String
+  | Lines
+  | Choice (List (String, String))
+  | Radio (List (String, String))
+  | Tick Bool
+  | Combo Picker
+  | Group Html
+  -- | Any other element, which has to have the attributes that are passed to this function.
+  | Control (List HtmlAttr -> Html)
+
+-- | A field for one line of text. The value is the text that is displayed first.
+--
+--   > html!{<form>{field "Title" "title" "Kindred"}</form>}
+field: (label: String) -> (name: String) -> (value: String) -> Field
+field label name value = Field
+  { label, name, value, kind = Line "text", id = "f-" <> name, hint = None, problem = None, is-needed = False
+  , attributes = [], more = html!{}, described-by = [] }
+
+-- | The `type` of the input, such as `email`, `password` or `date`.
+--
+--   > html!{<form>{field "Due on" "due" "2027-02-14" |> of-type "date"}</form>}
+of-type: String -> Field -> Field
+of-type name one = { ..one, kind = Line name }
+
+-- | A field for a longer text.
+--
+--   > html!{<form>{text-area "Review" "review" "I couldn't put it down."}</form>}
+text-area: (label: String) -> (name: String) -> (value: String) -> Field
+text-area label name value = Field { ..field label name value, kind = Lines }
+
+-- | A field for selecting one of these options, each with its value and label. If the value isn't one
+-- of them, the field displays "Choose one".
+--
+--   > html!{<form>{choice "Shelf" "shelf" "history" [("fiction", "Fiction"), ("history", "History")]}</form>}
+choice: (label: String) -> (name: String) -> (value: String) -> (options: List (String, String)) -> Field
+choice label name value options = Field { ..field label name value, kind = Choice options }
+
+-- | The same as buttons, where all options are visible.
+--
+--   > html!{<form>{radio-buttons "Format" "format" "paper" [("paper", "Paper"), ("audio", "Audiobook")]}</form>}
+radio-buttons: (label: String) -> (name: String) -> (value: String) -> (options: List (String, String)) -> Field
+radio-buttons label name value options = Field { ..field label name value, kind = Radio options }
+
+-- | The value in the form is `yes` if it's checked. Otherwise, the form contains nothing for it.
+--
+--   > html!{<form>{checkbox "Lent" "lent" True}</form>}
+checkbox: (label: String) -> (name: String) -> (is-checked: Bool) -> Field
+checkbox label name is-checked = Field { ..field label name "yes", kind = Tick is-checked }
+
+-- | Several inputs with one label for all of them, such as checkboxes. The content contains the inputs
+-- with their own labels.
+--
+--   > html!{<form>{group "Days" "days" html!{
+--   >   <label><input type="checkbox" name="days[]" value="sat" checked> Saturday</label>
+--   >   <label><input type="checkbox" name="days[]" value="sun"> Sunday</label>
+--   > }}</form>}
+group: (label: String) -> (name: String) -> Html -> Field
+group label name content = Field { ..field label name "", kind = Group content }
+
+-- | Somebody can also type in a `choice` to find an option. This is useful if there are more than
+-- about 20. For options from a database, use `combo-box`.
+--
+--   > html!{<form>{choice "Language" "language" "en" [("de", "German"), ("en", "English")] |> searchable}</form>}
+searchable: Field -> Field
+searchable one = case one.kind of
+  Choice options -> { ..one, kind = Combo (Picker
+    { words = None, options = with-nothing one.value options, has-more = False, chosen = map (\label -> (one.value, label)) (lookup one.value options) }) }
+  _ -> one
+
+-- | A short text below the label. Screen readers read it when somebody is in the field.
+hint: String -> Field -> Field
+hint text one = { ..one, hint = Some text }
+
+-- | The field has to be filled in. This is displayed next to the label and checked by the browser. It
+-- has to be checked on the server as well.
+needed: Field -> Field
+needed one = { ..one, is-needed = True }
+
+-- | The error message of the field, if there is one.
+--
+--   > html!{<form>{field "Email" "email" "ada@example" |> wrong (Some "This isn't a complete address.")}</form>}
+wrong: Option String -> Field -> Field
+wrong problem one = { ..one, problem }
+
+-- | More attributes for the input, such as `autocomplete` or `maxlength`.
+attributes: List HtmlAttr -> Field -> Field
+attributes more one = { ..one, attributes = append one.attributes more }
+
+-- | Another `id` for the input. This is required if there are two fields with the same name on a page,
+-- such as in two dialogs.
+with-id: String -> Field -> Field
+with-id id one = { ..one, id }
+
+instance HtmlChild_Field: HtmlChild Field
+  html-child one = show-field one
+
+instance HtmlChild_Fields: HtmlChild (List Field)
+  html-child all = html-child (map show-field all)
+
+show-field: Field -> Html
+show-field one =
+  let
+    several = html!{<span id={one.id <> "-label"}>{label-text one}</span>}
+    name = case one.kind of
+      Radio _ -> several
+      Group _ -> several
+      _ -> html!{<label for={one.id}>{label-text one}</label>}
+  in html!{
+    <div class="field">
+      <div class="name">{name}{map (\text -> html!{<p class="help" id={one.id <> "-help"}>{text}</p>}) one.hint}</div>
+      <div class="value">{control one}{map (problem-text one.id) one.problem}{one.more}</div>
+    </div>
+  }
+
+label-text: Field -> Html
+label-text one = html!{{one.label}@if {one.is-needed} { <span class="needed">required</span>}}
+
+problem-text: (id: String) -> String -> Html
+problem-text id text = html!{<p class="problem" id={id <> "-problem"}><span class="unseen">Problem: </span>{text}</p>}
+
+control: Field -> Html
+control one =
+  let
+    by = concat-map identity
+      [ cat-options [map (\_ -> one.id <> "-help") one.hint, map (\_ -> one.id <> "-problem") one.problem], one.described-by ]
+    described = html-attr "aria-describedby" (if is-empty by then None else Some (scan/join " " by))
+    invalid = html-attr "aria-invalid" (map (\_ -> "true") one.problem)
+    shared = concat-map identity
+      [[html-attr "id" one.id, html-attr "name" one.name, html-attr "required" one.is-needed, described, invalid], one.attributes]
+    several = \role content -> html!{<div class="options" role={role} id={one.id} aria-labelledby={one.id <> "-label"} tabindex="-1" {[described, invalid]}>{content}</div>}
+  in case one.kind of
+    Line kind -> html!{<input type={kind} value={one.value} {shared}>}
+    Lines -> html!{<textarea rows="4" {shared}>{"\n" <> one.value}</textarea>}
+    Choice options -> html!{<select {shared}>{option-list one.value (with-nothing one.value options)}</select>}
+    Tick is-checked -> html!{<input type="checkbox" value={one.value} checked={is-checked} {shared}>}
+    Radio options -> several "radiogroup" html!{
+      @for (value, label) in {options} {
+        <label><input type="radio" name={one.name} value={value} checked={value == one.value} required={one.is-needed} {one.attributes}> {label}</label>
+      }
+    }
+    Group content -> several "group" content
+    Combo picker -> combo one picker shared
+    Control show -> show shared
+
+-- | The options, and "Choose one" if the value isn't one of them. Otherwise, the first option would be
+-- displayed by browsers as if it had been selected.
+with-nothing: (chosen: String) -> List (String, String) -> List (String, String)
+with-nothing chosen options = if any (\(value, _) -> value == chosen) options then options else ("", "Choose one") : options
+
+option-list: (chosen: String) -> List (String, String) -> Html
+option-list chosen options = html!{@for (value, label) in {options} {<option value={value} selected={value == chosen}>{label}</option>}}
+
+-- | The errors of these fields, with links to them, for the top of a long form.
+--
+--   > problems [field "Title" "title" "" |> wrong (Some "Fill this in."), field "By" "by" "Octavia E. Butler"]
+problems: List Field -> Html
+problems fields =
+  let found = filter-map (\one -> map (\why -> (one.id, one.label, why)) one.problem) fields
+  in if is-empty found then html!{}
+    else html!{<ul class="problems">@for (id, label, why) in {found} {<li><a href={"#" <> id}>{label}</a>: {why}</li>}</ul>}
+
+-- Combo boxes
+
+-- | The state of a combo box on a live page.
+data Picker = {
+  -- | The words for which these options were found. For a fixed list of options, there are none.
+  words: Option String,
+  -- | The value and the label of each option.
+  options: List (String, String),
+  -- | Whether there are more options for these words.
+  has-more: Bool,
+  -- | The value and the label of the chosen option.
+  chosen: Option (String, String),
+}
+
+-- | Find the options that match these words, with the value and the label of each. At the start, there
+-- are no words, and the result contains the first options. Only 50 are displayed, so use `LIMIT 51` in
+-- a query.
+type Find = (words: String) -> [IO, STM] Result Failure (List (String, String))
+
+-- | A text field with a list of options on a live page. The options are searched on the server while
+-- somebody is typing, and one of them can be chosen with the keyboard or the mouse. The form has to have
+-- a `phx-change`, and `picked` has to be called for every event of the form. If the field isn't `needed`,
+-- there is also an option for nothing.
+combo-box: (label: String) -> (name: String) -> Picker -> Field
+combo-box label name options = Field { ..field label name (maybe "" (\(value, _) -> value) options.chosen), kind = Combo options }
+
+most-options: Nat
+most-options = 50
+
+-- | The state at the start, with the first options.
+picker: Find -> (chosen: Option (String, String)) -> [IO, STM] Result Failure Picker
+picker find chosen = found-for find "" chosen
+
+found-for: Find -> (words: String) -> (chosen: Option (String, String)) -> [IO, STM] Result Failure Picker
+found-for find words chosen = do
+  found <-? find words
+  let fresh = maybe chosen (\(value, label) -> Some (value, maybe label identity (lookup value found))) chosen
+  Ok (Picker { words = Some words, options = take most-options found, has-more = not (is-empty (drop most-options found)), chosen = fresh })
+
+-- | The state after an event of the form, where `name` is the name of the field. The options are only
+-- searched again if the words have changed. `chosen` is always an option that was found, even if the
+-- event contains another value.
+picked: Find -> (name: String) -> Event -> Picker -> [IO, STM] Result Failure Picker
+picked find name event before = case live/field name event of
+  None -> Ok before
+  Some value -> do
+    let
+      sent = \what -> maybe "" identity (live/field (name <> "." <> what) event)
+      known = append (maybe [] (\one -> [one]) before.chosen) before.options
+    chosen <-? (if value == "" then Ok None else case lookup value known of
+      Some label -> Ok (Some (value, label))
+      -- After a new connection, the option that was chosen before isn't known any more.
+      None -> do
+        found <-? find (sent "label")
+        Ok (map (\label -> (value, label)) (lookup value found)))
+    if Some (sent "words") == before.words then Ok (Picker { ..before, chosen }) else found-for find (sent "words") chosen
+
+-- | Search the options again, such as after a message that there are others.
+refreshed: Find -> Picker -> [IO, STM] Result Failure Picker
+refreshed find before = found-for find (maybe "" identity before.words) before.chosen
+
+-- | The value is in the select field, and the script `client/ui.js` displays a text field in front of it.
+-- The words for the search are in another field, and the label is required for `picked` after a new
+-- connection.
+combo: Field -> Picker -> List HtmlAttr -> Html
+combo one now shared =
+  let
+    (value, label) = maybe ("", "") identity now.chosen
+    is-there = any (\(other, _) -> other == value) now.options
+    nothing = case () of
+      _ | is-none now.words -> []
+      _ | not one.is-needed -> [("", "None")]
+      _ | value == "" -> [("", "Choose one")]
+      _ -> []
+    kept = html!{<option value={value} selected data-kept>{label}</option>}
+  in html!{
+    <combo-box phx-hook="maratus-combo">
+      {map (\words -> html!{
+        <input type="search" name={one.name <> ".words"} value={words} phx-debounce="150" autocomplete="off" aria-label="Search" hidden>
+        <input type="hidden" name={one.name <> ".label"} value={label}>
+      }) now.words}
+      <select {shared}>
+        {option-list value nothing}@if {value /= "" && not is-there} {{kept}}{option-list value now.options}
+        @if {now.has-more} {<option disabled>Only the first {most-options} are listed.</option>}
+      </select>
+      <div phx-update="ignore"></div>
+    </combo-box>
+  }
+
+-- Messages
+
+-- | A message on a page after an action.
+data Notice
+  | Quiet
+  | Good String
+  | Bad String
+
+-- | The message. The element also exists if there is none, because a live region may not be announced
+-- by screen readers if it's added together with its text.
+--
+--   > notice (Good "Saved.")
+notice: Notice -> Html
+notice now = html!{<div class="notices" role="status">{notice-text now}</div>}
+
+notice-text: Notice -> Html
+notice-text now = case now of
+  Quiet -> html!{}
+  Good text -> html!{<p class="notice good">{text}</p>}
+  Bad text -> html!{<p class="notice bad"><span class="unseen">Problem: </span>{text}</p>}
+
+-- | The title of a page, with the message before it. Screen readers read the title when a page is
+-- opened, but don't announce a message that is part of the page from the start.
+--
+--   > titled (Good "Saved.") "Kindred"
+--   "Saved. Kindred"
+titled: Notice -> (title: String) -> String
+titled now title = case now of
+  Quiet -> title
+  Good text -> string/concat-all [text, " ", title]
+  Bad text -> string/concat-all ["Problem: ", text, " ", title]
+
+-- Tables and lists
+
+-- | A table with a row for each item of a list.
+data Table row = {
+  name: String,
+  columns: List (Column row),
+  rows: List row,
+  -- | The key of a row, with which it's recognised in an update of a live page.
+  key: row -> Option String,
+}
+
+data Column row = { heading: String, cell: row -> Html, class: Option String }
+
+-- | A table with this name for screen readers. The first column contains the names of the rows. On a
+-- narrow screen, each row is displayed as a block with the headings as names.
+--
+--   > books: List (String, Nat)
+--   > books = [("Kindred", 1979), ("The Dispossessed", 1974)]
+--   > html!{{table "Books" [column "Title" (\(title, _) -> title), column "Year" (\(_, year) -> year) |> numbers] books}}
+table: (name: String) -> List (Column row) -> List row -> Table row
+table name columns rows = Table { name, columns, rows, key = \_ -> None }
+
+-- | The content of a cell can be text, a number or HTML.
+column: (content: HtmlChild a) => (heading: String) -> (row -> a) -> Column row
+column heading cell = Column { heading, cell = \row -> html-child (cell row), class = None }
+
+-- | Align the numbers in a column at their last digit.
+numbers: Column row -> Column row
+numbers one = { ..one, class = Some "number" }
+
+-- | The key of each row, such as its ID. Use this if rows can be added or removed while a live page is
+-- open.
+with-keys: (row -> String) -> Table row -> Table row
+with-keys key one = { ..one, key = \row -> Some (key row) }
+
+instance HtmlChild_Table: HtmlChild (Table row)
+  html-child one = show-table one
+
+show-table: Table row -> Html
+show-table one = html!{
+  <div class="scroll" role="region" aria-label={one.name} tabindex="0">
+    <table>
+      <thead><tr>@for each in {one.columns} {<th scope="col" class={each.class}>{each.heading}</th>}</tr></thead>
+      <tbody>@for row in {one.rows} {<tr phx-key={one.key row}>{show-row one.columns row}</tr>}</tbody>
+    </table>
+  </div>
+}
+
+show-row: List (Column row) -> row -> Html
+show-row columns row = case columns of
+  [] -> html!{}
+  first : others -> html!{<th scope="row">{first.cell row}</th>@for one in {others} {<td data-label={one.heading} class={one.class}>{one.cell row}</td>}}
+
+-- | Names with their values.
+--
+--   > facts [named "By" "Octavia E. Butler", named "Year" 1979]
+facts: List (String, Html) -> Html
+facts all = html!{<dl class="facts">@for (name, value) in {all} {<div><dt>{name}</dt><dd>{value}</dd></div>}</dl>}
+
+-- | A name with its value, which can be text, a number or HTML.
+named: (content: HtmlChild a) => (name: String) -> (value: a) -> (String, Html)
+named name value = (name, html-child value)
+
+-- | Links to different views of a page, each with its label and address. The one with the address
+-- `here` is marked. A label can be text or HTML.
+--
+--   > tabs "Books" "/books" [("All", "/books"), ("Lent", "/books?state=lent")]
+tabs: (label: HtmlChild a) => (name: String) -> (here: String) -> List (a, String) -> Html
+tabs name here all = html!{
+  <nav class="tabs" aria-label={name}>
+    <ul role="list">@for (label, address) in {all} {<li><a href={address} aria-current={if address == here then Some "page" else None}>{label}</a></li>}</ul>
+  </nav>
+}
+
+-- | Links to the previous and the next page of a long list, if there is more than one.
+--
+--   > import data/string as string
+--   > page-links 2 7 (\page -> string/concat "/books?page=" (string/from-i64 page))
+page-links: (page: I64) -> (pages: I64) -> (address: I64 -> String) -> Html
+page-links page pages address = if pages <= 1 && page <= 1 then html!{}
+  else html!{
+    <nav class="pages" aria-label="Pages">
+      @if {page > 1} {<a href={address (wrapping-sub-i64 page 1)}>Previous page</a>}
+      <span>Page {page} of {pages}</span>
+      @if {page < pages} {<a href={address (wrapping-add-i64 page 1)}>Next page</a>}
+    </nav>
+  }
+
+-- Dialogs and menus
+
+-- | A dialog, which is opened by a button with the attributes `opens name`. Until it's closed, the
+-- rest of the page can't be used. On a live page, it's closed after a form in it was submitted, unless
+-- there is an error in one of the fields.
+--
+--   > html!{
+--   >   <button {opens "lend"}>Lend…</button>
+--   >   {dialog "lend" "Lend Kindred" html!{
+--   >     <form method="post">
+--   >       {field "To" "to" ""}
+--   >       <p class="buttons"><button class="main">Lend</button> <button {closes "lend"}>Cancel</button></p>
+--   >     </form>
+--   >   }}
+--   > }
+dialog: (name: String) -> (title: String) -> Html -> Html
+dialog name title content = html!{
+  <dialog id={name} aria-labelledby={name <> "-heading"} closedby="any">
+    <h2 id={name <> "-heading"}>{title}</h2>
+    {content}
+  </dialog>
+}
+
+-- | The attributes of a button that opens a dialog.
+opens: (dialog: String) -> List HtmlAttr
+opens name = [html-attr "type" "button", html-attr "command" "show-modal", html-attr "commandfor" name]
+
+-- | The attributes of a button that closes a dialog.
+closes: (dialog: String) -> List HtmlAttr
+closes name = [html-attr "type" "button", html-attr "command" "close", html-attr "commandfor" name]
+
+-- | A button with a list of links and buttons, which are displayed when it's pressed. The name is the
+-- `id` of the list.
+--
+--   > menu "export" "Export" [html!{<a href="/books.csv">As a table</a>}, html!{<a href="/books.json">As JSON</a>}]
+menu: (name: String) -> (label: String) -> List Html -> Html
+menu name label entries = html!{
+  <div class="menu">
+    <button type="button" command="toggle-popover" commandfor={name}>{label}</button>
+    <ul id={name} popover role="list">@for entry in {entries} {<li>{entry}</li>}</ul>
+  </div>
+}

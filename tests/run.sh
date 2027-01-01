@@ -1,19 +1,20 @@
 #!/bin/sh
 # Build and run the tests of the framework: tests/run.sh [NAME]... With RELEASE=1, the test programs
 # are releases. The names are library, parts, system, arriving, markdown, highlight, form, uploads,
-# accounts, signing-in, passkeys, story, fields, connection, assets, live, floods, downloads, site,
-# code, messages, browser, data, refuse, schema and examples, which are those in the comments and
-# guides of the framework. Without a name, all of these are run. `pages` stands for all tests with
-# connections or browsers, and `programs` for the others. `slides` stands for the tests of
-# packages/slides: decks, talks and printing. guides is the test of the instructions in the guides.
-# These are only run if they're named. With `command`, `counter` or `docs`, a program is built that
-# other tests also use. With `library`, the library for development builds is compiled if it isn't
-# up to date, which takes two minutes. For data, signing-in, schema and guides, separate PostgreSQL
-# servers are started. Chrome is required for browser, passkeys, decks, fields, printing and guides,
-# and can be set with CHROME. browser, passkeys, decks and fields are also run in Firefox if it's
-# installed. JOBS is the number of programs that are compiled in parallel. By default, this is one
-# for each processor and for each 3 GB of memory, but at most 12. With fewer than 12, tests with
-# measurements, a browser or their own compilation run one after the other.
+# accounts, signing-in, passkeys, story, fields, components, connection, assets, live, floods,
+# downloads, site, code, messages, browser, data, refuse, schema and examples, which are those in
+# the comments and guides of the framework. Without a name, all of these are run. `pages` stands for
+# all tests with connections or browsers, and `programs` for the others. `slides` stands for the
+# tests of packages/slides: decks, talks and printing. guides is the test of the instructions in the
+# guides. These are only run if they're named. With `command`, `counter` or `docs`, a program is
+# built that other tests also use. With `library`, the library for development builds is compiled if
+# it isn't up to date, which takes two minutes. For data, signing-in, schema and guides, separate
+# PostgreSQL servers are started. Chrome is required for browser, passkeys, decks, fields,
+# components, printing and guides, and can be set with CHROME. browser, passkeys, decks, fields and
+# components are also run in Firefox if it's installed. JOBS is the number of programs that are
+# compiled in parallel. By default, this is one for each processor and for each 3 GB of memory, but
+# at most 12. With fewer than 12, tests with measurements, a browser or their own compilation run
+# one after the other.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${MARATUS_CACHE:-$PWD/build}/tests
@@ -81,6 +82,7 @@ run() {
         signing-in) built command && alone sh -c "sh tests/both.sh accounts node ../signing-in.mjs && sh tests/both.sh accounts node ../atproto.mjs" ;;
         passkeys) built command && alone node tests/passkeys.mjs bin/maratus ;;
         fields) program fields && alone node tests/fields.mjs "$bin/fields" ;;
+        components) program components && alone node tests/components.mjs "$bin/components" ;;
         connection) program connection ;;
         assets) program assets && uv run tests/assets.py "$bin/assets" ;;
         counter) program counter ;;
@@ -127,7 +129,7 @@ start() {
 }
 
 programs="library parts system arriving markdown highlight form uploads accounts signing-in story connection assets site code messages data refuse schema examples"
-pages="fields live floods downloads browser passkeys"
+pages="fields components live floods downloads browser passkeys"
 slides="decks talks printing"
 [ $# -gt 0 ] || set -- programs pages
 # shellcheck disable=SC2086 # one word for each part
