@@ -401,7 +401,8 @@ const tests = {
     await page.press("Tab");
     same("it's chosen", await now("f-level"), { text: "Advanced", value: "b" });
     await page.run(() => { location.reload(); });
-    await page.until(() => document.readyState === "complete" && document.querySelector("[role=combobox]"));
+    // Only the first condition is false on the old page.
+    await page.until(() => performance.getEntriesByType("navigation")[0].type === "reload" && document.readyState === "complete" && document.querySelector("[role=combobox]"));
     await wait(100);
     const { text, label } = await now();
     same("after a reload, the text is the option that was restored by the browser", { text }, { text: label });
