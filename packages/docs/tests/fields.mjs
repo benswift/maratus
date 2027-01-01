@@ -319,17 +319,22 @@ async function others(browser, other) {
     same(`${where}: there are only fields at the positions of strings and numbers`, await page.run(() => [...document.querySelectorAll(".result")].map((one) => [...one.previousElementSibling.querySelectorAll(".value")].map((field) => field.textContent).join(" "))), ["é 0", ...Array(positions.length).fill(""), "0 ".repeat(100).trim(), ""]);
     same(`${where}: and no errors because of the others`, page.problems, []);
     await page.close();
-    await Promise.all(Object.entries(programs).map(async ([name, [, wanted]]) => {
-      const page = await one.open(root + name.replace(".md", ".html"));
-      await page.run(() => document.querySelector("iframe")?.contentDocument.addEventListener("securitypolicyviolation", ({ effectiveDirective, blockedURI }) => (window.blocked ??= []).push(`${effectiveDirective} ${blockedURI}`)));
-      await page.run(() => { const field = document.querySelector(".value"); field.focus(); getSelection().selectAllChildren(field); document.execCommand("insertText", false, "b"); });
-      same(`${where}: a program that ${name.replace(".md", "").replaceAll("-", " ")}`, await result(page, "#Content", wanted), wanted);
-      if (name === "returns-scripts.md") {
-        await new Promise((done) => setTimeout(done, 200));
-        same(`${where}: these scripts aren't run`, await page.run(() => [window.hurt ?? null, document.querySelector("iframe").contentDocument.querySelector("p").textContent]), [null, "new"]);
-        same(`${where}: and nothing is requested from other sites`, await page.run(() => [window.blocked?.filter((one) => !one.startsWith("script-src")), document.querySelector("iframe").contentDocument.querySelectorAll("body link, [srcdoc]").length]), [[`img-src ${elsewhere}/b.png`], 0]);
+    // In Firefox, each page has a process of its own, so only three are open at once.
+    const waiting = Object.entries(programs);
+    await Promise.all([1, 2, 3].map(async () => {
+      for (let next; (next = waiting.shift());) {
+        const [name, [, wanted]] = next;
+        const page = await one.open(root + name.replace(".md", ".html"));
+        await page.run(() => document.querySelector("iframe")?.contentDocument.addEventListener("securitypolicyviolation", ({ effectiveDirective, blockedURI }) => (window.blocked ??= []).push(`${effectiveDirective} ${blockedURI}`)));
+        await page.run(() => { const field = document.querySelector(".value"); field.focus(); getSelection().selectAllChildren(field); document.execCommand("insertText", false, "b"); });
+        same(`${where}: a program that ${name.replace(".md", "").replaceAll("-", " ")}`, await result(page, "#Content", wanted), wanted);
+        if (name === "returns-scripts.md") {
+          await new Promise((done) => setTimeout(done, 200));
+          same(`${where}: these scripts aren't run`, await page.run(() => [window.hurt ?? null, document.querySelector("iframe").contentDocument.querySelector("p").textContent]), [null, "new"]);
+          same(`${where}: and nothing is requested from other sites`, await page.run(() => [window.blocked?.filter((one) => !one.startsWith("script-src")), document.querySelector("iframe").contentDocument.querySelectorAll("body link, [srcdoc]").length]), [[`img-src ${elsewhere}/b.png`], 0]);
+        }
+        await page.close();
       }
-      await page.close();
     }));
   }
 }
