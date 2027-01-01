@@ -30,6 +30,8 @@ for (const name of ["small", "quiet"]) {
   writeFileSync(join(folder, name, "src/fruit.cinch"), text(`${name}/src/fruit.cinch`).replace("> pip 1", "pip 1"));
   writeFileSync(join(folder, name, "README.md"), "# Fruit\n\n```cinch\n> import fruit\n> name\n>   (Cherry \"red\")\n```\n");
 }
+writeFileSync(join(folder, "small/pear.svg"), "<svg/>");
+writeFileSync(join(folder, "small/README.md"), `${text("small/README.md")}\n[The manifest](package.toml), [its source](src/fruit.cinch#L2),\n[nothing](gone.md) and ![a pear](pear.svg)\n`);
 const [made, checked, without] = await Promise.all([docs("fruit", "--out", "out"), docs("check", "small"), docs("check", "quiet", "--no-examples", "--json")]);
 check("the manual is generated in spite of the errors", made.status === 0, made.said + made.wrong);
 
@@ -64,8 +66,11 @@ const pages = ["out/modules/fruit.html", "out/modules/fruit/basket.html", "out/i
 same("there's a note beside the names with a failed example", pages.map((page) => page.match(/\d examples? fails?\./g)),
   [["1 example fails."], ["1 example fails.", "2 examples fail.", ...Array(6).fill("1 example fails.")], ["1 example fails."]]);
 
-same("the actual result of an example is printed, so that it can be copied", [checked.wrong, checked.said, checked.status],
-  ["README.md:5: there's no result below this example\n\n  > name\n  >   (Cherry \"red\")\n  \"a red cherry\"\n\n", "18 examples passed, 1 problem\n", 1]);
+same("the actual result of an example is printed, so that it can be copied", checked.wrong.split("\n").slice(-7).join("\n").trimEnd(),
+  "README.md:5: there's no result below this example\n\n  > name\n  >   (Cherry \"red\")\n  \"a red cherry\"");
+same("links to missing files are reported, and images that aren't displayed", checked.wrong.split("\n").filter((line) => line.startsWith("README.md:1")),
+  ["README.md:10: there's nothing at gone.md", "README.md:10: pear.svg isn't included, because SVG files can contain scripts"]);
+same("the exit status is 1 if there are any problems", [checked.said, checked.status], ["18 examples passed, 3 problems\n", 1]);
 same("with an option, no examples are run", [JSON.parse(without.said).examples, without.status], [{ passed: 0, failed: [] }, 0]);
 
 console.log(failed ? `${failed} FAILED` : "all passed");

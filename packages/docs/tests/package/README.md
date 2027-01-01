@@ -3,7 +3,7 @@
 Areas of shapes. <script>alert("the readme")</script>
 
 [The guide](docs/guide.md#setup-1), [a note](docs/deep/note.md), [its source](src/shapes.cinch),
-[something that's gone](docs/gone.md), [out of here](../../secret.md) and
+[the manifest](package.toml), [something that's gone](docs/gone.md), [out of here](../../secret.md) and
 [a script](javascript:alert("a link")).
 
 ![A square](docs/square.png)

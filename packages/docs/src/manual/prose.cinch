@@ -6,6 +6,7 @@ import data/list (concat, length-nat)
 import data/string as string
 import text/scan as scan
 
+import maratus/addresses (is-relative)
 import maratus/html
 import syntax maratus/html as html
 import maratus/markdown as markdown
@@ -13,8 +14,8 @@ import maratus/markdown/html as markdown-html
 import maratus/markdown/links (targets)
 import maratus/markdown/tree (
   Block, Code, CodeText, Document, Emphasis, Heading, Image, Inline, Link, Node, Paragraph, Strong,
-  Struck, Table, Target, Text, Wrapped, carry-blocks, each-block, each-inline, in-document,
-  plain-text
+  Struck, Table, Target, Text, Wrapped, all-blocks, carry-blocks, each-block, each-inline,
+  in-document, inlines-in, plain-text
 )
 import maratus/markdown/untrusted (untrusted)
 import maratus/problem (Checked)
@@ -28,7 +29,7 @@ import manual/examples (Ends, Fails, test)
 import manual/places (Places, place)
 import manual/transcript (Step, examples-in)
 
-export Scope (..), Said (..), nothing, said, parsed, prepared, coloured, as-written, lost-in,
+export Scope (..), Lead (..), Said (..), nothing, said, parsed, prepared, coloured, as-written, lost-in,
   brief-in, first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
@@ -40,9 +41,17 @@ data Scope = {
   near: table/HashMap String String,
   -- | Names with another meaning here, such as those of parameters.
   taken: List String,
-  -- | The address for a link relative to this file, or `None` if the target doesn't exist.
-  leads: String -> Option String,
+  -- | The target of a link that is relative to this file.
+  leads: String -> Lead,
 }
+
+-- | What a link leads to.
+data Lead
+  | To String
+  -- | A file that exists, but without an address, because it's not known where the repository is
+  -- on the web.
+  | Without-address
+  | Nowhere
 
 data Said = {
   html: Html,
@@ -225,16 +234,35 @@ parted is-guide node = case node.block of
 linked: Scope -> Document -> Document
 linked scope document = in-document (each-block (\node -> [Node { line = node.line, block = in-block scope node.block }])) (led scope document)
 
--- | Replace the addresses of links and images by those in the manual. If the target doesn't exist,
--- only the text remains.
+-- | Replace the addresses of links and images by those in the manual. If there is none, only the
+-- text remains.
 led: Scope -> Document -> Document
 led scope document = in-document (each-inline (\inline -> case inline of
-  Link target content -> maybe content (\to -> [Link (Target { ..target, address = to }) content]) (scope.leads target.address)
-  Image target content -> maybe content (\to -> [Image (Target { ..target, address = to }) content]) (scope.leads target.address)
+  Link target content -> (case scope.leads target.address of
+    To address -> [Link (Target { ..target, address }) content]
+    _ -> content)
+  Image target content -> maybe content (\address -> [Image (Target { ..target, address }) content]) (image-at scope target)
   _ -> [inline])) document
 
+-- | The address of an image. For one that isn't part of the manual, there is only an address of a
+-- page in the repository, which can't be displayed as an image.
+image-at: Scope -> Target -> Option String
+image-at scope target = case scope.leads target.address of
+  To address | not (is-relative target.address) || scan/string-starts-with "/files/" address -> Some address
+  _ -> None
+
+-- | The links whose targets don't exist, and the images that can't be displayed.
 lost-in: Scope -> Document -> List Target
-lost-in scope document = filter (\target -> is-none (scope.leads target.address)) (targets document)
+lost-in scope document =
+  let
+    images = concat-map (\node -> filter-map (\inline -> case inline of
+      Image target _ -> Some (target.address, target.line)
+      _ -> None) (inlines-in node.block)) (all-blocks document)
+    is-lost = \target -> if elem (target.address, target.line) images then is-none (image-at scope target)
+      else case scope.leads target.address of
+        Nowhere -> True
+        _ -> False
+  in filter is-lost (targets document)
 
 in-block: Scope -> Block -> Block
 in-block scope block = case block of

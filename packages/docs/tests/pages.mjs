@@ -108,6 +108,8 @@ async function making() {
   same("all IDs on a page are unique", files(out).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, out)), []);
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
+  const start = readFileSync(join(out, "index.html"), "utf8");
+  check("a link to another file of the package isn't in the report, although it has no address", !report.includes("package.toml") && start.includes("\nthe manifest, something"), /<p><a[^>]*>The guide.*?<\/p>/s.exec(start)?.[0]);
   const names = files(out);
   check("there are no files from outside the package", !names.some((name) => /secret|linked/.test(name)), names.join(" "));
   same("the source of a private module is included if there's a link to it", ["shapes/hidden", "shapes/alone"].map((name) => names.includes(`source/${name}.html`)), [true, false]);
@@ -120,15 +122,16 @@ async function making() {
   const placed = join(folder, "placed"), there = join(folder, "placed-out");
   cpSync(data, placed, { recursive: true });
   const leads = async (from) => {
-    writeFileSync(join(placed, "package.json"), JSON.stringify({ ...json(join(data, "package.json")), source: { revision: "", ...from } }));
+    writeFileSync(join(placed, "package.json"), JSON.stringify({ ...json(join(data, "package.json")), files: ["package.toml", "docs/gone.md", "../../secret.md"], source: { revision: "", ...from } }));
     const { status, said } = await docs("pages", placed, "--out", there);
     if (status) return said;
-    return [...readFileSync(join(there, "index.html"), "utf8").matchAll(/<a href="(https:[^"]*)">(something|out of)/g)].map(([, to]) => to);
+    return [...readFileSync(join(there, "index.html"), "utf8").matchAll(/<a href="(https:[^"]*)">(the manifest|something|out of)/g)].map(([, to]) => to);
   };
   const web = "https://example.org/blob/main";
-  same("the target of a link to another file is this file in the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), [`${web}/packages/more/shapes/docs/gone.md`, `${web}/packages/secret.md`]);
-  same("a link out of the repository is removed", await leads({ address: `${web}/shapes`, inside: "shapes" }), [`${web}/shapes/docs/gone.md`]);
-  same("and also a link out of the package, if the repository isn't known", await leads({ address: `${web}/shapes`, inside: "another" }), [`${web}/shapes/docs/gone.md`]);
+  same("the target of a link to another file is this file in the repository", await leads({ address: `${web}/packages/more/shapes`, inside: "packages/more/shapes" }), ["packages/more/shapes/package.toml", "packages/more/shapes/docs/gone.md", "packages/secret.md"].map((name) => `${web}/${name}`));
+  const near = [`${web}/shapes/package.toml`, `${web}/shapes/docs/gone.md`];
+  same("a link out of the repository is removed", await leads({ address: `${web}/shapes`, inside: "shapes" }), near);
+  same("and also a link out of the package, if the repository isn't known", await leads({ address: `${web}/shapes`, inside: "another" }), near);
   const taken = await docs("pages", data, "--out", source);
   check("a folder with other files isn't changed", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
 }
@@ -479,13 +482,15 @@ async function many() {
   };
   const manifest = (name, modules, inside = "src/") => `schema = 2\nname = "${name}"\nversion = "0.1.0"\n\nmodules = [\n${modules.map((one) => `  { path = "${inside}${one}.cinch" },\n`).join("")}]\n`;
   const needs = (...names) => names.map((name) => `\n[[dependencies]]\nname = "test/${name}"\nsource = "path"\npath = "../${name}"\n`).join("");
+  put(".gitignore", "notes.md\n");
+  put("plain/notes.md", "Only on this computer\n");
   put("plain/package.toml", manifest("test/plain", ["other", "plain"]));
   put("plain/src/other.cinch", "-- | Something else.\nexport other\n\nother: Int\nother = 1\n");
   put("plain/src/plain.cinch", "-- | Says one number.\nexport one\n\none: Int\none = 1\n");
   put("plain/examples/inner/package.toml", manifest("test/inner", ["inner"]));
   // Two packages whose modules are directly in their folders, next to files with the same names.
   for (const name of ["kit", "uses"]) {
-    put(`${name}/README.md`, `# ${name}\n`);
+    put(`${name}/README.md`, `# ${name}\n\n[Another one](../plain/package.toml), [nothing](../plain/README.md), [out of here](../../secret.md), [ignored](../plain/notes.md)\n`);
     put(`${name}/tests/run.cinch`, "main: Int\nmain = 0\n");
   }
   put("kit/package.toml", manifest("test/kit", ["kit/tools"], ""));
@@ -534,6 +539,9 @@ async function many() {
   const revision = git("rev-parse", "HEAD"), pushed = join(folder, "pushed");
   await docs("read", join(tree, "plain"), "--out", pushed);
   same("there's an address for a revision that was pushed", json(join(pushed, "package.json")).source, { address: `https://github.com/somebody/things/blob/${revision}/plain`, revision, inside: "plain" });
+  const other = join(folder, "other");
+  await docs("read", join(tree, "kit"), "--out", other);
+  same("links to other packages in the repository are only possible if the file exists there", json(join(other, "package.json")).files, ["../plain/package.toml"]);
   writeFileSync(join(tree, "plain/README.md"), "# Not in there yet\n");
   await docs("read", join(tree, "plain"), "--out", pushed);
   same("there's no address if the files have changed since", json(join(pushed, "package.json")).source, null);
