@@ -11,7 +11,7 @@ import text/scan as scan
 
 import maratus/data (Db, Failure, Id, Rejected, explain, query, transaction)
 import maratus/data/sql (Put, Say, Whole, change)
-import maratus/data/table (Table, add-row, give, not-null)
+import maratus/data/table (Table, add-row, count-rows, give, is, not-null)
 import maratus/each (each, each-ok)
 import maratus/html (html-string)
 import maratus/resource (
@@ -35,7 +35,7 @@ import admin/resources (accounts, events, people, publications, sections, sees, 
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
   Event, Person, Tag, account, account-role, account-table, authorship, event, migrations, person,
-  person-table, programme, tag, tag-table, talk
+  person-state, person-table, programme, tag, tag-table, talk
 )
 
 main: [IO, STM] Int
@@ -364,12 +364,14 @@ seeing-people db cast = do
   no-owners <- choices db accounts cast.vera "" 10
   all-owners <- choices db accounts cast.ada "" 10
   persons <- choices db people cast.vera "visible" 10
+  drafts <- each (drafts-for db) [cast.vera, cast.eno, cast.edda, cast.ada]
   [("only visible entries are listed and counted",
       [assert-eq "a viewer" "1, Visible Shown" viewer
       , assert-eq "another editor" "1, Visible Shown" eno
       , assert-eq "the owner" "2, Visible Draft, Visible Shown" edda
       , assert-eq "an admin" "2, Visible Draft, Visible Shown" ada
       , assert-eq "the number for each state" "published 1" (tally-in counted)
+      , assert-eq "with another condition, for a viewer, another editor, the owner and an admin" "0, 0, 4, 4" (string/join drafts ", ")
       ])
   , ("a single row is visible to the same people",
       [assert-eq "a draft" "nothing" (title-in hidden)
@@ -388,6 +390,11 @@ seeing-people db cast = do
       , assert-eq "of people" "Visible Shown" (titles-in persons)
       ])
   ]
+
+drafts-for: Db r -> Actor -> [IO, STM] String
+drafts-for db me = do
+  found <- count-rows db person-table (people.seen me) (is person.state person-state.draft)
+  either explain string/from-i64 found
 
 titles-in: Result Failure (List (I64, String)) -> String
 titles-in outcome = case outcome of

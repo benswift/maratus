@@ -283,7 +283,17 @@ and counted with the functions in
 ```
 
 They all return a `Result`: the ID of the new row for `add-row`, and the number
-of rows for `change-rows`, `remove-rows` and `count-rows`.
+of rows for `change-rows`, `remove-rows` and `count-rows`. The last three have
+two arguments for the rows: those that the person is allowed to see or change,
+and a condition for the ones that are meant:
+
+```cinch
+count-rows db person-table (people.seen me) (is person.state person-state.draft)
+```
+
+Here, `people.seen me` is the policy of a [resource](resources.md). Without one,
+write `Only` and a condition, or `Everything` in a program that isn't run for
+anybody in particular, such as an import.
 
 `account-role.editor` is one of the strings in the `CHECK` constraint of this
 column, so any other string is a compile error.
