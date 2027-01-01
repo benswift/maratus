@@ -5,7 +5,7 @@
 -- the application for looking up a person. The pages at `/sign-in` and `/account` are provided by
 -- the framework. Everything inside `signed-in` is only for people who are signed in:
 --
---     members: Accounts MemberRow
+--     members: Accounts Account MemberRow
 --     members = Accounts { ..accounts member, may-invite = \me -> me.role == account-role.admin }
 --
 --     answer db request = signed-in members db layout request (\visit me -> case http/req-path request of
@@ -43,46 +43,57 @@ export begin, Link (..), link, link-button
 export start
 export Visit (..), visited
 
--- | How to look up a person, and the settings for accounts. `person` is the type of the row that is
--- read for them, with their name and role, for example.
-data Accounts person = {
+-- | How to look up a person, and the settings for accounts. `a` is the application's table of
+-- accounts, and `person` is the type of the row that is read for them, with their name and role, for
+-- example.
+data Accounts a person = {
   -- | Look up a person by the ID of their account. There has to be no row if the account isn't
   -- active any more.
-  find: I64 -> Lookup person,
+  find: Id a -> Lookup person,
   -- | The number of days for which people stay signed in.
   days: I64,
   -- | Who can create links for other people. Anybody with a link can sign in with it, so these
   -- people can sign in to any account.
   may-invite: person -> Bool,
   -- | Whether people can also sign in with an atproto account, such as one of Bluesky, and how.
-  atproto: Option Atproto,
+  atproto: Option (Atproto a),
 }
 
 -- | Accounts with this statement for looking up a person. Sessions last for two weeks, and nobody
 -- can create links on a page. Links can still be created with the command `link` of the program.
-accounts: (find: Id a -> Lookup person) -> Accounts person
-accounts find = Accounts { find = \number -> find (Id number), days = 14, may-invite = \_ -> False, atproto = None }
+accounts: (find: Id a -> Lookup person) -> Accounts a person
+accounts find = Accounts { find, days = 14, may-invite = \_ -> False, atproto = None }
 
 -- | Signing in with an atproto account, for people who have added it to their account here. `name`
 -- is the name of this application, which is displayed to them on the server of the account. In
 -- `main`, `start` has to be imported from `maratus/accounts/atproto`.
-atproto: (name: String) -> Atproto
+atproto: (name: String) -> Atproto a
 atproto name = Atproto { name, newcomer = None, settings = at/usual }
 
 -- | The same, but an account is created for everybody who signs in for the first time. `create`
 -- returns the ID of the new account.
-open-to-all: (create: Newcomer -> Command (List (Id a))) -> Atproto -> Atproto
-open-to-all create settings = Atproto { ..settings, newcomer = Some (\one -> map (map number-of) (create one)) }
+open-to-all: (create: Newcomer -> Command (List (Id a))) -> Atproto a -> Atproto a
+open-to-all create settings = Atproto { ..settings, newcomer = Some create }
 
-number-of: Id a -> I64
-number-of id = case id of Id number -> number
+-- | The same account in the application's types, or in those of the framework. It's one table, but
+-- each of them has a type for it.
+same: Id a -> Id b
+same (Id number) = Id number
+
+-- | The same settings in the framework's types.
+for-pages: Atproto a -> Atproto Account
+for-pages offered = Atproto
+  { name = offered.name
+  , newcomer = map (\create one -> map (map same) (create one)) offered.newcomer
+  , settings = offered.settings
+  }
 
 -- | The answer for somebody who is signed in. Everybody else is redirected to the page for signing
 -- in. The arguments of the function are the visit for live pages, and the current row of the
 -- person. It isn't called for `/sign-in`, `/sign-out` and addresses that start with `/account/`,
 -- which are handled by the framework. These pages are displayed in the layout as well, with `None`
 -- if the person isn't signed in.
-signed-in: Accounts person -> Db r -> (layout: Option person -> Around) -> WireRequest -> (Visit person -> person -> [IO, STM] Answer) -> [IO, STM] Answer
+signed-in: Accounts a person -> Db r -> (layout: Option person -> Around) -> WireRequest -> (Visit person -> person -> [IO, STM] Answer) -> [IO, STM] Answer
 signed-in known db layout request use = do
   let
     path = drop 1 (split "/" (http/req-path request))
@@ -97,7 +108,7 @@ signed-in known db layout request use = do
           { db, request, around = layout person, days = known.days, tokens
           , holder = map (\(account, _) -> account) holder
           , may-invite = maybe False known.may-invite person
-          , atproto = known.atproto
+          , atproto = map for-pages known.atproto
           }) path
         None -> Reply (redirect (sign-in-first request))
         Some (account, me) -> use (Visit
@@ -109,33 +120,31 @@ signed-in known db layout request use = do
 
 -- | Who has sent a request, or `None` if they aren't signed in. You can use this for the menu of a
 -- page that's open to everybody, for example.
-who: Accounts person -> Db r -> WireRequest -> [IO, STM] Result Failure (Option person)
+who: Accounts a person -> Db r -> WireRequest -> [IO, STM] Result Failure (Option person)
 who known db request = do
   let tokens = tokens-in request
   found <-? held known db tokens.session
   Ok (map (\(_, person) -> person) found)
 
 -- | The account to which a session belongs, and the row of the person.
-held: Accounts person -> Db r -> (session: String) -> [IO, STM] Result Failure (Option (Id Account, person))
+held: Accounts a person -> Db r -> (session: String) -> [IO, STM] Result Failure (Option (Id Account, person))
 held known db session = do
   found <-? holder-of db account-token-kind.session session
   case found of
     None -> Ok None
     Some account -> do
-      let Id number = account
-      people <-? query db (known.find number)
+      people <-? query db (known.find (same account))
       Ok (map (\person -> (account, person)) (head people))
 
 -- | Sign in somebody who has proved their identity in another way, and redirect them to `to`. This
 -- address can come from a form, because an address on another site is replaced by `/`. The result
 -- is `NotFound` if the account isn't active. You can use this at the end of a page on which people
 -- create their own account.
-begin: Accounts person -> Db r -> WireRequest -> Id a -> (to: String) -> [IO, STM] Result Failure Answer
+begin: Accounts a person -> Db r -> WireRequest -> Id a -> (to: String) -> [IO, STM] Result Failure Answer
 begin known db request account to = case origin-of request of
   None -> Err (Rejected pages/needs-https)
   Some origin -> do
-    let Id number = account
-    person <-? store/about db (Id number)
+    person <-? store/about db (same account)
     store/tidy db
     tokens <-? store/begin db known.days (tokens-in request) person.id
     Ok (signed-in-as known.days origin tokens (wanted-in to))
@@ -158,7 +167,7 @@ link db email = do
 -- | A button that leads to the page for creating a link for an account. It's only displayed to
 -- people who can create links. Use it on the page of a row in the resource for accounts, as in
 -- `more = \me one -> link-button members me one.id`.
-link-button: Accounts person -> person -> Id r -> Html
+link-button: Accounts a person -> person -> Id a -> Html
 link-button known me id = html!{
   @if {known.may-invite me} {<p><a class="button" href={"/account/links/" <> id-text id}>Create a link for signing in</a></p>}
 }

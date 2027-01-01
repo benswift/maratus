@@ -68,7 +68,7 @@ once.
 The statement is passed to the framework in `members`:
 
 ```cinch
-members: Accounts MemberRow
+members: Accounts Account MemberRow
 members = Accounts { ..accounts member, may-invite = is-admin }
 ```
 
@@ -231,7 +231,7 @@ INSERT INTO account (name, email) VALUES (:name, :email) RETURNING id;
 ```
 
 ```cinch skip
-everyone: Atproto
+everyone: Atproto Account
 everyone = atproto "Canteen" |> open-to-all (\one -> join (JoinParams { name = one.name, email = one.email }))
 ```
 
