@@ -26,9 +26,11 @@
 
   source.addEventListener("changed", (event) => {
     const changed = new Set(JSON.parse(event.data));
-    const styles = [...document.querySelectorAll('link[rel~="stylesheet"]')].filter((link) => changed.has(here(link.href)));
+    // The pages in frames are included, unless they're from another site.
+    const pages = [document, ...[...document.querySelectorAll("iframe")].flatMap((frame) => frame.contentDocument ?? [])];
+    const styles = pages.flatMap((page) => [...page.querySelectorAll('link[rel~="stylesheet"]')]).filter((link) => changed.has(here(link.href)));
     const fresh = new Set(styles.map((link) => here(link.href)));
-    const used = performance.getEntriesByType("resource").filter((one) => one.name.startsWith(location.origin + "/")).map((one) => here(one.name));
+    const used = pages.flatMap((page) => page.defaultView.performance.getEntriesByType("resource")).filter((one) => one.name.startsWith(location.origin + "/")).map((one) => here(one.name));
     if (changed.has(here(location.href)) || used.some((name) => changed.has(name) && !fresh.has(name))) return location.reload();
     for (const link of styles) {
       const next = link.cloneNode();
