@@ -1,15 +1,15 @@
 // Test the errors of `maratus schema` in migrations and statements. Each case is a change to the
 // migrations or statements of tests/data, with the expected message. It's tested in a project with
 // SQLite, in one with PostgreSQL, and in one with both. After that, the location and the layout of
-// the generated module are tested, the commands with which it's generated, `maratus resource`, and
-// the socket of `maratus postgres`:
+// the generated module are tested, the commands with which it's generated, `maratus resource`,
+// `maratus history`, and the socket of `maratus postgres`:
 //
 //     node tests/schema.mjs COMMAND
 //
 // COMMAND is maratus, which runs the tool before a project is compiled.
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -348,6 +348,50 @@ const kept = ['templates/data', 'templates/accounts', 'packages/accounts'].map((
 const fresh = () => Promise.all(kept.map((folder) => run('sh', [tool, '--check'], { cwd: folder })))
 
 // The modules are already in the format of `cinch fmt`, which is only available in Stage 3.
+// The history for the admin example, added by `maratus history` to a copy without it. The migrations
+// and the inputs have to be those of the example, in which only the permissions were changed.
+async function history() {
+  const folder = join(scratch, 'history')
+  const admin = join(here, '../examples/admin')
+  const migrations = ['migrations/sqlite/0005-history.sql', 'migrations/postgres/0005-history.sql']
+  const entries = 'src/admin/entries.cinch'
+  const old = (path) => ![...migrations, entries].some((one) => path.endsWith(one))
+  for (const part of ['migrations', 'src/admin', own]) cpSync(join(admin, part), join(folder, part), { recursive: true, filter: old })
+  const manifest = readFileSync(join(admin, 'package.toml'), 'utf8')
+  writeFileSync(join(folder, 'package.toml'), manifest.replaceAll('path = "../..', `path = "${join(here, '..')}`))
+  const add = (...words) => run(command, ['history', ...words], { cwd: folder })
+  const text = (path, project = folder) => readFileSync(join(project, path), 'utf8')
+  const files = () => readdirSync(folder, { recursive: true }).filter((path) => /\.(sql|cinch)$/.test(path)).map((path) => [path, text(path)])
+
+  // Nothing is written if there's an error.
+  const before = files()
+  const number = [join(folder, 'migrations/sqlite/0004-registration.sql'), join(folder, 'migrations/sqlite/registration.sql')]
+  const wrong = [
+    [[], /The table with the accounts is required, as in `maratus history account`/],
+    [['account', 'person'], /The table with the accounts is required/],
+    [['people'], /0005-history\.sql.*people/],
+  ]
+  for (const [words, message] of wrong) await assert.rejects(add(...words), (error) => message.test(error.stderr))
+  writeFileSync(join(folder, entries), '-- Our own\n')
+  await assert.rejects(add('account'), /src\/admin\/entries\.cinch already exists, and isn't overwritten/)
+  rmSync(join(folder, entries))
+  renameSync(...number)
+  await assert.rejects(add('account'), /sqlite\/registration\.sql: the name has no number at the start/)
+  renameSync(...number.reverse())
+  assert.deepEqual(files(), before)
+
+  const { stdout } = await add('account')
+  assert.match(stdout, /migrations\/sqlite\/0005-history\.sql, migrations\/postgres\/0005-history\.sql: the table for the history[^]*src\/admin\/entries\.cinch: the resource[^]*`sections` in src\/admin\/resources\.cinch:\s+import admin\/entries \(entries\)/)
+  for (const path of migrations) assert.equal(text(path), text(path, admin))
+  assert.match(text(entries), /^import admin\/rights \(Actor\)$/m)
+  assert.match(text(entries), /^ {2}, seen = nobody$/m)
+  const inputs = (module) => module.slice(module.indexOf('  , inputs ='))
+  assert.equal(inputs(text(entries)), inputs(text(entries, admin)))
+  assert.equal(text('src/admin/schema.cinch'), text('src/admin/schema.cinch', admin))
+  await assert.rejects(add('account'), /0005-history\.sql: there's already a table history/)
+  return [join(folder, entries)]
+}
+
 async function layout() {
   const files = [...[base, ...kept].map((project) => join(project, made)), ...(await written)]
   const cinch = join(process.env.CINCH_HOME, 'build/bootstrap/stage3/cinch')
@@ -363,7 +407,7 @@ async function layout() {
 try {
   const waiting = cases.flatMap((one, number) => [one[3] ?? Object.keys(projects)].flat()
     .map((project) => [project, one, number]))
-  const count = waiting.length + 8
+  const count = waiting.length + 9
   const wrong = []
   await sums()
   const worker = async () => {
@@ -376,7 +420,7 @@ try {
     wrong.push(`${one.name}: ${error.message}`)
     return []
   })
-  written = alone(resources)
+  written = Promise.all([alone(resources), alone(history)]).then((all) => all.flat())
   await Promise.all([...Array.from({ length: 6 }, worker), written, alone(fresh), alone(places), alone(changes), alone(commands), alone(library), alone(layout), alone(servers)])
   for (const one of wrong) console.error(one)
   console.log(`${count - wrong.length} of ${count} cases passed`)

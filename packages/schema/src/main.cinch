@@ -7,10 +7,11 @@
 -- another schema.cinch below src if that was generated before.
 --
 -- With `resource TABLE NAME`, as in `maratus resource`, the first version of a resource for one of
--- the tables is written to src/NAME.cinch.
+-- the tables is written to src/NAME.cinch. With `history TABLE`, as in `maratus history`, a table for
+-- recorded actions is added in a new migration, and the resource for it in src/entries.cinch.
 import algebra/semigroup
 import data/bytes as bytes
-import data/list (concat, length-nat)
+import data/list (concat, find-map, length-nat)
 import data/string as string
 import effect/env as env
 import effect/stm (STM)
@@ -26,7 +27,8 @@ import maratus/terminal (
 import maratus/words (without-end)
 
 import schema/facts (Facts, Table)
-import schema/module (is-from, is-made, module-of, same-options, value-of)
+import schema/history (Person, entries-for, next-migration, on-postgres, on-sqlite, person-in)
+import schema/module (is-from, is-made, module-of, same-options, tag, value-of)
 import schema/postgres as postgres
 import schema/resource (First, resource-for)
 import schema/sqlite as sqlite
@@ -41,6 +43,12 @@ main = do
     "resource" : rest -> do
       asked <- understood [] rest
       declare asked.plain
+    "history" : rest | elem "--help" rest -> do
+      say help-for-history
+      0
+    "history" : rest -> do
+      asked <- understood [] rest
+      record asked.plain
     _ | elem "--help" words -> do
       say help
       0
@@ -73,19 +81,30 @@ help-for-resource = """
   /books. Change the file as you like. It's never overwritten by this command.
   """
 
+help-for-history: String
+help-for-history = """
+  maratus history TABLE
+
+  Record who changed what and when. TABLE is the one with the accounts, such as `account`.
+  This command writes a migration with the table `history`, and src/entries.cinch with the
+  resource for it and the function `recorded`. All actions are recorded for a resource to
+  which this function is applied. Change both files as you like.
+  """
+
 update: Words -> [IO] Int
 update asked = case asked.plain of
   word : _ -> do
     complain ("\"" <> word <> "\" isn't expected here. The options are --check and --if-changed")
     misused
-  [] -> with-module (has "if-changed" asked) (\wanted -> finish (has "check" asked) wanted)
+  [] -> do
+    source <- sources
+    with-module source (has "if-changed" asked) (\wanted -> finish (has "check" asked) wanted)
 
 -- | Pass the generated module of the project in the current folder to a function. If the SQL hasn't
 -- changed and `only-changed` is true, the function isn't called.
-with-module: (only-changed: Bool) -> (Made -> [IO] Int) -> [IO] Int
-with-module only-changed use = do
+with-module: Sources -> (only-changed: Bool) -> (Made -> [IO] Int) -> [IO] Int
+with-module source only-changed use = do
   found <- output
-  source <- sources
   server <- env/lookup "POSTGRES_SOCKET"
   case found of
     Err problems -> failed problems
@@ -103,7 +122,9 @@ with-module only-changed use = do
 -- | Write the first version of a resource, beside the module with the tables.
 declare: List String -> [IO] Int
 declare words = case words of
-  [table, name] -> with-module False (\wanted -> write-resource table name wanted)
+  [table, name] -> do
+    source <- sources
+    with-module source False (\wanted -> write-resource table name wanted)
   _ -> do
     complain "A table and a name for its pages are required, as in `maratus resource book books`"
     misused
@@ -111,12 +132,10 @@ declare words = case words of
 write-resource: (table: String) -> (name: String) -> Made -> [IO] Int
 write-resource table name tables-in = do
   let
-    folder = maybe "" identity (without-end "schema.cinch" tables-in.name)
-    path = folder <> name <> ".cinch"
-    schema = maybe "schema" identity (without-end ".cinch" (string/slice tables-in.name 4 (string/length tables-in.name)))
+    path = beside tables-in name
+    schema = module-name tables-in
   there <- exists path
-  all <- below "src"
-  modules <- each (read-in "src") (filter (scan/string-ends-with ".cinch") (map (\one -> one.name) all))
+  modules <- all-modules
   case resource-for name schema tables-in.tables table of
     Err one -> failed [one]
     Ok _ | there -> failed [problem "" 0 (path <> " already exists, and isn't overwritten")]
@@ -139,17 +158,92 @@ next-steps schema first tables-in modules =
   let
     folder = maybe "" identity (without-end "schema" schema)
     import-it = "  import " <> folder <> first.name <> " (" <> first.value <> ")\n"
-    has-list = \(_, text) -> any (scan/string-starts-with "sections =") (scan/string-lines text)
     is-missing = \parent -> not (any (\(path, text) -> path /= tables-in.name && scan/string-contains (value-of parent <> "-table") text) modules)
     missing = filter is-missing first.parents
     for-parents = map (\parent -> "\n\nIt refers to the table " <> parent <> ", for which there has to be a resource as well:\n\n  maratus resource " <> parent <> " NAME") missing
-  in (case find has-list modules of
+  in (case find has-sections modules of
     Some (path, _) -> "Add it to `sections` in " <> path <> ":\n\n" <> import-it <> "\n  section " <> first.value
     None -> "Add its pages to the module with your routes:\n\n"
       <> "  import maratus/resource (Section, section)\n  import maratus/resource/pages (anybody, head, menu, pages)\n" <> import-it
       <> "\n  sections: List (Section Unit)\n  sections = [section " <> first.value <> "]\n"
       <> "\nThen call `pages` for all addresses that you don't match yourself, and add `head` to the layout.\nThere is a complete example in the guide on resources:\nhttps://github.com/benswift/maratus/blob/main/guides/resources.md")
     <> string/concat-all for-parents
+
+-- | Write the migration with the table for the history, and the resource for it.
+record: List String -> [IO] Int
+record words = case words of
+  [people] -> do
+    source <- sources
+    let added = do
+          for-sqlite <-? next-migration on-sqlite people source.for-sqlite
+          for-postgres <-? next-migration on-postgres people source.for-postgres
+          Ok (for-sqlite, for-postgres)
+    case added of
+      Err one -> failed [one]
+      Ok (for-sqlite, for-postgres) ->
+        let after = with-checksum (append source.for-sqlite for-sqlite) (append source.for-postgres for-postgres) source.statements
+        in with-module after False (\wanted -> write-history people (append for-sqlite for-postgres) wanted)
+  _ -> do
+    complain "The table with the accounts is required, as in `maratus history account`"
+    misused
+
+write-history: (people: String) -> (migrations: List (String, String)) -> Made -> [IO] Int
+write-history people migrations tables-in = do
+  let
+    path = beside tables-in "entries"
+    schema = module-name tables-in
+  there <- exists path
+  modules <- all-modules
+  let person = maybe (Person { called = tag people, from = schema }) identity (find-map (\(_, text) -> person-in text) modules)
+  saved <- (if there then Err (problem "" 0 (path <> " already exists, and isn't overwritten"))
+    else all-saved (append migrations [(path, entries-for schema people person)]))
+  case saved of
+    Err one -> failed [one]
+    Ok _ -> do
+      updated <- finish False tables-in
+      if updated /= 0 then updated else do
+        say (history-steps path (map (\(name, _) -> name) migrations) tables-in modules)
+        0
+
+-- | Write all files: the path and the text of each.
+all-saved: List (String, String) -> [IO] Result Problem Unit
+all-saved files = case files of
+  [] -> Ok ()
+  (path, text) : rest -> do
+    saved <- write path (string/to-bytes text)
+    case saved of
+      Err why -> Err (problem path 0 why)
+      Ok _ -> all-saved rest
+
+history-steps: (path: String) -> (migrations: List String) -> Made -> List (String, String) -> String
+history-steps path migrations tables-in modules =
+  let
+    name = maybe path identity (without-end "schema" (module-name tables-in)) <> "entries"
+    place = maybe "the list of sections" (\(file, _) -> "`sections` in " <> file) (find has-sections modules)
+  in string/concat-all
+    [scan/join ", " migrations, ": the table for the history\n", path, ": the resource for it. Edit it as you like.\n"
+    , "Nobody can see the history until you change `seen` there.\n\n"
+    , "Add it to ", place, ":\n\n  import ", name, " (entries)\n\n  section entries\n\n"
+    , "Then apply `recorded` to each resource whose actions should be recorded, such as:\n\n"
+    , "  import ", name, " (recorded)\n\n  books = recorded (Resource { … })"
+    ]
+
+has-sections: (String, String) -> Bool
+has-sections (_, text) = any (scan/string-starts-with "sections =") (scan/string-lines text)
+
+-- | The path of a module in the same folder as the one with the tables.
+beside: Made -> (name: String) -> String
+beside tables-in name = string/concat-all [maybe "" identity (without-end "schema.cinch" tables-in.name), name, ".cinch"]
+
+-- | The name for the import of the generated module, such as `admin/schema`.
+module-name: Made -> String
+module-name tables-in = maybe "schema" identity (without-end ".cinch" (string/slice tables-in.name 4 (string/length tables-in.name)))
+
+-- | The paths and the texts of all modules of the project.
+all-modules: [IO] List (String, String)
+all-modules = do
+  all <- below "src"
+  each (read-in "src") (filter (scan/string-ends-with ".cinch") (map (\one -> one.name) all))
 
 failed: List Problem -> [IO] Int
 failed problems = do
@@ -174,11 +268,14 @@ sources = do
   for-sqlite <- scripts "migrations/sqlite"
   for-postgres <- scripts "migrations/postgres"
   stated <- read-text "statements.sql"
+  with-checksum for-sqlite for-postgres (maybe "" identity stated)
+
+with-checksum: (for-sqlite: List (String, String)) -> (for-postgres: List (String, String)) -> (statements: String) -> Sources
+with-checksum for-sqlite for-postgres statements =
   let
-    statements = maybe "" identity stated
     parts = concat [[form], concat-map (\(name, text) -> [name, text]) (append for-sqlite for-postgres), [statements]]
     digest = bytes/sha256-bytes (string/to-bytes (scan/join "\u{0}" parts))
-  Sources { for-sqlite, for-postgres, statements, checksum = string/slice-bytes (hex/encode digest) 0 16 }
+  in Sources { for-sqlite, for-postgres, statements, checksum = string/slice-bytes (hex/encode digest) 0 16 }
 
 -- | The version of the format of the module. Increase it after a change, so that the modules in all
 -- projects are generated again.

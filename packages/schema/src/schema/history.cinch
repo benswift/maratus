@@ -1,0 +1,134 @@
+-- The files that are written by `maratus history`: the migration with the table for the recorded
+-- actions, and the module with the resource for it.
+import algebra/semigroup
+import data/list (find-map, last, replicate, sort, sort-by)
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+
+import maratus/problem (Problem, problem)
+import maratus/words (after, after-last, before, natural-number, without-end, without-start)
+
+import checker/names (field-name)
+import schema/module (listed)
+import schema/resource (imported)
+
+export Types, on-sqlite, on-postgres, next-migration, entries-for
+export Person (..), person-in
+
+-- Migrations
+
+-- | The types of the columns, which are different in both databases.
+data Types = { key: String, whole: String, text: String, moment: String, end: String }
+
+on-sqlite: Types
+on-sqlite = Types
+  { key = "INTEGER PRIMARY KEY AUTOINCREMENT", whole = "INTEGER", text = "TEXT", moment = "INTEGER", end = ") STRICT;" }
+
+on-postgres: Types
+on-postgres = Types
+  { key = "bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY", whole = "bigint", text = "text", moment = "timestamptz", end = ");" }
+
+-- | The migration after the given ones, or nothing if there are none for this database. The first
+-- part of each is the path. The name starts with the next number, as in 0003-history.sql after
+-- 0002-lunch.sql. `people` is the table with the accounts.
+next-migration: Types -> (people: String) -> List (String, String) -> Result Problem (List (String, String))
+next-migration types people files = case (last files, find (\(_, text) -> scan/string-contains "CREATE TABLE history (" text) files) of
+  (_, Some (path, _)) -> Err (problem path 0 "there's already a table history")
+  (None, _) -> Ok []
+  (Some (path, _), _) ->
+    let
+      name = after-last "/" path
+      folder = maybe "" identity (without-end name path)
+      digits = maybe "" identity (head (scan/string-split-on "-" name))
+    in case natural-number digits of
+      None -> Err (problem path 0 "the name has no number at the start, such as 0001-, so there's no name for the next migration")
+      Some number ->
+        let
+          next = string/from-nat (number + 1)
+          zeros = string/pack (replicate (nat/saturating-sub (string/length digits) (string/length next)) '0')
+        in Ok [(string/concat-all [folder, zeros, next, "-history.sql"], history-table types people)]
+
+history-table: Types -> (people: String) -> String
+history-table types people = scan/join "\n"
+  ["-- The history: who performed which action on a row of another table, and when. The entries are added"
+  , "-- in the transaction of the action."
+  , ""
+  , "CREATE TABLE history ("
+  , "    id " <> types.key <> ","
+  , "    version " <> types.whole <> " NOT NULL DEFAULT 1,"
+  , "    -- The name of the resource, and the ID of the row, which may have been deleted since"
+  , "    resource " <> types.text <> " NOT NULL,"
+  , "    row_id " <> types.whole <> " NOT NULL,"
+  , "    -- The title of the row at that time"
+  , "    title " <> types.text <> " NOT NULL,"
+  , "    action " <> types.text <> " NOT NULL,"
+  , "    -- The values before and after the action, as JSON"
+  , "    changes " <> types.text <> " NOT NULL,"
+  , string/concat-all ["    ", people, "_id ", types.whole, " REFERENCES ", people, " (id) ON DELETE SET NULL,"]
+  , "    changed_at " <> types.moment <> " NOT NULL"
+  , types.end
+  , ""
+  , "CREATE INDEX history_resource_row_id_idx ON history (resource, row_id);"
+  , string/concat-all ["CREATE INDEX history_", people, "_id_idx ON history (", people, "_id);"]
+  , "CREATE INDEX history_changed_at_idx ON history (changed_at);"
+  , ""
+  ]
+
+-- The resource
+
+-- | The type of the person who performs an action, and the module from which it's imported.
+data Person = { called: String, from: String }
+
+-- | The type in the definition of `sections` in a module, such as `Member` in
+-- `sections: List (Section Member)`. There's no result if the type is defined in the same module,
+-- because that module and the one with the history would import each other.
+person-in: (text: String) -> Option Person
+person-in text = do
+  called <-? find-map (\line -> do
+    rest <-? without-start "sections: List (Section " line
+    without-end ")" rest) (scan/string-lines text)
+  from <-? find-map (\(from, names) -> if elem called names then Some from else None) (imports-in text)
+  Some (Person { called, from })
+
+-- | The modules with a list of names in the imports, and these names.
+imports-in: (text: String) -> List (String, List String)
+imports-in text = filter-map (\one -> case scan/string-words one of
+  from : first : _ | scan/string-starts-with "(" first ->
+    map (\names -> (from, map scan/string-strip (scan/string-split-on "," (before ")" names)))) (after "(" one)
+  _ -> None) (scan/string-split-on "\nimport " ("\n" <> text))
+
+-- | The module with the resource for the history. `schema` is the generated module with the tables,
+-- and `people` is the table with the accounts.
+entries-for: (schema: String) -> (people: String) -> Person -> String
+entries-for schema people person =
+  let
+    by = "history." <> field-name (people <> "_id")
+    tables = ["History", "history", "history-table"]
+    imports = if person.from == schema then [(schema, person.called : tables)] else [(schema, tables), (person.from, [person.called])]
+  in scan/join "\n" (concat-map identity
+    [["-- The history: who performed which action, and when. Entries are added by the resources with"
+      , "-- `recorded`."]
+    , imported "maratus/resource" ["Actions", "Differences", "Resource", "Sections", "falling", "filtered", "input", "listed", "nobody", "resource", "shaped"]
+    , ["import maratus/resource/history (with-history)", ""]
+    , concat-map (\(from, names) -> imported from (sort names)) (sort-by (comparing (\(from, _) -> from)) imports)
+    , ["", "export entries, recorded", ""]
+    , ["-- | Nobody can see the history until you change `seen`. Whoever can see an entry can also see the"
+      , "-- values in it."]
+    , [string/concat-all ["entries: Resource ", person.called, " History"], "entries = Resource"]
+    , ["  { ..resource \"history\" history-table history.title", "  , seen = nobody"]
+    , listed "  , inputs ="
+        ["input \"Title\" history.title"
+        , "input \"Kind\" history.resource |> shaped Sections |> listed |> filtered"
+        , "input \"ID\" history.row-id"
+        , "input \"Action\" history.action |> shaped Actions |> listed |> filtered"
+        , string/concat-all ["input \"By\" ", by, " |> listed |> filtered"]
+        , "input \"When\" history.changed-at |> listed |> falling"
+        , "input \"Changes\" history.changes |> shaped Differences"
+        ]
+    , ["  }", ""]
+    , ["-- | A resource for which all actions are recorded."]
+    , [string/concat-all ["recorded: Resource ", person.called, " r -> Resource ", person.called, " r"]]
+    , [string/concat-all ["recorded = with-history entries ", by, " (\\me -> Some me.id)"]]
+    , [""]
+    ])
