@@ -32,17 +32,19 @@ import maratus/theme (shown-number)
 import maratus/times (from-utc, utc)
 import maratus/words (replace, whole-number, with-article)
 import maratus/yaml as yaml
-import maratus/yaml (Fraction, Whole, Words)
+import maratus/yaml (Fraction, Items, Value, Whole, Words)
 
 main: [IO, STM] Int
 main = do
   videos <- components
   values <- each in-yaml scalars
   dates <- read-twice
+  sizes <- repeated
   suite (append
     [ ("a component in Markdown", videos)
     , ("numbers in YAML", values)
     , ("errors in YAML", [dates])
+    , ("repeated values in YAML", sizes)
     , ("values made of constants", in-place (length-nat values))
     ]
     tests)
@@ -236,6 +238,25 @@ read-twice = do
       , "3 there's no field \"sart\" here. The fields are end, start"
       ] "\n")
     (string/join errors "\n")
+
+-- | The number of values isn't limited, but that of the characters in repeated ones is.
+repeated: [IO] List Check
+repeated = do
+  let
+    long = string/repeat 20000 "a"
+    counted = \found -> case found of
+      Ok (Value { content = Items items, .. }) -> nat-to-string (length-nat items)
+      Ok _ -> "something else"
+      Err mistake -> mistake.what
+  many <- yaml/read 1 (string/concat-all ["[", string/repeat 600000 "a, ", "]"])
+  few <- yaml/read 1 (string/concat-all ["[&a \"", long, "\"", string/repeat 40 ", *a", "]"])
+  more <- yaml/read 1 (string/concat-all ["[&a \"", long, "\"", string/repeat 60 ", *a", "]"])
+  names <- yaml/read 1 (string/concat-all ["[&a {", string/repeat 1000 "a", ": 1}", string/repeat 1200 ", *a", "]"])
+  [ assert-eq "many short ones" "600000" (counted many)
+  , assert-eq "a few references" "41" (counted few)
+  , assert-eq "too many references" "this is too large after its aliases have been expanded" (counted more)
+  , assert-eq "the same for the name of a field" "this is too large after its aliases have been expanded" (counted names)
+  ]
 
 in-yaml: (String, String) -> [IO] Check
 in-yaml (text, wanted) = do

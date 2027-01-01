@@ -59,16 +59,16 @@ read first-line source = do
   set-encoding parser 1
   found <- with-alive input (do
     set-input parser (bytes-data input) (bytes/len-i64 input)
-    only-document first-line parser)
+    only-document first-line source parser)
   end-parser parser
   free parser
   found
 
-only-document: Nat -> (parser: I64) -> [IO] Result Mistake Value
-only-document first-line parser = do
+only-document: Nat -> (source: String) -> (parser: I64) -> [IO] Result Mistake Value
+only-document first-line source parser = do
   found <-? next-document first-line parser (\document root ->
     if root == 0 then Ok (Value { line = first-line, content = Nothing }) else do
-      (whole, _) <-? value (Walk { first-line, document, depth = 0 }) root 1
+      (whole, _) <-? value (Walk { first-line, document, most = 1000000 + 2 * string/byte-length source, depth = 0 }) root 1
       Ok whole)
   _ <-? next-document first-line parser (\_ root ->
     if root == 0 then Ok () else wrong first-line root "there's a second document here")
@@ -130,15 +130,16 @@ wrong first-line node what = do
 count: I64 -> Nat
 count number = maybe 0 identity (nat/checked-from-i64 number)
 
--- | The current document, and the nesting depth in it.
-data Walk = { first-line: Nat, document: I64, depth: Nat }
+-- | The current document, the largest possible size of its values, and the nesting depth in it.
+data Walk = { first-line: Nat, document: I64, most: Nat, depth: Nat }
 
--- | The value of a node, and the total number of values so far. For an alias, all values that it
--- refers to are counted, because a short text can represent a huge number of them.
+-- | The value of a node, and the size of all values so far, which is their number and the bytes of
+-- their text. For an alias, everything that it refers to is counted, because a short document can
+-- represent a huge one. Without aliases, the size is less than twice that of the document.
 value: Walk -> (node: I64) -> (seen: Nat) -> [IO] Result Mistake (Value, Nat)
 value walk node seen =
   if walk.depth > 100 then wrong walk.first-line node "this is nested too deeply"
-  else if seen > 1000000 then wrong walk.first-line node "this is too large after its aliases have been expanded"
+  else if seen > walk.most then wrong walk.first-line node "this is too large after its aliases have been expanded"
   else do
     kind <- int-at node 0
     line <- word-at node 56
@@ -146,8 +147,9 @@ value walk node seen =
     let inside = Walk { ..walk, depth = walk.depth + 1 }
     (content, after) <-? (case kind of
       1 -> do
-        content <- scalar node start
-        Ok (content, seen)
+        words <- text-of node start
+        content <- scalar node words
+        Ok (content, seen + string/byte-length words)
       2 -> do
         end <- word-at node 32
         items inside start end seen []
@@ -180,7 +182,7 @@ fields walk at end seen names found =
       else if is-some (table/lookup name names) then wrong walk.first-line key "there are two fields with this name"
       else do
         node <- node-at walk at 4
-        (one, after) <-? value walk node (seen + 1)
+        (one, after) <-? value walk node (seen + 1 + string/byte-length name)
         fields walk (wrapping-add-i64 at 8) end after (table/insert name () names) (Field { name, value = one } : found)
 
 node-at: Walk -> (address: I64) -> (offset: I64) -> [IO] I64
@@ -195,9 +197,8 @@ text-of node start = do
   maybe "" identity (string/from-bytes raw)
 
 -- | Only a plain scalar without a tag can be something other than a string.
-scalar: (node: I64) -> (start: I64) -> [IO] Content
-scalar node start = do
-  words <- text-of node start
+scalar: (node: I64) -> String -> [IO] Content
+scalar node words = do
   style <- int-at node 32
   if style /= 1 then Words words else do
     tag <- word-at node 8
