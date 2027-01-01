@@ -1,0 +1,39 @@
+-- The current time, and the current day in the time zone of the server.
+import data/time/date (Date, date)
+import data/time/date as date
+import data/time/timestamp (Timestamp, epoch, from-unix-micros, to-unix-seconds)
+import effect/clock (wall-ns)
+
+import maratus/memory (free, int-at, set-word, zeroed)
+
+export now, today, day-of
+
+foreign import ccall "tzset" read-zone: Unit -> [IO] Unit
+foreign import ccall "localtime_r" to-local: (time: I64) -> (parts: I64) -> [IO] I64
+
+-- | The current time in the precision of a column for timestamps, which is a microsecond.
+now: [IO] Timestamp
+now = do
+  nanos <- wall-ns
+  maybe epoch identity (from-unix-micros (maybe 0 identity (checked-u64-to-i64 (div-u64 nanos 1000))))
+
+-- | The current day in the time zone of the server. To set the time zone, use the environment
+-- variable `TZ`, as in `TZ=Australia/Sydney`.
+today: [IO] Date
+today = do
+  time <- now
+  day-of time
+
+-- | The day of a time in the time zone of the server.
+day-of: Timestamp -> [IO] Date
+day-of time = do
+  -- A `time_t` and a `struct tm`
+  place <- zeroed 64
+  set-word place 0 (to-unix-seconds time)
+  read-zone ()
+  to-local place (wrapping-add-i64 place 8)
+  day <- int-at place 20
+  month <- int-at place 24
+  year <- int-at place 28
+  free place
+  maybe date/min identity (date (wrapping-add-i64 year 1900) (wrapping-add-i64 month 1) day)

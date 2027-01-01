@@ -1,9 +1,10 @@
 -- Declarations of how tables are used in an application, in addition to their columns.
 --
--- A resource consists of inputs and actions. An input is a visible property of a row: a column, or
--- the rows of another table that belong to it. The declaration of an input contains the label, the
--- rules for valid values, and how the input is used in lists. The declaration of an action contains
--- the values that are set automatically, and who can perform it on which rows.
+-- A resource consists of inputs and actions. An input is a visible property of a row: a column, a
+-- calculated field, or the rows of another table that belong to it. The declaration of an input
+-- contains the label, the rules for valid values, and how the input is used in lists. The
+-- declaration of an action contains the values that are set automatically, and who can perform it on
+-- which rows.
 --
 -- The resources of an application are in one list, as in `sections = [section books, section loans]`.
 -- It's used for the addresses, the menu and the policies, and for finding the resource to which a
@@ -23,11 +24,11 @@ import text/time/iso as iso
 import maratus/data (Db, Failure, Id, Sees)
 import maratus/data/search (has-words)
 import maratus/data/sql (
-  Cell, Day, Days, Empty, Flag, Flags, Kind, Moment, Moments, Say, Sql, Texts, Whole, Wholes, Words
+  Cell, Day, Days, Empty, Flag, Flags, Moment, Moments, Say, Sql, Texts, Whole, Wholes, Words
 )
 import maratus/data/table (
-  Column, Condition, Everything, Field, Nothing, Only, Reach, Table, field, give, scoped, whole,
-  with-default, written
+  AnyField, Column, Condition, Everything, Field, Nothing, Only, Reach, Table, as-seen, field, give,
+  place, scoped, whole, with-default, written
 )
 import maratus/html (Html, html-frag)
 
@@ -40,7 +41,7 @@ export only-in, only-shown, listed, searched, rising, falling, filtered, tallied
 export Action (..), Does (..), add, edit, delete, adding, changing, removing, setting, recording,
   asking, also, telling, may-ever
 export Setting (..), Now (..), Happened (..), Addition (..)
-export Seen (..), Linked (..), Outcome (..), shown-text, ids-text
+export Seen (..), Linked (..), Outcome (..), value-in, shown-text, ids-text
 export Problem (..)
 
 -- Resources
@@ -67,7 +68,10 @@ data Resource actor r = {
   -- error message with the name of an input, or with an empty name if it's about the whole row.
   checks: List (Outcome r -> Option (String, String)),
   -- | Additional content for the page of a row.
-  more: actor -> r -> Html,
+  more: actor -> Seen r -> Html,
+  -- | The policies of all sections, for calculated fields. This is only known after `connected` in
+  -- `maratus/resource/declared`.
+  sees: actor -> Sees,
 }
 
 -- | A resource with the default for everything else: nobody can see the rows, and there are no
@@ -83,10 +87,10 @@ data Resource actor r = {
 --
 -- The columns `id` and `version` are required in the table. The version is incremented whenever a
 -- row is changed.
-resource: (name: String) -> Table r -> (title: Field r String) -> Resource actor r
+resource: (name: String) -> Table r -> (title: AnyField k r String) -> Resource actor r
 resource name table title = Resource
   { name, one = spaced table.name, many = option-label name, table, title = title.column, seen = nobody
-  , has-pages = True, inputs = [], actions = [], checks = [], more = \_ _ -> html-frag [] }
+  , has-pages = True, inputs = [], actions = [], checks = [], more = \_ _ -> html-frag [], sees = \_ _ _ -> none }
 
 -- | The action with this name.
 action-called: Resource actor r -> String -> Option (Action actor r)
@@ -124,38 +128,40 @@ data Target actor = {
   name: String,
   one: String,
   table: String,
-  title: String,
+  -- | The title of a row, of which `row` is the name in the statement.
+  title: actor -> (row: String) -> Sql,
   -- | Whether somebody can never see any of the rows.
   is-closed: actor -> Bool,
-  -- | The condition for the rows that somebody can see. `row` is the name of a row in the
-  -- statement.
+  -- | The condition for the rows that somebody can see.
   seen: actor -> (row: String) -> Sql,
   -- | The condition for the rows with these words in the title.
-  matching: (search: String) -> (row: String) -> Sql,
+  matching: actor -> (search: String) -> (row: String) -> Sql,
   has-pages: Bool,
 }
 
 -- | Convert a resource to a target for references to its rows.
 as-target: Resource actor r -> Target actor
-as-target about = Target
-  { name = about.name
-  , one = about.one
-  , table = about.table.name
-  , title = about.title.name
-  , is-closed = \actor -> (case about.seen actor of
-      Nothing -> True
-      _ -> False)
-  , seen = \actor row -> written (scoped (about.seen actor)) row
-  , matching = \search row -> written (has-words [about.title] search) row
-  , has-pages = about.has-pages
-  }
+as-target about =
+  let title = \actor -> as-seen (about.sees actor) about.title
+  in Target
+    { name = about.name
+    , one = about.one
+    , table = about.table.name
+    , title = \actor row -> place row (title actor)
+    , is-closed = \actor -> (case about.seen actor of
+        Nothing -> True
+        _ -> False)
+    , seen = \actor row -> written (scoped (about.seen actor)) row
+    , matching = \actor search row -> written (has-words [title actor] search) row
+    , has-pages = about.has-pages
+    }
 
 -- | A target of which only the table is known. Nobody can see its rows until it's replaced by the
 -- one for the section with this table.
 table-only: (table: String) -> Target actor
 table-only table = Target
-  { name = "", one = "", table, title = "id", is-closed = \_ -> True, seen = \_ _ -> none, matching = \_ _ -> none
-  , has-pages = False }
+  { name = "", one = "", table, title = \_ _ -> [Say "''"], is-closed = \_ -> True, seen = \_ _ -> none
+  , matching = \_ _ _ -> none, has-pages = False }
 
 -- | The condition for no row.
 none: Sql
@@ -194,13 +200,16 @@ data Input actor r = {
   uses: List Use,
   -- | For a reference or a link, the label of the list on the page of the other row.
   back: Option String,
+  -- | For a calculated field, the names of the resources whose actions can change the value. They're
+  -- only known after `connected` in `maratus/resource/declared`.
+  follows: List String,
   -- | Errors in the declaration of this input, which are part of the result of `gaps`.
   mistakes: List String,
 }
 
 -- | Where the values of an input are stored.
 data Source actor r
-  -- | In a column. The shape is the kind of field in a form.
+  -- | In a column, or computed from others. The shape is the kind of field in a form.
   | In (Column r) (Shape actor)
   -- | In another table.
   | Through (Link actor)
@@ -253,13 +262,15 @@ data Use
 -- | An input for a column. The kind of field depends on the type of the column. For a foreign key,
 -- people choose a row of the other table, for which there has to be a section. A value is required if
 -- the column can't be NULL, unless it's a boolean or a string without a list of possible values.
-input: (label: String) -> Field r a -> Input actor r
+--
+-- A calculated field is only displayed, and isn't in any form.
+input: (label: String) -> AnyField k r a -> Input actor r
 input label field = Input { ..plain field.column.name label (In field.column (shape-of field.column)), is-needed = must-have field.column }
 
 plain: (name: String) -> (label: String) -> Source actor r -> Input actor r
 plain name label source = Input
   { name, label, help = None, source, is-needed = False, starts = "", checks = [], explains = [], forms = None, uses = []
-  , back = None, mistakes = [] }
+  , back = None, follows = [], mistakes = [] }
 
 mistaken: (words: String) -> Input actor r -> Input actor r
 mistaken words one = { ..one, mistakes = append one.mistakes [words] }
@@ -285,7 +296,7 @@ spaced name = string/pack (map (\c -> if c == '-' || c == '_' then ' ' else c) (
 -- booleans and strings without options, where an empty string is also a value and a checkbox that
 -- isn't checked means no.
 must-have: Column r -> Bool
-must-have column = not column.is-optional && (case (column.kind, column.options) of
+must-have column = not column.is-computed && not column.is-optional && (case (column.kind, column.options) of
   (Texts, []) -> False
   (Flags, _) -> False
   _ -> True)
@@ -320,6 +331,7 @@ in-order place one = case one.source of
 -- by the input, because there is a link to the filtered list if not all rows are displayed.
 back-link: (label: String) -> Input actor r -> Input actor r
 back-link label one = case one.source of
+  In column (Refers _) | is-some column.calculation -> mistaken "is calculated, so there can't be a list on the page of the other row" one
   In _ (Refers _) -> filtered ({ ..one, back = Some label })
   Through link | link.through /= link.to.table -> filtered ({ ..one, back = Some label })
   _ -> mistaken "doesn't refer to another row, so there's no page for a list" one
@@ -339,18 +351,20 @@ starting starts one = { ..one, starts }
 -- | Use another kind of field than the default for the column, such as `Lines` for a long text.
 shaped: Shape actor -> Input actor r -> Input actor r
 shaped shape one = case one.source of
-  In column _ | suits shape column.kind -> { ..one, source = In column shape }
+  In column _ | suits shape column -> { ..one, source = In column shape }
   _ -> mistaken "can't have this kind of field" one
 
--- | Whether the values from this kind of field can be stored in a column of this type.
-suits: Shape actor -> Kind -> Bool
-suits shape kind = kind == (case shape of
-  Number -> Wholes
-  Refers _ -> Wholes
-  Tick -> Flags
-  Calendar -> Days
-  Clock -> Moments
-  _ -> Texts)
+-- | Whether the values from this kind of field can be stored in this column. A picture can't be
+-- calculated.
+suits: Shape actor -> Column r -> Bool
+suits shape column = case shape of
+  Number -> column.kind == Wholes
+  Refers _ -> column.kind == Wholes
+  Tick -> column.kind == Flags
+  Calendar -> column.kind == Days
+  Clock -> column.kind == Moments
+  Picture -> column.kind == Texts && not column.is-computed
+  _ -> column.kind == Texts
 
 -- | Set the labels of the possible strings in a column.
 labelled: List (String, String) -> Input actor r -> Input actor r
@@ -395,8 +409,8 @@ only-in actions one = { ..one, forms = Some actions }
 only-shown: Input actor r -> Input actor r
 only-shown = only-in []
 
--- | Display the input in the list, after the title. If it's a column, people can sort the list by
--- it.
+-- | Display the input in the list, after the title. People can sort the list by it, unless it's a
+-- link.
 listed: Input actor r -> Input actor r
 listed = used Listed
 
@@ -557,7 +571,8 @@ data Seen r = {
   id: Id r,
   version: I64,
   row: r,
-  -- | The values of the row by column, for pages that are generated from the inputs.
+  -- | The values of the row by column, for pages that are generated from the inputs, and those of
+  -- the calculated fields that are displayed.
   cells: List (String, Cell),
   title: String,
   -- | The titles of the rows that it refers to, by column, except for rows that this person can't
@@ -568,6 +583,12 @@ data Seen r = {
   -- | The rows of each link that this person can see.
   links: List (String, Linked),
 }
+
+-- | The value of a field in a row that was read, as in `value-in book.times-lent seen`. For a
+-- calculated field without an input in the resource, it's `None`. The value of a column is also in
+-- `seen.row`.
+value-in: AnyField k r a -> Seen r -> Option a
+value-in field seen = maybe None (\cell -> field.held.get cell) (lookup field.column.name seen.cells)
 
 -- | The first rows of a link, each with ID and title, and the number of all others.
 data Linked = { rows: List (I64, String), more: I64 }

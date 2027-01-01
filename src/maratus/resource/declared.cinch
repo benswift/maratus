@@ -13,13 +13,13 @@ import maratus/data (Id)
 import maratus/data/sql (
   Cell, Day, Days, Empty, Flag, Flags, Moment, Moments, Texts, Whole, Wholes, Words
 )
-import maratus/data/table (Column, Field, Given, Table, field, with-default)
+import maratus/data/table (Column, Field, Given, Table, field, restricted, with-default)
 import maratus/data/table as table
 import maratus/resource (
   Action, Adds, Calendar, Changes, Clock, Falling, Filtered, In, Input, Invalid, Lines, Link,
   Listed, Markdown, Options, Picture, Problem, Refers, Removes, Resource, Rising, Searched, Section,
   Seen, Shape, Stamped, Tallied, Target, Through, Tick, Unaccepted, Use, action-called, as-target,
-  ids-text, linked-by, only-shown, shown-text
+  ids-text, linked-by, only-shown, policies, shown-text
 )
 import maratus/times (from-utc, utc)
 import maratus/words (all-bytes, split, whole-number)
@@ -37,20 +37,35 @@ export gaps, gaps-in
 -- this isn't possible twice.
 connected: List (Section actor) -> Resource actor r -> Resource actor r
 connected sections about = Resource
-  { ..about, inputs = append (map (\one -> with-target sections one) about.inputs) (concat-map (\one -> back-links about one) sections) }
+  { ..about, sees = policies sections
+  , inputs = append (map (\one -> with-target sections one) about.inputs) (concat-map (\one -> back-links sections about one) sections) }
 
 -- | The input with the resource to which it refers. If there are several for the table, it's the
 -- first one.
 with-target: List (Section actor) -> Input actor r -> Input actor r
 with-target sections one = case one.source of
-  In column (Refers to) -> Input { ..one, source = In column (Refers (target-in sections to)) }
+  In column shape -> Input
+    { ..one, follows = maybe [] (\its -> changing sections its.tables) column.calculation
+    , source = In column (case shape of
+        Refers to -> Refers (target-in sections to)
+        _ -> shape) }
   Through link -> Input
     { ..one, source = Through (Link { ..link, to = target-in sections link.to, by = find-map (\other -> other-side link other) sections }) }
-  _ -> one
 
 target-in: List (Section actor) -> Target actor -> Target actor
 target-in sections to = maybe to identity (find-map (\one -> case one of
-  Section about -> if about.table.name == to.table then Some (as-target about) else None) sections)
+  Section about -> if about.table.name == to.table then Some (target sections about) else None) sections)
+
+-- | The resource as a target, with the policies of these sections for a calculated title.
+target: List (Section actor) -> Resource actor r -> Target actor
+target sections about = as-target (Resource { ..about, sees = policies sections })
+
+-- | The names of the resources with an action that can change rows in one of these tables.
+changing: List (Section actor) -> (tables: List String) -> List String
+changing sections tables = filter-map (\one -> case one of
+  Section about ->
+    if elem about.table.name tables || any (\(_, link) -> elem link.through tables) (links-in about.inputs) then Some about.name
+      else None) sections
 
 -- | The input for the same link in the other resource, if the list there can be filtered by it.
 other-side: Link actor -> Section actor -> Option String
@@ -60,19 +75,21 @@ other-side link one = case one of
 
 is-other-side: Link actor -> Input actor r -> Bool
 is-other-side link one = case one.source of
-  In column (Refers _) -> link.through == link.to.table && link.mine == column.name
+  In column (Refers _) -> link.through == link.to.table && link.mine == column.name && is-none column.calculation
   Through other -> link.through == other.through && link.mine == other.theirs && link.theirs == other.mine
   _ -> False
 
 -- | The lists for the pages of a resource that are declared with `back-link` in this section.
-back-links: Resource actor r -> Section actor -> List (Input actor r)
-back-links about one = case one of
-  Section other -> filter-map (\input -> case (input.back, input.source) of
-    (Some label, In column (Refers to)) | to.table == about.table.name -> Some (back-list label
-      (Link { through = other.table.name, mine = column.name, theirs = "id", place = None, to = as-target other, by = Some input.name }))
-    (Some label, Through link) | link.to.table == about.table.name -> Some (back-list label
-      (Link { through = link.through, mine = link.theirs, theirs = link.mine, place = None, to = as-target other, by = Some input.name }))
-    _ -> None) other.inputs
+back-links: List (Section actor) -> Resource actor r -> Section actor -> List (Input actor r)
+back-links sections about one = case one of
+  Section other ->
+    let to-other = target sections other
+    in filter-map (\input -> case (input.back, input.source) of
+      (Some label, In column (Refers to)) | to.table == about.table.name -> Some (back-list label
+        (Link { through = other.table.name, mine = column.name, theirs = "id", place = None, to = to-other, by = Some input.name }))
+      (Some label, Through link) | link.to.table == about.table.name -> Some (back-list label
+        (Link { through = link.through, mine = link.theirs, theirs = link.mine, place = None, to = to-other, by = Some input.name }))
+      _ -> None) other.inputs
 
 -- | The name is the label in lower case with dashes, such as `talks-and-events`.
 back-list: (label: String) -> Link actor -> Input actor r
@@ -104,6 +121,7 @@ label-of about name = maybe name (\one -> one.label) (input-called about name)
 -- | The inputs of an action.
 inputs-of: Resource actor r -> Action actor r -> List (Input actor r)
 inputs-of about doing = filter (\one -> case (one.forms, one.source) of
+  (_, In column _) | column.is-computed -> False
   (Some names, _) -> elem doing.name names
   (_, In _ Picture) -> False
   (_, Through link) -> is-usual doing && link.through /= link.to.table
@@ -315,7 +333,7 @@ gaps-in sections about =
       , twice "inputs" (map (\one -> one.name) about.inputs)
       , filter-map (\name -> if elem name columns then None else Some (string/concat-all ["the table ", about.table.name, " has no column ", name])) ["id", "version"]
       , (if is-some (title-input about) then [] else [string/concat-all ["there's no input for the title, ", about.title.name]])
-      , concat-map (\one -> input-gaps about one) about.inputs
+      , concat-map (\one -> input-gaps sections about one) about.inputs
       , concat-map (\one -> action-gaps about one) about.actions
       ]
   in map (\one -> string/concat-all [about.name, ": ", one]) found
@@ -330,12 +348,14 @@ repeated names = case names of
 reserved-names: List String
 reserved-names = ["q", "sort", "page", "did"]
 
-input-gaps: Resource actor r -> Input actor r -> List String
-input-gaps about one =
+input-gaps: List (Section actor) -> Resource actor r -> Input actor r -> List String
+input-gaps sections about one =
   let
+    columns = columns-in [one]
     is-filter = can-narrow one
-    is-link = is-empty (columns-in [one])
-    is-text = any (\column -> column.kind == Texts) (columns-in [one])
+    is-link = is-empty columns
+    is-text = any (\column -> column.kind == Texts) columns
+    is-computed = any (\column -> column.is-computed) columns
     has-options = (case one.source of
       In _ (Options _) -> True
       _ -> False)
@@ -346,7 +366,12 @@ input-gaps about one =
       , (is-used Searched one && not is-text, "isn't a text, so it can't be searched")
       , (is-link && (is-used Rising one || is-used Falling one), "is a link, so a list can't be sorted by it")
       , (is-link && not (is-empty one.checks), "is a link, so there's no text to check")
+      , (is-computed && (one.is-needed || not (is-empty one.checks)), "is calculated, so there's no value to check")
+      , (is-computed && not (is-empty (maybe [] identity one.forms)), "is calculated, so it can't be in a form")
       ]
+    is-for = \table other -> (case other of
+      Section its -> its.table.name == table)
+    without-section = filter (\table -> not (any (\other -> is-for table other) sections)) (concat-map restricted columns)
     actions = filter (\name -> is-none (action-called about name)) (maybe [] identity one.forms)
     constraints = filter (\name -> is-none (lookup name about.table.rules)) (map (\(name, _) -> name) one.explains)
   in map (\words -> string/concat-all [one.name, " ", words]) (concat-map identity
@@ -355,6 +380,7 @@ input-gaps about one =
         Some to | to.name == "" -> [string/concat-all ["refers to the table ", to.table, ", but there's no section for it"]]
         _ -> [])
     , filter-map (\(is-wrong, words) -> if is-wrong then Some words else None) rules
+    , map (\table -> string/concat-all ["depends on the rows of the table ", table, " that somebody can see, but there's no section for it"]) without-section
     , map (\name -> string/concat "is in the form of an action that doesn't exist: " name) actions
     , map (\name -> string/concat-all ["has a message for the constraint ", name, ", which doesn't exist. The constraints of the table are ", scan/join ", " (map (\(there, _) -> there) about.table.rules)]) constraints
     ])

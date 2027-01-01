@@ -33,6 +33,11 @@ fi
 # Modules with compile-time rules aren't supported in a package, nor are functions with a parameter
 # that is a function for any region. The library's `effect/net` can't be used there either. These
 # modules are compiled with each program that uses them.
+#
+# The compiler looks for the modules that a file depends on before the file is parsed. A line that
+# starts with `query` and a name is taken for the declaration of a relation there, which depends on
+# further modules that aren't supported in a package. In src, don't write such a line in a file that
+# has no function with the name `query`.
 apart=' maratus/data/open maratus/data/postgres maratus/data/sqlite maratus/testing/postgres maratus/testing/sqlite '
 apart="$apart maratus/accounts/fetch maratus/accounts/atproto "
 apart="$apart meta/ast meta/compiler meta/derive meta/derive/eq "

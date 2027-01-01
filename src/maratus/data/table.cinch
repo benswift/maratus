@@ -7,7 +7,8 @@
 --   as in `Id Person` and `Table Person`. If there's already a type with this name in Cinch or in the
 --   imports of the module, another name is used: that of a table `option` is `OptionTable`
 -- - the record `person`, with the declaration of each column, as in
---   `person.joined-on: Field Person (Option Date)`
+--   `person.joined-on: Field Person (Option Date)`, and of each calculated field, as in
+--   `person.full-name: Calculated Person String`
 -- - `person-table`
 -- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type `PersonState` and
 --   the record `person-state`, as in `person-state.draft: OneOf PersonState`
@@ -18,6 +19,7 @@
 import category/applicative (Applicative, lift-a2)
 import category/functor (Functor)
 import category/traversable (traverse)
+import data/list (nub)
 import data/string as string
 import data/time/date (Date)
 import data/time/timestamp (Timestamp)
@@ -26,15 +28,16 @@ import effect/stm (STM)
 import relation/eq (Eq)
 
 import maratus/data/sql (
-  Cell, Day, Days, Db, Empty, Flag, Flags, Kind, Moment, Moments, Put, Say, Sql, Texts, Whole,
+  Cell, Day, Days, Db, Empty, Flag, Flags, Kind, Moment, Moments, Put, Say, Sees, Sql, Texts, Whole,
   Wholes, Words, change, joined, listed, rows, transaction
 )
 import maratus/failure (Failure, Fault)
 import maratus/id (Id)
 
 export OneOf (..), Held (..), whole, text, flag, day, moment, id, choice, optional
-export Table (..), Column (..), Field (..), field, with-default, one-of, referring-to, not-null,
-  place
+export Table (..), Column (..), AnyField (..), Field, Calculated, Settable, Computed
+export field, with-default, one-of, referring-to, not-null, generated, calculated, Calculation (..)
+export place, as-seen, restricted
 export Condition (..), is, equals, among, less, more, at-least, at-most
 export both, either-of, all-of, any-of, not-so, its, has, written
 export Reach (..), scoped, narrowed
@@ -193,7 +196,7 @@ data Table r = {
   row: Columns r,
 }
 
--- | A column from the migrations.
+-- | A column from the migrations, or a calculated field.
 data Column r = {
   table: String,
   name: String,
@@ -201,49 +204,112 @@ data Column r = {
   is-optional: Bool,
   -- | Whether the column can be left out in a new row.
   has-default: Bool,
+  -- | Whether the values are computed by the database, so that they can't be set.
+  is-computed: Bool,
   -- | The possible strings, if they're restricted in the table.
   options: List String,
   -- | For a foreign key, the table with the row that it refers to.
   refers-to: Option String,
+  -- | For a calculated field, the query with which it's computed.
+  calculation: Option Calculation,
 }
 
--- | A column with the type of its values.
-data Field r a = { column: Column r, held: Held a }
+-- | A query for a single value, which is computed for each row.
+data Calculation = {
+  -- | The columns of the row that are used in the query.
+  uses: List String,
+  -- | The tables in the query.
+  tables: List String,
+  sql: Sees -> Sql,
+}
+
+-- | A column or a calculated field, with the type of its values. `k` is `Settable` or `Computed`.
+data AnyField k r a = { column: Column r, held: Held a }
+
+data Settable
+data Computed
+
+-- | A column for which values can be set.
+type Field r a = AnyField Settable r a
+
+-- | A value that is computed by the database. It can be displayed and used in conditions like a
+-- column, but not be set.
+type Calculated r a = AnyField Computed r a
 
 -- | A column that can't be left out in a new row, and that can contain any value of its type.
 field: (table: String) -> (name: String) -> Held a -> Field r a
-field table name held = Field
+field table name held = AnyField
   { column = Column
-      { table, name, kind = held.kind, is-optional = held.is-optional, has-default = False, options = []
-      , refers-to = None }
+      { table, name, kind = held.kind, is-optional = held.is-optional, has-default = False, is-computed = False
+      , options = [], refers-to = None, calculation = None }
   , held
   }
 
 -- | The same for a column that can be left out in a new row.
 with-default: Field r a -> Field r a
-with-default field = Field { ..field, column = Column { ..field.column, has-default = True } }
+with-default field = AnyField { ..field, column = Column { ..field.column, has-default = True } }
 
 -- | The same for a column that can only contain these strings.
-one-of: List String -> Field r a -> Field r a
-one-of options field = Field { ..field, column = Column { ..field.column, options } }
+one-of: List String -> AnyField k r a -> AnyField k r a
+one-of options field = AnyField { ..field, column = Column { ..field.column, options } }
 
 -- | The same for a foreign key, with the table that it refers to.
-referring-to: (table: String) -> Field r a -> Field r a
-referring-to table field = Field { ..field, column = Column { ..field.column, refers-to = Some table } }
+referring-to: (table: String) -> AnyField k r a -> AnyField k r a
+referring-to table field = AnyField { ..field, column = Column { ..field.column, refers-to = Some table } }
 
 -- | Convert a reference that can be NULL to one that can't, for conditions and links that are only
 -- about the rows with a reference, such as `its event-table (not-null talk.event-id) …`.
-not-null: Field r (Option (Id t)) -> Field r (Id t)
-not-null field = Field { column = field.column, held = id }
+not-null: AnyField k r (Option (Id t)) -> AnyField k r (Id t)
+not-null field = AnyField { column = field.column, held = id }
 
--- | A column in SQL, where `row` is the name of the table in the statement.
-place: (row: String) -> Column r -> String
-place row column = string/concat-all ["\"", row, "\".\"", column.name, "\""]
+-- | A column that is computed from others, with GENERATED ALWAYS AS in the migrations.
+generated: Field r a -> Calculated r a
+generated field = AnyField { column = Column { ..field.column, has-default = True, is-computed = True }, held = field.held }
+
+-- | A field that is computed with a query from `statements.sql`.
+calculated: (table: String) -> (name: String) -> Held a -> Calculation -> Calculated r a
+calculated table name held calculation =
+  let base = field table name held
+  in AnyField { column = Column { ..base.column, is-computed = True, calculation = Some calculation }, held }
+
+-- | A column in SQL, where `row` is the name of the table in the statement. A calculated field is a
+-- query in brackets. If some of its rows are restricted by a `may_see`, there are none of them
+-- without `as-seen`.
+place: (row: String) -> Column r -> Sql
+place row column =
+  let
+    named = \name -> string/concat-all ["\"", row, "\".\"", name, "\""]
+    renamed = \name -> string/concat-all [named name, " AS \"", name, "\""]
+  in case column.calculation of
+    None -> [Say (named column.name)]
+    -- In the query, the row always has the name of its table.
+    Some one -> joined
+      [[Say "(SELECT ("]
+      , one.sql (\_ _ -> [Say "(1 = 0)"])
+      , [Say (string/concat-all [") FROM (SELECT ", if is-empty one.uses then "1" else string/join (map renamed one.uses) ", ", ") AS \"", column.table, "\")"])]
+      ]
+
+-- | The same column, where a calculated field only depends on the rows that somebody can see.
+as-seen: Sees -> Column r -> Column r
+as-seen sees column =
+  { ..column, calculation = map (\one -> Calculation { ..one, sql = \_ -> one.sql sees }) column.calculation }
+
+-- | The tables with a `may_see` in the query of a calculated field.
+restricted: Column r -> List String
+restricted column =
+  -- There are no other values in such a query.
+  let table-in = \piece -> case piece of
+        Put (Words table) -> Some table
+        _ -> None
+  in maybe [] (\one -> nub (filter-map table-in (one.sql (\table _ -> [Put (Words table)])))) column.calculation
 
 -- Conditions
 
 -- | A condition that is true or false for a row, and never NULL, so that `not-so` is always the
 -- opposite. The argument of the function is the name of the table in the statement.
+--
+-- A calculated field in a condition depends on all rows, including those that somebody can't see.
+-- Otherwise, two policies could depend on each other.
 data Condition r
   | Condition (String -> Sql)
 
@@ -252,39 +318,47 @@ written: Condition r -> (row: String) -> Sql
 written (Condition sql) row = sql row
 
 -- | Whether a column has this value. With `None`, it's whether the column is NULL.
-is: Field r a -> a -> Condition r
-is field value = compared " = " field.column (field.held.put value)
+is: AnyField k r a -> a -> Condition r
+is field value = typed " = " field value
 
 -- | The same for a column of which only the kind is known, such as on a page that is generated from
--- a declaration.
+-- a declaration. For a calculated field, the rows that somebody can see are set with `as-seen`.
 equals: Column r -> Cell -> Condition r
 equals = compared " = "
 
 -- | False where the column is NULL.
-less: Field r a -> a -> Condition r
-less field value = compared " < " field.column (field.held.put value)
+less: AnyField k r a -> a -> Condition r
+less field value = typed " < " field value
 
 -- | False where the column is NULL.
-more: Field r a -> a -> Condition r
-more field value = compared " > " field.column (field.held.put value)
+more: AnyField k r a -> a -> Condition r
+more field value = typed " > " field value
 
 -- | False where the column is NULL.
-at-least: Field r a -> a -> Condition r
-at-least field value = compared " >= " field.column (field.held.put value)
+at-least: AnyField k r a -> a -> Condition r
+at-least field value = typed " >= " field value
 
 -- | False where the column is NULL.
-at-most: Field r a -> a -> Condition r
-at-most field value = compared " <= " field.column (field.held.put value)
+at-most: AnyField k r a -> a -> Condition r
+at-most field value = typed " <= " field value
+
+typed: (sign: String) -> AnyField k r a -> a -> Condition r
+typed sign field value = compared sign (of-all-rows field.column) (field.held.put value)
+
+of-all-rows: Column r -> Column r
+of-all-rows = as-seen (\_ _ -> [Say "(1 = 1)"])
 
 compared: (sign: String) -> Column r -> Cell -> Condition r
-compared sign column cell = Condition (\row -> case cell of
-  Empty _ -> (if sign == " = " then [Say (string/concat-all ["(", place row column, " IS NULL)"])] else [Say "(1 = 0)"])
-  _ ->
-    if column.is-optional then [Say (string/concat-all ["(", place row column, " IS NOT NULL AND ", place row column, sign]), Put cell, Say ")"]
-      else [Say (string/concat-all ["(", place row column, sign]), Put cell, Say ")"])
+compared sign column cell = Condition (\row ->
+  let value = place row column
+  in case cell of
+    Empty _ -> if sign == " = " then joined [[Say "("], value, [Say " IS NULL)"]] else [Say "(1 = 0)"]
+    _ -> joined
+      [[Say "("], if column.is-optional then append value (Say " IS NOT NULL AND " : value) else value
+      , [Say sign, Put cell, Say ")"]])
 
 -- | Whether the value of a column is in the list. For an empty list, this is always false.
-among: Field r a -> List a -> Condition r
+among: AnyField k r a -> List a -> Condition r
 among field values = any-of (map (\value -> is field value) values)
 
 -- | The rows for which both conditions are true.
@@ -318,23 +392,26 @@ then-say sql words = append sql [Say words]
 
 -- | Whether a condition is true for the row that this one refers to, such as
 -- `its account-table person.owner-id (is account.active True)`.
-its: Table t -> Field r (Id t) -> Condition t -> Condition r
+its: Table t -> AnyField k r (Id t) -> Condition t -> Condition r
 its table field condition = Condition (\row ->
-  exists table.name (nested row table.name) (string/concat-all ["\"", nested row table.name, "\".\"id\" = ", place row field.column]) condition)
+  let other = nested row table.name
+  in exists table.name other (Say (string/concat-all ["\"", other, "\".\"id\" = "]) : place row (of-all-rows field.column)) condition)
 
 -- | Whether there is a row that refers to this one, and for which a condition is true, such as
 -- `has authorship-table authorship.publication-id (is authorship.person-id somebody)`.
-has: Table t -> Field t (Id r) -> Condition t -> Condition r
+has: Table t -> AnyField k t (Id r) -> Condition t -> Condition r
 has table field condition = Condition (\row ->
-  exists table.name (nested row table.name) (string/concat-all [place (nested row table.name) field.column, " = \"", row, "\".\"id\""]) condition)
+  let other = nested row table.name
+  in exists table.name other (append (place other (of-all-rows field.column)) [Say (string/concat-all [" = \"", row, "\".\"id\""])]) condition)
 
 -- | A name for the row of a subquery. It's longer than the one outside, so the two are different.
 nested: String -> String -> String
 nested row table = string/concat-all [row, "_", table]
 
-exists: (table: String) -> (row: String) -> (link: String) -> Condition t -> Sql
-exists table row link condition =
-  Say (string/concat-all ["(EXISTS (SELECT 1 FROM \"", table, "\" AS \"", row, "\" WHERE ", link, " AND "]) : then-say (written condition row) "))"
+exists: (table: String) -> (row: String) -> (link: Sql) -> Condition t -> Sql
+exists table row link condition = joined
+  [[Say (string/concat-all ["(EXISTS (SELECT 1 FROM \"", table, "\" AS \"", row, "\" WHERE "])], link, [Say " AND "]
+  , written condition row, [Say "))"]]
 
 -- Policies
 

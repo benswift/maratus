@@ -521,7 +521,7 @@ resource:
 ```
 
 ```cinch
-programme-link: Actor -> Event -> Html
+programme-link: Actor -> Seen Event -> Html
 programme-link _ event = html!{<p><a class="button" href={programme-address event.id}>Programme</a></p>}
 ```
 

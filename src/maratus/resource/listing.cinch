@@ -65,15 +65,21 @@ listing db about search notice actor = View
       "act" -> submitted db about actor event.fields state
       _ -> stay state)
   , news = \news state -> heard db about actor news state
-  , topics = \_ -> about.name : targets about
+  , topics = \_ -> about.name : others about
   , title = \state -> titled state.notice about.many
   , show = \state -> html!{<div class="page">{show-listing (shown-to actor about) actor state}</div>}
   }
 
--- | The other resources with rows that are displayed here. The page is also subscribed to their
--- topics.
-targets: Resource actor r -> List String
-targets about = filter (_ /= about.name) (nub (filter-map (\one -> map (\to -> to.name) (target-of one)) (used-as Listed about)))
+-- | The other resources with rows that are displayed here or that are used in a calculated field.
+-- The page is also subscribed to their topics.
+others: Resource actor r -> List String
+others about =
+  let names = append (filter-map (\one -> map (\to -> to.name) (target-of one)) (used-as Listed about)) (followed about)
+  in filter (_ /= about.name) (nub names)
+
+-- | The resources whose actions can change a calculated field that is used in the list.
+followed: Resource actor r -> List String
+followed about = concat-map (\one -> if is-empty one.uses && one.name /= about.title.name then [] else one.follows) about.inputs
 
 opened: Db r -> Resource actor t -> Search -> Notice -> actor -> [IO, STM] Result Failure (Listing t)
 opened db about search notice actor = do
@@ -134,13 +140,15 @@ ids-of chosen = map (\one -> number-of one.id) chosen
 
 -- | Read the rows that were changed by an action again, as well as the rows on this page in which
 -- one of them is displayed or that are affected in another way, such as by a new link. If any row
--- could have changed, read all rows on the page. This is also the case after a message with the
--- topic of the list that isn't about any rows of this resource.
+-- could have changed, read all rows on the page. This is the case for a calculated field that
+-- depends on other rows, and after a message with the topic of the list that isn't about any rows of
+-- this resource.
 heard: Db r -> Resource actor t -> actor -> List Message -> Listing t -> [IO, STM] Result Failure (Listing t)
 heard db about actor messages state =
   let
     here = map id-of state.rows
-    is-general = \one -> elem about.name one.topics && is-empty (news-ids about.name one)
+    is-general = \one -> any (\name -> elem name one.topics) (followed about)
+      || elem about.name one.topics && is-empty (news-ids about.name one)
   in if is-empty messages || any is-general messages then do
       fresh <-? refreshed db about actor True here state
       options <-? each-ok (filter-choices db actor state.search.only) (filters (shown-to actor about))

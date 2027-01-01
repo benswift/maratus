@@ -44,6 +44,9 @@ CASES = {
     "one argument too many": ("add: Int -> Int\nadd a = a\n\nwrong: Int -> Int\nwrong n = add n n\n", "5:17", "this is one argument too many, or a bracket is missing. The expression before it is an Int"),
     "any type": ("wrong: a -> String\nwrong n = n\n", "2:11", "this is `a`, which stands for any type, and a String is needed here"),
     "a number for a text": (TAKE + "wrong: Int\nwrong = take-text 1\n", "5:19", "this is a number, and a String is needed here"),
+    "a calculated field": ("import maratus/data/table (Calculated, Given, give)\n\n" + SOUP + "wrong: Calculated Choice I64 -> Given Choice\nwrong one = give one 2\n", "6:18", "this is a Calculated Choice I64, and a Field _ _ is needed here. No value can be stored in a calculated field"),
+    "a calculated field of a table": ("import maratus/data/table (Calculated, Given, give)\n\n" + SOUP + "data Fields = { votes: Calculated Choice I64 }\n\nwrong: Fields -> Given Choice\nwrong choice = give choice.votes 2\n", "8:21", "a Calculated Choice I64 and a Field _ _ don't match here. No value can be stored in a calculated field"),
+    "something else than a field": ("import maratus/data/table (Condition, is)\n\n" + SOUP + "wrong: Choice -> Condition Choice\nwrong one = is one 2\n", "6:16", "this is a Choice, and a Field _ _ is needed here"),
     # Records
     "a field that doesn't exist": (SOUP + "wrong: Choice -> Nat\nwrong one = one.vote\n", "4:17", "there's no field vote in a Choice. The fields are name, votes"),
     "a new record with a wrong field": (SOUP + 'wrong: Choice\nwrong = Choice { nam = "a", votes = 1 }\n', "4:18", "there's no field nam. The fields are name, votes"),

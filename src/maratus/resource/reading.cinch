@@ -16,12 +16,12 @@ import maratus/data (Db, Failure, Id, Lookup, NotFound, query)
 import maratus/data/search (has-words)
 import maratus/data/sql (Cell, Piece, Put, Say, Sql, Texts, Whole, joined, listed)
 import maratus/data/table (
-  Column, Columns, Condition, Field, Held, Reach, Table, all-of, any-of, both, column, count-rows,
-  equals, flag, is, optional, place, scoped, text, whole, written
+  Column, Columns, Condition, Field, Held, Reach, Table, all-of, any-of, as-seen, both, column,
+  count-rows, equals, flag, is, optional, place, scoped, text, whole, written
 )
 import maratus/id (number-of)
 import maratus/resource (
-  Action, Adds, In, Link, Linked, Listed, Refers, Resource, Searched, Seen, Tallied, Target,
+  Action, Adds, In, Input, Link, Linked, Listed, Refers, Resource, Searched, Seen, Tallied, Target,
   Through, row-version
 )
 import maratus/resource/declared (
@@ -63,34 +63,50 @@ part: Held a -> Sql -> Part a
 part held sql = Part { sql = [sql], columns = column held }
 
 stored: Field r a -> Part a
-stored from = part from.held [Say (place from.column.table from.column)]
+stored from = part from.held (place from.column.table from.column)
+
+-- | Any value of a column, with its name.
+named: (table: String) -> Column r -> Part (String, Cell)
+named table one = map (\cell -> (one.name, cell)) (part
+  (Held { kind = one.kind, is-optional = one.is-optional, put = identity, get = \cell -> Some cell }) (place table one))
 
 -- | A row with all columns, and its values by column.
 whole-row: Table r -> Part (r, List (String, Cell))
 whole-row table = Part
-  { sql = map (\one -> [Say (place table.name one)]) table.columns
+  { sql = map (\one -> place table.name one) table.columns
   , columns = Columns
       { kinds = table.row.kinds
       , take = \cells -> map (\(row, rest) -> ((row, zip (map (\one -> one.name) table.columns) cells), rest)) (table.row.take cells)
       }
   }
 
--- | A row for one person, with the titles of the rows that these columns refer to, and with those of
--- the actions that are allowed.
-seen-with: Resource actor r -> actor -> List (Column r) -> List (Action actor r) -> Part (Seen r)
-seen-with about actor columns acts =
+-- | The columns of these inputs, with the policies of a person for the calculated fields.
+columns-for: Resource actor r -> actor -> List (Input actor r) -> List (Column r)
+columns-for about actor inputs = map (as-seen (about.sees actor)) (columns-in inputs)
+
+-- | The same for the column with the title.
+title-for: Resource actor r -> actor -> Column r
+title-for about actor = as-seen (about.sees actor) about.title
+
+-- | A row for one person, with the values of these inputs and of the actions that are allowed. The
+-- values are those of calculated fields, and the titles of the rows to which a column refers.
+seen-with: Resource actor r -> actor -> List (Input actor r) -> List (Action actor r) -> Part (Seen r)
+seen-with about actor inputs acts =
   let
     table = about.table.name
+    columns = columns-for about actor inputs
+    calculated = traverse (named table) (filter (\one -> is-some one.calculation) columns)
     names = traverse (\(one, to) -> map (\name -> map (\words -> (one.name, words)) name)
       (part (optional text) (title-of actor to (place table one)))) (referring about columns)
     may = traverse (\act -> map (\can -> if can then Some act.name else None)
       (part flag (written (scoped (act.allows actor)) table))) acts
-  in (\id version (row, cells) title names may ->
-      Seen { id, version, row, cells, title, names = cat-options names, may = cat-options may, links = [] })
+  in (\id version (row, cells) more title names may ->
+      Seen { id, version, row, cells = append cells more, title, names = cat-options names, may = cat-options may, links = [] })
     <$> stored (row-id about.table)
     <*> stored (row-version about.table)
     <*> whole-row about.table
-    <*> part text [Say (place table about.title)]
+    <*> calculated
+    <*> part text (place table (title-for about actor))
     <*> names
     <*> may
 
@@ -112,15 +128,15 @@ quoted name = string/concat-all ["\"", name, "\""]
 
 -- | The columns in this list that refer to other rows.
 referring: Resource actor r -> List (Column r) -> List (Column r, Target actor)
-referring about columns = filter (\(column, _) -> any (\one -> one.name == column.name) columns) (references about.inputs)
+referring about columns =
+  let known = references about.inputs
+  in filter-map (\column -> map (\(_, to) -> (column, to)) (find (\(one, _) -> one.name == column.name) known)) columns
 
 -- | The title of the row with this ID, or NULL if this person can't see it.
-title-of: actor -> Target actor -> (id: String) -> Sql
+title-of: actor -> Target actor -> (id: Sql) -> Sql
 title-of actor to id = joined
-  [[Say (string/concat-all ["(SELECT \"other row\".", quoted to.title, " FROM ", quoted to.table, " AS \"other row\" WHERE \"other row\".\"id\" = ", id, " AND "])]
-  , to.seen actor "other row"
-  , [Say ")"]
-  ]
+  [[Say "(SELECT "], to.title actor "other row", [Say (string/concat-all [" FROM ", quoted to.table, " AS \"other row\" WHERE \"other row\".\"id\" = "])]
+  , id, [Say " AND "], to.seen actor "other row", [Say ")"]]
 
 -- | The actions for existing rows.
 on-rows: Resource actor r -> List (Action actor r)
@@ -129,7 +145,7 @@ on-rows about = filter (\act -> act.does /= Adds) about.actions
 -- | One row with up to 200 rows of each link, or `NotFound` if this person can't see it.
 one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Seen t)
 one db about actor id = do
-  found <-? meeting db about actor (seen-with about actor about.table.columns (on-rows about)) (is (row-id about.table) id) []
+  found <-? meeting db about actor (seen-with about actor about.inputs (on-rows about)) (is (row-id about.table) id) []
   whole <-? with-links db (links-in about.inputs) actor most-links found
   maybe (Err NotFound) (\seen -> Ok seen) (head whole)
 
@@ -145,7 +161,7 @@ meeting db about actor wanted condition ending = query db (select wanted about.t
 
 -- | A row of a list. Only the columns in the list are displayed.
 in-list: Resource actor r -> actor -> Part (Seen r)
-in-list about actor = seen-with about actor (columns-in (used-as Listed about)) (on-rows about)
+in-list about actor = seen-with about actor (used-as Listed about) (on-rows about)
 
 -- Links
 
@@ -172,13 +188,18 @@ first-links: Link actor -> actor -> (limit: Nat) -> List I64 -> Lookup Belonging
 first-links link actor limit owners =
   let
     owner = string/concat "\"link row\"." (quoted link.mine)
-    title = string/concat "\"other row\"." (quoted link.to.title)
+    title = link.to.title actor "other row"
     order = maybe "" (\name -> string/concat-all ["\"link row\".", quoted name, ", "]) link.place
     sql = joined
       [[Say (string/concat-all
-          ["SELECT \"owner\", \"id\", \"title\", \"total\" FROM (SELECT ", owner, " AS \"owner\", \"other row\".\"id\" AS \"id\", ", title, " AS \"title\""
-          , ", count(*) OVER (PARTITION BY ", owner, ") AS \"total\""
-          , ", row_number() OVER (PARTITION BY ", owner, " ORDER BY ", order, "lower(", title, "), \"other row\".\"id\") AS \"place\""
+          ["SELECT \"owner\", \"id\", \"title\", \"total\" FROM (SELECT ", owner, " AS \"owner\", \"other row\".\"id\" AS \"id\", "])]
+      , title
+      , [Say (string/concat-all
+          [" AS \"title\", count(*) OVER (PARTITION BY ", owner, ") AS \"total\""
+          , ", row_number() OVER (PARTITION BY ", owner, " ORDER BY ", order, "lower("])]
+      , title
+      , [Say (string/concat-all
+          ["), \"other row\".\"id\") AS \"place\""
           , " FROM ", quoted link.through, " AS \"link row\" JOIN ", quoted link.to.table, " AS \"other row\" ON \"other row\".\"id\" = \"link row\".", quoted link.theirs
           , " WHERE ", owner, " IN ("])]
       , listed (map (\id -> [Put (Whole id)]) owners)
@@ -241,28 +262,32 @@ find-rows db about actor search = do
 numbers: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
 numbers db about actor search = do
   total <-? count-rows db about.table (about.seen actor) (searched about actor search)
-  tally <-? (case columns-in (used-as Tallied about) of
+  tally <-? (case columns-for about actor (used-as Tallied about) of
     [] -> Ok []
     column : _ -> counted db about actor column (searched about actor ({ ..search, only = filter (\(name, _) -> name /= column.name) search.only })))
   Ok (total, tally)
 
 -- | The condition for the rows that match a search.
 searched: Resource actor r -> actor -> Search -> Condition r
-searched about actor search = both
-  (has-words (about.title : filter (\column -> column.name /= about.title.name) (columns-in (used-as Searched about))) search.words)
-  (all-of (map (\(name, text) -> with-value about actor name text) search.only))
+searched about actor search =
+  let
+    title = title-for about actor
+    others = filter (\column -> column.name /= title.name) (columns-for about actor (used-as Searched about))
+  in both (has-words (title : others) search.words) (all-of (map (\(name, text) -> with-value about actor name text) search.only))
 
 -- | The condition for the rows with this value in a column, or for those that are linked with the
 -- row with this ID. A name for which there is no filter is ignored. If the value can't be in the
 -- column, or if it's the ID of a row that this person can't see, no row is found.
 with-value: Resource actor r -> actor -> (name: String) -> (text: String) -> Condition r
-with-value about actor name text = case input-called about name of
-  Some input | text /= "" && can-narrow input -> case (input.source, parsed input text) of
-    (Through link, _) -> links-to about actor link text
-    (In _ (Refers to), Ok (Value given)) -> both (equals given.column given.cell) (refers-to-seen actor to given.column)
-    (_, Ok (Value given)) -> equals given.column given.cell
-    _ -> any-of []
-  _ -> all-of []
+with-value about actor name text =
+  let seen = as-seen (about.sees actor)
+  in case input-called about name of
+    Some input | text /= "" && can-narrow input -> case (input.source, parsed input text) of
+      (Through link, _) -> links-to about actor link text
+      (In _ (Refers to), Ok (Value given)) -> both (equals (seen given.column) given.cell) (refers-to-seen actor to (seen given.column))
+      (_, Ok (Value given)) -> equals (seen given.column) given.cell
+      _ -> any-of []
+    _ -> all-of []
 
 links-to: Resource actor r -> actor -> Link actor -> (id: String) -> Condition r
 links-to about actor link text = case whole-number text of
@@ -270,8 +295,9 @@ links-to about actor link text = case whole-number text of
   Some id -> Condition (\row -> joined
     [[Say (string/concat-all
         ["(EXISTS (SELECT 1 FROM ", quoted link.through, " AS \"link row\" JOIN ", quoted link.to.table, " AS \"other row\" ON \"other row\".\"id\" = \"link row\".", quoted link.theirs
-        , " WHERE \"link row\".", quoted link.mine, " = ", place row (row-id about.table).column, " AND \"other row\".\"id\" = "])
-      , Put (Whole id), Say " AND "]
+        , " WHERE \"link row\".", quoted link.mine, " = "])]
+    , place row (row-id about.table).column
+    , [Say " AND \"other row\".\"id\" = ", Put (Whole id), Say " AND "]
     , link.to.seen actor "other row"
     , [Say "))"]
     ])
@@ -292,21 +318,22 @@ sorting about actor search =
     (name, is-falling) = order-of about search
     direction = if is-falling then " DESC NULLS LAST" else " ASC NULLS LAST"
     key = \sql -> append sql [Say direction, Say ", "]
-    keys = concat-map (\column -> case referring about [column] of
-      [(_, to)] -> append (Say "lower(" : title-of actor to (place table column)) [Say (string/concat-all [")", direction, ", "])]
-      _ -> case column.kind of
-        Texts -> append (key [Say (string/concat-all ["lower(", place table column, ")"])]) (key [Say (place table column)])
-        _ -> key [Say (place table column)]) (columns-in (maybe [] (\input -> [input]) (input-called about name)))
-  in Say " ORDER BY " : append keys [Say (place table (row-id about.table).column)]
+    folded = \sql -> joined [[Say "lower("], sql, [Say ")"]]
+    keys = concat-map (\column ->
+      let value = place table column
+      in case (referring about [column], column.kind) of
+        ([(_, to)], _) -> key (folded (title-of actor to value))
+        (_, Texts) -> append (key (folded value)) (key value)
+        _ -> key value) (columns-for about actor (maybe [] (\input -> [input]) (input-called about name)))
+  in Say " ORDER BY " : append keys (place table (row-id about.table).column)
 
 -- | For each string in a column, the number of rows that this person can see and for which a
 -- condition is true.
 counted: Db r -> Resource actor t -> actor -> Column t -> Condition t -> [IO, STM] Result Failure (List (String, I64))
 counted db about actor tallied condition = do
-  let
-    name = place about.table.name tallied
-    wanted = lift-a2 (\option count -> map (\words -> (words, count)) option) (part (optional text) [Say name]) (part whole [Say "count(*)"])
-  found <-? meeting db about actor wanted condition [Say (string/concat-all [" GROUP BY ", name, " ORDER BY ", name])]
+  let wanted = lift-a2 (\option count -> map (\words -> (words, count)) option)
+        (part (optional text) (place about.table.name tallied)) (part whole [Say "count(*)"])
+  found <-? meeting db about actor wanted condition [Say " GROUP BY 1 ORDER BY 1"]
   Ok (cat-options found)
 
 -- | The current version of some rows in a list, without those that this person can't see any more.
@@ -322,7 +349,7 @@ again db about actor ids = case ids of
 -- | The rows that somebody can choose for a column or a link, sorted by title. They can be filtered
 -- with a search.
 choices: Db r -> Target actor -> actor -> (search: String) -> (limit: Nat) -> [IO, STM] Result Failure (List (I64, String))
-choices db to actor search limit = titled db to actor (to.matching search "other row") [Say " LIMIT ", put-limit limit]
+choices db to actor search limit = titled db to actor (to.matching actor search "other row") [Say " LIMIT ", put-limit limit]
 
 put-limit: Nat -> Piece
 put-limit limit = Put (Whole (maybe 0 identity (nat/checked-to-i64 limit)))
@@ -336,15 +363,15 @@ titles db to actor ids = case ids of
 -- | The IDs and titles of the rows that this person can see and for which a condition is true.
 titled: Db r -> Target actor -> actor -> (condition: Sql) -> (ending: Sql) -> [IO, STM] Result Failure (List (I64, String))
 titled db to actor condition ending =
-  let title = string/concat-all ["\"other row\".", quoted to.title]
+  let title = to.title actor "other row"
   in query db (Lookup
     { columns = lift-a2 (\id name -> (id, name)) (column whole) (column text)
     , sql = joined
-        [[Say (string/concat-all ["SELECT \"other row\".\"id\", ", title, " FROM ", quoted to.table, " AS \"other row\" WHERE "])]
+        [[Say "SELECT \"other row\".\"id\", "], title, [Say (string/concat-all [" FROM ", quoted to.table, " AS \"other row\" WHERE "])]
         , to.seen actor "other row"
         , [Say " AND "]
         , condition
-        , [Say (string/concat-all [" ORDER BY lower(", title, "), \"other row\".\"id\""])]
+        , [Say " ORDER BY lower("], title, [Say "), \"other row\".\"id\""]
         , ending
         ]
     })

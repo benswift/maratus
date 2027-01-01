@@ -10,12 +10,14 @@ import algebra/semigroup
 import data/result (map-err)
 import data/string as string
 import data/time/date (Date)
+import data/time/timestamp (to-unix-micros)
 import effect/stm (STM, atomically, tvar-new-io, tvar-read-io, tvar-write)
 import relation/eq (Eq)
 
+import maratus/clock (day-of, now)
 import maratus/failure (Failure, Fault, Unfit)
 
-export Cell (..), Kind (..), Piece (..), Sql, numbered, joined, listed
+export Cell (..), Kind (..), Piece (..), Sql, joined, listed, Sees
 export Db, dialect, Dialect (..), rows, change, transaction, transaction-or
 export Engine (..), lend, changed-migration, newer-migration
 
@@ -44,24 +46,50 @@ data Kind
 data Piece
   | Say String
   | Put Cell
+  -- | The time at which the statement is run.
+  | PutNow
+  -- | The day on which the statement is run, in the time zone of the server.
+  | PutToday
 
 -- | A statement in parts, so that values aren't inserted into the text.
 type Sql = List Piece
 
+-- | The rows of a table that somebody can see, as SQL for a statement in which `row` is the name of
+-- the table. For a statement with `may_see(…)`, this is the first argument.
+type Sees = (table: String) -> (row: String) -> Sql
+
 -- | The text of a statement, with `$1`, `$2` and so on in place of the values, and the values.
-numbered: Sql -> (String, List Cell)
-numbered sql = (string/concat-all (texts 1 sql), filter-map value-in sql)
+numbered: Sql -> [IO] (String, List Cell)
+numbered sql = do
+  whole <- if any is-clock sql then filled sql else sql
+  (string/concat-all (texts 1 whole), filter-map value-in whole)
+
+is-clock: Piece -> Bool
+is-clock piece = case piece of
+  PutNow -> True
+  PutToday -> True
+  _ -> False
+
+-- | The statement with the values of the current time and day, which are the same in all of it.
+filled: Sql -> [IO] Sql
+filled sql = do
+  time <- now
+  date <- day-of time
+  map (\piece -> case piece of
+    PutNow -> Put (Moment (to-unix-micros time))
+    PutToday -> Put (Day date)
+    _ -> piece) sql
 
 texts: (next: I64) -> Sql -> List String
 texts next sql = case sql of
   [] -> []
   Say words : rest -> words : texts next rest
-  Put _ : rest -> "$" : string/from-i64 next : texts (wrapping-add-i64 next 1) rest
+  _ : rest -> "$" : string/from-i64 next : texts (wrapping-add-i64 next 1) rest
 
 value-in: Piece -> Option Cell
 value-in piece = case piece of
   Put cell -> Some cell
-  Say _ -> None
+  _ -> None
 
 -- | Concatenate parts of a statement.
 joined: List Sql -> Sql
@@ -130,7 +158,7 @@ dialect (Db engine _) = engine.dialect
 -- possible inside a transaction.
 rows: Db r -> List Kind -> Sql -> [IO, STM] Result Failure (List (List Cell))
 rows (Db engine stage) kinds sql = do
-  let (text, values) = numbered sql
+  (text, values) <- numbered sql
   unless-spoilt stage (\_ -> if any has-null values then Err null-in-text else engine.query kinds text values)
 
 -- | Run an INSERT, UPDATE or DELETE, and return the number of changed rows. Outside a transaction,
@@ -140,7 +168,7 @@ change db sql = transaction db (\_ -> counted db sql)
 
 counted: Db r -> Sql -> [IO, STM] Result Failure I64
 counted (Db engine stage) sql = do
-  let (text, values) = numbered sql
+  (text, values) <- numbered sql
   unless-spoilt stage (\_ -> if any has-null values then Err null-in-text else engine.execute text values)
 
 -- | The character U+0000 can't be stored in PostgreSQL, and marks the end of the string for the
