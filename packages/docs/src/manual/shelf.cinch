@@ -1,9 +1,9 @@
--- A folder with the manuals of many packages, each in a subfolder for its name and version, and a
--- page with a list of them.
+-- A folder with the manuals of many packages, each in a subfolder for its name and version, and
+-- pages with lists of them. Manuals from earlier builds stay in the folder.
 import algebra/semigroup
 import data/hash-map as table
 import data/json (Json, JNum, JStr)
-import data/list (nub, sort-by)
+import data/list (concat, nub, sort-by)
 import data/string as string
 import text/json as json
 import text/scan as scan
@@ -19,9 +19,10 @@ import maratus/site/output (Copy, File, From, Moved, Output, Page)
 import maratus/words (split, without-end)
 
 import manual/cinchdoc (Package, array, object)
-import manual/markdown (packages)
-import manual/pages (Result)
+import manual/markdown as markdown
+import manual/pages (Result, with-relative)
 import manual/places (Link)
+import manual/versions (Edition, folder, last-part, newest, newest-first, script)
 
 export Volume (..), Lost (..), folders-in, neighbours, shelf, counted
 
@@ -93,37 +94,57 @@ folder-of-one value = case value of
     _ -> [])
   _ -> []
 
--- | The folder of a manual, such as `/cinch/web/0.1.0`.
-folder: Package -> String
-folder about = "/" <> about.name <> "/" <> (if about.version == "" then "unversioned" else about.version)
-
 -- | The links from the pages of one manual to all manuals.
 neighbours: List Package -> Package -> List Link
 neighbours all about =
-  let up = "/" <> string/concat-all (map (\_ -> "../") (drop 1 (split "/" (folder about))))
+  let up = "/" <> string/concat-all (map (\_ -> "../") (drop 1 (split "/" (place-of about))))
   in concat-map (\other ->
-    let there = up <> string/slice-bytes (folder other) 1 (string/byte-length (folder other)) <> "/"
+    let there = up <> string/slice-bytes (place-of other) 1 (string/byte-length (place-of other)) <> "/"
     in [(other.name <> "@" <> other.version, there), (other.name, there)]) all
 
--- | All manuals, and the page with the list.
-shelf: (files: List (String, Bytes)) -> List Volume -> List Lost -> List Output
-shelf styles volumes lost =
+place-of: Package -> String
+place-of about = folder about.name about.version
+
+-- | The new manuals, those that are already in the folder, and the pages with the packages and their
+-- versions.
+shelf: (files: List (String, Bytes)) -> List Volume -> (kept: List (Edition, List Output)) -> List Lost -> List Output
+shelf styles volumes kept lost =
   let
-    in-order = sort-by (comparing (\one -> folder one.about)) volumes
+    in-order = sort-by (comparing (\one -> place-of one.about)) volumes
     (whole, twice) = without-twins in-order table/empty [] []
     missing = append lost twice
-  in append (concat-map (\one -> map (inside (folder one.about)) one.result.outputs) whole)
-    (append (map (\(address, content) -> File address content) styles)
-      [ Page "/index.html" (list-page whole missing)
-      , packages (map (\one -> (one.about, folder one.about <> "/llms.txt", one.result.brief)) whole)
-      , File "/results.json" (string/to-bytes (json/print (results whole missing))) ])
+    old = filter (\(one, _) -> not (any (\new -> place-of new.about == folder one.name one.version) whole)) kept
+    editions = append (map edition-of whole) (map (\(one, _) -> one) old)
+    names = sort-by (comparing identity) (nub (map (\one -> one.name) editions))
+    packages = map (\name -> (name, newest-first (filter (\one -> one.name == name) editions))) names
+    first-ones = filter-map (\(_, versions) -> newest versions) packages
+  in concat
+    [ concat-map (\one -> map (inside (place-of one.about)) one.result.outputs) whole
+    , concat-map (\(_, outputs) -> outputs) old
+    , map (\(address, content) -> File address content) styles
+    , concat-map (\(name, versions) -> about-versions name versions) packages
+    , [ with-relative (Page "/index.html" (list-page (map (\one -> (one, faults-of whole one)) first-ones) missing))
+      , markdown/packages first-ones
+      , File "/results.json" (string/to-bytes (json/print (results whole packages missing))) ]
+    ]
+
+edition-of: Volume -> Edition
+edition-of one = Edition
+  { name = one.about.name, version = one.about.version, cinch = one.about.compiler, brief = one.result.brief
+  , pages = filter-map (\output -> case output of
+      Page address _ -> Some address
+      _ -> None) one.result.outputs }
+
+-- | The number of problems in a manual that was just generated.
+faults-of: List Volume -> Edition -> Nat
+faults-of volumes one = maybe 0 (\volume -> volume.result.faults) (find (\volume -> place-of volume.about == folder one.name one.version) volumes)
 
 without-twins: List Volume -> table/HashMap String Unit -> List Volume -> List Lost -> (List Volume, List Lost)
 without-twins left seen whole twice = case left of
   [] -> (reverse whole, reverse twice)
-  one : rest | is-some (table/lookup-str (folder one.about) seen) ->
+  one : rest | is-some (table/lookup-str (place-of one.about) seen) ->
     without-twins rest seen whole (Lost { folder = one.about.name, why = "there's another package with this name and version" } : twice)
-  one : rest -> without-twins rest (table/insert-str (folder one.about) () seen) (one : whole) twice
+  one : rest -> without-twins rest (table/insert-str (place-of one.about) () seen) (one : whole) twice
 
 inside: (folder: String) -> Output -> Output
 inside place output = case output of
@@ -133,16 +154,73 @@ inside place output = case output of
   Moved address to -> Moved (place <> address) to
   From address file links -> From (place <> address) file links
 
-results: List Volume -> List Lost -> Json
-results whole missing = object
+results: List Volume -> List (String, List Edition) -> List Lost -> Json
+results whole packages missing = object
   [ ("schema", JNum 1)
   , ("packages", array (\one -> object
-      [("name", JStr one.about.name), ("version", JStr one.about.version), ("at", JStr (folder one.about <> "/index.html")), ("manual", one.result.summary)]) whole)
+      [ ("name", JStr one.about.name), ("version", JStr one.about.version), ("at", JStr (place-of one.about <> "/index.html"))
+      , ("versions", array (\other -> JStr other.version) (maybe [] identity (lookup one.about.name packages))), ("manual", one.result.summary) ]) whole)
   , ("failed", array (\one -> object [("folder", JStr one.folder), ("why", JStr one.why)]) missing)
   ]
 
-list-page: List Volume -> List Lost -> Html
-list-page whole missing = html!{
+-- | The files beside the folders with the versions of a package: a page with all of them, their list
+-- for the menu and for other programs, and a page that leads to the newest version.
+about-versions: (name: String) -> List Edition -> List Output
+about-versions name versions =
+  let
+    place = "/" <> name
+    first = maybe "" (\one -> one.version) (newest versions)
+  in
+    [ with-relative (Page (place <> "/index.html") html!{
+        <!doctype html>
+        <html lang="en">
+          <meta charset="utf-8">
+          <title>{name}</title>
+          <link rel="icon" href="data:,">
+          <meta http-equiv="refresh" content={"0;url=" <> last-part first <> "/index.html"}>
+          <p><a href={folder name first <> "/index.html"}>{name} {first}</a></p>
+        </html>
+      })
+    , with-relative (Page (place <> "/versions.html") (framed name html!{
+        <h1>{name}</h1>
+        <p>Each version was checked with one revision of the Cinch compiler. It may not work with other ones.</p>
+        <ul class="summary" role="list">
+          @for one in {versions} {
+            <li>
+              <span><a href={folder name one.version <> "/index.html"}>{last-part one.version}</a></span>
+              <span>@if {one.cinch /= ""} {Cinch <code>{string/slice one.cinch 0 12}</code>}@if {one.version == first} {, newest}</span>
+            </li>
+          }
+        </ul>
+        <p><a href="/index.html">All packages</a></p>
+      }))
+    , File (place <> "/versions.js") (string/to-bytes (script versions))
+    , markdown/versions name versions
+    ]
+
+list-page: List (Edition, Nat) -> List Lost -> Html
+list-page packages missing = framed "Cinch packages" html!{
+  <h1>Cinch packages</h1>
+  <ul class="summary" role="list">{map package-html packages}</ul>
+  @if {not (is-empty missing)} {
+    <h2>Without a manual</h2>
+    <ul>@for one in {missing} {<li><code>{one.folder}</code><pre>{one.why}</pre></li>}</ul>
+  }
+}
+
+package-html: (Edition, Nat) -> Html
+package-html (one, faults) =
+  let place = folder one.name one.version
+  in html!{
+    <li>
+      <span><a href={place <> "/index.html"}>{one.name}</a> <span class="version">{one.version}</span></span>
+      <span>{one.brief}@if {faults > 0} { <a class="remark" href={place <> "/report.html"}>{counted faults "problem"}</a>}</span>
+    </li>
+  }
+
+-- | A page that isn't part of a manual.
+framed: (title: String) -> Html -> Html
+framed title content = html!{
   <!doctype html>
   <html lang="en">
     <head>
@@ -150,31 +228,14 @@ list-page whole missing = html!{
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src data:; base-uri 'none'">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <meta name="color-scheme" content="light dark">
-      <title>Cinch packages</title>
+      <title>{title}</title>
       <link rel="describedby" type="text/plain" href="llms.txt">
       <link rel="icon" href="data:,">
-      <link rel="stylesheet" href="theme.css">
-      <link rel="stylesheet" href="manual.css">
+      <link rel="stylesheet" href="/theme.css">
+      <link rel="stylesheet" href="/manual.css">
     </head>
     <body class="shelf">
-      <main id="Content">
-        <h1>Cinch packages</h1>
-        <ul class="summary" role="list">{map volume-html whole}</ul>
-        @if {not (is-empty missing)} {
-          <h2>Without a manual</h2>
-          <ul>@for one in {missing} {<li><code>{one.folder}</code><pre>{one.why}</pre></li>}</ul>
-        }
-      </main>
+      <main id="Content">{content}</main>
     </body>
   </html>
 }
-
-volume-html: Volume -> Html
-volume-html one =
-  let start = string/slice-bytes (folder one.about) 1 (string/byte-length (folder one.about))
-  in html!{
-    <li>
-      <span><a href={start <> "/index.html"}>{one.about.name}</a> <span class="version">{one.about.version}</span></span>
-      <span>{one.result.brief}@if {one.result.faults > 0} { <a class="remark" href={start <> "/report.html"}>{counted one.result.faults "problem"}</a>}</span>
-    </li>
-  }

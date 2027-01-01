@@ -1,0 +1,124 @@
+-- The versions of a package whose manuals are in the same folder. The manual of a version stays
+-- there after a newer one is published. It isn't generated again, because that would require the
+-- revision of Cinch from that time. Its pages can still contain a menu with newer versions, because
+-- the list for it is a separate script.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/char (is-ascii-digit)
+import data/json (JStr)
+import data/list (nub, replicate, sort-by)
+import data/nat as nat
+import data/string as string
+import text/json as json
+import text/scan as scan
+
+import maratus/addresses (decoded, link-to)
+import maratus/decode (Decoder, or-else, required, text)
+import maratus/each (each)
+import maratus/files (under)
+import maratus/files as files
+import maratus/problem (Checked, all-of, problem)
+import maratus/site/output (Copy, Output)
+import maratus/words (before, split, without-end, without-start)
+
+import manual/cinchdoc (array, from-json, object)
+import manual/names (is-package, is-version)
+
+export Edition (..), folder, last-part, kept-in, newest-first, newest, script
+
+-- | A version of a package that has a manual.
+data Edition = {
+  name: String,
+  version: String,
+  -- | The revision of Cinch with which the manual was generated.
+  cinch: String,
+  brief: String,
+  -- | The addresses of its pages in the folder of the manual, such as `/modules/shapes.html`.
+  pages: List String,
+}
+
+-- | The folder of a manual, such as `/cinch/web/0.1.0`.
+folder: (name: String) -> (version: String) -> String
+folder name version = string/concat-all ["/", name, "/", last-part version]
+
+-- | The name of the folder for a version.
+last-part: (version: String) -> String
+last-part version = if version == "" then "unversioned" else version
+
+-- | All manuals in a folder from an earlier build, with their files.
+kept-in: (out: String) -> [IO] Checked (List (Edition, List Output))
+kept-in out = do
+  there <- files/below out
+  let names = map (\file -> file.name) there
+  found <- each (kept out names) (filter-map (without-end "/manual.json") names)
+  all-of found
+
+-- | `place` is the folder of the manual in the output folder, without a slash at the start.
+kept: (out: String) -> (names: List String) -> (place: String) -> [IO] Checked (Edition, List Output)
+kept out names place = do
+  let
+    summary = under out (place <> "/manual.json")
+    mine = filter-map (without-start (place <> "/")) names
+  one <-? from-json (edition (map ("/" <> _) (filter (scan/string-ends-with ".html") mine))) summary
+  if is-package one.name && (one.version == "" || is-version one.version) && folder one.name one.version == "/" <> place
+    then Ok (one, map (\name -> Copy (link-to (string/concat-all ["/", place, "/", name])) (under out (string/concat-all [place, "/", name]))) mine)
+    else Err [problem summary 0 "the name and the version of a manual have to be the same as those of its folder"]
+
+edition: (pages: List String) -> Decoder Edition
+edition pages = (\name version cinch brief -> Edition { name, version, cinch, brief, pages })
+  <$> required "name" text
+  <*> or-else "" "version" text
+  <*> or-else "" "compiler" text
+  <*> or-else "" "brief" text
+
+-- | The versions of a package, with the newest first.
+newest-first: List Edition -> List Edition
+newest-first editions = reverse (sort-by (comparing (\one -> rank one.version)) editions)
+
+-- | The newest release, or the newest preview if there are no releases.
+newest: List Edition -> Option Edition
+newest editions =
+  let in-order = newest-first editions
+  in case find (\one -> not (is-preview one.version)) in-order of
+    Some one -> Some one
+    None -> head in-order
+
+is-preview: (version: String) -> Bool
+is-preview version = scan/string-contains "-" version
+
+-- | A string for sorting versions as in [Semantic Versioning](https://semver.org): `1.10.0` is newer
+-- than `1.9.0`, and newer than its preview `1.10.0-beta.2`. A manual without a version is the oldest.
+rank: (version: String) -> String
+rank "" = ""
+rank version =
+  let
+    plain = before "+" version
+    number = before "-" plain
+    parts = \words -> scan/join "." (map part-rank (split "." words))
+  in case without-start (number <> "-") plain of
+    Some preview -> string/concat-all [parts number, "-", parts preview]
+    None -> parts number <> "~"
+
+-- | Numbers have the same length.
+part-rank: String -> String
+part-rank part = if part /= "" && all is-ascii-digit (string/unpack part)
+  then string/concat-all (replicate (nat/saturating-sub 20 (string/byte-length part)) "0") <> part
+  else part
+
+-- | The script with all versions of a package, and the pages that aren't in all of them. Older
+-- manuals in the folder still contain the client script from their time, which also uses this, so
+-- new fields can be added to the object, but the existing ones can't be changed.
+script: List Edition -> String
+script editions =
+  let
+    versions = newest-first editions
+    pages = nub (concat-map (\one -> one.pages) versions)
+    without = filter-map (\page -> case filter (\one -> not (elem page one.pages)) versions of
+      [] -> None
+      some -> Some (string/slice-bytes (decoded page) 1 (string/byte-length (decoded page)), array (\one -> JStr (last-part one.version)) some)) pages
+  in "manualVersions = " <> json/print (object
+    [("newest", JStr (maybe "" (\one -> last-part one.version) (newest versions)))
+    , ("all", array (\one -> object [("version", JStr (last-part one.version)), ("cinch", JStr (string/slice one.cinch 0 12))]) versions)
+    , ("without", object without)
+    ]) <> ";\n"

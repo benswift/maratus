@@ -22,6 +22,24 @@ index of the packages. Types from another package are links to the manual of
 that package. The result for each package is in `results.json`, and the exit
 status is 1 if there is a package without a manual.
 
+## Versions
+
+To publish a new version of a package, run `docs all` again with the same
+`--out`. The manuals of other versions and packages in this folder aren't
+changed, and don't have to be generated again, which would require the revision
+of Cinch from that time. If the folder isn't on the same computer, for example
+in a CI job, copy it there first.
+
+Every page contains a menu with all versions, and the revision of Cinch that
+each one was checked with. It leads to the same page of the other version, or to
+the first page if that version doesn't have this page. On the pages of older
+versions, there is also a link to the newest one, which is the one with the
+highest number that isn't a preview such as `1.0.0-beta.1`. `public/NAME/` leads
+to it too, and `public/NAME/llms.txt` is a list of the versions for language
+models.
+
+To remove a version, delete its folder, and run `docs all` again.
+
 ## Input files
 
 - `package.toml` contains the name, the version and the modules. There is no

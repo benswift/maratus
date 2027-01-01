@@ -4,7 +4,7 @@
 //
 //     node tests/pages.mjs PROGRAM
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
@@ -543,6 +543,84 @@ async function many() {
   check("an address is only possible for a single tree", twice.status !== 0 && !existsSync(join(folder, "never")), twice.said);
 }
 
+/** A folder with the manuals of three versions of a package, which are generated one after the other. */
+const shelf = join(folder, "shelf");
+async function versions() {
+  const tree = join(folder, "growing"), place = join(shelf, "test/grows");
+  const publish = (version, modules) => {
+    rmSync(tree, { recursive: true, force: true });
+    mkdirSync(join(tree, "grows/src"), { recursive: true });
+    writeFileSync(join(tree, "grows/package.toml"), `schema = 2\nname = "test/grows"\nversion = "${version}"\n\nmodules = [\n${modules.map((one) => `  { path = "src/${one}.cinch" },\n`).join("")}]\n`);
+    for (const one of modules) writeFileSync(join(tree, `grows/src/${one}.cinch`), `-- | This is in version ${version}.\nexport ${one}\n\n-- | A number.\n${one}: Int\n${one} = 1\n`);
+    return docs("all", tree, "--out", shelf);
+  };
+  const contents = (version) => files(join(place, version)).map((name) => [name, readFileSync(join(place, version, name), "latin1")]);
+  const known = () => json(join(shelf, "results.json")).packages.map((one) => one.versions);
+  await publish("0.9.0", ["both", "removed"]);
+  const old = contents("0.9.0");
+  await publish("0.10.0", ["added", "both"]);
+  const made = await publish("0.11.0-rc.1", ["added", "both"]);
+  check("manuals of three versions are generated", made.status === 0 && old.length > 10, made.said);
+  same("the manual of an older version isn't changed", contents("0.9.0"), old);
+  same("the versions are sorted by their numbers", known(), [["0.11.0-rc.1", "0.10.0", "0.9.0"]]);
+  const first = readFileSync(join(place, "index.html"), "utf8"), list = readFileSync(join(shelf, "index.html"), "utf8");
+  check("the address without a version leads to the newest release", first.includes('content="0;url=0.10.0/index.html"'), first);
+  same("the newest release is in the list of packages", [...list.matchAll(/href="(test[^"]*)"/g)].map(([, to]) => to), ["test/grows/0.10.0/index.html"]);
+  const all = readFileSync(join(place, "llms.txt"), "utf8"), cinch = json(join(place, "0.9.0/manual.json")).compiler.slice(0, 12);
+  check("there's a list of the versions for programs", all.includes(`\n- [0.10.0](0.10.0/llms.txt): checked with revision \`${cinch}\`\n- [0.9.0](0.9.0/llms.txt)`), all);
+  check("which is linked from the list of the pages of a version", readFileSync(join(place, "0.9.0/llms.txt"), "utf8").includes("[All versions](../llms.txt)"));
+  same("there are no broken links between the versions", [...dangling(shelf), ...danglingInMarkdown(shelf)], []);
+  renameSync(join(place, "0.9.0"), join(place, "0.8.0"));
+  const before = files(shelf), wrong = await publish("0.12.0", ["both"]);
+  check("a manual in the folder of another version is an error", wrong.status === 1 && wrong.said.includes("have to be the same as those of its folder"), wrong.said);
+  same("and then no files are changed", files(shelf), before);
+  renameSync(join(place, "0.8.0"), join(place, "0.9.0"));
+  mkdirSync(join(place, "unversioned"));
+  writeFileSync(join(place, "unversioned/manual.json"), JSON.stringify({ name: "test/grows", compiler: attack, brief: attack }));
+  await publish("0.11.0-rc.1", ["added", "both"]);
+  same("a manual without a version is the oldest one", known(), [["0.11.0-rc.1", "0.10.0", "0.9.0", ""]]);
+  check("the data of a manual that was in the folder is displayed as text", readFileSync(join(place, "versions.html"), "utf8").includes("&gt;&lt;img") && !files(place).some((name) => /^(index|versions)\.html$|^llms/.test(name) && /(?<!\\)<img/.test(withoutCode(readFileSync(join(place, name), "utf8")))));
+  rmSync(join(place, "unversioned"), { recursive: true });
+  await publish("0.11.0-rc.1", ["added", "both"]);
+  same("a version is removed by deleting its folder", known(), [["0.11.0-rc.1", "0.10.0", "0.9.0"]]);
+}
+
+/** The menu with the versions of a package. */
+async function choosing(browser, root, where) {
+  const at = (page) => page.run((root) => location.href.slice(root.length), root);
+  const opened = async (page) => {
+    await page.click("button.version");
+    await page.until(() => document.querySelector("#Versions").matches(":popover-open"));
+    return page.run(() => [...document.querySelectorAll("#Versions a")].map((one) => [one.hasAttribute("aria-current"), ...[...one.children].map((part) => part.textContent)]));
+  };
+  const cinch = `Cinch ${json(join(shelf, "test/grows/0.9.0/manual.json")).compiler.slice(0, 12)}`;
+  const page = await browser.open(root + "test/grows/0.9.0/modules/both.html#v-both", { width: 1300, height: 900 });
+  await page.until(() => !!document.querySelector(".outdated"));
+  same(`${where}: there's a link to the newest version on an old page`, await page.run((root) => document.querySelector(".outdated a").href.slice(root.length), root), "test/grows/0.10.0/modules/both.html#v-both");
+  same(`${where}: the versions are in a menu`, await opened(page), [[false, "0.11.0-rc.1", cinch, ""], [false, "0.10.0", cinch, "newest"], [true, "0.9.0", cinch, ""]]);
+  await page.click("#Versions li:nth-child(1) a");
+  await page.until(() => location.pathname.includes("0.11.0-rc.1") && document.readyState === "complete");
+  same(`${where}: they lead to the same page`, await at(page), "test/grows/0.11.0-rc.1/modules/both.html#v-both");
+  check(`${where}: there's no message on the page of a newer version`, await page.run(() => !document.querySelector(".outdated")));
+  await page.go(root + "test/grows/0.9.0/modules/removed.html");
+  same(`${where}: versions without this page are marked`, (await opened(page)).map((one) => one.at(-1)), ["without this page", "without this page", ""]);
+  await page.click("#Versions li:nth-child(2) a");
+  await page.until(() => location.pathname.includes("0.10.0") && document.readyState === "complete");
+  same(`${where}: and lead to the first page`, await at(page), "test/grows/0.10.0/index.html");
+  await page.go(root + "test/grows/index.html");
+  await page.until(() => !!document.querySelector("button.version"));
+  same(`${where}: the address without a version leads to the newest one`, await at(page), "test/grows/0.10.0/index.html");
+  same(`${where}: there are no messages in the console`, page.problems, []);
+  await page.close();
+  const small = await browser.open(root + "test/grows/0.9.0/modules/removed.html", { width: 390, height: 800 });
+  await opened(small);
+  same(`${where}: the menu fits on a phone`, await small.run(() => {
+    const { left, right, top } = document.querySelector("#Versions").getBoundingClientRect();
+    return [left >= 0, right <= innerWidth, top >= document.querySelector("button.version").getBoundingClientRect().bottom - 1, document.documentElement.scrollWidth <= innerWidth];
+  }), [true, true, true, true]);
+  await small.close();
+}
+
 /** The development server, on which the manual is updated after a change. */
 async function developing(browser) {
   const child = spawn(program, ["dev", source, "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
@@ -575,6 +653,7 @@ await markdown();
 await colours();
 await extracted();
 await many();
+await versions();
 if (!whichChrome()) {
   console.log("Chrome wasn't found, so the pages weren't tested in a browser. Set CHROME to use one");
   process.exit(failed ? 1 : 0);
@@ -586,16 +665,20 @@ const cache = process.env.MARATUS_CACHE || tmpdir();
 mkdirSync(cache, { recursive: true });
 const copy = mkdtempSync(join(cache, "manual-"));
 process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
-cpSync(out, copy, { recursive: true });
+cpSync(out, join(copy, "one"), { recursive: true });
+cpSync(shelf, join(copy, "shelf"), { recursive: true });
 try {
-  const server = await serving(out);
+  const server = await serving(out), several = await serving(shelf);
   for (const [name, one] of [["Chrome", browser], ["Firefox", other]]) {
     if (!one) continue;
-    await using(one, pathToFileURL(copy).href + "/", `${name}, from a disk`);
+    await using(one, pathToFileURL(join(copy, "one")).href + "/", `${name}, from a disk`);
     await using(one, server.root, `${name}, in a folder of a site`);
+    await choosing(one, pathToFileURL(join(copy, "shelf")).href + "/", `${name}, from a disk`);
+    await choosing(one, several.root, `${name}, in a folder of a site`);
   }
-  same("in a folder of a site: no files outside of the folder are requested", server.strays, []);
+  same("in a folder of a site: no files outside of the folder are requested", [...server.strays, ...several.strays], []);
   server.stop();
+  several.stop();
   await withoutScripts(browser);
   await hostile(browser);
   await developing(browser);

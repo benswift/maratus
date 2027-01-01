@@ -1,6 +1,7 @@
-// The search field of a manual, and some additional functions for the menu. Everything else on a
-// page works without this script. Without it, submitting the search form opens the list of all
-// names.
+// The search field of a manual, the menu with the versions of the package, and some additional
+// functions for the main menu. Everything else on a page works without this script. Without it,
+// submitting the search form opens the list of all names, and there's a link to a page with all
+// versions.
 //
 // In the generated script, `runHoogleSearch` is defined before this code.
 const root = new URL(".", document.currentScript.src);
@@ -180,4 +181,33 @@ if (CSS.supports("scroll-target-group: auto")) {
     for (const link of menu.querySelectorAll(".names a")) link.toggleAttribute("data-here", link === current), link === current ? link.setAttribute("aria-current", "true") : link.removeAttribute("aria-current");
   };
   document.addEventListener("scrollend", sync);
+}
+
+// The versions of the package
+
+const versions = document.querySelector("#Versions");
+// This isn't defined for a manual that isn't in a folder for its version.
+const known = globalThis.manualVersions;
+if (versions && known) {
+  const [mine] = root.pathname.split("/").slice(-2).map(decodeURIComponent);
+  const page = decodeURIComponent(location.pathname.slice(root.pathname.length)) || "index.html";
+  const without = known.without[page] ?? [];
+  /** The address of this page in another version, or of the first page if there's no such page. */
+  const there = (version) => new URL(`../${version}/${without.includes(version) ? "index.html" : page + location.search + location.hash}`, root);
+
+  // The addresses depend on the position on the page.
+  versions.addEventListener("beforetoggle", ({ newState }) => {
+    if (newState !== "open") return;
+    versions.replaceChildren(made("ul", { role: "list" }, ...known.all.map(({ version, cinch }) => made("li", {},
+      made("a", { href: there(version), ...(version === mine ? { "aria-current": "true" } : {}) },
+        made("span", {}, version),
+        made("span", { class: "revision" }, cinch ? `Cinch ${cinch}` : ""),
+        made("span", {}, without.includes(version) ? "without this page" : version === known.newest ? "newest" : ""))))));
+  });
+
+  // The newest version isn't the first one if there is a preview of the next one.
+  const at = (version) => known.all.findIndex((one) => one.version === version);
+  if (at(mine) > at(known.newest)) {
+    document.querySelector("main").prepend(made("p", { class: "outdated" }, `This is version ${mine}. The newest one is `, made("a", { href: there(known.newest) }, known.newest), "."));
+  }
 }
