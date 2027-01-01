@@ -448,9 +448,11 @@ async function using(browser, root, where) {
     return page.run((block) => [window.copied, document.querySelector(`${block} > .copy`).textContent], block);
   };
   await page.go(root + "index.html");
-  same(`${where}: a code block can be copied`, await copied(".copyable"), ["import shapes (Shape, Square, area)\n\nsize: F64\nsize = area (Square 2.0)", "Copied"]);
-  await page.go(root + "modules/shapes.html");
-  same(`${where}: an example is copied without its result`, await copied("#v-area .example"), ["area (Square 2.0)", "Copied"]);
+  if (await page.run(() => matchMedia("(any-hover: hover)").matches)) {
+    same(`${where}: a code block can be copied`, await copied(".copyable"), ["import shapes (Shape, Square, area)\n\nsize: F64\nsize = area (Square 2.0)", "Copied"]);
+    await page.go(root + "modules/shapes.html");
+    same(`${where}: an example is copied without its result`, await copied("#v-area .example"), ["area (Square 2.0)", "Copied"]);
+  } else check(`${where}: without a mouse, there's no button for copying`, await page.run(() => !document.querySelector(".copy")));
   same(`${where}: nothing complains`, page.problems, []);
   await page.close();
 }
@@ -794,7 +796,9 @@ if (!whichChrome()) {
   console.log("Chrome wasn't found, so the pages weren't tested in a browser. Set CHROME to use one");
   process.exit(failed ? 1 : 0);
 }
-const browser = await chrome(), other = whichFirefox() && await firefox();
+// A computer without a screen can also be without a mouse. Chrome then has different media features.
+const mouse = "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4";
+const browser = await chrome({ flags: [mouse] }), other = whichFirefox() && await firefox();
 if (!other) console.log("Firefox wasn't found, so the pages are only tested in Chrome. Set FIREFOX to use one");
 // Firefox on Ubuntu is a snap, in which the system's folder for temporary files can't be accessed.
 const cache = process.env.MARATUS_CACHE || tmpdir();
