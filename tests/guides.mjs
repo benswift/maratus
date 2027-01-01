@@ -12,6 +12,8 @@
 // - `diff` with a title is a change to that file. A line with only … stands for any lines before
 //   the next part
 // - `json` is a message that was sent over the network, for comparison in the checks
+// - `cinch` with a first line that starts with `>` contains examples, which are run in the test
+//   `examples` of tests/run.sh
 // - any other block has to be contained in a file of the project or of this repository, apart from
 //   white space. A line with only … stands for omitted lines
 //
@@ -231,6 +233,7 @@ async function follow(name, home) {
         const pattern = new RegExp(escaped(text).replaceAll("…", "[^\\n]*"));
         if (!pattern.test(said)) problem(`this isn't in the output, which is\n${said}`);
       } else if (block.language === "json") wire.push(text);
+      else if (block.language === "cinch" && text.startsWith("> ")) continue;
       else {
         const parts = text
           .split(/^\s*…$/m)

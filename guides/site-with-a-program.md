@@ -113,9 +113,10 @@ dist: 7 pages and 1 other file, … changed, 0 removed, in … ms
 
 Like any other page, it's in the menu and the sitemap. The description, the date
 and the tags are fields of [`Article`](../src/maratus/articles.cinch), and can
-be set with a record update. For a page without the layout of the site, put the
-complete HTML document into the field `document`. The page is still in the menu
-and the lists.
+be set with a record update. You can also change the articles from the Markdown
+files in this way, such as the `text` of the front page, which has the address
+`/`. For a page without the layout of the site, put the complete HTML document
+into the field `document`. The page is still in the menu and the lists.
 
 To combine articles from several folders, use `together`. A package can also
 return articles, such as the one for [slides](../packages/slides/README.md).
@@ -222,8 +223,14 @@ dist: 10 pages and 1 other file, … changed, 0 removed, in … ms
 
 Recipes also appear in the menu, on the index page at `/recipes/` and under
 their tags. The other decoders are in
-[maratus/decode](../src/maratus/decode.cinch). To format dates and decimal
-numbers, use `shown-date` and `shown-number` from
+[maratus/decode](../src/maratus/decode.cinch). A standard field can be read with
+your decoder as well. With `required "date" date-time`, for example, a recipe
+without a date is an error.
+
+The `date` of an article is an `Option DateTime`. Use `date-part` from
+`data/time/date-time` to get the date from a `DateTime`, for example to [compare
+it with another one](cinch.md#lists-strings-and-dates). To format dates and
+decimal numbers, use `shown-date` and `shown-number` from
 [maratus/theme](../src/maratus/theme.cinch).
 
 ## Validation errors
@@ -326,6 +333,9 @@ like this:
 ```sh
 maratus build
 ```
+
+The HTML of an article is in `article-page` in `src/pages.cinch`, and the list of
+the newest pages on the front page in `latest`.
 
 Put changes to the colours and fonts in `public/site.css`. To write all of the
 styles yourself, remove the link to `/theme.css` from the layout and

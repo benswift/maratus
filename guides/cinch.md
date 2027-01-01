@@ -70,7 +70,9 @@ receipt orders =
   prefix, as in `scan/string-strip`. No import is required for the prelude,
   which contains `map` and other common functions.
 - The names after `export` can be imported by other modules. With `(..)` after a
-  type, the fields or constructors are exported too.
+  type, the fields or constructors are exported too. In an `import`, list each
+  constructor that you use, such as `Large` in `import orders (Large, price)`.
+  For a record, the name of the type is enough.
 - Types are defined with `data`. `Order` is a record, and `Size` is a sum type
   with two constructors.
 - The type signature of a function is on the line above the definition. In
@@ -104,6 +106,88 @@ receipt orders =
 
 Names can contain hyphens, so put spaces around a minus sign. Strings and lists
 are concatenated with `<>`, for which `import algebra/semigroup` is required.
+
+## Lists, strings and dates
+
+In the examples of this section, lines that start with `>` are code, and the
+result of an expression is below it. No imports are required for these functions
+for lists:
+
+```cinch
+> names: List String
+> names = ["Leek", "Tomato", "Leek"]
+> length names
+3
+> filter (\name -> name /= "Leek") names
+["Tomato"]
+> any (\name -> name == "Salt") names
+False
+> find (\name -> name > "M") names
+Some "Tomato"
+> sort (nub names)
+["Leek", "Tomato"]
+> take 2 (reverse names)
+["Leek", "Tomato"]
+> concat-map (\name -> [name, "Salt"]) ["Leek", "Tomato"]
+["Leek", "Salt", "Tomato", "Salt"]
+> filter-map (\(name, grams) -> if grams > 9 then Some name else None) [("Flour", 120), ("Salt", 2)]
+["Flour"]
+```
+
+`nub` removes duplicates. Use `sort-by` to sort by a field or another value, with
+`Down` for the largest first:
+
+```cinch
+> sort-by (comparing (\(_, grams) -> grams)) [("Flour", 120), ("Salt", 2)]
+[("Salt", 2), ("Flour", 120)]
+> sort-by (comparing (\(name, _) -> Down name)) [("Flour", 120), ("Salt", 2)]
+[("Salt", 2), ("Flour", 120)]
+```
+
+The functions for strings are in several modules:
+
+```cinch
+> import data/string as string
+> import text/scan as scan
+> import maratus/words (replace, split, whole-number)
+> string/length "Süd"
+3
+> scan/string-strip "  Leek "
+"Leek"
+> scan/string-contains "ee" "Leek"
+True
+> scan/string-starts-with "Le" "Leek"
+True
+> split "," "Leek,Tomato"
+["Leek", "Tomato"]
+> scan/join ", " ["Leek", "Tomato"]
+"Leek, Tomato"
+> replace "e" "a" "Leek"
+"Laak"
+> whole-number "12"
+Some 12
+```
+
+Dates can be compared like numbers:
+
+```cinch
+> import data/time/date (add-days, date-of)
+> import text/time/iso (date-from-string, date-to-string)
+> date-of 2026 12 24 < date-of 2027 1 1
+True
+> map date-to-string (add-days 7 (date-of 2026 12 28))
+Some "2027-01-04"
+> map date-to-string (date-from-string "2027-01-31")
+Ok "2027-01-31"
+```
+
+`date-of` is only for literals with a day up to 28, so that the date always
+exists. For others, use `date` from the same module, which returns an `Option`.
+
+All functions are in the library's documentation of
+[lists](https://cinch.systems/packages/stdlib/data/list/),
+[strings](https://cinch.systems/packages/stdlib/data/string/) and
+[dates](https://cinch.systems/packages/stdlib/data/time/date/).
 
 ## Errors and missing values
 
@@ -147,8 +231,9 @@ To print a value while debugging, use `say` from
 
 ## Recursion
 
-There are no loops in Cinch. Use `map`, `filter` and `foldl` in place of most of
-them, and a recursive function for the others. This one returns the first file
+There are no loops in Cinch. Use the [functions for
+lists](#lists-strings-and-dates) in place of most of them, and a recursive
+function for the others. This one returns the first file
 that exists:
 
 ```cinch
@@ -171,7 +256,7 @@ line above the signature.
 | --- | --- |
 | `Nat` | natural numbers, including 0. A subtraction is only allowed after a check that the result isn't negative, as in `if count > 0 then count - 1 else 0` |
 | `Int` | integers of any size |
-| `I64` | 64-bit integers, as in the database. There is no `+` for them, because the sum can overflow. `wrapping-add-i64` wraps around |
+| `I64` | 64-bit integers, as in the database. They can be compared, as in `1 <= count && count <= 20`. There is no `+` for them, because the sum can overflow. `wrapping-add-i64` wraps around |
 | `F64` | 64-bit floating-point numbers. Compare them with `flt-f64` and `feq-f64` |
 
 The type of a literal such as `9` depends on the context.

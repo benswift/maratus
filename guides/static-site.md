@@ -49,7 +49,7 @@ The frontmatter is YAML, and every field is optional:
 | --- | --- |
 | `title` | the page title. The default is a `#` heading at the start of the text, or else the file name |
 | `description` | a summary for lists, feeds and search engines |
-| `date`, `updated` | the publication date and the date of the last change. The ten newest pages with a `date` are listed on the front page, below the content of `index.md`, and the twenty newest are in the feeds |
+| `date`, `updated` | the publication date and the date of the last change. The ten newest pages with a `date` are listed on the front page, below the content of `index.md`, and the twenty newest are in the feeds. To change the list, [change the HTML](site-with-a-program.md#changing-the-html) |
 | `tags` | a list of tags. There is an index page for each tag, such as `/tags/soil/` |
 | `draft: true` | the page is visible in `maratus dev`, and omitted from `maratus build` unless you add `--drafts` |
 | `menu: false` | the page is omitted from the navigation menu |

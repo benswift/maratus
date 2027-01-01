@@ -153,7 +153,7 @@ same reason, everybody has to wait while a slow function is running.
 | `name={value}` | an attribute with a string or a number as the value. For `True`, the attribute is written without a value, and for `False` and `None` it's omitted |
 | `{attributes}` in a tag | several attributes, as a `List HtmlAttr` |
 | `@if {test} { … } @else { … }` | one of two blocks. `@else` is optional |
-| `@for item in {list} { … }` | the block, repeated for each item of the list |
+| `@for item in {list} { … }` | the block, repeated for each item of the list. For a list of pairs, use `@for (name, price) in {list} { … }` |
 
 Strings from expressions are escaped. The markup itself is HTML, so write
 `&amp;` for an ampersand. White space is preserved, except for a line break and
@@ -254,7 +254,8 @@ this field isn't part of the page after `start` and only reappears in the
 response to the form.
 
 State that isn't in a field, such as which section of a page is open, is lost
-with the connection. To preserve it, put it in the address or in a database.
+with the connection. To preserve it, put it in the
+[address](#routes-and-the-layout) or in a database.
 
 The value of an incomplete date, time or number is an empty string in every
 browser. A form with such a field isn't submitted, even if it has the attribute
@@ -386,6 +387,12 @@ layout title content = html!{
 | `Telling MESSAGES RESPONSE` | a response, and messages to the open pages |
 | `News TOPICS` | a stream of the messages on these topics, for an `EventSource` |
 | `FromFile NAME RESPONSE` | a response with this file as the body, or the requested range of it |
+
+The query of an address, such as `?show=soup`, isn't part of `http/req-path`.
+Pass the value to the function for the page, as in
+`Live (poll votes (http/req-query-param request "show")) layout`. It's an
+`Option String`. When somebody follows the link
+`<a href="?show=soup">Only soup</a>`, the page is loaded with the new address.
 
 `from-folder` also returns an `Answer`. Files are streamed, so they can have any
 size. In `maratus dev`, open pages are reloaded when you change a file in
