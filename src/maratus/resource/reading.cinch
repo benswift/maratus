@@ -7,13 +7,14 @@
 import category/applicative (Applicative, (<*>), lift-a2, pure)
 import category/functor (Functor, (<$>))
 import category/traversable (traverse)
+import data/nat as nat
 import data/option (cat-options)
 import data/string as string
 import effect/stm (STM)
 
 import maratus/data (Db, Failure, Id, Lookup, NotFound, query)
 import maratus/data/search (has-words)
-import maratus/data/sql (Cell, Put, Say, Sql, Texts, Whole, joined, listed)
+import maratus/data/sql (Cell, Piece, Put, Say, Sql, Texts, Whole, joined, listed)
 import maratus/data/table (
   Column, Columns, Condition, Field, Held, Reach, Table, all-of, any-of, both, column, count-rows,
   equals, flag, is, optional, place, scoped, text, whole, written
@@ -37,12 +38,12 @@ export select, whole-row, seen-with, meeting, quoted, referring, most-links
 -- Rows
 
 -- | The number of rows of a link that are read for each row of a list.
-few-links: I64
+few-links: Nat
 few-links = 5
 
 -- | The number of rows of a link that are read for a single row. If there are more, they can't be
 -- replaced by an action, because not all of them are in the form.
-most-links: I64
+most-links: Nat
 most-links = 200
 
 -- | The values of a SELECT, and how they're read from a row of the result.
@@ -149,7 +150,7 @@ in-list about actor = seen-with about actor (columns-in (used-as Listed about)) 
 -- Links
 
 -- | Add the linked rows to these rows, up to this number for each link.
-with-links: Db r -> List (String, Link actor) -> actor -> (limit: I64) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
+with-links: Db r -> List (String, Link actor) -> actor -> (limit: Nat) -> List (Seen t) -> [IO, STM] Result Failure (List (Seen t))
 with-links db links actor limit seen = case (links, seen) of
   ([], _) -> Ok seen
   (_, []) -> Ok []
@@ -159,7 +160,7 @@ with-links db links actor limit seen = case (links, seen) of
       let
         mine = filter (\one -> one.owner == number-of each.id) all
         total = maybe 0 (\one -> one.total) (head mine)
-        linked = Linked { rows = map (\one -> (one.id, one.title)) mine, more = if total > limit then wrapping-sub-i64 total limit else 0 }
+        linked = Linked { rows = map (\one -> (one.id, one.title)) mine, more = foldl (\left _ -> wrapping-sub-i64 left 1) total mine }
       in Seen { ..each, links = append each.links [(name, linked)] }) seen)
 
 -- | A linked row, the ID of the row that it belongs to, and the number of all rows that belong to
@@ -167,7 +168,7 @@ with-links db links actor limit seen = case (links, seen) of
 data Belonging = { owner: I64, id: I64, title: String, total: I64 }
 
 -- | For each of these rows, the first linked rows that this person can see.
-first-links: Link actor -> actor -> (limit: I64) -> List I64 -> Lookup Belonging
+first-links: Link actor -> actor -> (limit: Nat) -> List I64 -> Lookup Belonging
 first-links link actor limit owners =
   let
     owner = string/concat "\"link row\"." (quoted link.mine)
@@ -183,7 +184,7 @@ first-links link actor limit owners =
       , listed (map (\id -> [Put (Whole id)]) owners)
       , [Say ") AND "]
       , link.to.seen actor "other row"
-      , [Say ") AS \"ranked\" WHERE \"place\" <= ", Put (Whole limit), Say " ORDER BY \"owner\", \"place\""]
+      , [Say ") AS \"ranked\" WHERE \"place\" <= ", put-limit limit, Say " ORDER BY \"owner\", \"place\""]
       ]
     columns = (\owner id title total -> Belonging { owner, id, title, total })
       <$> column whole
@@ -320,8 +321,11 @@ again db about actor ids = case ids of
 
 -- | The rows that somebody can choose for a column or a link, sorted by title. They can be filtered
 -- with a search.
-choices: Db r -> Target actor -> actor -> (search: String) -> (limit: I64) -> [IO, STM] Result Failure (List (I64, String))
-choices db to actor search limit = titled db to actor (to.matching search "other row") [Say " LIMIT ", Put (Whole limit)]
+choices: Db r -> Target actor -> actor -> (search: String) -> (limit: Nat) -> [IO, STM] Result Failure (List (I64, String))
+choices db to actor search limit = titled db to actor (to.matching search "other row") [Say " LIMIT ", put-limit limit]
+
+put-limit: Nat -> Piece
+put-limit limit = Put (Whole (maybe 0 identity (nat/checked-to-i64 limit)))
 
 -- | The titles of some rows, without those that this person can't see.
 titles: Db r -> Target actor -> actor -> List I64 -> [IO, STM] Result Failure (List (I64, String))
