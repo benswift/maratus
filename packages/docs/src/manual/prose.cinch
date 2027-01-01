@@ -17,15 +17,18 @@ import maratus/markdown/tree (
   plain-text
 )
 import maratus/markdown/untrusted (untrusted)
+import maratus/problem (Checked)
 import maratus/theme (with-wide-tables)
-import maratus/words (before, pieces, replace, split, whole-number, without-end, without-start)
+import maratus/words (
+  after, before, pieces, replace, split, whole-number, without-end, without-start
+)
 
 import manual/code (named-cinch, with-cinch)
 import manual/examples (Ends, Fails, test)
 import manual/places (Places, place)
 import manual/transcript (Step, examples-in)
 
-export Scope (..), Said (..), nothing, said, prepared, coloured, as-written, with-examples, lost-in,
+export Scope (..), Said (..), nothing, said, parsed, prepared, coloured, as-written, lost-in,
   brief-in, first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
@@ -59,9 +62,8 @@ nothing = Said { html = html!{}, document = Document { content = [], notes = [] 
 -- | Convert a comment. The headings are below those of the page, and don't have IDs.
 said: Scope -> String -> [IO] Said
 said scope words = do
-  let source = with-examples words
-  read <- markdown/read markdown/usual source
-  written <- markdown/read as-written source
+  read <- parsed markdown/usual words
+  written <- parsed as-written words
   case (read, written) of
     (Ok styled, Ok plain) -> do
       let
@@ -80,6 +82,23 @@ said scope words = do
 -- that the text can be found with the characters on a keyboard.
 as-written: markdown/Options
 as-written = markdown/Options { ..markdown/usual, smart = False }
+
+-- | Parse a comment.
+parsed: markdown/Options -> String -> [IO] Checked Document
+parsed options words = do
+  read <- markdown/read options (with-examples words)
+  map (\document -> in-document (each-block apart) document) read
+
+-- | In Markdown, indented code continues after an empty line. An example below other code is a
+-- separate block, because it would be displayed as a part of that code otherwise, and not be run.
+apart: Node -> List Node
+apart node = case node.block of
+  Code "" content | not (scan/string-starts-with "> " content) -> maybe [node] (\rest ->
+    let first = before "\n\n> " content
+    in [ Node { line = node.line, block = Code "" (scan/string-rstrip first <> "\n") }
+       , Node { line = node.line + length-nat (split "\n" first) + 1, block = Code "" ("> " <> rest) }
+       ]) (after "\n\n> " content)
+  _ -> [node]
 
 -- | The context of a line in a comment.
 data At = {

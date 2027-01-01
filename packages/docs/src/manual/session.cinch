@@ -24,6 +24,7 @@ import maratus/words (before, natural-number, split, without-start)
 
 import manual/cinchdoc (Example)
 import manual/code (is-declaration)
+import manual/display (instances-in)
 import manual/transcript (Step, same)
 
 export Session (..), Setting (..), results
@@ -54,7 +55,13 @@ data Setting = {
 }
 
 -- | The module that is generated for a comment or a guide.
-data Script = { number: Nat, session: Session, parts: List Part }
+data Script = {
+  number: Nat,
+  session: Session,
+  parts: List Part,
+  -- | The instances for the types that are defined in it, each with the number of its definition.
+  instances: List (Nat, String),
+}
 
 -- | An input with its number in the program.
 data Part = { number: Nat, line: Nat, kind: Kind, step: Step }
@@ -71,7 +78,15 @@ data Program = {
   groups: List (List Script),
   instances: List String,
   failed: List Failure,
+  -- | The definitions of types without an instance, because there's an error in it.
+  hidden: List Nat,
 }
+
+-- | What a line in a generated module belongs to.
+data Origin
+  | Frame
+  | Input Nat
+  | Instance Nat
 
 -- | The number of an input with an error, and the message.
 type Failure = (Nat, String)
@@ -85,7 +100,9 @@ data Wrong = { why: String, output: String }
 results: Setting -> List Session -> [IO] List Example
 results setting sessions = if is-empty sessions then [] else do
   found <- each (\(number, session) -> script number session) (indexed sessions)
-  let scripts = with-numbers 1 found
+  scripts <- each (\one -> do
+    instances <- instances-in (map (\part -> (part.number, part.step.input)) (filter (\part -> part.kind == Definition) one.parts))
+    Script { ..one, instances }) (with-numbers 1 found)
   ran <- outcomes setting scripts
   case ran of
     Ok known -> concat-map (\one -> filter-map (example one.session known) one.parts) scripts
@@ -95,7 +112,7 @@ results setting sessions = if is-empty sessions then [] else do
 
 outcomes: Setting -> List Script -> [IO] Checked (List Outcome)
 outcomes setting scripts = do
-  program <-? compiled setting (Program { groups = in-groups scripts, instances = setting.instances, failed = [] })
+  program <-? compiled setting (Program { groups = in-groups scripts, instances = setting.instances, failed = [], hidden = [] })
   let
     numbers = concat-map (\one -> map (\part -> part.number) (filter (\part -> part.kind == Expression) (parts-left program.failed one))) scripts
     failed = map (\(number, why) -> (number, Err (Wrong { why, output = "" }))) program.failed
@@ -125,7 +142,7 @@ script number session = do
   parts <- each (\(line, step) -> do
     kind <- kind-of step.input
     Part { number = 0, line, kind, step }) session.steps
-  Script { number, session, parts }
+  Script { number, session, parts, instances = [] }
 
 kind-of: (input: String) -> [IO] Kind
 kind-of input = if head (scan/string-words input) == Some "import" then Import else do
@@ -164,14 +181,17 @@ compiled setting program = do
   made <- build (to-build setting)
   case made of
     Ok _ -> Ok program
-    Err problems -> case (without-instance program.instances problems, blamed program.failed (concat program.groups) problems) of
+    Err problems -> case (without-instance program.instances problems, blamed program (concat program.groups) problems) of
       (Some instances, _) -> compiled setting (Program { ..program, instances })
-      (_, Some one) | is-empty program.failed -> compiled setting (Program { ..program, failed = [one] })
+      (_, Some one) | is-empty program.failed || is-instance one -> compiled setting (without program one)
       (_, found) -> do
         -- If there are two errors, there could be a lot more of them.
-        let so-far = maybe program (\one -> Program { ..program, failed = one : program.failed }) found
-        more <-? without-errors setting so-far (map (\(at, group) -> ("g" <> nat-to-string at, group)) (indexed program.groups))
-        if length-nat more.failed > length-nat program.failed then compiled setting more else Err problems
+        more <-? without-errors setting (maybe program (\one -> without program one) found) (map (\(at, group) -> ("g" <> nat-to-string at, group)) (indexed program.groups))
+        if left-out more > left-out program then compiled setting more else Err problems
+
+-- | The number of inputs and instances that are left out.
+left-out: Program -> Nat
+left-out program = length-nat program.failed + length-nat program.hidden
 
 -- | Find the errors in these modules, each of which is listed with its scripts. The modules are
 -- checked at the same time. Only the first error in each one is reported, so a module with an error
@@ -183,28 +203,42 @@ without-errors setting program left = if is-empty left then Ok program else do
   checked <- check-each 6 False (to-build setting) (map (\(name, _) -> "manual-examples/" <> name) left)
   let steps = filter-map (\(one, (_, result)) -> case result of
         Ok _ -> None
-        Err problems -> Some (after-error program.failed one problems)) (zip left checked)
-  without-errors setting (Program { ..program, failed = append (concat-map (\(failed, _) -> failed) steps) program.failed }) (concat-map (\(_, again) -> again) steps)
+        Err problems -> Some (after-error program one problems)) (zip left checked)
+  without-errors setting (foldl without program (concat-map (\(wrong, _) -> wrong) steps)) (concat-map (\(_, again) -> again) steps)
 
--- | The inputs that cause the error in a module, and the modules that have to be checked next.
-after-error: List Failure -> (String, List Script) -> List Problem -> (List Failure, List (String, List Script))
-after-error failed (name, scripts) problems = case (blamed failed scripts problems, scripts) of
+-- | What causes the error in a module, and the modules that have to be checked next.
+after-error: Program -> (String, List Script) -> List Problem -> (List (Origin, String), List (String, List Script))
+after-error program (name, scripts) problems = case (blamed program scripts problems, scripts) of
   (Some one, _) -> ([one], [(name, scripts)])
   -- The error isn't in the code of an example. It can still be caused by one, such as by an import.
-  (None, [only]) -> (map (\part -> (part.number, scan/join "\n" (map describe problems))) (parts-left failed only), [])
+  (None, [only]) -> (map (\part -> (Input part.number, scan/join "\n" (map describe problems))) (parts-left program.failed only), [])
   _ -> ([], map (\one -> (module-for one, [one])) scripts)
 
--- | The input that contains the first error, and the message without the excerpt from the generated
--- file.
-blamed: List Failure -> List Script -> List Problem -> Option Failure
-blamed failed scripts problems = find-map (\one -> do
+-- | The input or the instance that contains the first error, and the message without the excerpt
+-- from the generated file.
+blamed: Program -> List Script -> List Problem -> Option (Origin, String)
+blamed program scripts problems = find-map (\one -> do
   script <-? find (\script -> is-in (module-for script) one) scripts
-  (number, _) <-? nth one.line ((0, "") : source failed script)
-  if number == 0 then None else Some (number, clearer (before "\n\n" one.what))) problems
+  (origin, _) <-? nth one.line ((Frame, "") : source program script)
+  case origin of
+    Frame -> None
+    _ -> Some (origin, clearer (before "\n\n" one.what))) problems
+
+is-instance: (Origin, String) -> Bool
+is-instance (origin, _) = case origin of
+  Instance _ -> True
+  _ -> False
+
+-- | The program without an input or an instance with an error.
+without: Program -> (Origin, String) -> Program
+without program (origin, why) = case origin of
+  Input number -> Program { ..program, failed = (number, why) : program.failed }
+  Instance number -> Program { ..program, hidden = number : program.hidden }
+  Frame -> program
 
 clearer: (what: String) -> String
 clearer what = case without-start "no instance for Shown " what of
-  Some name -> name <> " can't be displayed, because its constructors are private or one of its fields is a function. Add an instance of Show"
+  Some name -> name <> " can't be displayed. Its constructors are private, or it has a field that can't be displayed, such as a function. Add an instance of Show"
   None -> what
 
 -- | The instances without the one that contains an error, or `None` if there's no error in them.
@@ -258,7 +292,7 @@ files-of setting program =
     groups = map (\(at, group) -> ("g" <> nat-to-string at, calling (map module-for group))) (indexed program.groups)
     modules = concat
       [[("values", setting.values), ("types", scan/join "\n" ("-- The instances for displaying the types of the package" : program.instances) <> "\n")]
-      , map (\one -> (module-for one, scan/join "\n" (map (\(_, line) -> line) (source program.failed one)) <> "\n")) (concat program.groups)
+      , map (\one -> (module-for one, scan/join "\n" (map (\(_, line) -> line) (source program one)) <> "\n")) (concat program.groups)
       , groups
       ]
   in ("package.toml", manifest setting.packages) : ("src/main.cinch", main-calling (map (\(name, _) -> name) groups))
@@ -292,30 +326,35 @@ calls-of names = string/concat-all (map (\name -> string/concat-all ["  ", name,
 module-for: Script -> String
 module-for one = "s" <> nat-to-string one.number
 
--- | The lines of the module for a script, each with the number of its input, or 0.
-source: List Failure -> Script -> List (Nat, String)
-source failed one =
+-- | The lines of the module for a script.
+source: Program -> Script -> List (Origin, String)
+source program one =
   let
-    parts = parts-left failed one
+    parts = parts-left program.failed one
     of-kind = \kind -> filter (\part -> part.kind == kind) parts
-    code = \margin part -> map (\line -> (part.number, margin <> line)) (split "\n" part.step.input)
+    code = \margin part -> map (\line -> (Input part.number, margin <> line)) (split "\n" part.step.input)
+    instances = filter (\(number, _) -> not (is-empty parts) && not (elem number program.hidden)) one.instances
     home = one.session.home
     is-imported = home == "" || any (\part -> take 2 (scan/string-words part.step.input) == ["import", home]) (of-kind Import)
     call = \part -> concat
-      [[(part.number, string/concat-all ["  manual-values/example manual-first ", nat-to-string part.number, " (\\_ -> manual-values/shown ("])]
+      [[(Input part.number, string/concat-all ["  manual-values/example manual-first ", nat-to-string part.number, " (\\_ -> manual-values/shown ("])]
       , code "    " part
-      , [(part.number, "    ))")]
+      , [(Input part.number, "    ))")]
       ]
   in concat
-    [[(0, "-- The examples of " <> one.session.owner), (0, "import manual-examples/types as manual-types"), (0, "import manual-examples/values as manual-values")]
-    , if is-imported then [] else [(0, "import " <> home)]
+    [frame ["-- The examples of " <> one.session.owner, "import manual-examples/types as manual-types", "import manual-examples/values as manual-values", "import text/show as manual-show"]
+    , if is-imported then [] else frame ["import " <> home]
     , concat-map (code "") (of-kind Import)
-    , [(0, ""), (0, "export run-examples"), (0, "")]
+    , frame ["", "export run-examples", ""]
     , concat-map (code "") (of-kind Definition)
-    , [(0, ""), (0, "run-examples: (first: Nat) -> [IO] Unit"), (0, "run-examples manual-first = do")]
+    , concat-map (\(number, text) -> map (\line -> (Instance number, line)) (split "\n" text)) instances
+    , frame ["", "run-examples: (first: Nat) -> [IO] Unit", "run-examples manual-first = do"]
     , concat-map call (of-kind Expression)
-    , [(0, "  ()")]
+    , frame ["  ()"]
     ]
+
+frame: List String -> List (Origin, String)
+frame lines = map (\line -> (Frame, line)) lines
 
 -- Running
 

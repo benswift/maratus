@@ -1,6 +1,7 @@
 -- Instances with which the results of examples are displayed as they are written in Cinch. They're
--- generated from the checked types of the package and of its dependencies, so nothing has to be
--- added to a type, such as `deriving (Show)`.
+-- generated from the checked types of the package and of its dependencies, and from the code of
+-- types that are defined in an example, so nothing has to be added to a type, such as
+-- `deriving (Show)`.
 --
 -- A type can be displayed if all of its constructors are public, and if the types of their fields
 -- can be displayed too. For any other type, its own instance of `Show` is used. The signature
@@ -13,17 +14,19 @@ import text/scan as scan
 import text/show (nat-to-string)
 
 import maratus/each (each)
+import maratus/words (before, replace)
 
 import manual/cinchdoc (Constructor, Data-type, Declaration, Field, Record-type, is-instance)
+import manual/grammar (Enter, Event, Leave, Token, walk)
 import manual/interface (Interface, Known, declarations)
 import manual/scheme (
   Applied, Constant, Free, Name, Named, Refined, Tree, Tuple, arguments, heads, module-of, parsed,
   pieces, short
 )
 
-export instances-for
+export instances-for, instances-in
 
--- | A type that is defined in a package.
+-- | A type. If it's defined in an example, `id` is only its name.
 data Shape = {
   id: String,
   parameters: List String,
@@ -176,7 +179,7 @@ source shapes =
     homes = nub (map (\one -> module-of one.id) shapes)
     found = map (\one -> (one.shape, instance-for homes one)) (numbered shapes)
     (missing, _) = partition (\(_, written) -> is-none written) found
-    imports = "import manual-examples/values as values" : "import text/show as show" : map (\home -> string/concat-all ["import ", home, " as ", alias homes home]) homes
+    imports = "import manual-examples/values as manual-values" : "import text/show as manual-show" : map (\home -> string/concat-all ["import ", home, " as ", alias homes home]) homes
   in if is-empty missing then scan/join "\n" imports : filter-map (\(_, written) -> written) found
     else source (displayable (filter (\one -> not (any (\(other, _) -> other.id == one.id) missing)) shapes))
 
@@ -191,18 +194,18 @@ instance-for homes one = do
   let
     shape = one.shape
     number = nat-to-string one.number
-    near = alias homes (module-of shape.id) <> "/"
+    near = if module-of shape.id == "" then "" else alias homes (module-of shape.id) <> "/"
     whole = if is-empty shape.parameters then near <> short shape.id else string/concat-all ["(", near, scan/join " " (short shape.id : shape.parameters), ")"]
     free = concat-map (\constructor -> concat-map (\(_, field) -> variables-in field) constructor.fields) shape.constructors
     -- A parameter that isn't in any field can be a type without an instance.
     used = filter (\name -> shape.has-words || elem name free) shape.parameters
-    class = if shape.has-words then "show/Show " else "values/Shown "
+    class = if shape.has-words then "manual-show/Show " else "manual-values/Shown "
     needed = if is-empty used then "" else string/concat-all
       ["(", scan/join ", " (map (\(at, name) -> string/concat-all ["s", nat-to-string at, ": ", class, name]) (indexed used)), ") => "]
-    start = string/concat-all ["\n-- ", shape.id, "\ninstance ", scan/join " " ("Shown_" <> number : shape.parameters), ": ", needed, "values/Shown ", whole, "\n  shown it = "]
+    start = string/concat-all ["\n-- ", shape.id, "\ninstance ", scan/join " " ("Shown_" <> number : shape.parameters), ": ", needed, "manual-values/Shown ", whole, "\n  shown it = "]
   lines <-? traverse (alternative one.around near) shape.constructors
   Some (string/concat-all (case () of
-    _ | shape.has-words -> [start, "show/show it"]
+    _ | shape.has-words -> [start, "manual-show/show it"]
     _ | is-empty one.around -> [start, "case it of\n    ", scan/join "\n    " lines]
     -- The compiler can't prove for all of these functions that they end, and `#[diverges]` would be
     -- an error for the others, so the depth is limited.
@@ -230,7 +233,7 @@ alternative around near one = do
     shown = case one.fields of
       [] -> string/concat-all ["\"", one.name, "\""]
       (first, _) : _ -> string/concat-all
-        [if first == "" then "values/applied" else "values/record", " \"", one.name, "\" ["
+        [if first == "" then "manual-values/applied" else "manual-values/record", " \"", one.name, "\" ["
         , scan/join ", " (map (\((name, _), text) -> if name == "" then text else string/concat-all ["(\"", name, "\", ", text, ")"]) (zip one.fields texts)), "]"
         ]
   Some (pattern <> " -> " <> shown)
@@ -244,16 +247,115 @@ text-of around depth value field =
     is-around = any (\name -> is-some (lookup name around))
     called = \name -> map (\number -> string/concat-all ["shown-t", nat-to-string number, " (left - 1) ", value]) (lookup name around)
   in case field of
-    _ | not (is-around (types-in field)) -> Some ("values/shown " <> value)
+    _ | not (is-around (types-in field)) -> Some ("manual-values/shown " <> value)
     Named _ one -> text-of around depth value one
     Constant name -> called name
     Applied [Constant "data/core.List", one] ->
-      map (\text -> string/concat-all ["values/listed (map ", lambda text, " ", value, ")"]) (text-of around (depth + 1) inner one)
+      map (\text -> string/concat-all ["manual-values/listed (map ", lambda text, " ", value, ")"]) (text-of around (depth + 1) inner one)
     Applied [Constant "data/core.Option", one] ->
-      map (\text -> string/concat-all ["values/optional ", lambda text, " ", value]) (text-of around (depth + 1) inner one)
+      map (\text -> string/concat-all ["manual-values/optional ", lambda text, " ", value]) (text-of around (depth + 1) inner one)
     Applied [Constant "data/core.Result", error, one] -> do
       first <-? text-of around (depth + 1) inner error
       second <-? text-of around (depth + 1) inner one
-      Some (string/concat-all ["values/either ", lambda first, " ", lambda second, " ", value])
+      Some (string/concat-all ["manual-values/either ", lambda first, " ", lambda second, " ", value])
     Applied (Constant name : parts) | not (is-around (concat-map types-in parts)) -> called name
     _ -> None
+
+-- Types in an example
+
+-- | The instances for the types that are defined in these parts of an example, each with the number
+-- of its part.
+instances-in: (definitions: List (Nat, String)) -> [IO] List (Nat, String)
+instances-in definitions = do
+  found <- concat (each (\(number, code) -> do
+    shapes <- shapes-from code
+    map (\one -> (number, one)) shapes) definitions)
+  let
+    is-own = \shape -> any (\(_, code) -> is-instance-of shape.id (before "\n" code)) definitions
+    shapes = map (\(_, one) -> if is-own one then Shape { ..one, constructors = [], has-words = True } else one) found
+  filter-map (\((number, _), one) -> map (\written -> (number, written)) (instance-for [] one)) (zip found (numbered shapes))
+
+-- | Whether this is the first line of an instance of `Show` for a type.
+is-instance-of: (name: String) -> (line: String) -> Bool
+is-instance-of name line =
+  let words = scan/string-words (replace ")" " " (replace "(" " " line))
+  in head words == Some "instance" && any (_ == ("Show", name)) (zip words (drop 1 words))
+
+-- | The types that are defined in some code. Those with a function in a field can't be displayed.
+shapes-from: (code: String) -> [IO] List Shape
+shapes-from code = do
+  walked <- walk code grown [Opened { name = "", parts = [] }]
+  let
+    found = concat-map (\one -> concat-map (within "data_declaration") one.parts) walked.state
+    is-simple = \one -> all (\constructor -> all (\(_, field) -> fits (append usual (types-in field)) one.parameters field) constructor.fields) one.constructors
+  filter is-simple (filter-map (shape-from code) found)
+
+-- | A node of the syntax tree, with its position in the code.
+data Part = { name: String, start: Nat, stop: Nat, parts: List Part }
+
+-- | A node that isn't complete yet, with its parts in reverse order.
+data Opened = { name: String, parts: List Part }
+
+-- | Add an event to the tree. The first item is the innermost node. Comments are left out.
+grown: List Opened -> Event -> List Opened
+grown open event = case (event, open) of
+  (Enter name, _) -> Opened { name, parts = [] } : open
+  (Leave, inner : around : rest) -> with-part (Part
+    { name = inner.name, start = maybe 0 (.start) (last inner.parts), stop = maybe 0 (.stop) (head inner.parts)
+    , parts = reverse inner.parts }) around : rest
+  (Token name from to, around : rest) | from.at < to.at && name /= "comment" ->
+    with-part (Part { name, start = from.at, stop = to.at, parts = [] }) around : rest
+  _ -> open
+
+with-part: Part -> Opened -> Opened
+with-part part around = Opened { ..around, parts = part : around.parts }
+
+-- | The nodes with this name.
+within: (name: String) -> Part -> List Part
+within name (Part { name = found, start, stop, parts }) =
+  if found == name then [Part { name, start, stop, parts }] else concat-map (within name) parts
+
+-- | The type in a `data` declaration, or `None` if it has a parameter that isn't a type, such as a
+-- region.
+shape-from: (code: String) -> Part -> Option Shape
+shape-from code declared = do
+  let
+    words = \part -> string/slice-bytes code part.start part.stop
+    called = \name parts -> filter (\part -> part.name == name) parts
+    field = \part -> (maybe "" words (head (called "identifier" part.parts)), type-in (behind-colon code part))
+    record = \name part -> Build { name = maybe name words (head (called "constructor" part.parts)), fields = map field (within "field_declaration" part) }
+    branch = \part -> case drop 1 (dropped-to "constructor" part.parts) of
+      first : _ | first.name == "colon" -> maybe [] identity (arguments (behind-colon code part))
+      types -> map (\one -> type-in (words one)) types
+  name <-? map words (head (called "constructor" declared.parts))
+  if any (\part -> not (elem part.name known-parts)) declared.parts then None else Some (Shape
+    { id = name, parameters = map words (called "identifier" declared.parts), has-words = False
+    , constructors = append (map (record name) (called "record_body" declared.parts))
+        (map (\part -> Build { name = maybe "" words (head (called "constructor" part.parts)), fields = map (\one -> ("", with-home one)) (branch part) })
+          (concat-map (within "constructor_branch") declared.parts)) })
+
+-- | The parts of a `data` declaration without any other parameters than types.
+known-parts: List String
+known-parts = ["kw_data", "constructor", "identifier", "colon", "constructor_path", "record_body", "constructor_body", "deriving_clause"]
+
+-- | The code of a node from the first colon in it.
+behind-colon: (code: String) -> Part -> String
+behind-colon code part = case find (\one -> one.name == "colon") part.parts of
+  Some colon -> string/slice-bytes code colon.stop part.stop
+  None -> ""
+
+dropped-to: (name: String) -> List Part -> List Part
+dropped-to name parts = let (_, rest) = span (\part -> part.name /= name) parts in rest
+
+-- | A type in the source code. If it can't be parsed here, the compiler determines whether there's
+-- an instance for it.
+type-in: (words: String) -> Tree
+type-in words = with-home (maybe (Constant words) identity (parsed (scan/string-strip words)))
+
+-- | The names from the library are qualified in `usual`, such as `data/core.List`.
+with-home: Tree -> Tree
+with-home found = case found of
+  Constant name -> Constant (maybe name identity (find (\one -> short one == name) usual))
+  Applied parts -> Applied (map with-home parts)
+  Tuple parts -> Tuple (map with-home parts)
+  _ -> found

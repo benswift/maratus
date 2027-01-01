@@ -38,7 +38,7 @@ import manual/display (instances-for)
 import manual/examples (Test, run, tests)
 import manual/interface (Interface, Known, declarations, interface)
 import manual/names (is-file, is-module, is-package, is-version)
-import manual/prose (with-examples)
+import manual/prose (parsed)
 import manual/scheme (Name, module-of, pieces, short)
 import manual/session (Session, Setting, results)
 import manual/transcript (Step, examples-in)
@@ -86,13 +86,14 @@ read order = do
     _ | is-empty listed -> wrong "there are no modules in this package"
     _ -> Ok ())
   given <-? all-of (each (source-in folder) listed)
-  checks <-? check-all order folder given (Checks { alone = [], refused = [] })
+  guides <- guides-of folder
+  more <- (if order.examples then for-examples checkout needs given guides else [])
+  checks <-? check-all order folder more given (Checks { alone = [], refused = [] })
   places <-? types-of order checkout folder checks given
   comments <-? comments-of order checkout given
   modules <-? each-module places comments (filter (.exposed) given)
   let folders = nub (filter-map (\(name, place) -> without-end (name <> ".cinchif") place) places)
   borrowed <- borrowed-by checkout folders (map (.name) given) modules
-  guides <- guides-of folder
   examples <- (if order.examples then examples-of order one needs folders given modules guides else [])
   gathered order checkout folder one needs given checks.refused borrowed modules guides examples
 
@@ -133,24 +134,26 @@ is-inside folder place = scan/string-starts-with (folder <> "/") place
 -- | Check a program in which every module is imported. If there is an error in one of them, the
 -- modules that depend on it aren't checked either, but the others can still be checked. There can
 -- also be a compile-time rule in a module with requirements that aren't met by this program. Such a
--- module is checked separately.
+-- module is checked separately. `more` contains modules of other packages.
 #[diverges]
-check-all: Reading -> String -> List Given -> Checks -> [IO] Checked Checks
-check-all order folder given so-far = do
+check-all: Reading -> String -> (more: List String) -> List Given -> Checks -> [IO] Checked Checks
+check-all order folder more given so-far = do
   let left = filter (\one -> is-none (lookup one.name so-far.alone) && is-none (lookup one.name so-far.refused)) given
   written <- files/write (under order.work "all.cinch")
-    (string/to-bytes (scan/join "\n" (append (imports-all left 0) ["", "main: Int", "main = 0", ""])))
+    (string/to-bytes (scan/join "\n" (append (imports-all (append (map (.name) left) more) 0) ["", "main: Int", "main = 0", ""])))
   result <- (case written of
     Err what -> Err [problem "" 0 what]
     Ok _ -> check (to-check order folder))
   case result of
     Ok _ -> Ok so-far
     Err problems -> case (culprit problems left, mentioned (scan/join "\n" (map describe problems)) left) of
-      (Some (name, what), _) -> check-all order folder given (without given name what so-far)
+      (Some (name, what), _) -> check-all order folder more given (without given name what so-far)
+      -- The cause can also be one of the other modules, or that it can't be used together with these.
+      _ | not (is-empty more) -> check-all order folder [] given so-far
       (None, Some name) -> do
         by-itself <- check-each 1 True (to-check order folder) [name]
         let (fine, failing) = parted by-itself
-        check-all order folder given (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
+        check-all order folder more given (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
       (None, None) -> do
         _ <-? prepared (to-check order folder)
         -- Any of the modules could be the cause.
@@ -163,7 +166,7 @@ check-all order folder given so-far = do
             kept <- check-each 6 True (to-check order folder) names
             let (fine, failing) = parted kept
             Ok (with-failing given failing (Checks { ..so-far, alone = append fine so-far.alone }))
-          (_, failing) -> check-all order folder given (with-failing given failing so-far)
+          (_, failing) -> check-all order folder more given (with-failing given failing so-far)
 
 parted: List (String, Checked String) -> (List (String, String), List (String, String))
 parted results =
@@ -186,10 +189,10 @@ without given name what so-far =
       (filter (\one -> is-none (lookup one so-far.refused)) (users given [name]))
   in Checks { ..so-far, refused = append so-far.refused more }
 
-imports-all: List Given -> Nat -> List String
-imports-all given at = case given of
+imports-all: (names: List String) -> Nat -> List String
+imports-all names at = case names of
   [] -> []
-  one : rest -> ("import " <> one.name <> " as m" <> nat-to-string at) : imports-all rest (at + 1)
+  name : rest -> ("import " <> name <> " as m" <> nat-to-string at) : imports-all rest (at + 1)
 
 to-check: Reading -> String -> Order
 to-check order folder = Order
@@ -511,6 +514,24 @@ data Passage = {
   line: Nat,
 }
 
+-- | The modules of other packages that are imported in examples. Their types are also required for
+-- displaying results, and don't have to be used in the package itself.
+for-examples: (checkout: String) -> (needs: List project/Package) -> List Given -> List (String, Bytes) -> [IO] List String
+for-examples checkout needs given guides = do
+  let
+    texts = append (map (.words) given) (map (\(_, content) -> maybe "" identity (string/from-bytes content)) guides)
+    names = nub (concat-map (\text -> filter-map imported-in (scan/string-lines text)) texts)
+    known = concat-map (\one -> map (.name) one.modules) needs
+  filter-map identity (each (\name -> do
+    is-there <- (if elem name known then True else files/exists (string/concat-all [checkout, "/packages/stdlib/", name, ".cinch"]))
+    if is-there then Some name else None) (filter (\name -> is-module name && not (elem name (map (.name) given))) names))
+
+-- | The module in a line such as `> import maratus/html`, in a comment or in a guide.
+imported-in: (line: String) -> Option String
+imported-in line = do
+  code <-? after "> " line
+  if elem (scan/string-strip (before "> " line)) ["", "--", "-- |"] then head (imports-of code) else None
+
 -- | Run the examples in the comments of public modules and in the guides.
 examples-of: Reading -> (about: project/Package) -> (needs: List project/Package) -> (folders: List String) -> List Given -> List Module -> List (String, Bytes) -> [IO] List Example
 examples-of order about needs folders given modules guides = do
@@ -567,7 +588,7 @@ guide-in (name, content) = if not (scan/string-ends-with ".md" name) then None e
 in-passage: Passage -> [IO] (Session, List Test)
 in-passage one = do
   let is-guide = one.home == ""
-  read <- markdown/read markdown/usual (if is-guide then one.words else with-examples one.words)
+  read <- (if is-guide then markdown/read markdown/usual one.words else parsed markdown/usual one.words)
   let
     document = maybe (Document { content = [], notes = [] }) identity (to-option read)
     found = concat (filter-map (\node -> examples-in is-guide node.block) (all-blocks document))
