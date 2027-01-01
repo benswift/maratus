@@ -7,6 +7,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 logs=$PWD/build/logs
+# Each program also fails if some memory was never freed at its end.
+export CINCH_LEAK_CHECK=1
 [ "${1:-}" != --release ] || export ADMIN=build/release/admin
 mkdir -p "$logs"
 rm -f "${logs:?}"/*

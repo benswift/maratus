@@ -70,17 +70,15 @@ run() {
             sh tools/library.sh
             [ -n "$(sh tools/library.sh --folder)" ] || { echo "No program can use the library" && return 1; }
             ;;
-        parts) program parts && "$bin/parts" ;;
+        # These also fail if some memory was never freed at the end of the program.
+        parts | arriving | form | story) program "$1" && CINCH_LEAK_CHECK=1 "$bin/$1" ;;
         system) program system && uv run tests/system.py "$bin/system" ;;
-        arriving) program arriving && "$bin/arriving" ;;
         markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
-        form) program form && "$bin/form" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
         accounts) program accounts && node tests/accounts.mjs "$bin/accounts" ;;
         signing-in) built command && alone sh -c "sh tests/both.sh accounts node ../signing-in.mjs && sh tests/both.sh accounts node ../atproto.mjs" ;;
         passkeys) built command && alone node tests/passkeys.mjs bin/maratus ;;
-        story) program story && "$bin/story" ;;
         fields) program fields && alone node tests/fields.mjs "$bin/fields" ;;
         connection) program connection ;;
         assets) program assets && uv run tests/assets.py "$bin/assets" ;;
@@ -92,7 +90,7 @@ run() {
         code) built command && alone uv run tests/site.py bin/maratus code ;;
         messages) built command && alone uv run tests/messages.py bin/maratus ;;
         browser) built command && built counter && alone node tests/browser.mjs bin/maratus "$bin/counter" ;;
-        data) built command && alone sh tests/both.sh data ;;
+        data) built command && alone env CINCH_LEAK_CHECK=1 sh tests/both.sh data ;;
         refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
         schema) built command && alone node tests/schema.mjs bin/maratus ;;
         decks) built command && alone sh -c "cd packages/slides && maratus test decks && uv run tests/writing.py build/tests/decks && node tests/decks.mjs build/tests/decks '$bin/talks'" ;;
