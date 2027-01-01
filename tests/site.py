@@ -44,8 +44,12 @@ def run(folder: Path, *words: str, **settings: str) -> tuple[int, str]:
 
 
 def write(file: Path, text: str) -> None:
+    """Write a file in one step. Otherwise, `maratus dev` could detect two changes, because the file
+    is empty at first."""
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(text, encoding="utf-8")
+    part = file.with_name(f".{file.name}.part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(file)
 
 
 def names(folder: Path) -> set[str]:
