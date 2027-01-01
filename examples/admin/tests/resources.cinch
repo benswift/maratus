@@ -15,7 +15,7 @@ import maratus/data (
 )
 import maratus/data/sql (Put, Say, Whole, change)
 import maratus/data/table (
-  Calculated, Calculation, Table, add-row, calculated, count-rows, give, is, not-null, text
+  Calculated, Calculation, Column, Table, add-row, calculated, count-rows, give, is, not-null, text
 )
 import maratus/each (each, each-ok)
 import maratus/html (html-string)
@@ -36,13 +36,14 @@ import maratus/testing (Test, suite)
 import maratus/testing/postgres (on-postgres)
 import maratus/testing/sqlite (on-sqlite)
 
+import admin/entries (entries)
 import admin/resources (
   accounts, events, people, projects, publications, sections, sees, tags, talks
 )
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
-  Event, Person, Tag, account, account-role, account-table, authorship, event, migrations, person,
-  person-state, person-table, programme, tag, tag-table, talk
+  Event, Person, Tag, account, account-role, account-table, authorship, event, history, migrations,
+  person, person-state, person-table, programme, tag, tag-table, talk
 )
 
 main: [IO, STM] Int
@@ -101,6 +102,7 @@ declarations =
     changed-paper = \name change -> among
       (section (Resource { ..publications, inputs = map (\one -> if one.name == name then change one else one) publications.inputs })
         : filter (\one -> not (is-called "publications" one)) sections)
+    with-columns = \change -> among [section accounts, section (Resource { ..entries, table = Table { ..entries.table, columns = change entries.table.columns } })]
   in
     [assert-eq "the declarations of the admin have none" "" (among sections)
     , assert-eq "a table without a resource" "people: last_published depends on the rows of the table publication that somebody can see, but there's no section for it; tags: publications refers to the table publication, but there's no section for it" (among (filter (\one -> not (is-called "publications" one)) sections))
@@ -140,6 +142,18 @@ declarations =
         (among (section (Resource { ..events, inputs = map (\one -> if one.name == "first_talk" then back-link "Openings" one else one) events.inputs })
           : filter (\one -> not (is-called "events" one)) sections))
     , assert-eq "two inputs with one name" "people: there are two inputs called job" (more (input "Job" person.job |> only-in []))
+    , assert-eq "a history without a section" "accounts: its actions are recorded in history, but there's no section for it" (among [section accounts])
+    , assert-eq "a history in a table without the columns for it" (string/join
+        ["accounts: its actions are recorded in the table history, which has no column row_id for an integer"
+        , "accounts: its actions are recorded in the table history, which has no column changed_at for a time"
+        ] "; ") (with-columns (\all -> filter-map (\one -> case one.name of
+          "row_id" -> None
+          "changed_at" -> Some (Column { ..one, kind = history.title.column.kind })
+          _ -> Some one) all))
+    , assert-eq "a column of the history without a value" "accounts: its actions are recorded in the table history, and there's no value for its column place"
+        (with-columns (Column { ..history.title.column, name = "place" } : _))
+    , assert-eq "the values before and after an action in a form" "history: changes contains the values before and after an action, so it can't be in a form"
+        (among [section accounts, section (Resource { ..entries, actions = [changing "note" "Note" "Saved." everybody], inputs = map (\one -> if one.name == "changes" then only-in ["note"] one else one) entries.inputs })])
     , assert-eq "two actions with one name" "people: there are two actions called new" (found (Resource { ..people, actions = append people.actions (take 1 people.actions) }))
     ]
 
@@ -245,7 +259,7 @@ adding-people db cast = do
       , assert-eq "the state" "draft" (cell-in "state" seen)
       , assert-eq "the owner" "owner_id Edda" (names-in seen)
       , assert-eq "the actions of the owner" "edit, portrait, publish, delete" (may-in seen)
-      , assert-eq "the messages" (topics ["people", topic "people" (first-id done), topic "accounts" cast.edda.id]) (news-in done)
+      , assert-eq "the messages" (topics ["history", "people", topic "people" (first-id done), topic "accounts" cast.edda.id]) (news-in done)
       ])
   , ("values with types, from a program", [assert-eq "done" "done" (told typed)])
   , ("a time",
@@ -525,7 +539,7 @@ linking db cast = do
       [assert-eq "done" "done" (told made)
       , assert-eq "each one only once" "Author B, Author A" (names first)
       , assert-eq "and it's listed for each author" "On loops" (links-in "publications" by-person)
-      , assert-eq "the messages are also for the pages of the authors" (topics ["publications", topic "publications" id, topic "people" a, topic "people" b, topic "accounts" cast.edda.id]) (news-in made)
+      , assert-eq "the messages are also for the pages of the authors" (topics ["history", "publications", topic "publications" id, topic "people" a, topic "people" b, topic "accounts" cast.edda.id]) (news-in made)
       ])
   , ("only visible people can be chosen as authors",
       [assert-eq "not a hidden one" "On loops: invalid authors: Choose from the list." (told strange)
@@ -540,7 +554,7 @@ linking db cast = do
       ])
   , ("links that aren't part of the input are unchanged",
       [assert-eq "the same input again" "done" (told same)
-      , assert-eq "the messages are for the pages of all authors" (topics ["publications", topic "publications" id, topic "people" a, topic "people" b, topic "people" hidden, topic "accounts" cast.edda.id]) (news-in same)
+      , assert-eq "the messages are for the pages of all authors" (topics ["history", "publications", topic "publications" id, topic "people" a, topic "people" b, topic "people" hidden, topic "accounts" cast.edda.id]) (news-in same)
       , assert-eq "another column" "done" (told untouched)
       , assert-eq "all of them" "Author Hidden, Author A, Author B" (names still)
       ])
@@ -615,7 +629,7 @@ many-at-once db cast = do
       , assert-eq "one has another owner" "Many D: refused" (told one-refused)
       , assert-eq "nothing was changed" "1, Many D" between
       , assert-eq "all of them" "done" (told done)
-      , assert-eq "one message for all of them" (topics ("people" : topic "accounts" cast.edda.id : map (\id -> topic "people" id) [a, b, c])) (news-in done)
+      , assert-eq "one message for all of them" (topics ("history" : "people" : topic "accounts" cast.edda.id : map (\id -> topic "people" id) [a, b, c])) (news-in done)
       , assert-eq "the same row twice is an error" "Many A: stale, now 3" (told twice)
       , assert-eq "and nothing was changed" "4, Many A, Many B, Many C, Many D" after
       , assert-eq "without rows, nothing is changed" "done" (told none)
@@ -648,7 +662,7 @@ removing-people db cast = do
       [assert-eq "have unique names, regardless of case" "invalid name: There's already a tag with this name." (told again)
       , assert-eq "can only be deleted by an admin" "refused" (told by-editor)
       , assert-eq "can be added to a publication" "done" (told tagged)
-      , assert-eq "the message for a deleted tag is also for the pages of its publications" (topics ["tags", topic "tags" (first-id added), topic "publications" (first-id made)]) (news-in untagged)
+      , assert-eq "the message for a deleted tag is also for the pages of its publications" (topics ["history", "tags", topic "tags" (first-id added), topic "publications" (first-id made)]) (news-in untagged)
       , assert-eq "a deleted tag is also removed from the publications" "" (links-in "tags" left)
       ])
   ]
@@ -752,7 +766,7 @@ further-steps db cast = do
       [assert-eq "done" "done" (told renamed)
       , assert-eq "a value that depends on the person" "Edda" (maybe "" (\one -> one.row.job) after)
       , assert-eq "the row before and after the action" "1, Step A is now Step C" noted
-      , assert-eq "the message is also for another list" (topics ["people", "tags", topic "people" a, topic "accounts" cast.edda.id]) (news-in renamed)
+      , assert-eq "the message is also for another list" (topics ["history", "people", "tags", topic "people" a, topic "accounts" cast.edda.id]) (news-in renamed)
       , assert-eq "once for each row" "done" (told twice)
       , assert-eq "a new row, and a deleted one" "2, Nobody is now Xanthe, Xanthe has left" others
       , assert-eq "both are done" "done done" (told made <> " " <> told gone)

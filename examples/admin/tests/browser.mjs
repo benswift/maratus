@@ -406,6 +406,43 @@ const parts = {
     await ada.close();
   },
 
+  async "the history"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    await Promise.all([edda.visit("/people/new"), ada.visit("/history?action=publish&resource=people")]);
+    await edda.fill("#f-name", "Nell Harrow");
+    await edda.click('button.main[value="save"]');
+    await edda.says(".notices", "Added.");
+    const path = await edda.run(() => location.pathname);
+    const page = await ada.another(path);
+    const change = async (job) => {
+      await edda.visit(`${path}/edit`);
+      await edda.fill("#f-job", job);
+      await edda.save();
+      await page.says(".entries > li", job);
+    };
+    const entries = () => page.run(() => document.querySelectorAll(".entries > li").length);
+    for (const job of ["Potter", "Weaver", "Diver", "Baker", "Pilot"]) await change(job);
+    check(`${name}: new entries are displayed on an open page, up to five`, (await entries()) === 5, await entries());
+    await page.push("Show older entries");
+    await page.until(() => document.querySelector(".entries > li:last-child").innerText.includes("Nell Harrow"));
+    check(`${name}: older entries are displayed after a click`, (await entries()) === 6, await entries());
+    await change("Sailor");
+    check(`${name}: and also after the next change`, (await entries()) === 7, await entries());
+
+    await edda.push("Publish");
+    await edda.says(".notices", "Published.");
+    await ada.says("main", "The list has changed since you opened it");
+    await ada.visit("/history?action=publish&resource=people");
+    await ada.says("tbody tr", "Nell Harrow");
+    await ada.click("tbody tr a");
+    await ada.says(".changes", "from Draft to Published");
+    await ada.click(`main a[href="${path}"]`);
+    await ada.says("h1", "Nell Harrow");
+    check(`${name}: an open list of the history is updated, and leads to an entry and to its row`, true);
+    await Promise.all([edda.close(), page.close()]);
+    await ada.close();
+  },
+
   // Existing elements are changed in an update, so their new values also have to be set.
   async "several changes on one page"(browser, server, name) {
     const edda = await person(browser, server, 2);

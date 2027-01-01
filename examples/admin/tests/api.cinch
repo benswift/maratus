@@ -65,7 +65,8 @@ all-cases db = do
       g <- bodies db cast
       h <- routes db cast
       i <- describing db cast
-      concat-map identity [a, b, c, d, e, f, g, h, i]
+      j <- recorded db cast
+      concat-map identity [a, b, c, d, e, f, g, h, i, j]
 
 -- Requests and responses
 
@@ -384,6 +385,27 @@ routes db cast = do
   ]
 
 -- | The description is validated against the schema of OpenAPI in `http.mjs`.
+-- | The history of changes is a resource as well.
+recorded: Db r -> Cast -> [IO, STM] List Test
+recorded db cast = do
+  address <- new-person db cast.edda "Nora Recorded"
+  _ <- send db cast.edda "PATCH" address [] "{\"version\": 1, \"job\": \"Lecturer\"}"
+  published <- send db cast.edda "POST" (address <> "/publish") [] "{\"version\": 2}"
+  for-ada <- reading db cast.ada "/api/history?q=recorded"
+  for-edda <- reading db cast.edda "/api/history?q=recorded"
+  one <- reading db cast.ada ("/api/history/" <> maybe "" identity (head (split ", " (in-rows "id" for-ada))))
+  admin <- reading db cast.ada "/api/openapi.json"
+  [("actions in the API are recorded",
+      [assert-eq "the newest first" "\"publish\", \"edit\", \"new\"" (in-rows "action" for-ada)
+      , assert-eq "the values before and after an action are objects"
+          ("{\"state\":{\"before\":\"draft\",\"after\":\"published\"}}, {\"job\":{\"before\":\"\",\"after\":\"Lecturer\"}}, {\"name\":{\"after\":\"Nora Recorded\"},\"state\":{\"after\":\"draft\"},\"owner_id\":{\"after\":" <> id-text cast.edda.id <> "}}")
+          (in-rows "changes" for-ada)
+      , assert-eq "a single entry" ("\"people\" " <> id-of published <> " \"publish\" " <> id-text cast.edda.id)
+          (string/join (map (\name -> value name one) ["resource", "row_id", "action", "account_id"]) " ")
+      , assert-eq "only for people who can see the entries" "200 0" (told for-edda <> " " <> value "total" for-edda)
+      , assert-eq "nobody can change them" "get /api/history, get /api/history/{id}" (about "/api/history" admin)
+      ])]
+
 describing: Db r -> Cast -> [IO, STM] List Test
 describing db cast = do
   viewer <- reading db cast.vera "/api/openapi.json"

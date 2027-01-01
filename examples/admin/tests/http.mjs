@@ -828,7 +828,7 @@ const parts = {
         get = async (path) => (await program(server, key, "GET", path)).body,
         description = await get("/api/openapi.json"),
         rows = {};
-      for (const resource of ["people", "publications", "events", "talks", "projects", "tags", "accounts"]) {
+      for (const resource of ["people", "publications", "events", "talks", "projects", "tags", "accounts", "history"]) {
         rows[resource] = [];
         for (let next = `/api/${resource}`; next; ) {
           const page = await get(next);
@@ -868,6 +868,7 @@ const parts = {
       "/talks/3",
       "/tags",
       "/tags/1",
+      "/history",
     ];
     const open = (person) => Promise.all(paths.map((path) => people[person].open(path)));
     const pages = { Vera: await open("Vera"), Eno: await open("Eno"), Ada: await open("Ada") };
@@ -962,6 +963,67 @@ const parts = {
       told("Vera") && told("Eno"),
     );
     for (const page of Object.values(pages).flat()) page.close();
+  },
+
+  async "the history"(server, name) {
+    const people = await everyone(server),
+      secret = `Recorded-${Math.random().toString(36).slice(2)}`;
+    const added = await people.Edda.request("POST", "/people/new", {
+      form: { "form.do": "save", name: secret, job: "First" },
+    });
+    const person = added.to.split("?")[0],
+      id = person.split("/")[2];
+    for (const job of ["Second", "Third", "Fourth", "Fifth", "Sixth"])
+      await people.Edda.request("POST", `${person}/edit`, {
+        form: {
+          "form.do": "save",
+          "form.version": server.sql(`SELECT version FROM person WHERE id = ${id}`)[0][0],
+          name: secret,
+          job,
+        },
+      });
+    await people.Edda.request("POST", `${person}/publish`, {
+      form: { "form.do": "save", "form.version": 6 },
+    });
+    const entries = server.sql(
+      `SELECT id, action, account_id FROM history WHERE resource = 'people' AND row_id = ${id} ORDER BY id`,
+    );
+    check(
+      `${name}: each action on a page is recorded, with the person`,
+      entries.map(([, ...one]) => one.join(" ")).join() === "new 2,edit 2,edit 2,edit 2,edit 2,edit 2,publish 2",
+      JSON.stringify(entries),
+    );
+    const wrong = [],
+      entry = `/history/${entries[1][0]}`;
+    for (const [one, who] of Object.entries(cast)) {
+      const page = await people[one].open(person),
+        older = await page.event("older"),
+        key = await newKey(server, who.id, "Test"),
+        seen = [
+          page.html.includes("<h2>History</h2>") && page.html.includes("from First to Second") === false,
+          JSON.stringify(older).includes("from First to Second"),
+          (await people[one].request("GET", "/history")).text.includes(secret),
+          (await people[one].request("GET", entry)).status === 200,
+          (await program(server, key, "GET", `/api${entry}`)).status === 200,
+          JSON.stringify((await program(server, key, "GET", "/api/history")).body).includes(secret),
+        ];
+      page.close();
+      if (!seen.every((it) => it === (who.role === "admin"))) wrong.push(`${one}: ${seen}`);
+    }
+    check(`${name}: only admins can see the entries, also in the API`, wrong.length === 0, wrong.join("\n"));
+    const before = JSON.stringify(server.sql("SELECT * FROM history ORDER BY id")),
+      tries = [];
+    for (const path of ["/history/new", `${entry}/edit`, `${entry}/delete`]) {
+      const { status } = await people.Ada.request("POST", path, {
+        form: { "form.do": "save", "form.version": 1, title: "Another", action: "delete" },
+      });
+      if (status < 400) tries.push(`${path}: ${status}`);
+    }
+    check(
+      `${name}: nobody can change them`,
+      tries.length === 0 && JSON.stringify(server.sql("SELECT * FROM history ORDER BY id")) === before,
+      tries.join("\n"),
+    );
   },
 
   async "stale and repeated writes"(server, name) {

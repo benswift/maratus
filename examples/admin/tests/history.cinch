@@ -1,0 +1,336 @@
+-- Test the history of changes: the entries that are added by actions, and how they're displayed. The
+-- results have to be the same on SQLite and PostgreSQL.
+import algebra/semigroup
+import data/string as string
+import data/time/timestamp (Timestamp, epoch, from-unix-micros)
+import effect/stm (STM)
+import effect/test (Check, assert, assert-eq)
+import text/scan as scan
+
+import maratus/data (Db, Id, Rejected, explain, id-text, number-of, transaction)
+import maratus/data/sql (Moment, Whole, Words)
+import maratus/data/table (add-row, give)
+import maratus/html (html-string)
+import maratus/resource (Action, Resource, Seen, also, changing, everybody, ids-text)
+import maratus/resource/declared (connected)
+import maratus/resource/differences (Values, between, encoded)
+import maratus/resource/past (entry-part, history-part)
+import maratus/resource/store (Chosen, Done, Search, Trouble, everything)
+import maratus/resource/store as store
+import maratus/testing (Test, suite)
+import maratus/testing/postgres (on-postgres)
+import maratus/testing/sqlite (on-sqlite)
+import maratus/words (after, replace, split)
+
+import admin/entries (entries)
+import admin/resources (accounts, events, people, publications, sections, tags)
+import admin/rights (Actor, Admin, Editor, Viewer)
+import admin/schema (
+  History, Person, account, account-role, account-table, history, history-table, migrations
+)
+
+main: [IO, STM] Int
+main = do
+  here <- on-sqlite migrations (\db -> all-cases db)
+  there <- on-postgres migrations (\db -> all-cases db)
+  suite (("values that aren't recorded", left-out) : append (named "SQLite" here) (named "PostgreSQL" there))
+
+named: (database: String) -> List Test -> List Test
+named database tests = map (\(name, checks) -> (database <> ": " <> name, checks)) tests
+
+-- | The people with accounts.
+data Cast = { vera: Actor, edda: Actor, eno: Actor, ada: Actor }
+
+all-cases: Db r -> [IO, STM] List Test
+all-cases db = do
+  added <- transaction db (\_ -> do
+    vera <-? add-row db account-table [give account.name "Vera", give account.email "vera@example.org", give account.role account-role.viewer]
+    edda <-? add-row db account-table [give account.name "Edda", give account.email "edda@example.org", give account.role account-role.editor]
+    eno <-? add-row db account-table [give account.name "Eno", give account.email "eno@example.org", give account.role account-role.editor]
+    ada <-? add-row db account-table [give account.name "Ada", give account.email "ada@example.org", give account.role account-role.admin]
+    Ok (Cast
+      { vera = Actor { id = vera, name = "Vera", role = Viewer }
+      , edda = Actor { id = edda, name = "Edda", role = Editor }
+      , eno = Actor { id = eno, name = "Eno", role = Editor }
+      , ada = Actor { id = ada, name = "Ada", role = Admin }
+      }))
+  case added of
+    Err why -> [("the accounts", [assert (explain why) False])]
+    Ok cast -> do
+      a <- values db cast
+      b <- links db cast
+      c <- failures db cast
+      d <- on-the-page db cast
+      e <- long-texts db cast
+      f <- others db cast
+      concat-map identity [a, b, c, d, e, f]
+
+-- Helpers
+
+act: Db r -> Resource Actor t -> (name: String) -> Actor -> List (Chosen t) -> List (String, String) -> [IO, STM] Result (Trouble t) (Done t)
+act db about name actor chosen given = store/act db sections about name actor chosen given
+
+-- | The same without a result. If the action fails, its entry is missing.
+doing: Db r -> Resource Actor t -> (name: String) -> Actor -> List (Chosen t) -> List (String, String) -> [IO, STM] Bool
+doing db about name actor chosen given = do
+  outcome <- act db about name actor chosen given
+  either (\_ -> False) (\_ -> True) outcome
+
+-- | An action that isn't part of the resource for people
+performing: Db r -> Action Actor Person -> Actor -> List (Chosen Person) -> [IO, STM] Bool
+performing db action actor chosen = do
+  outcome <- store/perform db sections people action actor chosen []
+  either (\_ -> False) (\_ -> True) outcome
+
+first-id: Result (Trouble t) (Done t) -> Id t
+first-id outcome = case outcome of
+  Ok done -> maybe (Id 0) identity (nth 0 done.ids)
+  Err _ -> Id 0
+
+at: Id t -> I64 -> Chosen t
+at id version = Chosen { id, version }
+
+-- | The entries with these words in the title, the oldest first, each with the action, the person and
+-- the values.
+recorded: Db r -> Cast -> (words: String) -> [IO, STM] List String
+recorded db cast words = do
+  found <- store/find-rows db sections entries cast.ada ({ ..everything, words })
+  case found of
+    Ok all -> map line (reverse all.rows)
+    Err why -> [explain why]
+
+line: Seen History -> String
+line one = string/concat-all
+  [one.row.resource, " ", one.row.action, ", ", one.title, ", by ", maybe "nobody" identity (lookup "account_id" one.names), ": ", one.row.changes]
+
+lines: List String -> String
+lines all = string/join all "\n"
+
+-- | The text of the history on the page of a row, with one line for each name and value.
+on-page: Db r -> Resource Actor t -> Actor -> Id t -> (limit: Nat) -> [IO, STM] String
+on-page db about actor id limit = do
+  part <- history-part db sections (connected sections about) actor id limit
+  either explain (\content -> plain (html-string content)) part
+
+-- | The same for the page of the newest entry with these words in the title.
+in-entry: Db r -> Cast -> Actor -> (words: String) -> [IO, STM] String
+in-entry db cast actor words = do
+  found <- store/find-rows db sections entries cast.ada ({ ..everything, words })
+  case found of
+    Ok all -> (case all.rows of
+      one : _ -> do
+        part <- entry-part db sections actor one.cells one.row.changes
+        either explain (\content -> plain (html-string content)) part
+      [] -> "no entry")
+    Err why -> explain why
+
+-- | HTML without the tags, except for the time in an entry, which is different in each run.
+plain: String -> String
+plain content =
+  let
+    marked = foldl (\text (tag, mark) -> replace tag mark text) content
+      [("</p>", "\n"), ("</dt>", ": "), ("</dd>", "\n"), ("</h2>", "\n"), ("</button>", "\n"), ("</div>", "\n")]
+    untagged = string/concat-all (map (\piece -> maybe piece identity (after ">" piece)) (split "<" marked))
+  in lines (filter (_ /= "") (map scan/string-strip (scan/string-lines untagged)))
+
+-- Cases
+
+left-out: List Check
+left-out =
+  let
+    about = connected sections events
+    deleted = \cells links -> encoded (between about.inputs (Some (Values { cells, links })) None)
+  in
+    [assert-eq "calculated fields, the version and the time of the last change" "{\"title\":{\"before\":\"A\"}}"
+        (deleted [("title", Words "A"), ("first_talk", Words "B"), ("version", Whole 2), ("changed_at", Moment 3)] [])
+    , assert-eq "rows that refer to this one" "{}" (deleted [] [("talks", [1, 2])])
+    ]
+
+values: Db r -> Cast -> [IO, STM] List Test
+values db cast = do
+  made <- act db people "new" cast.edda [] [("name", "Iris Reed"), ("job", "Potter"), ("joined_on", "2024-02-29"), ("email", "")]
+  let id = first-id made
+  _ <- doing db people "edit" cast.edda [at id 1] [("job", ""), ("name", "Iris Reed"), ("email", "iris@example.org")]
+  _ <- doing db people "edit" cast.edda [at id 2] [("name", "Iris Reed")]
+  _ <- doing db people "hand-over" cast.ada [at id 3] [("owner_id", id-text cast.eno.id)]
+  _ <- doing db people "delete" cast.eno [at id 4] []
+  found <- recorded db cast "iris reed"
+  switched <- act db accounts "edit" cast.ada [at cast.vera.id 1] [("active", "no")]
+  _ <- doing db accounts "edit" cast.ada [at cast.vera.id 2] [("active", "yes")]
+  booleans <- recorded db cast "vera"
+  let
+    edda = id-text cast.edda.id
+    eno = id-text cast.eno.id
+  [("the values before and after an action",
+      [assert-eq "of a row that is added, changed, left as it was, given to somebody else, and deleted" (lines
+        ["people new, Iris Reed, by Edda: {\"name\":{\"after\":\"Iris Reed\"},\"job\":{\"after\":\"Potter\"},\"joined_on\":{\"after\":\"2024-02-29\"},\"state\":{\"after\":\"draft\"},\"owner_id\":{\"after\":" <> edda <> "}}"
+        , "people edit, Iris Reed, by Edda: {\"job\":{\"before\":\"Potter\",\"after\":\"\"},\"email\":{\"before\":null,\"after\":\"iris@example.org\"}}"
+        , "people edit, Iris Reed, by Edda: {}"
+        , "people hand-over, Iris Reed, by Ada: {\"owner_id\":{\"before\":" <> edda <> ",\"after\":" <> eno <> "}}"
+        , "people delete, Iris Reed, by Eno: {\"name\":{\"before\":\"Iris Reed\"},\"email\":{\"before\":\"iris@example.org\"},\"joined_on\":{\"before\":\"2024-02-29\"},\"state\":{\"before\":\"draft\"},\"owner_id\":{\"before\":" <> eno <> "}}"
+        ]) (lines found)
+      , assert-eq "booleans" (lines
+        ["accounts edit, Vera, by Ada: {\"active\":{\"before\":true,\"after\":false}}"
+        , "accounts edit, Vera, by Ada: {\"active\":{\"before\":false,\"after\":true}}"
+        ]) (lines booleans)
+      , assert-eq "an open list of the history is updated as well" "True" (if sends "history" switched then "True" else "False")
+      ])
+  ]
+
+sends: (topic: String) -> Result (Trouble t) (Done t) -> Bool
+sends topic outcome = case outcome of
+  Ok done -> any (\one -> elem topic one.topics) done.news
+  Err _ -> False
+
+links: Db r -> Cast -> [IO, STM] List Test
+links db cast = do
+  first <- act db people "new" cast.edda [] [("name", "Author A")]
+  second <- act db people "new" cast.edda [] [("name", "Author B")]
+  slow <- act db tags "new" cast.edda [] [("name", "slowness")]
+  calm <- act db tags "new" cast.edda [] [("name", "patience")]
+  let
+    a = first-id first
+    b = first-id second
+    slowness = first-id slow
+    patience = first-id calm
+  made <- act db publications "new" cast.edda [] [("title", "On waiting"), ("kind", "article"), ("year", "2020"), ("authors", ids-text [number-of a]), ("tags", id-text slowness)]
+  let id = first-id made
+  _ <- doing db publications "edit" cast.edda [at id 1] [("title", "On waiting"), ("kind", "article"), ("year", "2020"), ("authors", ids-text [number-of b, number-of a]), ("tags", id-text patience)]
+  shown <- on-page db publications cast.ada id 5
+  _ <- doing db tags "delete" cast.ada [at patience 1] []
+  without-tag <- on-page db publications cast.ada id 5
+  _ <- doing db publications "delete" cast.edda [at id 2] []
+  found <- recorded db cast "on waiting"
+  deleted <- recorded db cast "patience"
+  after <- in-entry db cast cast.ada "on waiting"
+  let ids = \all -> "[" <> ids-text (map number-of all) <> "]"
+  [("links to other rows",
+      [assert-eq "their IDs are recorded, also when the row is deleted" (lines
+        ["{\"title\":{\"after\":\"On waiting\"},\"kind\":{\"after\":\"article\"},\"year\":{\"after\":2020},\"authors\":{\"after\":" <> ids [a] <> "},\"tags\":{\"after\":" <> ids [slowness] <> "},\"state\":{\"after\":\"draft\"},\"owner_id\":{\"after\":" <> id-text cast.edda.id <> "}}"
+        , "{\"authors\":{\"before\":" <> ids [a] <> ",\"after\":" <> ids [b, a] <> "},\"tags\":{\"before\":" <> ids [slowness] <> ",\"after\":" <> ids [patience] <> "}}"
+        , "{\"title\":{\"before\":\"On waiting\"},\"kind\":{\"before\":\"article\"},\"year\":{\"before\":2020},\"authors\":{\"before\":" <> ids [b, a] <> "},\"state\":{\"before\":\"draft\"},\"owner_id\":{\"before\":" <> id-text cast.edda.id <> "}}"
+        ]) (lines (map (\one -> maybe one identity (nth 1 (scan/string-split-on ": {" one)) |> ("{" <> _)) found))
+      , assert-eq "the titles are displayed" True (scan/string-contains "Authors: from Author A to Author B, Author A\nTags: from slowness to patience" shown)
+      , assert-eq "a row that was deleted since" True (scan/string-contains ("Tags: from slowness to " <> id-text patience <> " (deleted or hidden)") without-tag)
+      , assert-eq "the other side of a link, if the row is deleted"
+          (lines ["tags new, patience, by Edda: {\"name\":{\"after\":\"patience\"}}", "tags delete, patience, by Ada: {\"name\":{\"before\":\"patience\"},\"publications\":{\"before\":" <> ids [id] <> "}}"])
+          (lines deleted)
+      , assert-eq "the entry for a deleted row has no link to it"
+          "Title: On waiting\nKind: Article\nYear: 2020\nAuthors: Author B, Author A\nState: Draft\nOwner: Edda" after
+      ])
+  ]
+
+-- | Only actions that were performed are recorded.
+failures: Db r -> Cast -> [IO, STM] List Test
+failures db cast = do
+  made <- act db people "new" cast.edda [] [("name", "Nils Ferry")]
+  other <- act db people "new" cast.edda [] [("name", "Nils Brook"), ("email", "nils@example.org")]
+  let
+    id = first-id made
+    renaming = changing "rename" "Rename" "Saved." everybody |> also (\_ now -> if now.row.name == "Nobody" then Err (Rejected "Not this name.") else Ok ())
+  _ <- doing db people "edit" cast.eno [at id 1] [("name", "Nils Refused")]
+  _ <- doing db people "edit" cast.edda [at id 9] [("name", "Nils Stale")]
+  _ <- doing db people "edit" cast.edda [at id 1] [("name", "")]
+  _ <- doing db people "edit" cast.edda [at (first-id other) 1, at id 1] [("name", "Nils Twice"), ("email", "both@example.org")]
+  _ <- performing db (renaming |> also (\_ _ -> Err (Rejected "Not on a Sunday."))) cast.edda [at id 1]
+  before <- recorded db cast "nils"
+  both <- act db people "publish" cast.edda [at id 1, at (first-id other) 1] []
+  _ <- performing db renaming cast.edda [at id 2]
+  after <- recorded db cast "nils"
+  [("actions that fail aren't recorded",
+      [assert-eq "only the two new rows" "2" (string/from-nat (length-of before))
+      , assert-eq "an action for several rows is recorded for each of them, and one that isn't part of the resource as well"
+          (lines
+            ["people publish, Nils Ferry, by Edda: {\"state\":{\"before\":\"draft\",\"after\":\"published\"}}"
+            , "people publish, Nils Brook, by Edda: {\"state\":{\"before\":\"draft\",\"after\":\"published\"}}"
+            , "people rename, Nils Ferry, by Edda: {}"
+            ]) (lines (drop 2 after))
+      ])
+  ]
+
+length-of: List a -> Nat
+length-of all = foldl (\count _ -> count + 1) 0 all
+
+on-the-page: Db r -> Cast -> [IO, STM] List Test
+on-the-page db cast = do
+  made <- act db people "new" cast.edda [] [("name", "Pia Weir"), ("job", "Diver"), ("joined_on", "2024-02-29")]
+  let id = first-id made
+  _ <- doing db people "publish" cast.edda [at id 1] []
+  _ <- doing db people "hand-over" cast.ada [at id 2] [("owner_id", id-text cast.eno.id)]
+  for-ada <- on-page db people cast.ada id 5
+  for-edda <- on-page db people cast.edda id 5
+  for-vera <- on-page db people cast.vera id 5
+  fewer <- on-page db people cast.ada id 2
+  exactly <- on-page db people cast.ada id 3
+  none <- on-page db people cast.ada (Id 999999) 5
+  entry <- in-entry db cast cast.ada "pia weir"
+  hidden <- in-entry db cast cast.vera "pia weir"
+  [("on the page of a row",
+      [assert-eq "the newest entry is the first one, and references are titles"
+          (lines
+            ["History", "Change owner by Ada", "Owner: from Edda to Eno", "Publish by Edda", "State: from Draft to Published"
+            , "Add by Edda", "Name: Pia Weir", "Position: Diver", "Joined: 29 Feb 2024", "State: Draft", "Owner: Edda"
+            ]) (timeless for-ada)
+      , assert-eq "only for people who can see the history" "|" (for-edda <> "|" <> for-vera)
+      , assert-eq "there's a button if there are more entries" True (scan/string-ends-with "State: from Draft to Published\nShow older entries" fewer)
+      , assert-eq "but not if these are all of them" False (scan/string-contains "Show older entries" exactly)
+      , assert-eq "without any entries" "History\nNone." none
+      , assert-eq "on the page of an entry, there's a link to the row" "Owner: from Edda to Eno\nOpen this person" entry
+      , assert-eq "titles of other rows that somebody can't see"
+          (string/concat-all ["Owner: from ", id-text cast.edda.id, " (deleted or hidden) to ", id-text cast.eno.id, " (deleted or hidden)\nOpen this person"]) hidden
+      ])
+  ]
+
+-- | The lines of a history without the times of the entries.
+timeless: String -> String
+timeless text = lines (map (\one -> if scan/string-contains " by " one then maybe one identity (head (scan/string-split-on ", " one)) else one) (scan/string-lines text))
+
+long-texts: Db r -> Cast -> [IO, STM] List Test
+long-texts db cast = do
+  let
+    words = \count -> string/join (map (\_ -> "willow") (iterate count identity 0)) " "
+  made <- act db people "new" cast.edda [] [("name", "Ruth Alder"), ("biography", "One *and* <two>\n\nThree"), ("job", words 20)]
+  let id = first-id made
+  _ <- doing db people "edit" cast.edda [at id 1] [("name", "Ruth Alder"), ("biography", "One\n\nThree"), ("job", words 20)]
+  in-full <- in-entry db cast cast.ada "ruth alder"
+  _ <- doing db people "edit" cast.edda [at id 2] [("name", "Ruth Alder"), ("biography", ""), ("job", "Forester")]
+  brief <- on-page db people cast.ada id 5
+  complete <- in-entry db cast cast.ada "ruth alder"
+  [("long texts",
+      [assert-eq "aren't displayed on the page of the row"
+          "Biography: removed\nBiography: changed\nBiography: added"
+          (lines (filter (scan/string-starts-with "Biography") (scan/string-lines brief)))
+      , assert-eq "a long value is shortened there" True (scan/string-contains ("Position: from " <> string/slice (words 20) 0 100 <> "… to Forester") brief)
+      , assert-eq "and complete on the page of the entry" True (scan/string-contains ("Position: from " <> words 20 <> " to Forester") complete)
+      , assert-eq "both versions are on the page of the entry, and no HTML is accepted in them"
+          "Biography: Before\nOne *and* &lt;two&gt;\nThree\nAfter\nOne\nThree\nOpen this person" in-full
+      ])
+  ]
+
+-- | The start of 2100, so that an entry is newer than all others
+far-ahead: Timestamp
+far-ahead = maybe epoch identity (from-unix-micros 4102444800000000)
+
+-- | Entries for resources, actions, columns and people that don't exist any more.
+others: Db r -> Cast -> [IO, STM] List Test
+others db cast = do
+  made <- act db people "new" cast.edda [] [("name", "Olga Spring")]
+  let
+    id = first-id made
+    entry = \name action changes -> [give history.resource name, give history.row-id (number-of id), give history.title "Olga Spring"
+      , give history.action action, give history.changes changes, give history.account-id None, give history.changed-at far-ahead]
+  outcome <- transaction db (\_ -> do
+    _ <-? add-row db history-table (entry "people" "promote" "{\"rank\":{\"before\":1,\"after\":[2,3]},\"job\":{\"before\":\"a\",\"after\":\"b\"}}")
+    _ <-? add-row db history-table (entry "people" "edit" "this isn't JSON")
+    _ <-? add-row db history-table (entry "recipes" "edit" "{\"salt\":{\"before\":false,\"after\":true}}")
+    Ok ())
+  page <- on-page db people cast.ada id 10
+  unknown <- in-entry db cast cast.ada "olga spring"
+  [("an old entry",
+      [assert-eq "was added" "" (either explain (\_ -> "") outcome)
+      , assert-eq "the names that are stored are displayed for an action and an input that don't exist any more, and nobody for an account"
+          True (scan/string-contains "promote, 1 Jan 2100, 00:00 UTC\nrank: from 1 to 2,3\nPosition: from a to b" page)
+      , assert-eq "invalid values are ignored" True (scan/string-contains "Edit, 1 Jan 2100, 00:00 UTC\npromote" page)
+      , assert-eq "a resource that doesn't exist any more" "salt: from no to yes" unknown
+      ])
+  ]
