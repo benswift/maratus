@@ -53,16 +53,16 @@ showing db about id said actor = View
 topics-of: Resource actor t -> Seen t -> List String
 topics-of about seen =
   let
-    referred = filter-map (\(column, to) -> (case lookup column.name seen.row.cells of
+    referred = filter-map (\(column, to) -> (case lookup column.name seen.cells of
       Some (Whole id) -> Some (topic-of to.name id)
       _ -> None)) (references about.inputs)
     linked = concat-map (\(name, link) -> map (\(id, _) -> topic-of link.to.name id) (maybe [] (\some -> some.rows) (lookup name seen.links))) (links-in about.inputs)
-  in nub (topic-of about.name (number-of seen.row.id) : append referred linked)
+  in nub (topic-of about.name (number-of seen.id) : append referred linked)
 
 read: Db r -> Resource actor t -> actor -> Notice -> Id t -> [IO, STM] Result Failure (Record t)
 read db about actor notice id = do
   seen <-? one db about actor id
-  texts <- each (\(name, text) -> (name, rendered text)) (filter-map (\input -> (case (input.source, lookup input.name seen.row.cells) of
+  texts <- each (\(name, text) -> (name, rendered text)) (filter-map (\input -> (case (input.source, lookup input.name seen.cells) of
     (In _ Markdown, Some (Words text)) | text /= "" -> Some (input.name, text)
     _ -> None)) about.inputs)
   Ok (Record { seen, texts, notice })
@@ -81,12 +81,12 @@ pressed-on db about actor given state = do
   let form = sent given
   case maybe None (\name -> action-called about name) (lookup "form.action" given) of
     Some doing | is-direct about doing -> do
-      outcome <- act db about doing.name actor [Chosen { id = state.seen.row.id, version = form.version }] []
+      outcome <- act db about doing.name actor [Chosen { id = state.seen.id, version = form.version }] []
       case outcome of
         Ok done -> Ok (Step { state = Record { ..state, notice = Good doing.done }, messages = done.news, next = Stay })
         Err trouble -> do
           -- The row may have been changed by another program, in which case there is no message.
-          fresh <-? read db about actor (Bad (trouble-text about trouble)) state.seen.row.id
+          fresh <-? read db about actor (Bad (trouble-text about trouble)) state.seen.id
           stay fresh
     _ -> stay state
 
@@ -121,7 +121,7 @@ show-record about actor state =
           {map (\text -> html!{<section><h2>{input.label}</h2><div class="text">{text}</div></section>}) (lookup input.name state.texts)}
         }
       </div>
-      {about.more actor (about.table.row seen.row.cells)}
+      {about.more actor seen.row}
       {map (\input -> linked-part input seen) links}
     </div>
   }
@@ -133,14 +133,14 @@ detail name input seen =
 buttons: Resource actor t -> Seen t -> Html
 buttons about seen =
   let
-    id = number-of seen.row.id
+    id = number-of seen.id
     allowed = filter (\doing -> elem doing.name seen.may) about.actions
   in html!{
     <div class="buttons">
       @for doing in {allowed} {
         @if {is-direct about doing} {
           <form method="post" action={action-address about.name id doing.name} phx-submit="act">
-            <input type="hidden" name="form.version" value={seen.row.version}>
+            <input type="hidden" name="form.version" value={seen.version}>
             <button name="form.action" value={doing.name} phx-disable-with="Wait…">{doing.label}</button>
           </form>
         } @else {
@@ -156,7 +156,7 @@ linked-part input seen = case input.source of
     let
       linked = maybe (Linked { rows = [], more = 0 }) identity (lookup input.name seen.links)
       all = case (link.by, pages-of link.to) of
-        (Some by, Some name) -> Some (narrowed-address name by (number-of seen.row.id))
+        (Some by, Some name) -> Some (narrowed-address name by (number-of seen.id))
         _ -> None
     in html!{
       <section class="linked">

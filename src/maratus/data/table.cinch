@@ -4,20 +4,22 @@
 -- `person`, it contains
 --
 -- - the type `Person`, a record with the values of a row. It's also used for distinguishing tables,
---   as in `Id Person` and `Table Person`. If a type with this name exists in Cinch, another name is
---   used: that of a table `option` is `OptionTable`
+--   as in `Id Person` and `Table Person`. If there's already a type with this name in Cinch or in the
+--   imports of the module, another name is used: that of a table `option` is `OptionTable`
 -- - the record `person`, with the declaration of each column, as in
 --   `person.joined-on: Field Person (Option Date)`
 -- - `person-table`
 -- - for a column with a CHECK such as `state IN ('draft', 'published')`, the type `PersonState` and
---   the record `person-state`, as in `person-state.draft: Choice PersonState`
+--   the record `person-state`, as in `person-state.draft: OneOf PersonState`
 --
 -- It's therefore a compile error to use a column that isn't in the databases, to compare it with a
 -- value of another type, or with the ID of a row in another table. A condition is SQL, and only
 -- evaluated by the database. The same condition can be used for lists, counts and changes.
+import category/applicative (Applicative, lift-a2)
+import category/functor (Functor)
+import category/traversable (traverse)
 import data/string as string
 import data/time/date (Date)
-import data/time/date as date
 import data/time/timestamp (Timestamp)
 import data/time/timestamp as timestamp
 import effect/stm (STM)
@@ -30,28 +32,29 @@ import maratus/data/sql (
 import maratus/failure (Failure, Fault)
 import maratus/id (Id)
 
-export Choice (..), Held (..), whole, text, flag, day, moment, id, choice, optional
+export OneOf (..), Held (..), whole, text, flag, day, moment, id, choice, optional
 export Table (..), Column (..), Field (..), field, with-default, one-of, referring-to, not-null,
   place
 export Condition (..), is, equals, among, less, more, at-least, at-most
 export both, either-of, all-of, any-of, not-so, its, has, written
 export Reach (..), scoped, narrowed
-export Given (..), give, add-row, change-rows, remove-rows, count-rows, put, cell-at, cell-of
+export Given (..), give, add-row, change-rows, remove-rows, count-rows, put
+export Columns (..), column, values-in
 
 -- Values
 
 -- | One of the possible strings in a column. All of them are in the module `schema`, as in
 -- `person-state.draft`.
-data Choice c
-  | Choice String
+data OneOf c
+  | OneOf String
 
-instance Eq_Choice: Eq (Choice c)
-  (==) (Choice one) (Choice other) = one == other
-  (/=) (Choice one) (Choice other) = one /= other
+instance Eq_OneOf: Eq (OneOf c)
+  (==) (OneOf one) (OneOf other) = one == other
+  (/=) (OneOf one) (OneOf other) = one /= other
 
--- | How values of a type are stored in a column. In `rows`, the cells are compared with `kind`
--- before `get` is called, so the result of `get` for any other cell doesn't matter.
-data Held a = { kind: Kind, is-optional: Bool, put: a -> Cell, get: Cell -> a }
+-- | How values of a type are stored in a column. The result of `get` is `None` for a cell that can't
+-- be in such a column, such as NULL if it isn't optional.
+data Held a = { kind: Kind, is-optional: Bool, put: a -> Cell, get: Cell -> Option a }
 
 -- | For a column with integers.
 whole: Held I64
@@ -59,8 +62,8 @@ whole = Held
   { kind = Wholes, is-optional = False
   , put = \value -> Whole value
   , get = \cell -> (case cell of
-      Whole value -> value
-      _ -> 0)
+      Whole value -> Some value
+      _ -> None)
   }
 
 -- | For a column with strings.
@@ -69,8 +72,8 @@ text = Held
   { kind = Texts, is-optional = False
   , put = \value -> Words value
   , get = \cell -> (case cell of
-      Words value -> value
-      _ -> "")
+      Words value -> Some value
+      _ -> None)
   }
 
 -- | For a column with booleans.
@@ -79,8 +82,8 @@ flag = Held
   { kind = Flags, is-optional = False
   , put = \value -> Flag value
   , get = \cell -> (case cell of
-      Flag value -> value
-      _ -> False)
+      Flag value -> Some value
+      _ -> None)
   }
 
 -- | For a column with dates.
@@ -89,8 +92,8 @@ day = Held
   { kind = Days, is-optional = False
   , put = \value -> Day value
   , get = \cell -> (case cell of
-      Day value -> value
-      _ -> date/min)
+      Day value -> Some value
+      _ -> None)
   }
 
 -- | For a column with timestamps, with a precision of a microsecond.
@@ -99,8 +102,8 @@ moment = Held
   { kind = Moments, is-optional = False
   , put = \value -> Moment (timestamp/to-unix-micros value)
   , get = \cell -> (case cell of
-      Moment micros -> maybe timestamp/epoch identity (timestamp/from-unix-micros micros)
-      _ -> timestamp/epoch)
+      Moment micros -> timestamp/from-unix-micros micros
+      _ -> None)
   }
 
 -- | For a column with the ID of a row, in the same table or in the one that the column refers to.
@@ -110,19 +113,19 @@ id = Held
   , put = \value -> (case value of
       Id number -> Whole number)
   , get = \cell -> (case cell of
-      Whole number -> Id number
-      _ -> Id 0)
+      Whole number -> Some (Id number)
+      _ -> None)
   }
 
 -- | For a column that can only contain certain strings.
-choice: Held (Choice c)
+choice: Held (OneOf c)
 choice = Held
   { kind = Texts, is-optional = False
   , put = \value -> (case value of
-      Choice label -> Words label)
+      OneOf label -> Words label)
   , get = \cell -> (case cell of
-      Words label -> Choice label
-      _ -> Choice "")
+      Words label -> Some (OneOf label)
+      _ -> None)
   }
 
 -- | The same for a column that can be NULL.
@@ -131,19 +134,63 @@ optional held = Held
   { kind = held.kind, is-optional = True
   , put = \value -> maybe (Empty held.kind) held.put value
   , get = \cell -> (case cell of
-      Empty _ -> None
-      _ -> Some (held.get cell))
+      Empty _ -> Some None
+      _ -> map Some (held.get cell))
   }
+
+-- Reading rows
+
+-- | Columns in the result of a statement, and how a value is made from them. They're combined in the
+-- same way as the decoders in `maratus/decode`:
+--
+--     Dish <$> column id <*> column text <*> column (optional day)
+data Columns a = {
+  kinds: List Kind,
+  -- | The value of the first cells in a row, and the other cells. It's `None` if one of the values
+  -- can't be in its column.
+  take: List Cell -> Option (a, List Cell),
+}
+
+instance Functor_Columns: Functor Columns
+  map change columns = Columns
+    { kinds = columns.kinds, take = \cells -> map (\(value, rest) -> (change value, rest)) (columns.take cells) }
+  (<$>) change columns = map change columns
+
+instance Applicative_Columns: Applicative Columns
+  pure value = Columns { kinds = [], take = \cells -> Some (value, cells) }
+  (<*>) make next = lift-a2 (\change value -> change value) make next
+  lift-a2 join first second = Columns
+    { kinds = append first.kinds second.kinds
+    , take = \cells -> do
+        (one, rest) <-? first.take cells
+        (other, left) <-? second.take rest
+        Some (join one other, left)
+    }
+
+-- | A single column.
+column: Held a -> Columns a
+column held = Columns
+  { kinds = [held.kind]
+  , take = \cells -> (case cells of
+      cell : rest -> map (\value -> (value, rest)) (held.get cell)
+      [] -> None)
+  }
+
+-- | The value of each row in a result.
+values-in: Columns a -> List (List Cell) -> Result Failure (List a)
+values-in columns found = case traverse (\cells -> columns.take cells) found of
+  Some all -> Ok (map (\(value, _) -> value) all)
+  None -> Err (Fault "a statement returned NULL for a column that can't be NULL, or a value that is out of range")
 
 -- Tables
 
 -- | A table from the migrations. `rules` contains the names of the constraints, each with the
--- column that it's about. `row` converts the values of all columns to a record.
+-- column that it's about. With `row`, the values of all columns are read as a record.
 data Table r = {
   name: String,
   columns: List (Column r),
   rules: List (String, String),
-  row: List (String, Cell) -> r,
+  row: Columns r,
 }
 
 -- | A column from the migrations.
@@ -367,17 +414,6 @@ count-rows db table reach condition = do
 those: Table t -> Reach t -> Condition t -> Sql
 those table reach condition = Say " WHERE " : written (both (scoped reach) condition) table.name
 
--- For the statements in the module `schema`
-
 -- | A value in a statement.
 put: Held a -> a -> Sql
 put held value = [Put (held.put value)]
-
--- | A value in a row that was returned by a statement. In `rows`, it has already been checked that
--- there are as many cells as kinds.
-cell-at: Held a -> (at: Nat) -> List Cell -> a
-cell-at held at cells = held.get (maybe (Empty held.kind) identity (nth at cells))
-
--- | The value of a column in a row with all columns, which are identified by their names.
-cell-of: Field r a -> List (String, Cell) -> a
-cell-of field cells = field.held.get (maybe (Empty field.held.kind) identity (lookup field.column.name cells))

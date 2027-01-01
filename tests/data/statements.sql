@@ -31,3 +31,7 @@ SELECT count(*) FROM field;
 -- name: add-date
 -- open: date
 INSERT INTO date (date) VALUES (:date) RETURNING date;
+
+-- name: counting
+-- open: table
+UPDATE "table" SET seats = :seats WHERE id = :id;

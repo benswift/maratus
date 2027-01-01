@@ -21,3 +21,8 @@ CREATE TABLE date (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     date date
 );
+
+CREATE TABLE "table" (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    seats bigint NOT NULL
+);

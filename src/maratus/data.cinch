@@ -18,7 +18,8 @@ import data/time/timestamp (Timestamp, epoch, from-unix-micros)
 import effect/clock (wall-ns)
 import effect/stm (STM)
 
-import maratus/data/sql (Cell, Db, Kind, Sql, change, rows, transaction)
+import maratus/data/sql (Db, Sql, change, rows, transaction)
+import maratus/data/table (Columns, values-in)
 import maratus/failure (
   Away, Busy, Dangling, Elsewhere, Failure, Fault, Forbidden, NotFound, Rejected, Taken, Unfit,
   Unsure, explain, what-to-say
@@ -33,36 +34,35 @@ export Migration (..), Migrations (..)
 
 -- | A statement that only reads, including the values for it. With `map`, you can convert each row,
 -- such as to a type of your own.
-data Lookup a = { kinds: List Kind, sql: Sql, read: List Cell -> a }
+data Lookup a = { columns: Columns a, sql: Sql }
 
 instance Functor_Lookup: Functor Lookup
-  map change statement = Lookup { kinds = statement.kinds, sql = statement.sql, read = \row -> change (statement.read row) }
+  map change statement = Lookup { columns = map change statement.columns, sql = statement.sql }
   (<$>) change statement = map change statement
 
 -- | A statement that changes something, and the type of the result of `run`.
 data Command a
-  | Counted Sql (I64 -> a)
-  | Returned (List Kind) Sql (List (List Cell) -> a)
+  | Command (forall d. Db d -> [IO, STM] Result Failure a)
 
 instance Functor_Command: Functor Command
-  map change command = case command of
-    Counted sql give -> Counted sql (\count -> change (give count))
-    Returned kinds sql give -> Returned kinds sql (\all -> change (give all))
+  map change command = Command (\db -> do
+    outcome <- run db command
+    map change outcome)
   (<$>) change command = map change command
 
 -- | A command for which the result is the number of changed rows.
 counting: Sql -> Command I64
-counting sql = Counted sql (\count -> count)
+counting sql = Command (\db -> change db sql)
 
 -- | A command with a RETURNING, for which the result is the returned rows.
 returning: Lookup a -> Command (List a)
-returning statement = Returned statement.kinds statement.sql (\all -> map (\row -> statement.read row) all)
+returning statement = Command (\db -> transaction db (\_ -> query db statement))
 
 -- | The rows that are found by a statement.
 query: Db r -> Lookup a -> [IO, STM] Result Failure (List a)
 query db statement = do
-  found <-? rows db statement.kinds statement.sql
-  Ok (map (\row -> statement.read row) found)
+  found <-? rows db statement.columns.kinds statement.sql
+  values-in statement.columns found
 
 -- | The first row, or `NotFound` if there is none. If this is the result of `start` for a page, the
 -- response is a 404.
@@ -75,13 +75,7 @@ query-one db statement = do
 -- none, the number of changed rows. Outside a `transaction`, the statement is a transaction by
 -- itself.
 run: Db r -> Command a -> [IO, STM] Result Failure a
-run db command = case command of
-  Counted sql give -> do
-    count <-? change db sql
-    Ok (give count)
-  Returned kinds sql give -> do
-    found <-? transaction db (\_ -> rows db kinds sql)
-    Ok (give found)
+run db (Command act) = act db
 
 -- | The current time in the precision of a column for timestamps, which is a microsecond.
 now: [IO] Timestamp

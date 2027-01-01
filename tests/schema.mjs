@@ -176,7 +176,7 @@ async function changes() {
     const file = join(folder, made)
     const update = (env) => run('sh', [tool, '--if-changed'], { cwd: folder, env: { ...process.env, ...env } })
     const same = async () => assert.equal((await update({ POSTGRES_BIN: '/nowhere' })).stdout, '')
-    assert.match((await update()).stdout, /^src\/schema\.cinch: 8 tables and 8 statements/)
+    assert.match((await update()).stdout, /^src\/schema\.cinch: 9 tables and 9 statements/)
     assert.equal(readFileSync(file, 'utf8'), modules[project])
     await same()
 
