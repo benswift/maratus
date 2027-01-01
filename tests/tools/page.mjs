@@ -155,11 +155,14 @@ export const withMore = (page) => Object.assign(page, {
     await page.navigate(address);
     await page.until((wanted) => document.readyState === "complete" && location.href === wanted, { given: [new URL(address).href] });
   },
-  /** Click in the middle of an element. The mouse button is held down for `hold` ms. */
-  async click(selector, { hold = 0 } = {}) {
+  /**
+   * Click in the middle of an element. The mouse button is held down for `hold` ms. `scripts` is
+   * whether scripts can run in the page.
+   */
+  async click(selector, { hold = 0, scripts = true } = {}) {
+    // The element is at another position until the stylesheets are loaded.
+    await page.until(() => document.readyState === "complete");
     const [x, y] = await page.run(async (selector) => {
-      // The element is at another position until the stylesheets are loaded.
-      if (document.readyState !== "complete") await new Promise((done) => addEventListener("load", done, { once: true }));
       // In Firefox, the page is scrolled to a text that was just typed when the next frame is
       // drawn.
       if (document.activeElement?.matches("input, textarea")) await new Promise(requestAnimationFrame);
@@ -173,7 +176,7 @@ export const withMore = (page) => Object.assign(page, {
     if (hold) await wait(hold);
     await page.mouse("up", x, y);
     // The page may have held back messages until now.
-    await page.run(() => new Promise((done) => setTimeout(done))).catch(() => {});
+    if (scripts) await page.run(() => new Promise((done) => setTimeout(done))).catch(() => {});
   },
   differences: () => page.run(differences),
 });
