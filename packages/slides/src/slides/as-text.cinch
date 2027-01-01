@@ -2,8 +2,10 @@
 -- the appearance of a slide are left out. Speaker notes are block quotes, and there is a text such
 -- as `(image: A castle)` in place of each picture.
 import algebra/semigroup
+import data/bytes as bytes
 import data/char (is-ascii-alpha)
 import data/machine
+import data/nat as nat
 import data/string as string
 import text/html/tokenizer (
   Characters, Data, End, EndTag, Mode, RawText, SourceText, StartTag, Token, text-span, token
@@ -151,27 +153,38 @@ file-of address = maybe address identity (last (split "/" (before "?" (before "#
 -- | The paragraphs in a part of HTML, which can be a single tag.
 from-html: Keep -> String -> List (List Inline)
 from-html keep source =
-  let read = foldl (with-token keep) (Reading { paragraphs = [], now = [], until = "" }) (tokens (string/to-bytes source) 0 Data [])
+  let read = foldl (with-token keep) (Reading { paragraphs = [], now = [], within = None }) (tokens (string/to-bytes source) 0 Data [])
   in reverse (reverse read.now : read.paragraphs)
 
-#[diverges]
-tokens: (source: Bytes) -> (at: I64) -> Mode -> List Token -> List Token
-tokens source at mode found = case token source at mode of
-  (End, _) -> reverse found
-  (SourceText from to, next) -> tokens source next mode (Characters (text-span source from to) : found)
-  (StartTag name given closed, next) ->
-    -- The content of these elements isn't HTML.
-    let inside = if elem name ["script", "style"] then RawText name else Data
-    in tokens source next inside (StartTag name given closed : found)
-  (one, next) -> tokens source next Data (one : found)
+tokens: (source: Bytes) -> (at: Nat) -> Mode -> List Token -> List Token
+tokens source at mode found =
+  if at < bytes/len source then
+    let
+      (one, to) = maybe (End, 0) (\from -> token source from mode) (nat/checked-to-i64 at)
+      end = maybe 0 identity (nat/checked-from-i64 to)
+      next = later (at + 1) end
+    in case one of
+      End -> reverse found
+      SourceText from to -> tokens source next mode (Characters (text-span source from to) : found)
+      StartTag name given closed ->
+        -- The content of these elements isn't HTML.
+        let inside = if elem name ["script", "style"] then RawText name else Data
+        in tokens source next inside (StartTag name given closed : found)
+      _ -> tokens source next Data (one : found)
+  else reverse found
+
+-- | A position, which is at least the first one. The tokenizer always moves on, but that isn't part
+-- of its type.
+later: (least: Nat) -> Nat -> { place: Nat | least <= place }
+later least at = if least <= at then at else least
 
 data Reading = {
   -- | The complete paragraphs in reverse order.
   paragraphs: List (List Inline),
   -- | The current paragraph, also in reverse order.
   now: List Inline,
-  -- | If this isn't empty, everything before this end tag is ignored.
-  until: String,
+  -- | The element whose content is ignored up to its end tag, if there is one.
+  within: Option String,
 }
 
 with-token: Keep -> Reading -> Token -> Reading
@@ -179,33 +192,40 @@ with-token keep reading one =
   let
     add = \content -> Reading { ..reading, now = append (reverse content) reading.now }
     next = Reading { ..reading, paragraphs = reverse reading.now : reading.paragraphs, now = [] }
-  in case one of
-    EndTag name | reading.until /= "" -> if name == reading.until then Reading { ..reading, until = "" } else reading
-    _ | reading.until /= "" -> reading
-    Characters text -> add (lines-of text)
-    StartTag "br" _ _ -> add [LineBreak]
-    StartTag name given closed -> case lookup name things of
-      Some what ->
+  in case (reading.within, one) of
+    (Some name, EndTag ended) | ended == name -> Reading { ..reading, within = None }
+    (Some _, _) -> reading
+    (None, Characters text) -> add (lines-of text)
+    (None, StartTag "br" _ _) -> add [LineBreak]
+    (None, StartTag name given closed) -> case lookup name things of
+      Some thing ->
         let
           name-of = find (_ /= "") (filter-map (\attribute -> lookup attribute given) ["alt", "title", "aria-label"])
           source = maybe "" identity (lookup "src" given)
-          words = case name-of of
+          words = \what -> case name-of of
             Some said -> instead what said
             None | scan/string-starts-with "http" source && what == "page" -> with-address what source
             -- In MDX, `src={castle}` contains the name of a variable, which is only defined on the
             -- site.
             None -> instead what (if scan/string-starts-with "{" source then "" else file-of source)
-          seen = add (if keep.pictures && what /= "" then words else [])
-        in if closed || elem name ["img", "embed"] then seen else Reading { ..seen, until = name }
+          seen = case thing of
+            Named what | keep.pictures -> add (words what)
+            _ -> reading
+        in if closed || elem name ["img", "embed"] then seen else Reading { ..seen, within = Some name }
       None -> if elem name in-line then reading else next
-    EndTag name -> if elem name in-line then reading else next
-    _ -> reading
+    (None, EndTag name) -> if elem name in-line then reading else next
+    (None, _) -> reading
 
--- | The labels for elements that aren't displayed as text. The last ones aren't visible.
-things: List (String, String)
+-- | An element that isn't displayed as text, with a word for it, or one that isn't visible.
+data Thing
+  | Named String
+  | Hidden
+
+things: List (String, Thing)
 things =
-  [("img", "image"), ("video", "video"), ("audio", "sound"), ("iframe", "page"), ("embed", "page"), ("object", "page")
-  , ("svg", "drawing"), ("canvas", "drawing"), ("script", ""), ("style", ""), ("template", "")]
+  [("img", Named "image"), ("video", Named "video"), ("audio", Named "sound"), ("iframe", Named "page")
+  , ("embed", Named "page"), ("object", Named "page"), ("svg", Named "drawing"), ("canvas", Named "drawing")
+  , ("script", Hidden), ("style", Hidden), ("template", Hidden)]
 
 -- | Whether this isn't an HTML element, such as `<name>` in `talks/<name>/slides.deck.mdx`.
 is-made-up: (tag: String) -> Bool
