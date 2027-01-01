@@ -286,6 +286,8 @@ CREATE TABLE loan (
     lent_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE INDEX loan_book_id_idx ON loan (book_id);
+
 ALTER TABLE book ADD COLUMN borrower TEXT NOT NULL DEFAULT '';
 ```
 
@@ -413,6 +415,62 @@ row becomes the owner:
     [[add (changed-by about) |> recording about.owner (\now -> now.actor.id), edit (changed-by about)]
 ```
 
+## Calculated fields
+
+A value that can be computed from the database doesn't have to be stored. How
+often a book was lent, for example, is the number of its loans. Write a query
+for it in `statements.sql`. The name consists of the table, a dot and the name
+of the field:
+
+```sql title="statements.sql"
+-- How often the book was lent
+-- name: book.times-lent
+SELECT count(*) FROM loan WHERE loan.book_id = book.id AND may_see(loan.id);
+```
+
+In the query, you can use the columns of the row, such as `book.id` here. The
+field is then used like a column:
+
+```diff title="src/books.cinch"
+       , input "Borrower" book.borrower |> needed |> only-in ["lend"]
++      , input "Times lent" book.times-lent |> listed
+       ]
+…
+-      , delete everybody
++      , delete (only-if (is book.times-lent 0))
+       ]
+```
+
+The number of loans is displayed in the list and on the page of a book, people
+can sort the list by it, and only a book that was never lent can be deleted.
+When somebody lends a book, the number is also updated on all open pages. A
+calculated field can't be in a form, and assigning a value to it is a compile
+error.
+
+The result of the query has to be a single value. Use an aggregate such as
+`max`, or `ORDER BY` with `LIMIT 1`. If the value is the ID of a row, the title
+of that row is displayed as a link to its page.
+
+A policy is required for each table in the query, as in every
+[statement](databases.md#permissions-for-rows). In lists and on pages,
+`may_see(loan.id)` is the condition in `seen` of the resource for the loans, so
+only those that the person can see are counted. In the conditions for actions,
+all loans count. A book can't be deleted if there are loans that are hidden from
+the person.
+
+For a value that depends on the time, use the parameters `:now` and `:today`, as
+in `SELECT due_on < :today`. The day is that of the server's time zone, which
+can be set with the variable `TZ`. In a container, the package `tzdata` is
+required for this. On an open page, such a value is only updated together with
+other changes.
+
+The query is run for each book on a page, and for all books if the list is
+sorted by the field. Add an index for the column in the condition, such as the
+one for `loan (book_id)` in the migration above.
+
+A column that is declared with `GENERATED ALWAYS AS` in a migration is also a
+calculated field.
+
 ## Links through a join table
 
 Use `linked` for a many-to-many relationship, such as the authors of a
@@ -525,6 +583,10 @@ programme-link: Actor -> Seen Event -> Html
 programme-link _ event = html!{<p><a class="button" href={programme-address event.id}>Programme</a></p>}
 ```
 
+The second argument contains everything that is displayed of the row: the
+columns in `event.row`, the title and the linked rows. The value of a calculated
+field is returned by `value-in`, as in `value-in book.times-lent seen`.
+
 The [programme of an event](../examples/admin/src/admin/programme.cinch) in the
 admin is a handwritten page. The talks are read with a separate statement, and
 several of them can be published with the same action as on the generated pages.
@@ -565,6 +627,9 @@ from typed values, use `asked`, as in `asked [give book.title "Middlemarch"]`.
 contains messages for open pages. Send them with `Telling`, or from a live page
 in the field `messages` of a `Step`.
 
+To read the rows that somebody can see, use `one` or `find-rows` from the same
+module.
+
 ## Testing
 
 With [stories](testing.md#stories), you can test the generated pages in the same
@@ -595,7 +660,8 @@ main = do
     lent <- story "only a book that's here can be lent" (answer db)
       [person "Vera" [visit "/books/1"]
       , person "Edda" [visit "/books/1", click "Lend", fill "Borrower" "Kofi", click "Lend", sees "It's lent now."]
-      , person "Vera" [within ".buttons" [sees "Take back", sees-no "Lend"], click "Loans", click "Kofi", click "Middlemarch", sees "Kofi"]
+      , person "Vera" [within ".buttons" [sees "Take back", sees-no "Lend", sees-no "Delete"], sees "Times lent 1"]
+      , person "Vera" [click "Loans", click "Kofi", click "Middlemarch", sees "Kofi"]
       ]
     [twice, lent])
   suite stories

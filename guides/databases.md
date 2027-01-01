@@ -298,6 +298,10 @@ anybody in particular, such as an import.
 `account-role.editor` is one of the strings in the `CHECK` constraint of this
 column, so any other string is a compile error.
 
+A condition can also depend on a value that is computed from other rows, such as
+the number of publications of a person. Declare it as a
+[calculated field](resources.md#calculated-fields) of the table.
+
 For the rows of each table, there's also a record type with a field for each
 column, such as `Account`. It's the type of a row in the functions of a
 [resource](resources.md#further-steps-in-an-action).
