@@ -211,7 +211,8 @@ checked.
 The state of the poll contains the input of the field and an error message. If
 the choice already exists, the input stays in the field and the error appears
 below it. After a new choice, both are empty. For a form with more fields, the
-state contains an input and an error for each of them.
+state contains an input and an error for each of them. There are
+[components](components.md) for fields with a label, a hint and an error message.
 
 What somebody has entered in a field isn't overwritten until the response to an
 event with this input has arrived. The `value` from the server is then

@@ -265,6 +265,7 @@ async function follow(name, home) {
 /** The guides that continue with the project of another one. */
 const goesOn = {
   testing: "live-application/lunch",
+  components: "live-application/lunch",
   api: "resources/shelf",
   history: "accounts/canteen",
 };
@@ -414,6 +415,29 @@ const checks = {
     expect("there are no errors in the console", !vera.problems.length && !edda.problems.length, [...vera.problems, ...edda.problems]);
     const wrong = [...(await vera.differences()), ...(await edda.differences())];
     expect("the pages are the same as on the server", !wrong.length, wrong);
+  },
+  async components({ server, expect }) {
+    const page = await open(`${server.address}/orders`);
+    await page.until(() => document.documentElement.dataset.live === "connected" && document.querySelector("[role=combobox]"));
+    const order = async (words) => {
+      await page.click("[role=combobox]");
+      await page.type(words);
+      await page.until(() => document.querySelectorAll("[role=option]").length === 1);
+      await page.press("Enter");
+      // An open list would be in front of the button.
+      await page.press("Tab");
+      await page.click("main button.main");
+    };
+    await page.click("[value=Salad]");
+    await order("kau");
+    await page.until(shows, { given: ["tbody :is(th, td)", "Bashir Kaur|Salad|"] });
+    await order("bash");
+    await page.until(shows, { given: [".problem", "Problem: Bashir Kaur has already ordered."] });
+    await page.click("[commandfor=clear]");
+    await page.click("dialog .danger");
+    await page.until(() => !document.querySelector("dialog").open && !document.querySelector("tbody tr"));
+    expect("the message is that of the dialog", await page.run(shows, ".notice, .problem", "Removed."));
+    expect("there are no errors in the console", !page.problems.length, page.problems);
   },
   async api({ server, expect }) {
     const status = (method, path) => fetch(server.address + path, { method }).then((answer) => answer.status, () => "nothing");

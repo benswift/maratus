@@ -612,9 +612,8 @@ the page of that book, is `topic-of "books" id`.
 [maratus/resource/pages](../src/maratus/resource/pages.cinch): `trouble-text`
 for the reason why an action failed, `shown-references` for a list of links to
 rows, and `row-address` for the address of a row. The fields, tabs and messages
-of the generated pages are components of
-[maratus/ui](../src/maratus/ui.cinch), which you can also use in pages of your
-own.
+of the generated pages are [components](components.md), which you can also use on
+pages of your own.
 
 ## Performing actions from code
 

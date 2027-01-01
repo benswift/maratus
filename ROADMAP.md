@@ -9,6 +9,8 @@
 - **Live pages** over a WebSocket, tested in Chrome and Firefox. The tests
   include a model of the protocol, in which every order of the messages is
   checked.
+- **Components** for pages: form fields, combo boxes with a search on the server,
+  tables, dialogs, menus and tabs. They're also used on the generated pages.
 - **Databases**: SQLite or PostgreSQL. SQL statements are type-checked before
   the program is compiled.
 - **Resources**: lists, forms, relationships, actions and permissions from a

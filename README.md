@@ -7,6 +7,8 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
 - custom types, layouts and pages for a site, with a Cinch program
 - live pages that are connected to the server by a WebSocket and updated when
   data changes, without custom JavaScript
+- components for forms, tables and dialogs, including a combo box whose options
+  are searched on the server while somebody is typing
 - SQLite and PostgreSQL databases, with generated Cinch types for tables and SQL
   statements
 - lists, forms and a JSON API that are generated from a declaration of the
@@ -64,14 +66,15 @@ you save a file.
 4. [A site with a program](guides/site-with-a-program.md)
 5. [Markdown features](guides/markdown.md)
 6. [A live application](guides/live-application.md)
-7. [Databases](guides/databases.md)
-8. [Resources](guides/resources.md)
-9. [Accounts](guides/accounts.md)
-10. [JSON API](guides/api.md)
-11. [History of changes](guides/history.md)
-12. [Testing](guides/testing.md)
-13. [JavaScript and WebAssembly](guides/javascript.md)
-14. [Imports](guides/imports.md)
+7. [Components](guides/components.md)
+8. [Databases](guides/databases.md)
+9. [Resources](guides/resources.md)
+10. [Accounts](guides/accounts.md)
+11. [JSON API](guides/api.md)
+12. [History of changes](guides/history.md)
+13. [Testing](guides/testing.md)
+14. [JavaScript and WebAssembly](guides/javascript.md)
+15. [Imports](guides/imports.md)
 
 ## Packages
 
