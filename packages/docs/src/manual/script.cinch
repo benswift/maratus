@@ -1,0 +1,133 @@
+-- The modules that are generated from the examples of a package. There is one for each comment or
+-- guide, so that the names in one of them have no effect on the others.
+import algebra/semigroup
+import data/list (concat, indexed, nub)
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+
+import maratus/words (split)
+
+import manual/transcript (Step)
+
+export Session (..), Support (..), Script (..), Part (..), Kind (..), Failure
+export Origin (..), module-for, parts-left, source, calling, main-calling
+
+-- | The examples in one comment or guide.
+data Session = {
+  -- | The qualified name of the declaration or the module, or the path of the guide.
+  owner: String,
+  -- | The module or the guide that contains the text.
+  at: String,
+  -- | The module that is imported for all of these examples. In a guide, this is an empty string.
+  home: String,
+  -- | The imports of syntaxes such as `html!` in the module that contains the comment.
+  syntaxes: List String,
+  -- | The examples, each with its line in the file.
+  steps: List (Nat, Step),
+}
+
+-- | The modules that don't contain any examples.
+data Support = {
+  -- | The folder of the generated modules.
+  folder: String,
+  -- | The name of the module with the instances for displaying results.
+  types: String,
+  -- | The name of the module with the function that runs an example.
+  runner: String,
+}
+
+-- | The module that is generated for a comment or a guide.
+data Script = {
+  number: Nat,
+  session: Session,
+  parts: List Part,
+  -- | The instances for the types that are defined in it, each with the number of its definition.
+  instances: List (Nat, String),
+}
+
+-- | An input with its number in the program.
+data Part = { number: Nat, line: Nat, kind: Kind, step: Step }
+
+data Kind
+  | Import
+  | Definition
+  | Expression
+  deriving (Eq)
+
+-- | The number of an input with an error, and the message.
+type Failure = (Nat, String)
+
+-- | What a line in a generated module belongs to.
+data Origin
+  | Frame
+  | Input Nat
+  | Instance Nat
+
+module-for: Support -> Script -> String
+module-for support one = string/concat-all [support.folder, "/s", nat-to-string one.number]
+
+-- | The parts of a script without those that contain an error. After an error in an import or in a
+-- definition, nothing else in the script can be run.
+parts-left: List Failure -> Script -> List Part
+parts-left failed one =
+  let has-failed = \part -> is-some (lookup part.number failed)
+  in if any (\part -> part.kind /= Expression && has-failed part) one.parts then []
+    else filter (\part -> not (has-failed part)) one.parts
+
+-- | The lines of the module for a script, without the inputs that contain an error. `hidden`
+-- contains the definitions of types without an instance.
+source: Support -> List Failure -> (hidden: List Nat) -> Script -> List (Origin, String)
+source support failed hidden one =
+  let
+    parts = parts-left failed one
+    of-kind = \kind -> filter (\part -> part.kind == kind) parts
+    code = \margin part -> map (\line -> (Input part.number, margin <> line)) (split "\n" part.step.input)
+    instances = filter (\(number, _) -> not (is-empty parts) && not (elem number hidden)) one.instances
+    home = one.session.home
+    imported = map (\part -> scan/string-words part.step.input) (of-kind Import)
+    is-imported = home == "" || any (\words -> take 2 words == ["import", home]) imported
+    -- For markup, its module has to be imported as well. An import can't be repeated.
+    syntaxes = nub (concat-map (\line -> case scan/string-words line of
+      ["import", "syntax", from, "as", name] | any (\part -> scan/string-contains (name <> "!") part.step.input) parts ->
+        filter (\other -> other /= "import " <> home && not (elem (scan/string-words other) imported)) ["import " <> from, line]
+      _ -> []) one.session.syntaxes)
+    call = \part -> concat
+      [[(Input part.number, string/concat-all ["  manual-runner/example manual-asked ", nat-to-string part.number, " (\\_ -> manual-values/shown ("])]
+      , code "    " part
+      , [(Input part.number, "    ))")]
+      ]
+  in concat
+    [frame ["-- The examples of " <> one.session.owner, string/concat-all ["import ", support.types, " as manual-types"]
+      , string/concat-all ["import ", support.runner, " as manual-runner"], "import manual-examples/values as manual-values", "import text/show as manual-show"]
+    , if is-imported then [] else frame ["import " <> home]
+    , frame syntaxes
+    , concat-map (code "") (of-kind Import)
+    , frame ["", "export run-examples", ""]
+    , concat-map (code "") (of-kind Definition)
+    , concat-map (\(number, text) -> map (\line -> (Instance number, line)) (split "\n" text)) instances
+    , frame ["", "run-examples: manual-runner/Asked -> [IO] Unit", "run-examples manual-asked = do"]
+    , concat-map call (of-kind Expression)
+    , frame ["  ()"]
+    ]
+
+frame: List String -> List (Origin, String)
+frame lines = map (\line -> (Frame, line)) lines
+
+-- | The source of a module that runs the examples in other generated modules.
+calling: Support -> (modules: List String) -> String
+calling support modules = string/concat-all
+  [imports-of support modules, "\nexport run-examples\n\nrun-examples: manual-runner/Asked -> [IO] Unit\nrun-examples manual-asked = do\n"
+  , calls-of modules, "  ()\n"]
+
+-- | The source of the program.
+main-calling: Support -> (modules: List String) -> String
+main-calling support modules = string/concat-all
+  [imports-of support modules, "\nmain: [IO] Int\nmain = do\n  manual-asked <- manual-runner/asked\n", calls-of modules, "  0\n"]
+
+imports-of: Support -> List String -> String
+imports-of support modules = string/concat-all (string/concat-all ["import ", support.runner, " as manual-runner\n"]
+  : map (\(at, name) -> string/concat-all ["import ", name, " as m", nat-to-string at, "\n"]) (indexed modules))
+
+calls-of: List String -> String
+calls-of modules = string/concat-all (map (\(at, _) -> string/concat-all ["  m", nat-to-string at, "/run-examples manual-asked\n"]) (indexed modules))

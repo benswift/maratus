@@ -1,0 +1,124 @@
+-- Writing the modules for the examples of a package (`manual/script`), and finding the errors in
+-- them. An input or an instance that contains an error is left out.
+import algebra/semigroup
+import data/json (JStr)
+import data/list (concat, length-nat, zip)
+import data/string as string
+import text/json as json
+import text/scan as scan
+
+import maratus/build (Order, check-each)
+import maratus/each (each)
+import maratus/files (under)
+import maratus/files as files
+import maratus/problem (Checked, Problem, describe, problem)
+import maratus/project (Package)
+import maratus/words (before, split, without-start)
+
+import manual/script (
+  Failure, Frame, Input, Instance, Origin, Script, Support, calling, module-for, parts-left, source
+)
+
+export Program (..), Group (..), manifest, written, without-errors, blamed, without, is-in,
+  is-instance
+
+-- | What is compiled. An instance or an input with an error is left out.
+data Program = {
+  -- | The files that don't contain any examples, with their paths in the folder of the program.
+  files: List (String, String),
+  groups: List Group,
+  failed: List Failure,
+  -- | The definitions of types without an instance, because there's an error in it.
+  hidden: List Nat,
+}
+
+-- | A module that runs the examples in some scripts. The groups can be checked at the same time.
+data Group = { name: String, support: Support, scripts: List Script }
+
+-- | The manifest of a program that depends on these packages.
+manifest: List Package -> String
+manifest packages = scan/join "\n" (concat
+  [["schema = 2", "name = \"manual/examples\"", "version = \"0.0.0\"", "modules = [{ path = \"src/main.cinch\" }]", "", "[dependencies]"]
+  , map (\one -> string/concat-all [quoted one.name, " = { path = ", quoted one.folder, " }"]) packages
+  , [""]
+  ])
+
+-- | A JSON string is also one in TOML.
+quoted: String -> String
+quoted text = json/print (JStr text)
+
+-- | Write all files of a program. Those that haven't changed aren't written again, so that the
+-- program is only compiled if it's different from the last one.
+written: (folder: String) -> Program -> [IO] Checked Unit
+written folder program = do
+  problems <- filter-map identity (each (\(name, content) -> changed (under folder name) content) (append program.files (concat-map (modules-in program) program.groups)))
+  if is-empty problems then Ok () else Err problems
+
+changed: (file: String) -> (content: String) -> [IO] Option Problem
+changed file content = do
+  there <- files/read-text file
+  if there == Some content then None else do
+    done <- files/write file (string/to-bytes content)
+    case done of
+      Ok _ -> None
+      Err what -> Some (problem file 0 what)
+
+-- | The files for a group, with their contents.
+modules-in: Program -> Group -> List (String, String)
+modules-in program group =
+  let file = \name content -> (string/concat-all ["src/", name, ".cinch"], content)
+  in file group.name (calling group.support (map (module-for group.support) group.scripts))
+    : map (\one -> file (module-for group.support one) (scan/join "\n" (map (\(_, line) -> line) (source group.support program.failed program.hidden one)) <> "\n")) group.scripts
+
+-- | Find the errors in these groups, which are checked at the same time. Only the first error in
+-- each module is reported, so a module with an error is checked again without it.
+#[diverges]
+without-errors: Order -> Program -> (left: List Group) -> [IO] Checked Program
+without-errors order program left = if is-empty left then Ok program else do
+  _ <-? written order.project program
+  checked <- check-each 6 False order (map (.name) left)
+  let steps = filter-map (\(one, (_, result)) -> case result of
+        Ok _ -> None
+        Err problems -> Some (after-error program one problems)) (zip left checked)
+  without-errors order (foldl without program (concat-map (\(wrong, _) -> wrong) steps)) (concat-map (\(_, again) -> again) steps)
+
+-- | What causes the error in a module, and the modules that have to be checked next.
+after-error: Program -> Group -> List Problem -> (List (Origin, String), List Group)
+after-error program group problems = case (blamed program [group] problems, group.scripts) of
+  (Some one, _) -> ([one], [group])
+  -- The error isn't in the code of an example. It can still be caused by one, such as by an import.
+  (None, [only]) -> (map (\part -> (Input part.number, scan/join "\n" (map describe problems))) (parts-left program.failed only), [])
+  _ -> ([], map (\one -> Group { name = module-for group.support one, support = group.support, scripts = [one] }) group.scripts)
+
+-- | The input or the instance that contains the first error, and the message without the excerpt
+-- from the generated file.
+blamed: Program -> List Group -> List Problem -> Option (Origin, String)
+blamed program groups problems =
+  let scripts = concat-map (\group -> map (\one -> (group.support, one)) group.scripts) groups
+  in find-map (\one -> do
+    (support, script) <-? find (\(support, script) -> is-in (module-for support script) one) scripts
+    (origin, _) <-? nth one.line ((Frame, "") : source support program.failed program.hidden script)
+    case origin of
+      Frame -> None
+      _ -> Some (origin, clearer (before "\n\n" one.what))) problems
+
+is-instance: (Origin, String) -> Bool
+is-instance (origin, _) = case origin of
+  Instance _ -> True
+  _ -> False
+
+-- | The program without an input or an instance with an error.
+without: Program -> (Origin, String) -> Program
+without program (origin, why) = case origin of
+  Input number -> Program { ..program, failed = (number, why) : program.failed }
+  Instance number -> Program { ..program, hidden = number : program.hidden }
+  Frame -> program
+
+clearer: (what: String) -> String
+clearer what = case without-start "no instance for Shown " what of
+  Some name -> name <> " can't be displayed. Its constructors are private, or it has a field that can't be displayed, such as a function. Add an instance of Show"
+  None -> what
+
+-- | Whether a problem is in this generated module.
+is-in: (name: String) -> Problem -> Bool
+is-in name one = scan/string-ends-with (string/concat-all ["/", name, ".cinch"]) one.file

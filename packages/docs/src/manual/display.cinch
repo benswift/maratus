@@ -14,7 +14,7 @@ import text/scan as scan
 import text/show (nat-to-string)
 
 import maratus/each (each)
-import maratus/words (before, replace)
+import maratus/words (before, replace, split)
 
 import manual/cinchdoc (Constructor, Data-type, Declaration, Field, Record-type, is-instance)
 import manual/grammar (Enter, Event, Leave, Token, walk)
@@ -24,7 +24,11 @@ import manual/scheme (
   pieces, short
 )
 
-export instances-for, instances-in
+export Instance (..), instances-for, instances-in, module-with
+
+-- | An instance for displaying the values of a type. `home` is the module of the type, which is
+-- imported as `alias`.
+data Instance = { home: String, alias: String, code: String }
 
 -- | A type. If it's defined in an example, `id` is only its name.
 data Shape = {
@@ -38,15 +42,14 @@ data Shape = {
 -- | A constructor. Only the fields of a record have names.
 data Build = { name: String, fields: List (String, Tree) }
 
--- | The source of a module with the instances for all types that are defined in these modules or
--- that occur in the types of their functions, and for the types of the fields in these types. The
--- first item contains the imports, and each of the others an instance. `open` returns the checked
+-- | The instances for all types that are defined in these modules or that occur in the types of
+-- their functions, and for the types of the fields in these types. `open` returns the checked
 -- interface of a module and its source code, which can be empty.
-instances-for: (open: String -> [IO] Option (Interface, String)) -> (modules: List String) -> [IO] List String
+instances-for: (open: String -> [IO] Option (Interface, String)) -> (modules: List String) -> [IO] List Instance
 instances-for open modules = do
   opened <- filter-map identity (each open modules)
   found <- shapes-in open (nub (concat-map (\(interface, _) -> named interface) opened)) [] []
-  source (displayable found)
+  written (displayable found)
 
 named: Interface -> List String
 named interface = concat-map (\one -> one.id : names-in one.scheme) (filter (\one -> not (is-instance one)) (all-in interface))
@@ -174,18 +177,33 @@ reached shapes waiting found = case waiting of
   id : rest | elem id found -> reached shapes rest found
   id : rest -> reached shapes (append (maybe [] fields-in (find (\one -> one.id == id) shapes)) rest) (id : found)
 
--- | The module with the instances. If there is none for one of the types, there can't be one for
--- those with a field of this type either.
+-- | The instances for these types. If there is none for one of them, there can't be one for those
+-- with a field of this type either.
 #[diverges]
-source: List Shape -> List String
-source shapes =
+written: List Shape -> List Instance
+written shapes =
   let
     homes = nub (map (\one -> module-of one.id) shapes)
     found = map (\one -> (one.shape, instance-for homes one)) (numbered shapes)
-    (missing, _) = partition (\(_, written) -> is-none written) found
-    imports = "import manual-examples/values as manual-values" : "import text/show as manual-show" : map (\home -> string/concat-all ["import ", home, " as ", alias homes home]) homes
-  in if is-empty missing then scan/join "\n" imports : filter-map (\(_, written) -> written) found
-    else source (displayable (filter (\one -> not (any (\(other, _) -> other.id == one.id) missing)) shapes))
+    (missing, _) = partition (\(_, code) -> is-none code) found
+  in if is-empty missing
+    then filter-map (\(shape, code) ->
+      let home = module-of shape.id
+      in map (\code -> Instance { home, alias = alias homes home, code }) code) found
+    else written (displayable (filter (\one -> not (any (\(other, _) -> other.id == one.id) missing)) shapes))
+
+-- | The lines of a module with these instances, each with the numbers of the instances that can't be
+-- used if there's an error in it.
+module-with: List Instance -> List (List Nat, String)
+module-with instances =
+  let
+    numbered = indexed instances
+    homes = nub (map (\one -> (one.home, one.alias)) instances)
+  in concat
+    [map (\line -> ([], line)) ["-- The instances for displaying the types of the package", "import manual-examples/values as manual-values", "import text/show as manual-show"]
+    , map (\(home, name) -> (filter-map (\(at, one) -> if one.home == home then Some at else None) numbered, string/concat-all ["import ", home, " as ", name])) homes
+    , concat-map (\(at, one) -> map (\line -> ([at], line)) (split "\n" one.code)) numbered
+    ]
 
 -- | The name of a module in the source. A digit can't follow a hyphen.
 alias: (homes: List String) -> (home: String) -> String

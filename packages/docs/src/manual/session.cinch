@@ -1,97 +1,47 @@
 -- Running the examples of a package, which are written in the notation of `manual/transcript`.
---
 -- All of them are compiled as one program, because compiling each one separately would take several
--- seconds per example. There is a module for each comment or guide, so that the names in one of them
--- have no effect on the others.
+-- seconds per example.
 import algebra/semigroup
-import data/json (JStr)
-import data/list (concat, indexed, length-nat, nub, zip)
-import data/nat as nat
+import data/list (concat, indexed, length-nat)
 import data/string as string
 import effect/clock (monotonic-ns)
-import text/json as json
 import text/scan as scan
 import text/show (nat-to-string)
 
-import maratus/build (Order, build, check-each)
+import maratus/build (Order, build)
 import maratus/each (each)
 import maratus/files (under)
 import maratus/files as files
-import maratus/problem (Checked, Problem, describe, problem)
+import maratus/problem (Checked, Problem, describe)
 import maratus/process as process
 import maratus/project (Package)
-import maratus/words (before, natural-number, replace, split, without-start)
+import maratus/words (natural-number, replace, split)
 
 import manual/cinchdoc (Example, View)
 import manual/code (is-declaration)
-import manual/display (instances-in)
-import manual/transcript (Step, same)
+import manual/display (Instance, instances-in, module-with)
+import manual/program (
+  Group, Program, blamed, is-in, is-instance, manifest, without, without-errors, written
+)
+import manual/script (
+  Definition, Expression, Import, Kind, Part, Script, Session, Support, main-calling, parts-left
+)
+import manual/transcript (same)
 
-export Session (..), Setting (..), results
-
--- | The examples in one comment or guide.
-data Session = {
-  -- | The qualified name of the declaration or the module, or the path of the guide.
-  owner: String,
-  -- | The module or the guide that contains the text.
-  at: String,
-  -- | The module that is imported for all of these examples. In a guide, this is an empty string.
-  home: String,
-  -- | The imports of syntaxes such as `html!` in the module that contains the comment.
-  syntaxes: List String,
-  -- | The examples, each with its line in the file.
-  steps: List (Nat, Step),
-}
+export Setting (..), results
 
 data Setting = {
   -- | The package with all of its dependencies.
   packages: List Package,
   -- | A folder that is only used for these examples.
   work: String,
-  -- | The module with the signature for displaying values.
-  values: String,
-  -- | The imports of the module with the instances for the types of the package, and the instances.
-  instances: List String,
+  -- | The modules from `tools`, with their names.
+  tools: List (String, String),
+  -- | The instances for the types of the package.
+  instances: List Instance,
   -- | Whether the compiled framework can be used.
   linked: Bool,
 }
-
--- | The module that is generated for a comment or a guide.
-data Script = {
-  number: Nat,
-  session: Session,
-  parts: List Part,
-  -- | The instances for the types that are defined in it, each with the number of its definition.
-  instances: List (Nat, String),
-}
-
--- | An input with its number in the program.
-data Part = { number: Nat, line: Nat, kind: Kind, step: Step }
-
-data Kind
-  | Import
-  | Definition
-  | Expression
-  deriving (Eq)
-
--- | What is compiled. An instance or an input with an error is left out.
-data Program = {
-  -- | The scripts, in groups that can be checked at the same time.
-  groups: List (List Script),
-  instances: List String,
-  failed: List Failure,
-  -- | The definitions of types without an instance, because there's an error in it.
-  hidden: List Nat,
-}
-
--- | What a line in a generated module belongs to.
-data Origin
-  | Frame
-  | Input Nat
-  | Instance Nat
-
--- | The number of an input with an error, and the message.
-type Failure = (Nat, String)
 
 -- | The number of an example, and its result, or the reason why there is none.
 type Outcome = (Nat, Result Wrong Found)
@@ -117,7 +67,8 @@ results setting sessions = if is-empty sessions then [] else do
 
 outcomes: Setting -> List Script -> [IO] Checked (List Outcome)
 outcomes setting scripts = do
-  program <-? compiled setting (Program { groups = in-groups scripts, instances = setting.instances, failed = [], hidden = [] })
+  let groups = map (\(at, scripts) -> Group { name = "manual-examples/g" <> nat-to-string at, support, scripts }) (indexed (in-groups scripts))
+  program <-? compiled setting setting.instances (Program { files = [], groups, failed = [], hidden = [] })
   let
     numbers = concat-map (\one -> map (\part -> part.number) (filter (\part -> part.kind == Expression) (parts-left program.failed one))) scripts
     failed = map (\(number, why) -> (number, Err (Wrong { why, output = "" }))) program.failed
@@ -169,205 +120,54 @@ in-groups scripts = divided (length-nat scripts / 6 + 1) scripts
 divided: (size: Nat) -> List a -> List (List a)
 divided size items = if is-empty items then [] else take size items : divided size (drop size items)
 
--- | The parts of a script without those that contain an error. After an error in an import or in a
--- definition, nothing else in the script can be run.
-parts-left: List Failure -> Script -> List Part
-parts-left failed one =
-  let has-failed = \part -> is-some (lookup part.number failed)
-  in if any (\part -> part.kind /= Expression && has-failed part) one.parts then []
-    else filter (\part -> not (has-failed part)) one.parts
-
 -- Compiling
+
+-- | The modules that are used for checking the results.
+support: Support
+support = Support { folder = "manual-examples", types = "manual-examples/types", runner = "manual-examples/runner" }
 
 -- | Compile the program, without everything that contains an error.
 #[diverges]
-compiled: Setting -> Program -> [IO] Checked Program
-compiled setting program = do
-  _ <-? written setting program
+compiled: Setting -> List Instance -> Program -> [IO] Checked Program
+compiled setting instances given = do
+  let program = Program { ..given, files = files-with setting instances given.groups }
+  _ <-? written setting.work program
   made <- build (to-build setting)
   case made of
     Ok _ -> Ok program
-    Err problems -> case (without-instance program.instances problems, blamed program (concat program.groups) problems) of
-      (Some instances, _) -> compiled setting (Program { ..program, instances })
-      (_, Some one) | is-empty program.failed || is-instance one -> compiled setting (without program one)
+    Err problems -> case (broken instances problems, blamed program program.groups problems) of
+      (Some numbers, _) -> compiled setting (without-these numbers instances) program
+      (_, Some one) | is-empty program.failed || is-instance one -> compiled setting instances (without program one)
       (_, found) -> do
         -- If there are two errors, there could be a lot more of them.
-        more <-? without-errors setting (maybe program (\one -> without program one) found) (map (\(at, group) -> ("g" <> nat-to-string at, group)) (indexed program.groups))
-        if left-out more > left-out program then compiled setting more else Err problems
+        more <-? without-errors (to-build setting) (maybe program (\one -> without program one) found) program.groups
+        if left-out more > left-out program then compiled setting instances more else Err problems
+
+files-with: Setting -> List Instance -> List Group -> List (String, String)
+files-with setting instances groups = append
+  [("package.toml", manifest setting.packages), ("src/main.cinch", main-calling support (map (.name) groups))
+  , ("src/manual-examples/types.cinch", scan/join "\n" (map (\(_, line) -> line) (module-with instances)) <> "\n")
+  ] (map (\(name, source) -> ("src/manual-examples/" <> name, source)) setting.tools)
 
 -- | The number of inputs and instances that are left out.
 left-out: Program -> Nat
 left-out program = length-nat program.failed + length-nat program.hidden
 
--- | Find the errors in these modules, each of which is listed with its scripts. The modules are
--- checked at the same time. Only the first error in each one is reported, so a module with an error
--- is checked again without it.
-#[diverges]
-without-errors: Setting -> Program -> (left: List (String, List Script)) -> [IO] Checked Program
-without-errors setting program left = if is-empty left then Ok program else do
-  _ <-? written setting program
-  checked <- check-each 6 False (to-build setting) (map (\(name, _) -> "manual-examples/" <> name) left)
-  let steps = filter-map (\(one, (_, result)) -> case result of
-        Ok _ -> None
-        Err problems -> Some (after-error program one problems)) (zip left checked)
-  without-errors setting (foldl without program (concat-map (\(wrong, _) -> wrong) steps)) (concat-map (\(_, again) -> again) steps)
+-- | The numbers of the instances that can't be used because of these errors, or `None` if there's no
+-- error in the module with the instances.
+broken: List Instance -> List Problem -> Option (List Nat)
+broken instances problems = do
+  one <-? find (is-in support.types) problems
+  (numbers, _) <-? nth one.line (([], "") : module-with instances)
+  Some (if is-empty numbers then map (\(at, _) -> at) (indexed instances) else numbers)
 
--- | What causes the error in a module, and the modules that have to be checked next.
-after-error: Program -> (String, List Script) -> List Problem -> (List (Origin, String), List (String, List Script))
-after-error program (name, scripts) problems = case (blamed program scripts problems, scripts) of
-  (Some one, _) -> ([one], [(name, scripts)])
-  -- The error isn't in the code of an example. It can still be caused by one, such as by an import.
-  (None, [only]) -> (map (\part -> (Input part.number, scan/join "\n" (map describe problems))) (parts-left program.failed only), [])
-  _ -> ([], map (\one -> (module-for one, [one])) scripts)
-
--- | The input or the instance that contains the first error, and the message without the excerpt
--- from the generated file.
-blamed: Program -> List Script -> List Problem -> Option (Origin, String)
-blamed program scripts problems = find-map (\one -> do
-  script <-? find (\script -> is-in (module-for script) one) scripts
-  (origin, _) <-? nth one.line ((Frame, "") : source program script)
-  case origin of
-    Frame -> None
-    _ -> Some (origin, clearer (before "\n\n" one.what))) problems
-
-is-instance: (Origin, String) -> Bool
-is-instance (origin, _) = case origin of
-  Instance _ -> True
-  _ -> False
-
--- | The program without an input or an instance with an error.
-without: Program -> (Origin, String) -> Program
-without program (origin, why) = case origin of
-  Input number -> Program { ..program, failed = (number, why) : program.failed }
-  Instance number -> Program { ..program, hidden = number : program.hidden }
-  Frame -> program
-
-clearer: (what: String) -> String
-clearer what = case without-start "no instance for Shown " what of
-  Some name -> name <> " can't be displayed. Its constructors are private, or it has a field that can't be displayed, such as a function. Add an instance of Show"
-  None -> what
-
--- | The instances without the one that contains an error, or `None` if there's no error in them.
--- After an error in an import, none of them can be used.
-without-instance: (instances: List String) -> List Problem -> Option (List String)
-without-instance instances problems = case (instances, find (is-in "types") problems) of
-  (imports : each-one, Some one) ->
-    -- There is a comment above the imports.
-    let size = 1 + length-nat (split "\n" imports)
-    in Some (if one.line <= size then [] else imports : without-line (nat/saturating-sub one.line size) each-one)
-  _ -> None
-
-without-line: (line: Nat) -> List String -> List String
-without-line line texts = case texts of
-  [] -> []
-  one : rest ->
-    let size = length-nat (split "\n" one)
-    in if line <= size then rest else one : without-line (nat/saturating-sub line size) rest
-
--- | Whether a problem is in this generated module.
-is-in: (name: String) -> Problem -> Bool
-is-in name one = scan/string-ends-with (string/concat-all ["/manual-examples/", name, ".cinch"]) one.file
+without-these: (numbers: List Nat) -> List Instance -> List Instance
+without-these numbers instances = filter-map (\(at, one) -> if elem at numbers then None else Some one) (indexed instances)
 
 to-build: Setting -> Order
 to-build setting = Order
   { project = setting.work, program = under setting.work "src/main.cinch", output = under setting.work "examples"
   , work = under setting.work "build", release = False, linked = setting.linked, optional = False }
-
--- The files of the program
-
--- | Files that haven't changed aren't written again, so that the program is only compiled if it's
--- different from the last one.
-written: Setting -> Program -> [IO] Checked Unit
-written setting program = do
-  problems <- filter-map identity (each (\(name, content) -> changed (under setting.work name) content) (files-of setting program))
-  if is-empty problems then Ok () else Err problems
-
-changed: (file: String) -> (content: String) -> [IO] Option Problem
-changed file content = do
-  there <- files/read-text file
-  if there == Some content then None else do
-    done <- files/write file (string/to-bytes content)
-    case done of
-      Ok _ -> None
-      Err what -> Some (problem file 0 what)
-
--- | The files with their contents. There is a module for each script and for each group of them.
-files-of: Setting -> Program -> List (String, String)
-files-of setting program =
-  let
-    groups = map (\(at, group) -> ("g" <> nat-to-string at, calling (map module-for group))) (indexed program.groups)
-    modules = concat
-      [[("values", setting.values), ("types", scan/join "\n" ("-- The instances for displaying the types of the package" : program.instances) <> "\n")]
-      , map (\one -> (module-for one, scan/join "\n" (map (\(_, line) -> line) (source program one)) <> "\n")) (concat program.groups)
-      , groups
-      ]
-  in ("package.toml", manifest setting.packages) : ("src/main.cinch", main-calling (map (\(name, _) -> name) groups))
-    : map (\(name, content) -> (string/concat-all ["src/manual-examples/", name, ".cinch"], content)) modules
-
-manifest: List Package -> String
-manifest packages = scan/join "\n" (concat
-  [["schema = 2", "name = \"manual/examples\"", "version = \"0.0.0\"", "modules = [{ path = \"src/main.cinch\" }]", "", "[dependencies]"]
-  , map (\one -> string/concat-all [quoted one.name, " = { path = ", quoted one.folder, " }"]) packages
-  , [""]
-  ])
-
--- | A JSON string is also one in TOML.
-quoted: String -> String
-quoted text = json/print (JStr text)
-
-main-calling: List String -> String
-main-calling names = string/concat-all
-  [imports-of names, "import manual-examples/values as values\n\nmain: [IO] Int\nmain = do\n  first <- values/first-example\n", calls-of names, "  0\n"]
-
-calling: List String -> String
-calling names = string/concat-all
-  [imports-of names, "\nexport run-examples\n\nrun-examples: (first: Nat) -> [IO] Unit\nrun-examples first = do\n", calls-of names, "  ()\n"]
-
-imports-of: List String -> String
-imports-of names = string/concat-all (map (\name -> string/concat-all ["import manual-examples/", name, " as ", name, "\n"]) names)
-
-calls-of: List String -> String
-calls-of names = string/concat-all (map (\name -> string/concat-all ["  ", name, "/run-examples first\n"]) names)
-
-module-for: Script -> String
-module-for one = "s" <> nat-to-string one.number
-
--- | The lines of the module for a script.
-source: Program -> Script -> List (Origin, String)
-source program one =
-  let
-    parts = parts-left program.failed one
-    of-kind = \kind -> filter (\part -> part.kind == kind) parts
-    code = \margin part -> map (\line -> (Input part.number, margin <> line)) (split "\n" part.step.input)
-    instances = filter (\(number, _) -> not (is-empty parts) && not (elem number program.hidden)) one.instances
-    home = one.session.home
-    imported = map (\part -> scan/string-words part.step.input) (of-kind Import)
-    is-imported = home == "" || any (\words -> take 2 words == ["import", home]) imported
-    -- For markup, its module has to be imported as well. An import can't be repeated.
-    syntaxes = nub (concat-map (\line -> case scan/string-words line of
-      ["import", "syntax", from, "as", name] | any (\part -> scan/string-contains (name <> "!") part.step.input) parts ->
-        filter (\other -> other /= "import " <> home && not (elem (scan/string-words other) imported)) ["import " <> from, line]
-      _ -> []) one.session.syntaxes)
-    call = \part -> concat
-      [[(Input part.number, string/concat-all ["  manual-values/example manual-first ", nat-to-string part.number, " (\\_ -> manual-values/shown ("])]
-      , code "    " part
-      , [(Input part.number, "    ))")]
-      ]
-  in concat
-    [frame ["-- The examples of " <> one.session.owner, "import manual-examples/types as manual-types", "import manual-examples/values as manual-values", "import text/show as manual-show"]
-    , if is-imported then [] else frame ["import " <> home]
-    , frame syntaxes
-    , concat-map (code "") (of-kind Import)
-    , frame ["", "export run-examples", ""]
-    , concat-map (code "") (of-kind Definition)
-    , concat-map (\(number, text) -> map (\line -> (Instance number, line)) (split "\n" text)) instances
-    , frame ["", "run-examples: (first: Nat) -> [IO] Unit", "run-examples manual-first = do"]
-    , concat-map call (of-kind Expression)
-    , frame ["  ()"]
-    ]
-
-frame: List String -> List (Origin, String)
-frame lines = map (\line -> (Frame, line)) lines
 
 -- Running
 
