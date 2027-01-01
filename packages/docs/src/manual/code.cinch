@@ -8,7 +8,7 @@ import data/string as string
 import text/scan as scan
 
 import manual/grammar (Enter, Event, Leave, Place, Token, walk)
-import manual/markup (Expression, Known, Part, markup)
+import manual/markup (Expression, Known, Part, Value, markup)
 import maratus/each (each)
 import maratus/highlight (highlight, marked)
 import maratus/highlight/span (
@@ -20,7 +20,7 @@ import maratus/markdown/code (code-in, with-code-by)
 import maratus/markdown/tree (Code, Document, Node, each-block, in-document)
 import maratus/words (replace, split)
 
-export cinch, named-cinch, with-cinch, is-declaration
+export cinch, named-cinch, with-cinch, is-declaration, values-in
 
 -- | The source code of a module as HTML.
 cinch: (code: String) -> [IO] Html
@@ -33,6 +33,13 @@ is-declaration: (code: String) -> [IO] Bool
 is-declaration code = do
   found <- read-as Declarations code deepest
   found.is-clean
+
+-- | The positions of the strings and numbers that are values in an expression. Those in a pattern
+-- and in a string on several lines aren't included.
+values-in: (code: String) -> [IO] List (Nat, Nat)
+values-in code = do
+  found <- read-as Single code deepest
+  filter (\(start, stop) -> not (scan/string-starts-with "\"\"\"" (string/slice-bytes code start stop))) (reverse found.values)
 
 -- | In a comment, the language of a code block is often missing. Add it if all of the code can be
 -- parsed as Cinch. Other blocks can be a table, or the output of a program.
@@ -64,8 +71,8 @@ with-cinch document = do
 example: (is-cinch: Bool) -> (code: String) -> [IO] List Span
 example is-cinch code = do
   whole <- read-as Declarations code deepest
-  parts <- each-paragraph is-cinch (split "\n\n" code) 0 (Found { spans = [], is-clean = True })
-  other <- first-clean is-cinch [Value, Statements] code
+  parts <- each-paragraph is-cinch (split "\n\n" code) 0 (Found { spans = [], values = [], is-clean = True })
+  other <- first-clean is-cinch [Single, Statements] code
   case other of
     _ | whole.is-clean -> whole.spans
     _ | parts.is-clean -> parts.spans
@@ -76,9 +83,9 @@ each-paragraph: (is-cinch: Bool) -> List String -> (at: Nat) -> Found -> [IO] Fo
 each-paragraph is-cinch left at found = case left of
   [] -> found
   one : rest -> do
-    read <- first-clean is-cinch [Declarations, Value, Statements] one
+    read <- first-clean is-cinch [Declarations, Single, Statements] one
     each-paragraph is-cinch rest (at + string/byte-length one + 2) (Found
-      { spans = maybe [] (map (moved at)) read <> found.spans, is-clean = found.is-clean && is-some read })
+      { spans = maybe [] (map (moved at)) read <> found.spans, values = [], is-clean = found.is-clean && is-some read })
 
 -- | The parts of the code from the first of these readings with which all of it can be parsed.
 -- Tables and English text can also be parsed as function calls, so for code without a language,
@@ -114,7 +121,7 @@ outside code spans stop found = case spans of
 -- each line.
 data Reading
   | Declarations
-  | Value
+  | Single
   | Statements
 
 is-declarations: Reading -> Bool
@@ -123,19 +130,24 @@ is-declarations reading = case reading of
   _ -> False
 
 -- | The parts of some code in reverse order, and whether all of it could be parsed.
-data Found = { spans: List Span, is-clean: Bool }
+data Found = {
+  spans: List Span,
+  -- | The positions of the strings and numbers that are values in an expression.
+  values: List (Nat, Nat),
+  is-clean: Bool,
+}
 
 given: Reading -> (code: String) -> String
 given reading code = case reading of
   Declarations -> code
-  Value -> "it = " <> code
+  Single -> "it = " <> code
   Statements -> "it = do\n " <> replace "\n" "\n " code
 
 -- | The position in the original code, or `None` if it's in the added part.
 original: Reading -> Place -> Option Nat
 original reading place = case reading of
   Declarations -> Some place.at
-  Value -> nat/checked-sub place.at 5
+  Single -> nat/checked-sub place.at 5
   Statements -> nat/checked-sub place.at (8 + place.line)
 
 -- | The maximum depth of nested HTML and Cinch. Anything below that is displayed as plain text.
@@ -145,18 +157,20 @@ deepest = 12
 read-as: Reading -> (code: String) -> (depth: Nat) -> [IO] Found
 read-as reading code depth = do
   walked <- walk (given reading code) (step reading code) (State { around = [], last = "", parts = [] })
-  spans <- each-part code (reverse walked.state.parts) [] depth
-  Found { spans, is-clean = walked.is-clean }
+  each-part code (reverse walked.state.parts) (Found { spans = [], values = [], is-clean = walked.is-clean }) depth
 
-each-part: (code: String) -> List Part -> List Span -> (depth: Nat) -> [IO] List Span
+each-part: (code: String) -> List Part -> Found -> (depth: Nat) -> [IO] Found
 each-part code parts found depth = case parts of
   [] -> found
-  Known span : rest -> each-part code rest (joined span found) depth
+  Known span : rest -> each-part code rest (Found { ..found, spans = joined span found.spans }) depth
+  Value start stop : rest -> each-part code rest (Found { ..found, values = (start, stop) : found.values }) depth
   Expression start stop : rest ->
     if depth == 0 then each-part code rest found depth
       else do
-        inner <- read-as Value (string/slice-bytes code start stop) (depth - 1)
-        each-part code rest (map (moved start) inner.spans <> found) depth
+        inner <- read-as Single (string/slice-bytes code start stop) (depth - 1)
+        each-part code rest (Found
+          { ..found, spans = map (moved start) inner.spans <> found.spans
+          , values = map (\(from, to) -> (start + from, start + to)) inner.values <> found.values }) depth
 
 -- | Adjacent parts of the same kind are joined.
 joined: Span -> List Span -> List Span
@@ -191,7 +205,13 @@ named around = case around of
 token-parts: (code: String) -> (node: String) -> State -> (start: Nat) -> (stop: Nat) -> List Part
 token-parts code node state start stop = case node of
   "token_tree" -> island code start stop
-  _ -> maybe [] (\kind -> [Known (Span { start, stop, kind })]) (kind-of node state)
+  _ -> append (if is-value node state.around then [Value start stop] else [])
+    (maybe [] (\kind -> [Known (Span { start, stop, kind })]) (kind-of node state))
+
+-- | Whether a token is a string or a number in an expression. In a pattern, the node around it is a
+-- different one.
+is-value: (node: String) -> (around: List Around) -> Bool
+is-value node around = elem node ["string_literal", "int_literal", "float_literal"] && map (.node) (take 1 around) == ["application"]
 
 -- | The content of the brackets in `name!{…}`.
 island: (code: String) -> (start: Nat) -> (stop: Nat) -> List Part
