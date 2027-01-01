@@ -36,6 +36,8 @@ CASES = {
     # Types, which are the wrong way round in the messages of the compiler
     "an argument": (TAKE + "wrong: Nat -> Int\nwrong n = take-text n\n", "5:21", "this is a Nat, and a String is needed here"),
     "a result": ("wrong: Int -> [IO] String\nwrong n = do\n  let text = \"a\"\n  Some text\n", "4:3", "this is an Option _, and a String is needed here"),
+    "a field": (SOUP + TAKE + "wrong: Choice -> Int\nwrong one = take-text one.votes\n", "7:23", "a Nat and a String don't match here"),
+    "a field in a lambda": (SOUP + TAKE + "wrong: List Choice -> List Int\nwrong all = map (\\one -> take-text one.votes) all\n", "7:36", "a String and a Nat don't match here"),
     "a list": ("wrong: List Int -> List Nat\nwrong all = all\n", "2:13", "this is a List Int, and a List Nat is needed here"),
     "a missing argument": ("add: Int -> Int -> Int\nadd a b = a + b\n\nwrong: Int -> Int\nwrong n = add n\n", "5:11", "this is a function (Int -> Int), and an Int is needed here. An argument is missing"),
     "a function with a pair": ("add: (Int, Int) -> Int\nadd (a, b) = a + b\n\nwrong: (Int, Int)\nwrong = add\n", "5:9", "this is a function ((Int, Int) -> Int), and (Int, Int) is needed here"),

@@ -24,7 +24,7 @@ import maratus/words (
   without-start
 )
 
-export explained, plainer
+export explained
 
 -- | The problem for a message from the compiler. `links` contains the original path of each file in
 -- the folder `root`, and `needed` the packages with the modules that can be used in the program.
@@ -44,7 +44,7 @@ explained root links needed said = do
       let
         source = maybe "" identity there
         at = if found.line == 0 then by-name found source else nearer source found
-        words-there = plainer (word-at at.line at.column source) at.what
+        words-there = plainer (word-at at.line at.column source) (is-field at.line at.column source) at.what
         is-vague = found.column > 0 && at.column == 0
       hint <- hint-for at source links needed
       [Problem { ..at, file = real, what = string/concat-all [words-there, if is-vague then ", somewhere in the markup that starts here" else "", hint, excerpt at.line at.column source] }]
@@ -58,12 +58,13 @@ explained root links needed said = do
 
 -- Clearer messages
 
--- | A clearer version of a message. `there` is the word at the position of the error.
-plainer: (there: String) -> String -> String
-plainer there what =
+-- | A clearer version of a message. `there` is the word at the position of the error, and `field`
+-- is for an expression such as `book.title`.
+plainer: (there: String) -> (field: Bool) -> String -> String
+plainer there field what =
   let first = before "\n" what
   in case scan/string-words first of
-    _ | scan/string-contains "type mismatch: expected " first -> mismatch what
+    _ | scan/string-contains "type mismatch: expected " first -> if field then either-way what else mismatch what
     "effect" : "rows" : "do" : "not" : "match:" : _ -> effects what
     "no" : "instance" : "for" : class : name -> maybe what identity (lacking class (scan/join " " name))
     "there" : "is" : "no" : "fixity" : _ -> operator (between-ticks 0 first)
@@ -108,6 +109,13 @@ mismatch what =
     (here, needed) = two-types "expected " ", got " what
     lacks-one = is-function here && not (is-function needed) && first-word (result-of here) == first-word needed
   in string/concat-all ["this is ", a-type here, ", and ", a-type needed, " is needed here", if lacks-one then ". An argument is missing" else ""]
+
+-- | The same for a field. The compiler has the types in the opposite order if that of the record is
+-- only determined after the field, as in `map (\book -> length book.title) books`.
+either-way: String -> String
+either-way what =
+  let (one, other) = two-types "expected " ", got " what
+  in string/concat-all [a-type one, " and ", a-type other, " don't match here"]
 
 -- | The final result type of a function, without its effects.
 result-of: String -> String
@@ -366,9 +374,19 @@ type-with constructor source =
 
 -- | The name at a position.
 word-at: (line: Nat) -> (column: Nat) -> String -> String
-word-at line column source = case nth line ("" : scan/string-lines source) of
-  Some found | line > 0 && column > 0 ->
-    scan/string-take-while (\c -> char/is-ascii-alpha-numeric c || c == '-') (string/slice found (nat/saturating-sub column 1) (string/length found))
+word-at line column source = scan/string-take-while is-in-name (from-place line column source)
+
+-- | Whether there's a name with a field at a position.
+is-field: (line: Nat) -> (column: Nat) -> String -> Bool
+is-field line column source = scan/string-starts-with "." (scan/string-drop-while is-in-name (from-place line column source))
+
+is-in-name: Char -> Bool
+is-in-name c = char/is-ascii-alpha-numeric c || c == '-'
+
+-- | The rest of a line from this column.
+from-place: (line: Nat) -> (column: Nat) -> String -> String
+from-place line column source = case nth line ("" : scan/string-lines source) of
+  Some found | line > 0 && column > 0 -> string/slice found (nat/saturating-sub column 1) (string/length found)
   _ -> ""
 
 -- Locations
