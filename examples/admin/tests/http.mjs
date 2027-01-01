@@ -1,10 +1,12 @@
 // Test the admin without a browser, on SQLite and on PostgreSQL: the permissions for opening and
-// changing entries, requests and events that aren't sent by any page, and the recipients of
-// messages.
+// changing entries, requests and events that aren't sent by any page, the recipients of messages,
+// and the API with its keys.
 //
 //     maratus postgres run node tests/http.mjs [WORD]...
 //
 // If there are any words, only the parts with one of them in the name are run.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { pause, until } from "./tools/admin.mjs";
 import { check, onBoth } from "./tools/parts.mjs";
 import { picture } from "./tools/picture.mjs";
@@ -84,6 +86,39 @@ const everyone = async (server) =>
       Object.entries(cast).map(async ([name, { id }]) => [name, await visitor(server, id)]),
     ),
   );
+
+/** The cookies of somebody who has just signed in. They're required for changing an account. */
+const recently = async (server, account) => {
+  const nobody = await visitor(server);
+  const { headers } = await nobody.request("POST", "/sign-in", { form: { account } });
+  return headers
+    .getSetCookie()
+    .map((one) => one.split(";")[0])
+    .join("; ");
+};
+/** Create a key on the account page. */
+const newKey = async (server, account, called) => {
+  const me = await visitor(server),
+    cookie = await recently(server, account);
+  const { text } = await me.request("POST", "/account/keys", {
+    form: { name: called },
+    headers: { cookie },
+  });
+  return /value="(maratus_[0-9a-f]{64})"/.exec(text)[1];
+};
+/** Send a request to the API, as a program without cookies. */
+const program = async (server, key, method, path, body) => {
+  const answer = await fetch(server.address + path, {
+    method,
+    headers: {
+      ...(key && { authorization: `Bearer ${key}` }),
+      ...(body && { "content-type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  const text = await answer.text();
+  return { status: answer.status, headers: answer.headers, body: text && JSON.parse(text) };
+};
 
 const parts = {
   async "signing in"(server, name) {
@@ -685,6 +720,138 @@ const parts = {
     await people.Edda.request("POST", "/people/10/publish", {
       form: { ...form, "form.version": version(10) },
     });
+  },
+
+  async "keys for the API"(server, name) {
+    const edda = await visitor(server),
+      cookie = await recently(server, cast.Edda.id);
+    const asked = (method, path, form, more = { cookie }) =>
+      edda.request(method, path, { form, headers: more });
+    const first = await asked("GET", "/account"),
+      unnamed = await asked("POST", "/account/keys", { name: " " }),
+      tooLong = await asked("POST", "/account/keys", { name: "x".repeat(101) }),
+      made = await asked("POST", "/account/keys", { name: "<i>Library</i>" });
+    const key = /value="(maratus_[0-9a-f]{64})"/.exec(made.text)?.[1],
+      after = await asked("GET", "/account");
+    check(
+      `${name}: a key is created on the account page, and displayed once`,
+      made.status === 200 &&
+        key &&
+        !first.text.includes("never used") &&
+        after.text.includes("&lt;i&gt;Library&lt;/i&gt;, added") &&
+        after.text.includes("never used") &&
+        !after.text.includes(key),
+      `${made.status} ${key}`,
+    );
+    check(
+      `${name}: a key has a name`,
+      unnamed.status === 422 && tooLong.status === 422,
+      `${unnamed.status} ${tooLong.status}`,
+    );
+    check(
+      `${name}: only the digest of the key is stored in the database`,
+      server.sql("SELECT digest FROM account_key").join() ===
+        createHash("sha256").update(key).digest("hex"),
+    );
+    const session = cookie.split("; ").find((one) => one.startsWith("session="));
+    const old = await asked("POST", "/account/keys", { name: "Later" }, { cookie: session });
+    check(
+      `${name}: a key can only be created after a recent sign-in`,
+      old.status === 303 && old.to === "/sign-in?to=%2Faccount",
+      `${old.status} ${old.to}`,
+    );
+
+    const status = async (headers) =>
+      (await fetch(`${server.address}/api/people`, { headers })).status;
+    const accepted = async () => (await program(server, key, "GET", "/api/people")).status;
+    const got = [
+      await accepted(),
+      await status({ authorization: `bearer  ${key}` }),
+      await status({ authorization: `bearer ${key}` }),
+      await status({}),
+      await status({ cookie }),
+      await status({ authorization: `Bearer ${key.slice(0, -1)}${key.endsWith("0") ? 1 : 0}` }),
+      await status({ authorization: key }),
+      await status({ authorization: `Basic ${btoa(`edda:${key}`)}` }),
+    ];
+    check(
+      `${name}: the API requires the key, and not a session`,
+      got.join() === "200,401,200,401,401,401,401,401",
+      got.join(),
+    );
+    const used = await asked("GET", "/account");
+    check(`${name}: the last use is displayed`, used.text.includes("last used"));
+
+    const list = await (await visitor(server, cast.Eno.id)).open("/people?q=program"),
+      added = await program(server, key, "POST", "/api/people", { name: "Added by a program" }),
+      shown = await program(server, key, "POST", `${added.headers.get("location")}/publish`, {
+        version: added.body.version,
+      });
+    await until(() => list.news.length > 0);
+    check(
+      `${name}: open pages are updated after a change by a program`,
+      added.status === 201 &&
+        shown.status === 200 &&
+        JSON.stringify(list.news).includes("The list has changed"),
+      `${added.status} ${shown.status} ${JSON.stringify(list.news)}`,
+    );
+    list.close();
+
+    const [[id]] = server.sql("SELECT id FROM account_key");
+    const byEno = await asked("POST", `/account/keys/${id}/remove`, {}, { cookie: await recently(server, cast.Eno.id) }),
+      stillValid = await accepted();
+    server.sql(`UPDATE account SET active = false WHERE id = ${cast.Edda.id} RETURNING id`);
+    const inactive = await accepted();
+    server.sql(`UPDATE account SET active = true WHERE id = ${cast.Edda.id} RETURNING id`);
+    const active = await accepted();
+    check(
+      `${name}: a key isn't valid while the account is inactive, and can't be removed by others`,
+      [byEno.status, stillValid, inactive, active].join() === "404,200,401,200",
+      [byEno.status, stillValid, inactive, active].join(),
+    );
+    const removed = await asked("POST", `/account/keys/${id}/remove`, {}, { cookie: await recently(server, cast.Edda.id) }),
+      end = await program(server, key, "GET", "/api/people");
+    check(
+      `${name}: a removed key can't be used any more`,
+      removed.to === "/account?did=no-key" &&
+        end.status === 401 &&
+        end.headers.get("www-authenticate") === 'Bearer error="invalid_token"' &&
+        end.headers.get("content-type") === "application/problem+json",
+      `${removed.status} ${removed.to} ${end.status}`,
+    );
+  },
+
+  async "the API for each person"(server, name) {
+    const wrong = [];
+    for (const [person, who] of Object.entries(cast)) {
+      const key = await newKey(server, who.id, "Test"),
+        get = async (path) => (await program(server, key, "GET", path)).body,
+        description = await get("/api/openapi.json"),
+        rows = {};
+      for (const resource of ["people", "publications", "events", "talks", "projects", "tags", "accounts"]) {
+        rows[resource] = [];
+        for (let next = `/api/${resource}`; next; ) {
+          const page = await get(next);
+          rows[resource].push(...page.rows);
+          next = page.next;
+        }
+        if (!resources[resource]) continue;
+        const seen = rowsOf(server, resource).filter((row) => sees(who, row));
+        if (sorted(rows[resource].map(({ id }) => id)) !== sorted(seen.map(({ id }) => id)))
+          wrong.push(`${person} /api/${resource}: ${sorted(rows[resource].map(({ id }) => id))}`);
+      }
+      // `uv` is called for each person, because the description depends on their permissions.
+      const { status, stdout, stderr } = spawnSync("uv", ["run", "tests/description.py"], {
+        input: JSON.stringify({ description, rows }),
+        encoding: "utf8",
+      });
+      if (status) wrong.push(`${person}: ${stdout || stderr}`);
+    }
+    check(
+      `${name}: the rows in the API are the ones on the pages, and the description is valid`,
+      wrong.length === 0,
+      wrong.join("\n"),
+    );
   },
 
   async "the recipients of messages"(server, name) {

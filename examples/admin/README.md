@@ -40,6 +40,15 @@ to other people, and don't store real data in it. Everything else about
 of the framework with passkeys and passwords instead, remove the two routes for
 `/sign-in` from `src/admin/site.cinch`.
 
+## API
+
+The [JSON API](../../guides/api.md) is at `/api`, with a description at
+`/api/openapi.json`. Everybody can create a key for it at `/account`:
+
+```sh
+curl "http://localhost:4000/api/people?sort=-joined_on" -H "Authorization: Bearer $KEY"
+```
+
 ## Files
 
 | File | Contents |
@@ -63,7 +72,7 @@ Use `mise run test:admin` to run all tests on both databases, and
 
 ```sh
 maratus test                                            # permissions and actions, without a server
-maratus postgres run node tests/http.mjs [WORD]...      # responses for each role, and forged requests
+maratus postgres run node tests/http.mjs [WORD]...      # responses for each role, forged requests, and the API
 maratus postgres run node tests/browser.mjs [WORD]...   # several people in Chrome
 maratus postgres run node tests/failures.mjs [WORD]...  # failing databases and full disks
 ```
