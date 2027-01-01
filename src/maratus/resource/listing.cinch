@@ -54,11 +54,11 @@ data Listing t = {
   asks: Option String,
 }
 
--- | The page with a list, which is updated when its rows are changed by others. `said` is the
+-- | The page with a list, which is updated when its rows are changed by others. The notice is the
 -- initial message.
-listing: Db r -> Resource actor t -> Search -> (said: String) -> actor -> View (Listing t)
-listing db about search said actor = View
-  { start = \_ -> opened db (shown-to actor about) search said actor
+listing: Db r -> Resource actor t -> Search -> Notice -> actor -> View (Listing t)
+listing db about search notice actor = View
+  { start = \_ -> opened db (shown-to actor about) search notice actor
   , event = \event state -> (case event.name of
       "tick" -> stay ({ ..state, ticked = named-in event.fields state })
       "all" -> stay ({ ..state, ticked = if lookup "form.all" event.fields == Some "yes" then still-there state else [] })
@@ -75,13 +75,13 @@ listing db about search said actor = View
 targets: Resource actor r -> List String
 targets about = filter (_ /= about.name) (nub (filter-map (\one -> map (\to -> to.name) (target-of one)) (used-as Listed about)))
 
-opened: Db r -> Resource actor t -> Search -> String -> actor -> [IO, STM] Result Failure (Listing t)
-opened db about search said actor = do
+opened: Db r -> Resource actor t -> Search -> Notice -> actor -> [IO, STM] Result Failure (Listing t)
+opened db about search notice actor = do
   all <-? find-rows db about actor search
   options <-? each-ok (filter-choices db actor search.only) (filters about)
   Ok (Listing
     { search, rows = all.rows, gone = [], total = all.total, found = all.total, tally = all.tally
-    , filters = options, ticked = [], notice = if said == "" then Quiet else Good said, asks = None })
+    , filters = options, ticked = [], notice, asks = None })
 
 -- | The inputs by which a list can be filtered, without the column for the tabs.
 filters: Resource actor r -> List (Input actor r)
@@ -204,7 +204,7 @@ submitted db about actor given state =
     None -> stay marked
     Some doing ->
       if is-empty chosen then stay ({ ..marked, notice = Bad "Choose some rows first." })
-        else if doing.asks /= "" && name == pressed then stay (unless-all-gone ({ ..marked, asks = Some name }))
+        else if is-some doing.asks && name == pressed then stay (unless-all-gone ({ ..marked, asks = Some name }))
         else done-with db about doing actor chosen marked
 
 done-with: Db r -> Resource actor t -> Action actor t -> actor -> List (Chosen t) -> Listing t -> [IO, STM] Result Failure (Step (Listing t))
@@ -422,7 +422,7 @@ question about doing state =
   let chosen = filter (\seen -> elem (id-of seen) state.ticked) state.rows
   in html!{
     <h1>{doing.label}: {count-of state.ticked} chosen</h1>
-    <p>{doing.asks}</p>
+    {map (\asked -> html!{<p>{asked}</p>}) doing.asks}
     <ul>@for seen in {chosen} {<li>{seen.title}</li>}</ul>
     <form method="post" action={list-address about state.search} phx-submit="act">
       @for seen in {chosen} {<input type="hidden" name="rows[]" value={as-chosen seen}>}

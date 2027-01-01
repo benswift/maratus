@@ -38,7 +38,7 @@ data Entry = {
   -- | Whether an error is displayed. This starts when the person leaves the field or tries to save
   -- the form.
   is-checked: Bool,
-  problem: String,
+  problem: Option String,
 }
 
 -- | The state of a form on the server, without anything that concerns its appearance.
@@ -52,8 +52,8 @@ data Form = {
   entries: List Entry,
 }
 
--- | The error message for a value in the field with this name, or an empty string.
-type Check = String -> String -> String
+-- | The error message for a value in the field with this name.
+type Check = (name: String) -> (text: String) -> Option String
 
 -- | A form with these values, before anything is changed.
 opened: (version: I64) -> List (String, String) -> Form
@@ -62,7 +62,7 @@ opened version texts = Form
   , is-heard = False
   , entries = map (\(name, text) ->
       let now = scan/string-normalize-newlines text
-      in Entry { name, now, typed = now, base = checksum now, is-picked = False, is-checked = False, problem = "" }) texts
+      in Entry { name, now, typed = now, base = checksum now, is-picked = False, is-checked = False, problem = None }) texts
   }
 
 -- | The 32-bit FNV-1a hash.
@@ -108,7 +108,7 @@ conflicts form = filter (\one -> is-some (theirs-in one)) form.entries
 
 -- | The fields with an error.
 mistakes: Form -> List Entry
-mistakes form = filter (\one -> one.problem /= "") form.entries
+mistakes form = filter (\one -> is-some one.problem) form.entries
 
 -- Input from the browser
 
@@ -190,11 +190,11 @@ as-saved one = { ..one, typed = one.now, base = checksum one.now }
 rechecked: Check -> (before: Entry) -> Entry -> Entry
 rechecked check before one =
   if one.typed == before.typed then one
-    else { ..one, problem = if one.is-checked then check one.name one.typed else "" }
+    else { ..one, problem = if one.is-checked then check one.name one.typed else None }
 
 -- | The person has left a field, so an error can be displayed for it.
 left: Check -> (name: String) -> Form -> Form
-left check name form = one-entry name (\one -> Entry { ..one, is-checked = True, problem = if one.problem == "" then check name one.typed else one.problem }) form
+left check name form = one-entry name (\one -> Entry { ..one, is-checked = True, problem = or-else one.problem (check name one.typed) }) form
 
 -- | The person tries to save the form.
 checked: Check -> Form -> Form
@@ -205,7 +205,7 @@ blamed: List (String, String) -> Form -> (Form, List String)
 blamed wrong form =
   let
     known = map (\one -> one.name) form.entries
-    after = each-entry (\one -> maybe one (\why -> Entry { ..one, is-checked = True, problem = why }) (lookup one.name wrong)) form
+    after = each-entry (\one -> maybe one (\why -> Entry { ..one, is-checked = True, problem = Some why }) (lookup one.name wrong)) form
   in (after, filter-map (\(name, why) -> if elem name known then None else Some why) wrong)
 
 -- Buttons
@@ -270,7 +270,7 @@ pressed check press given form = case press of
   _ -> form
 
 with-ids: String -> (List I64 -> List I64) -> Form -> Form
-with-ids name change form = one-entry name (\one -> Entry { ..one, typed = ids-text (change (ids-in one.typed)), problem = "" } |> settled) form
+with-ids name change form = one-entry name (\one -> Entry { ..one, typed = ids-text (change (ids-in one.typed)), problem = None } |> settled) form
 
 -- | Swap an ID with the previous one.
 raised: I64 -> List I64 -> List I64

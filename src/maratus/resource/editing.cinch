@@ -29,9 +29,9 @@ import maratus/resource/declared (
   ids-in, input-called, inputs-of, is-left-out, label-of, links-in, mistake-in, target-of, text-in
 )
 import maratus/resource/form (
-  Add, Another, Drop, Entry, Form, Keep, Press, Save, Sent, Show, Take, another, as-picked, blamed, changed, checked,
-  conflicts, entry-called, left, merged, mistakes, opened, other, press-of, pressed, same-row, sent, text-of,
-  theirs-in, typed-into
+  Add, Another, Check, Drop, Entry, Form, Keep, Press, Save, Sent, Show, Take, another, as-picked,
+  blamed, changed, checked, conflicts, entry-called, left, merged, mistakes, opened, other, press-of,
+  pressed, same-row, sent, text-of, theirs-in, typed-into
 )
 import maratus/resource/look (
   Bad, Good, Notice, Offer, Quiet, field-id, field-part, first-button, no-offer,
@@ -60,8 +60,8 @@ data Editing t = {
   -- | Whether an attempt to save the form has failed. In this case, all errors are listed on the
   -- page.
   is-tried: Bool,
-  -- | The name of the field that is focused after the response to a button, or an empty string.
-  next: String,
+  -- | The name of the field that is focused after the response to a button.
+  next: Option String,
   standing: Standing,
 }
 
@@ -76,10 +76,11 @@ data Standing
   | Finished
   deriving (Eq)
 
--- | `starts` contains initial values for the fields of a new row, by the names of the inputs.
-editing: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> (starts: List (String, String)) -> (said: String) -> actor -> View (Editing t)
-editing db about doing id starts said actor = View
-  { start = \_ -> begun db about doing id starts said actor
+-- | `starts` contains initial values for the fields of a new row, by the names of the inputs, and
+-- the notice is the initial message.
+editing: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> (starts: List (String, String)) -> Notice -> actor -> View (Editing t)
+editing db about doing id starts notice actor = View
+  { start = \_ -> begun db about doing id starts notice actor
   , event = \event state -> happened db about doing actor event state
   , news = \news state -> heard db about doing actor news state
   , topics = \state -> append (maybe [] (\seen -> [row-topic about seen.id]) state.seen) (nub (map (\(_, to) -> to.name) (offered about doing)))
@@ -95,15 +96,17 @@ offered: Resource actor r -> Action actor r -> List (String, Target actor)
 offered about doing = filter-map (\one -> map (\to -> (one.name, to)) (target-of one)) (inputs-of about doing)
 
 -- | The error message for the value of a field.
-check-for: Resource actor r -> Action actor r -> String -> String -> String
-check-for about doing name text = maybe "" (\one -> mistake-in doing one text) (input-called about name)
+check-for: Resource actor r -> Action actor r -> Check
+check-for about doing name text = do
+  one <-? input-called about name
+  mistake-in doing one text
 
 -- | The values of a row for the inputs of an action.
 texts-of: Resource actor t -> Action actor t -> Seen t -> List (String, String)
 texts-of about doing seen = map (\one -> (one.name, text-in one seen)) (inputs-of about doing)
 
-begun: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> List (String, String) -> String -> actor -> [IO, STM] Result Failure (Editing t)
-begun db about doing id starts said actor = do
+begun: Db r -> Resource actor t -> Action actor t -> Option (Id t) -> List (String, String) -> Notice -> actor -> [IO, STM] Result Failure (Editing t)
+begun db about doing id starts notice actor = do
   seen <-? (case id of
     None -> (case doing.allows actor of
       Nothing -> Err Forbidden
@@ -116,8 +119,8 @@ begun db about doing id starts said actor = do
     texts = maybe (map (\one -> (one.name, maybe one.starts identity (lookup one.name starts))) asked) (texts-of about doing) seen
     form = opened (maybe 0 (\row -> row.version) seen) texts |> as-picked (links-of about doing)
     state = Editing
-      { seen, form, starts = filter (\(name, _) -> any (\one -> one.name == name) asked) starts, offers = [], previews = [], notice = if said == "" then Quiet else Good said
-      , is-tried = False, next = "", standing = Open }
+      { seen, form, starts = filter (\(name, _) -> any (\one -> one.name == name) asked) starts, offers = [], previews = [], notice
+      , is-tried = False, next = None, standing = Open }
   with-offers db actor (offered about doing) state
 
 -- | The names of the links among the inputs of an action.
@@ -209,7 +212,7 @@ as-sent db about doing actor given state =
       Some text | not state.form.is-heard || elem ("form." <> name) given.targets -> text
       _ -> before)
     offers = map (\(name, offer) -> (name, Offer { ..offer, search = taken ("find." <> name) offer.search, picked = taken ("add." <> name) offer.picked })) state.offers
-  in renewed db about doing actor state ({ ..state, form = typed-into (check-for about doing) given state.form, offers, next = "" })
+  in renewed db about doing actor state ({ ..state, form = typed-into (check-for about doing) given state.form, offers, next = None })
 
 -- | The result of sending a form.
 data After t
@@ -239,12 +242,12 @@ submitted db about doing actor given before = do
       Again after []
 
 -- | The name of the next field to focus, if the button doesn't exist any more afterwards.
-after-press: Press -> String
+after-press: Press -> Option String
 after-press press = case press of
-  Take name -> name
-  Keep name _ -> name
-  Drop name _ -> name
-  _ -> ""
+  Take name -> Some name
+  Keep name _ -> Some name
+  Drop name _ -> Some name
+  _ -> None
 
 -- | Open or close the preview of a field.
 shown-or-not: Resource actor t -> (name: String) -> Editing t -> [IO] Editing t
@@ -263,11 +266,11 @@ is-markdown input = case input.source of
 -- | The form wasn't saved, and the first field with an error is focused.
 failed: (why: String) -> Editing t -> After t
 failed why state =
-  let wrong = filter (\one -> one.problem /= "" || is-some (theirs-in one)) state.form.entries
+  let wrong = filter (\one -> is-some one.problem || is-some (theirs-in one)) state.form.entries
   in Again ({ ..state, notice = Bad why, is-tried = True, next = first-of wrong }) []
 
-first-of: List Entry -> String
-first-of entries = maybe "" (\one -> one.name) (head entries)
+first-of: List Entry -> Option String
+first-of entries = map (\one -> one.name) (head entries)
 
 correct-this: String
 correct-this = "This isn't saved yet. Correct the errors first."
@@ -313,7 +316,7 @@ given-by about doing form = filter-map (\one -> case entry-called one.name form 
 after-that: Db r -> Resource actor t -> Action actor t -> actor -> Press -> List (Id t) -> List Message -> Editing t -> [IO, STM] After t
 after-that db about doing actor press ids news state = case (press, doing.does, ids) of
   (Another, Adds, _) -> do
-    next <- begun db about doing None state.starts doing.done actor
+    next <- begun db about doing None state.starts (Good doing.done) actor
     case next of
       Ok fresh -> Again ({ ..fresh, form = another state.form fresh.form, next = first-of fresh.form.entries }) news
       Err _ -> Saved (with-word doing.name (everything-address about)) news
@@ -393,7 +396,7 @@ form-node about doing back state =
     <h1>{heading-of about doing state}</h1>
     {notice-part state.notice}
     @if {state.is-tried} {{problems about form}}
-    @if {doing.asks /= ""} {<p>{doing.asks}</p>}
+    {map (\question -> html!{<p>{question}</p>}) doing.asks}
     <form id="edit" class="edit" method="post" action={address} novalidate autocomplete="off" phx-change="typed" phx-debounce="250" phx-blur="left" phx-submit="save" phx-unsaved={if is-empty (changed form) || state.standing == Finished then "no" else "yes"}>
       <div hidden><input type="hidden" name="form.version" value={form.version}></div>
       {first-button}
@@ -417,14 +420,14 @@ field-node input state =
     name = input.name
     more = maybe 0 (\linked -> linked.more) (maybe None (\seen -> lookup name seen.links) state.seen)
   in if more > 0 then html!{<div class="field"><p class="name">{input.label}</p><p class="value quiet">There are too many entries to change them here.</p></div>}
-    else html!{{map (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (state.next == name)) (entry-called name state.form)}}
+    else html!{{map (\entry -> field-part input entry (maybe no-offer identity (lookup name state.offers)) (lookup name state.previews) (state.next == Some name)) (entry-called name state.form)}}
 
 -- | The errors of the form in the order of the fields, with links to them.
 problems: Resource actor t -> Form -> Html
 problems about form =
   let wrong = concat-map (\entry -> append
     (if is-some (theirs-in entry) then [(entry.name, "Choose which text to keep.")] else [])
-    (if entry.problem == "" then [] else [(entry.name, entry.problem)])) form.entries
+    (maybe [] (\why -> [(entry.name, why)]) entry.problem)) form.entries
   in if is-empty wrong then html!{}
     else html!{<ul class="problems">@for (name, why) in {wrong} {<li><a href={"#" <> field-id name}>{label-of about name}</a>: {why}</li>}</ul>}
 
