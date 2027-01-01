@@ -52,7 +52,7 @@ of the framework with passkeys and passwords instead, remove the two routes for
 | `src/admin/seed.cinch` | the sample data |
 
 To add a resource, write a migration for each database and a declaration, and
-add it to `sections`. Projects were added last, in 12 lines of Cinch.
+add it to `sections`. Projects were added last, in 13 lines of Cinch.
 
 ## Tests
 

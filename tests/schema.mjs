@@ -274,7 +274,8 @@ async function resources() {
   const resource = (...words) => run(command, ['resource', ...words], { cwd: folder })
 
   const first = await resource('person', 'people')
-  assert.match(first.stdout, /src\/people\.cinch: the first version[^]*sections = \[section people\][^]*maratus resource account NAME/)
+  assert.match(first.stdout, /src\/people\.cinch: the first version[^]*sections = \[section people\][^]*maratus resource account NAME[^]*maratus resource publication NAME/)
+  assert.match(readFileSync(join(folder, 'src/people.cinch'), 'utf8'), /\n {6}, input "Last published" person\.last-published \|> listed\n/)
   const tables = { publication: 'publications', event: 'events', talk: 'talks', project: 'projects', tag: 'tags', account: 'staff' }
   for (const [table, name] of Object.entries(tables)) await resource(table, name)
   const names = ['people', ...Object.values(tables)]

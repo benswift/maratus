@@ -13,14 +13,16 @@ import maratus/data (
   Db, Failure, Id, Rejected, explain, id-text, number-of, query, transaction
 )
 import maratus/data/sql (Put, Say, Whole, change)
-import maratus/data/table (Table, add-row, count-rows, give, is, not-null)
+import maratus/data/table (
+  Calculated, Calculation, Table, add-row, calculated, count-rows, give, is, not-null, text
+)
 import maratus/each (each, each-ok)
 import maratus/html (html-string)
 import maratus/resource (
   Action, Failed, Input, Invalid, Markdown, Missing, Problem, Refused, Resource, Section, Seen,
   Stale, Unaccepted, add, also, back-link, changing, delete, everybody, falling, filtered, ids-text,
-  in-order, input, linked, only-in, recording, row-version, section, shaped, shown-text, tallied,
-  telling, up-to
+  in-order, input, linked, needed, only-if, only-in, recording, resource, row-version, section,
+  shaped, shown-text, tallied, telling, up-to
 )
 import maratus/resource/declared (connected, input-called)
 import maratus/resource/look (shown-cell)
@@ -33,7 +35,9 @@ import maratus/testing (Test, suite)
 import maratus/testing/postgres (on-postgres)
 import maratus/testing/sqlite (on-sqlite)
 
-import admin/resources (accounts, events, people, publications, sections, sees, tags, talks)
+import admin/resources (
+  accounts, events, people, projects, publications, sections, sees, tags, talks
+)
 import admin/rights (Actor, Admin, Editor, Viewer)
 import admin/schema (
   Event, Person, Tag, account, account-role, account-table, authorship, event, migrations, person,
@@ -80,7 +84,8 @@ all-cases db = do
       i <- many-links db cast
       j <- narrowed-by-links db cast
       k <- further-steps db cast
-      concat-map identity [a, b, c, d, e, f, g, h, i, j, k]
+      l <- calculating db cast
+      concat-map identity [a, b, c, d, e, f, g, h, i, j, k, l]
 
 -- Invalid declarations that aren't detected by the compiler
 
@@ -97,7 +102,7 @@ declarations =
         : filter (\one -> not (is-called "publications" one)) sections)
   in
     [assert-eq "the declarations of the admin have none" "" (among sections)
-    , assert-eq "a table without a resource" "tags: publications refers to the table publication, but there's no section for it" (among (filter (\one -> not (is-called "publications" one)) sections))
+    , assert-eq "a table without a resource" "people: last_published depends on the rows of the table publication that somebody can see, but there's no section for it; tags: publications refers to the table publication, but there's no section for it" (among (filter (\one -> not (is-called "publications" one)) sections))
     , assert-eq "two resources with one name" "people: there are two sections with this name" (among (section people : sections))
     , assert-eq "a name that can't be used in an address" "our people: this name can't be part of an address" (found (Resource { ..people, name = "our people" }))
     , assert-eq "a title without an input" "people: there's no input for the title, name; people: the action new: there's no value for name, which is required in a new row"
@@ -128,6 +133,11 @@ declarations =
     , assert-eq "a type of field that isn't possible for the column" "people: joined_on can't have this kind of field" (changed "joined_on" (\one -> shaped Markdown one))
     , assert-eq "a constraint that doesn't exist" "people: email has a message for the constraint person_mail_key, which doesn't exist. The constraints of the table are person_email_key, person_name_check, person_pkey, person_state_check"
         (changed "email" (\one -> Input { ..one, explains = [("person_mail_key", "")] }))
+    , assert-eq "a calculated field in a form" "people: last_published is calculated, so it can't be in a form" (changed "last_published" (\one -> only-in ["edit"] one))
+    , assert-eq "a check of a calculated value" "people: last_published is calculated, so there's no value to check" (changed "last_published" (\one -> needed one))
+    , assert-eq "a list for a calculated reference" "events: first_talk is calculated, so there can't be a list on the page of the other row"
+        (among (section (Resource { ..events, inputs = map (\one -> if one.name == "first_talk" then back-link "Openings" one else one) events.inputs })
+          : filter (\one -> not (is-called "events" one)) sections))
     , assert-eq "two inputs with one name" "people: there are two inputs called job" (more (input "Job" person.job |> only-in []))
     , assert-eq "two actions with one name" "people: there are two actions called new" (found (Resource { ..people, actions = append people.actions (take 1 people.actions) }))
     ]
@@ -750,6 +760,106 @@ further-steps db cast = do
       , assert-eq "and the steps before are undone" "0" left
       ])
   ]
+
+-- | The calculated fields of the admin: the year of the last publication of a person, the first talk
+-- of an event, and whether a project is running.
+calculating: Db r -> Cast -> [IO, STM] List (String, List Check)
+calculating db cast = do
+  a <- person-called db cast.edda "Count A"
+  b <- person-called db cast.edda "Count B"
+  c <- person-called db cast.edda "Count C"
+  published <- act db people "publish" cast.edda [at a 1, at b 1, at c 1] []
+  let
+    paper = \year authors -> [("title", "Counted " <> year), ("kind", "article"), ("year", year), ("authors", ids-text (map number-of authors))]
+    persons = Search { ..everything, words = "count", by = "last_published", falling = True }
+  shown <- act db publications "new" cast.edda [] (paper "2001" [a, b])
+  _ <- doing-quietly db publications "publish" cast.edda (first-id shown)
+  draft <- act db publications "new" cast.edda [] (paper "2009" [a])
+  for-edda <- seen-by db people cast.edda a
+  for-vera <- seen-by db people cast.vera a
+  sorted-for-edda <- years db cast.edda persons
+  sorted-for-vera <- years db cast.vera persons
+  rising <- years db cast.vera ({ ..persons, falling = False })
+  let
+    without = \reach -> store/perform db sections people (delete (only-if reach)) cast.ada
+    unpublished = is person.last-published None
+  by-rule <- without unpublished [at b 2] []
+  hidden <- act db publications "unpublish" cast.edda [at (first-id shown) 2] []
+  still <- seen-by db people cast.vera b
+  for-hidden <- without unpublished [at b 2] []
+  allowed <- without unpublished [at c 2] []
+  fair <- act db events "new" cast.edda [] [("title", "Counted fair"), ("starts_on", "2026-05-02")]
+  let
+    event-id = first-id fair
+    speech = \title day -> [("title", title), ("given_on", day), ("event_id", id-text event-id)]
+  _ <- doing-quietly db events "publish" cast.edda event-id
+  none-yet <- seen-by db events cast.edda event-id
+  opening <- act db talks "new" cast.edda [] (speech "Opening" "2026-05-02")
+  closing <- act db talks "new" cast.edda [] (speech "Closing" "2026-05-03")
+  _ <- doing-quietly db talks "publish" cast.edda (first-id closing)
+  first-for-edda <- seen-by db events cast.edda event-id
+  first-for-vera <- seen-by db events cast.vera event-id
+  first-for-nobody <- store/one db [section events, section people, section accounts] events cast.edda event-id
+  each (\(title, from, until) -> act db projects "new" cast.edda [] [("title", "Counted " <> title), ("starts_on", from), ("ends_on", until)])
+    [("past", "2001-01-01", "2002-01-01"), ("present", "2001-01-01", ""), ("long", "2001-01-01", "2999-01-01"), ("future", "2999-01-01", "")]
+  let of-now = \wanted -> Search { ..everything, words = "counted", only = [("is_running", wanted)] }
+  running <- listed db projects cast.edda (of-now "yes")
+  others <- listed db projects cast.edda (of-now "no")
+  typed <- act db projects "new" cast.edda [] [("title", "Typed"), ("starts_on", "2026-01-01"), ("is_running", "yes")]
+  let in-titles = section with-state : filter (\one -> not (is-called "people" one)) sections
+  by-title <- store/find-rows db in-titles with-state cast.edda ({ ..everything, words = "published count" })
+  chosen <- choices db in-titles with-state cast.edda "count a (pub" 10
+  authors <- store/one db in-titles publications cast.edda (first-id draft)
+  [("a calculated field is different for each person",
+      [assert-eq "the owner of a draft" "2009" (cell-in "last_published" for-edda)
+      , assert-eq "a viewer" "2001" (cell-in "last_published" for-vera)
+      , assert-eq "a list that's sorted by it" "Count A 2009, Count B 2001, Count C" sorted-for-edda
+      , assert-eq "the same for a viewer" "Count A 2001, Count B 2001, Count C" sorted-for-vera
+      , assert-eq "the other way, rows without a value are still last" "Count A 2001, Count B 2001, Count C" rising
+      , assert-eq "all of them were added" "done done done" (string/join [told published, told shown, told draft] " ")
+      ])
+  , ("in the rules of an action, all rows count",
+      [assert-eq "a person with a publication" "Count B: refused" (told by-rule)
+      , assert-eq "done" "done" (told hidden)
+      , assert-eq "a viewer can't see the draft" "" (cell-in "last_published" still)
+      , assert-eq "with a hidden publication" "Count B: refused" (told for-hidden)
+      , assert-eq "without any" "done" (told allowed)
+      ])
+  , ("a calculated reference",
+      [assert-eq "without a row" "owner_id Edda" (names-in none-yet)
+      , assert-eq "has the title of the other row" "first_talk Opening, owner_id Edda" (names-in first-for-edda)
+      , assert-eq "depends on the person" "first_talk Closing" (names-in first-for-vera)
+      , assert-eq "without a section for the other table, there is none" "owner_id Edda" (names-in (to-option first-for-nobody))
+      , assert-eq "both were added" "done done" (told opening <> " " <> told closing)
+      ])
+  , ("a list can be filtered by a value that depends on the day",
+      [assert-eq "yes" "2, Counted present, Counted long" running
+      , assert-eq "no" "2, Counted past, Counted future" others
+      ])
+  , ("a calculated field can't be set", [assert-eq "the name isn't accepted" "unaccepted is_running" (told typed)])
+  , ("a calculated title",
+      [assert-eq "in a list" "Count A (published), Count B (published)" (either explain (\all -> string/join (map (\one -> one.title) all.rows) ", ") by-title)
+      , assert-eq "for a choice" "Count A (published)" (titles-in chosen)
+      , assert-eq "in a link" "Count A (published)" (links-in "authors" (to-option authors))
+      ])
+  ]
+
+-- | The people with their state in the title.
+with-state: Resource Actor Person
+with-state = Resource
+  { ..resource "people" person-table name-and-state, seen = people.seen, inputs = [input "Name" name-and-state] }
+
+name-and-state: Calculated Person String
+name-and-state = calculated "person" "name_and_state" text (Calculation
+  { uses = ["name", "state"], tables = [], sql = \_ -> [Say "SELECT name || ' (' || state || ')'"] })
+
+-- | The titles in a list of people, with the year of the last publication.
+years: Db r -> Actor -> Search -> [IO, STM] String
+years db actor search = do
+  found <- find-rows db people actor search
+  case found of
+    Ok all -> string/join (map (\one -> scan/string-strip (one.title <> " " <> cell-in "last_published" (Some one))) all.rows) ", "
+    Err why -> explain why
 
 linked-publications: Seen Tag -> String
 linked-publications seen = maybe "no link" (\linked -> string/concat-all [string/from-i64 (count-of linked.rows), " and ", string/from-i64 linked.more]) (lookup "publications" seen.links)

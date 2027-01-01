@@ -371,6 +371,41 @@ const parts = {
     await Promise.all([edda.close(), ada.close(), vera.close()]);
   },
 
+  // The first talk of an event, and the year of somebody's last publication
+  async "calculated fields"(browser, server, name) {
+    const [edda, ada] = await Promise.all([person(browser, server, 2), person(browser, server, 4)]);
+    await Promise.all([edda.visit("/talks/new"), ada.visit("/events")]);
+    const [event, persons] = await Promise.all([ada.another("/events/5"), ada.another("/people?sort=-last_published")]);
+    const firstTalk = (wanted) => Promise.all([ada, event].map((page) => page.until((wanted) =>
+      [...document.querySelectorAll('#row-5 a[href^="/talks/"], .facts a[href^="/talks/"]')].map((one) => one.textContent).join() === wanted, { given: [wanted] })));
+    await firstTalk("");
+    await edda.fill("#f-title", "Waiting as a method");
+    await edda.choose("#f-event_id", "Reading group on patience");
+    await edda.click('button.main[value="save"]');
+    await edda.says(".notices", "Added.");
+    await firstTalk("Waiting as a method");
+    check(`${name}: when a row is added, the values that depend on it are updated in an open list and on an open page`, true);
+    await edda.click('main a[href$="/delete"]');
+    await edda.says("h1", "Delete");
+    await edda.push("Delete");
+    await firstTalk("");
+    check(`${name}: also when it's deleted`, true);
+
+    const [[paper, year, author]] = server.sql("SELECT publication.id, publication.year, authorship.person_id FROM publication JOIN authorship ON authorship.publication_id = publication.id WHERE publication.owner_id = 2 ORDER BY 1, 3 LIMIT 1");
+    const publishedIn = async (wanted) => {
+      await edda.visit(`/publications/${paper}/edit`);
+      await edda.fill("#f-year", String(wanted));
+      await edda.save();
+    };
+    await publishedIn(2199);
+    await persons.says(`#row-${author}`, "2199");
+    check(`${name}: and when it's changed, in a list that is sorted by the value`, true);
+    await publishedIn(year);
+    await persons.until((row) => !document.querySelector(row).innerText.includes("2199"), { given: [`#row-${author}`] });
+    await Promise.all([edda.close(), event.close(), persons.close()]);
+    await ada.close();
+  },
+
   // Existing elements are changed in an update, so their new values also have to be set.
   async "several changes on one page"(browser, server, name) {
     const edda = await person(browser, server, 2);

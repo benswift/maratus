@@ -21,3 +21,21 @@ SELECT id, name, role FROM account WHERE id = :id AND active;
 -- name: can-sign-in
 -- open: account
 SELECT id, name, role FROM account WHERE active ORDER BY name, id LIMIT 50;
+
+-- Calculated fields, which are used like columns in src/admin/resources.cinch
+
+-- The year of the last publication
+-- name: person.last-published
+-- open: authorship
+SELECT max(publication.year)
+FROM authorship JOIN publication ON publication.id = authorship.publication_id
+WHERE authorship.person_id = person.id AND may_see(publication.id);
+
+-- name: event.first-talk
+SELECT talk.id FROM talk
+WHERE talk.event_id = event.id AND may_see(talk.id)
+ORDER BY talk.given_on NULLS LAST, talk.id LIMIT 1;
+
+-- Whether it has started, and hasn't ended yet
+-- name: project.is-running
+SELECT project.starts_on <= :today AND coalesce(project.ends_on >= :today, TRUE);
