@@ -9,8 +9,8 @@ Maratus is a web framework in [Cinch](https://cinch.systems/), named after the
   data changes, without custom JavaScript
 - SQLite and PostgreSQL databases, with generated Cinch types for tables and SQL
   statements
-- lists and forms that are generated from a declaration of the labels,
-  relationships and permissions of a table
+- lists, forms and a JSON API that are generated from a declaration of the
+  labels, relationships and permissions of a table
 - accounts with passkeys, passwords, atproto (Bluesky) logins and single-use links
 
 Maratus is experimental, and there is no release yet. Cinch changes daily, so
@@ -67,9 +67,10 @@ you save a file.
 7. [Databases](guides/databases.md)
 8. [Resources](guides/resources.md)
 9. [Accounts](guides/accounts.md)
-10. [Testing](guides/testing.md)
-11. [JavaScript and WebAssembly](guides/javascript.md)
-12. [Imports](guides/imports.md)
+10. [JSON API](guides/api.md)
+11. [Testing](guides/testing.md)
+12. [JavaScript and WebAssembly](guides/javascript.md)
+13. [Imports](guides/imports.md)
 
 ## Packages
 

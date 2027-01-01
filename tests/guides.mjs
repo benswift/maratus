@@ -5,7 +5,8 @@
 // COMMAND is maratus. The code blocks in a guide are interpreted as follows:
 //
 // - `sh` is run line by line. `maratus dev` and `maratus serve` run until the next one is started,
-//   or until the end of the guide. With `fails` after `sh`, the last line has to fail
+//   or until the end of the guide. They're on a free port, which also replaces the usual one in
+//   other lines. With `fails` after `sh`, the last line has to fail
 // - `text` is a part of the output of the previous commands, with … for anything
 // - a block with title="FILE" is a complete file, which is written there
 // - `diff` with a title is a change to that file. A line with only … stands for any lines before
@@ -147,6 +148,8 @@ async function serve(line, folder) {
   return server;
 }
 
+/** The address of a server in the guides. */
+const usual = "http://localhost:4000";
 const squeezed = (text) => text.replace(/\s+/g, " ").trim();
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -216,8 +219,9 @@ async function follow(name, home) {
             await server?.stop();
             server = await serve(line, folder);
           } else if (line) {
-            const { status, said: more } = await run(line, folder);
-            said += more;
+            const address = server?.address ?? usual;
+            const { status, said: more } = await run(line.replaceAll(usual, address), folder);
+            said += more.replaceAll(address, usual);
             const last = line === block.lines.at(-1);
             if ((status === 0) === Boolean(block.fails && last))
               problem(`\`${line}\` ended with ${status}:\n${more}`);
@@ -256,7 +260,7 @@ async function follow(name, home) {
 }
 
 /** The guides that continue with the project of another one. */
-const goesOn = { testing: "live-application/lunch" };
+const goesOn = { testing: "live-application/lunch", api: "resources/shelf" };
 
 let browser;
 const open = async (address) => (await (browser ??= chrome())).open(address);
@@ -380,6 +384,18 @@ const checks = {
     expect("there are no errors in the console", !vera.problems.length && !edda.problems.length, [...vera.problems, ...edda.problems]);
     const wrong = [...(await vera.differences()), ...(await edda.differences())];
     expect("the pages are the same as on the server", !wrong.length, wrong);
+  },
+  async api({ server, expect }) {
+    const status = (method, path) => fetch(server.address + path, { method }).then((answer) => answer.status, () => "nothing");
+    // The last change is compiled by `maratus dev`, and then there's no response for a moment while the
+    // application is restarted.
+    const end = performance.now() + 90_000;
+    while ((await status("GET", "/api/loans")) !== 404 && performance.now() < end)
+      await new Promise((done) => setTimeout(done, 200));
+    const found = [];
+    for (const [method, path] of [["GET", "/api/loans"], ["GET", "/api/books"], ["POST", "/api/books"]])
+      found.push(await status(method, path));
+    expect("only books can be read at the end", found.join() === "404,200,405", found);
   },
   async "site-with-a-program"({ read, expect }) {
     const page = (name) => read(`dist/${name}index.html`);

@@ -628,7 +628,7 @@ contains messages for open pages. Send them with `Telling`, or from a live page
 in the field `messages` of a `Step`.
 
 To read the rows that somebody can see, use `one` or `find-rows` from the same
-module.
+module. For programs in other languages, there is a [JSON API](api.md).
 
 ## Testing
 

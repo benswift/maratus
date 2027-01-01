@@ -26,7 +26,7 @@ for the next time.
 
 | File | Contents |
 | --- | --- |
-| `migrations/sqlite/0001-accounts.sql` | the tables for accounts, sessions, passkeys and passwords |
+| `migrations/sqlite/0001-accounts.sql` | the tables for accounts, sessions, passkeys, passwords and keys |
 | `statements.sql` | the SQL statements, including `member` for looking up a person |
 | `src/members.cinch` | the permissions, and the resource for the accounts, which admins manage at `/accounts` |
 | `src/site.cinch` | the routes, and the layout with the menu |
@@ -106,6 +106,12 @@ server:
 ```sh skip
 build/release/canteen link admin@example.org https://canteen.example.org
 ```
+
+## Keys for an API
+
+A program can use the [JSON API](api.md#keys) of the application with the
+permissions of a person. For this, people create a key at `/account`. Who can do
+that is determined by `may-have-keys`, by default nobody.
 
 ## Registration
 
@@ -384,6 +390,9 @@ domain, people need a new link.
   minutes ago. After "Sign out everywhere else", a new password, or the removal
   of a password or a passkey, all sessions and links of the account are ended,
   and a new session is started in the current browser.
+- **Keys** for an API are only displayed when they're created. They're stored as
+  SHA-256 digests, and each has 256 random bits. They stay valid after "Sign out
+  everywhere else" and after a new password.
 - **Passkeys**: user verification is required, for example by a fingerprint or a
   PIN. ES256, EdDSA and RS256 are supported, and attestation isn't requested.
 - **Passwords** must have between 15 and 1,000 characters. Common passwords,
