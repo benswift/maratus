@@ -290,6 +290,16 @@ const checks = {
       readdirSync(home).join() === "canteen,garden,kitchen,lunch,votes",
       readdirSync(home),
     );
+    // The last kind of project, which is described in another guide
+    await run("maratus new pages --html", home);
+    const tested = readdirSync(home).filter((one) => existsSync(join(home, one, "tests")));
+    expect("four kinds of projects have tests", tested.join() === "canteen,lunch,pages,votes", tested);
+    await Promise.all(
+      tested.map(async (one) => {
+        const { status, said } = await run("maratus test", join(home, one));
+        expect(`the tests of the new project ${one} pass`, status === 0, `\n${said}`);
+      }),
+    );
   },
   async "static-site"({ folder, read, server, expect }) {
     expect(
