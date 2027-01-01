@@ -345,22 +345,24 @@ refers-to-seen actor to column = Condition (\row -> joined
 order-of: Resource actor r -> Search -> (String, Bool)
 order-of about search = if can-sort about search.by then (search.by, search.falling) else usual-order about
 
--- | The rows are also sorted by ID, so that the order is always the same.
+-- | The rows are also sorted by ID, so that the order is always the same. Empty values are at the
+-- end. This is only stated for columns that can be empty, because an index isn't used for it on
+-- PostgreSQL.
 sorting: Resource actor r -> actor -> Search -> Sql
 sorting about actor search =
   let
     table = about.table.name
     (name, is-falling) = order-of about search
-    direction = if is-falling then " DESC NULLS LAST" else " ASC NULLS LAST"
-    key = \sql -> append sql [Say direction, Say ", "]
+    direction = if is-falling then " DESC" else " ASC"
+    key = \can-be-empty sql -> append sql [Say direction, Say (if can-be-empty then " NULLS LAST, " else ", ")]
     folded = \sql -> joined [[Say "lower("], sql, [Say ")"]]
     keys = concat-map (\column ->
       let value = place table column
       in case (referring about [column], column.kind) of
-        ([(_, to)], _) -> key (folded (title-of actor to value))
-        (_, Texts) -> append (key (folded value)) (key value)
-        _ -> key value) (columns-for about actor (maybe [] (\input -> [input]) (input-called about name)))
-  in Say " ORDER BY " : append keys (place table (row-id about.table).column)
+        ([(_, to)], _) -> key True (folded (title-of actor to value))
+        (_, Texts) -> append (key column.is-optional (folded value)) (key column.is-optional value)
+        _ -> key column.is-optional value) (columns-for about actor (maybe [] (\input -> [input]) (input-called about name)))
+  in Say " ORDER BY " : append keys (append (place table (row-id about.table).column) [Say direction])
 
 -- | For each string in a column, the number of rows that this person can see and for which a
 -- condition is true.
