@@ -194,6 +194,8 @@ async function markdown() {
     ["Guides", ["index.md", "docs/guide.md", "docs/about.md", "docs/deep/note.md", "changelog.md"]],
     ["Modules", ["modules/shapes.md", "modules/shapes/round.md", "modules/shapes/plain.md"]],
   ]);
+  check("code in a summary is displayed as code", text("names.md").includes("\n- `grow: F64 -> Circle -> Circle` in [shapes/round](modules/shapes/round.md#grow): A larger circle, from `area` elsewhere.\n")
+    && readFileSync(join(out, "names.html"), "utf8").includes("<span>A larger circle, from <code>area</code> elsewhere.</span>"), /.*\bgrow\b.*/.exec(text("names.md"))?.[0]);
   check("there's a line for each name with its type", text("names.md").includes("\n- `area: Shape -> F64` in [shapes](modules/shapes.md#area): The area of a shape.\n"), text("names.md"));
   const source = readFileSync(join(data, "sources/shapes/round.cinch"), "utf8");
   check("the source of a module is included unchanged", text("source/shapes/round.md").includes(`\n\`\`\`cinch\n${source}\`\`\`\n`), text("source/shapes/round.md"));

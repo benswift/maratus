@@ -13,9 +13,9 @@ import maratus/markdown as markdown
 import maratus/markdown/html as markdown-html
 import maratus/markdown/links (targets)
 import maratus/markdown/tree (
-  Block, Code, CodeText, Document, Emphasis, Heading, Image, Inline, Link, Node, Paragraph, Strong,
-  Struck, Table, Target, Text, Wrapped, all-blocks, carry-blocks, each-block, each-inline,
-  in-document, inlines-in, plain-text
+  Block, Code, CodeText, ComponentText, Document, Emphasis, Heading, Image, Inline, Link, Node,
+  Paragraph, Strong, Struck, Table, Target, Text, Wrapped, all-blocks, carry-blocks, each-block,
+  each-inline, in-document, inlines-in, plain-text
 )
 import maratus/markdown/untrusted (untrusted)
 import maratus/problem (Checked)
@@ -30,7 +30,7 @@ import manual/places (Places, place)
 import manual/transcript (Step, examples-in)
 
 export Scope (..), Lead (..), Said (..), nothing, said, parsed, prepared, coloured, as-written, lost-in,
-  brief-in, first-sentence, all-words
+  brief-in, sentence-in, first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
 data Scope = {
@@ -57,8 +57,9 @@ data Said = {
   html: Html,
   -- | The same text for the Markdown version. The addresses are those of the HTML pages.
   document: Document,
-  -- | The first sentence.
+  -- | The first sentence, without and with its code.
   brief: String,
+  brief-html: Html,
   -- | The complete text without code, for search.
   words: String,
   -- | The broken links.
@@ -66,7 +67,8 @@ data Said = {
 }
 
 nothing: Said
-nothing = Said { html = html!{}, document = Document { content = [], notes = [] }, brief = "", words = "", lost = [] }
+nothing = Said
+  { html = html!{}, document = Document { content = [], notes = [] }, brief = "", brief-html = html!{}, words = "", lost = [] }
 
 -- | Convert a comment. The headings are below those of the page, and don't have IDs.
 said: Scope -> String -> [IO] Said
@@ -81,11 +83,18 @@ said scope words = do
       shown <- ready styled
       html <- coloured shown
       document <- ready plain
-      Said { html, document, brief = brief-in styled, words = all-words styled.content, lost = lost-in scope styled }
+      Said
+        { html, document, brief = brief-in styled, brief-html = html!{{map code-or-words (sentence-in styled)}}
+        , words = all-words styled.content, lost = lost-in scope styled }
     -- If it can't be parsed, the original text is displayed.
     _ -> Said
       { html = html!{<pre>{words}</pre>}, document = Document { content = [Node { line = 0, block = Code "" words }], notes = [] }
-      , brief = first-sentence words, words, lost = [] }
+      , brief = first-sentence words, brief-html = html!{{first-sentence words}}, words, lost = [] }
+
+code-or-words: Inline -> Html
+code-or-words inline = case inline of
+  CodeText code -> html!{<code>{code}</code>}
+  _ -> html!{{plain-text [inline]}}
 
 -- | The options for the Markdown version. Quotes and dashes aren't replaced by typographic ones, so
 -- that the text can be found with the characters on a keyboard.
@@ -297,15 +306,46 @@ meaning scope name = case () of
 
 -- Words
 
-first-words: List Node -> String
-first-words nodes = case nodes of
-  [] -> ""
-  Node _ (Paragraph content) : _ -> plain-text content
-  _ : rest -> first-words rest
+first-paragraph: List Node -> List Inline
+first-paragraph nodes = case nodes of
+  [] -> []
+  Node _ (Paragraph content) : _ -> content
+  _ : rest -> first-paragraph rest
 
 -- | The first sentence of a document.
 brief-in: Document -> String
-brief-in document = first-sentence (first-words document.content)
+brief-in document = first-sentence (plain-text (first-paragraph document.content))
+
+-- | The same words with the code in them, but without any other markup.
+sentence-in: Document -> List Inline
+sentence-in document =
+  let
+    brief = brief-in document
+    found = up-to-end (concat-map code-or-text (first-paragraph document.content))
+  in case () of
+    _ | brief == "" -> []
+    _ | scan/join " " (pieces (plain-text found)) == brief -> found
+    -- A sentence that is shortened, or code that ends like a sentence
+    _ -> [Text brief]
+
+code-or-text: Inline -> List Inline
+code-or-text inline = case inline of
+  CodeText _ -> [inline]
+  Emphasis content -> concat-map code-or-text content
+  Strong content -> concat-map code-or-text content
+  Struck content -> concat-map code-or-text content
+  Link _ content -> concat-map code-or-text content
+  Image _ content -> concat-map code-or-text content
+  ComponentText use -> concat-map code-or-text use.label
+  _ -> [Text (plain-text [inline])]
+
+up-to-end: List Inline -> List Inline
+up-to-end parts = case parts of
+  [] -> []
+  Text words : rest ->
+    let all = split " " words
+    in if any is-end all then [Text (scan/join " " (until-end all))] else Text words : up-to-end rest
+  one : rest -> one : up-to-end rest
 
 -- | The first sentence, or the start of it if it's longer than 220 characters.
 first-sentence: String -> String
@@ -318,7 +358,10 @@ first-sentence words =
 until-end: List String -> List String
 until-end parts = case parts of
   [] -> []
-  one : rest -> if any (\sign -> scan/string-ends-with sign one) [".", "!", "?"] then [one] else one : until-end rest
+  one : rest -> if is-end one then [one] else one : until-end rest
+
+is-end: (word: String) -> Bool
+is-end word = any (\sign -> scan/string-ends-with sign word) [".", "!", "?"]
 
 -- | The complete text without code.
 all-words: List Node -> String
