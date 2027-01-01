@@ -77,7 +77,7 @@ show-poll: Poll -> Html
 show-poll now = html!{
   <main>
     <h1>What's for lunch?</h1>
-    <ul role="list">
+    <ul role="list" class="choices">
       @for one in {now.choices} {
         <li phx-key={one.name}>
           <button phx-click="vote" phx-value-name={one.name}>{one.name}</button>
@@ -166,7 +166,7 @@ that. This is the complete response when somebody adds a choice that already
 exists:
 
 ```json
-{"answer":[[673,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[798,0,"This is already on the list."]]}
+{"answer":[[689,76,"<input name=\"name\" value=\"Pizza\" aria-describedby=\"problem\" aria-invalid=\"true\">"],[814,0,"This is already on the list."]]}
 ```
 
 Each change consists of a position in the HTML, the number of characters to

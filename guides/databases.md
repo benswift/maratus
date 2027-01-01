@@ -136,7 +136,7 @@ show-poll: Poll -> Html
 show-poll now = html!{
   <main>
     <h1>What's for lunch?</h1>
-    <ul role="list">
+    <ul role="list" class="choices">
       @for one in {now.choices} {
         <li phx-key={one.id}>
           <button phx-click="vote" phx-value-choice={one.id}>{one.name}</button>
