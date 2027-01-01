@@ -22,11 +22,13 @@ in the SQLite file `build/data.db`.
 
 ## Migrations and statements
 
-In this example, people can add a choice with a note, and one person can offer
-to fetch it. Two more columns are required in the table, so add a migration:
+In this example, people can add a choice with a short note, and one person can
+offer to fetch it. Two more columns are required in the table, so add a
+migration:
 
 ```sql title="migrations/sqlite/0002-notes.sql"
-ALTER TABLE choice ADD COLUMN note TEXT NOT NULL DEFAULT '';
+ALTER TABLE choice ADD COLUMN note TEXT NOT NULL DEFAULT ''
+    CONSTRAINT choice_note_length CHECK (length(note) <= 60);
 ALTER TABLE choice ADD COLUMN is_fetched INTEGER NOT NULL DEFAULT 0 CHECK (is_fetched IN (0, 1));
 ```
 
@@ -80,7 +82,7 @@ Use `query` to read data, and `run` to change it:
 import effect/stm (STM)
 import text/scan as scan
 
-import maratus/data (Db, Failure, Rejected, Taken, query, run)
+import maratus/data (Db, Failure, Rejected, Taken, Unfit, query, run)
 import maratus/html
 import syntax maratus/html as html
 import maratus/live (Event, Page, Step, View, field, id-field, page, stay, tell, view)
@@ -126,6 +128,7 @@ on-event db event now = case (event.name, id-field "choice" event, field "name" 
       case added of
         Ok _ -> tell ["votes"] (Poll { ..now, typed = blank, problem = "" })
         Err (Taken _) -> stay (Poll { ..now, typed, problem = "This is already on the list." })
+        Err (Unfit "choice_note_length") -> stay (Poll { ..now, typed, problem = "Use at most 60 characters for the note." })
         Err why -> Err why
   _ -> stay now
 
@@ -155,13 +158,13 @@ show-poll now = html!{
 
 `all-choices`, `AllChoicesRow` and `AddChoiceParams` are named after the
 statements in `statements.sql`. A single parameter of a statement is passed as
-an argument, and several as a record. A nullable column is an `Option`. An
-`Id Choice` can't be passed where the ID of another table is expected. If the
-parameters or columns of a statement change, uses of the old ones are compile
-errors. SQL comments above tables, columns and statements are included in the
-module. Statements with the same columns can have the same row type. For the
-type `ListedRow`, write the line `-- row: listed` below the name of each
-statement.
+an argument, and several as a record. A nullable column is an `Option`. An ID
+has the type `Id Choice`, with `Id` from `maratus/data`, and can't be passed
+where the ID of another table is expected. If the parameters or columns of a
+statement change, uses of the old ones are compile errors. SQL comments above
+tables, columns and statements are included in the module. Statements with the
+same columns can have the same row type. For the type `ListedRow`, write the
+line `-- row: listed` below the name of each statement.
 
 An `INSERT` without the names of its columns is an error, and a `*` in the
 results is replaced with the names in the module. Without the names, values
@@ -205,7 +208,16 @@ These are the reasons why a statement can fail:
 
 `Taken` and `Unfit` contain the name of the constraint. For `NOT NULL`, that's
 the name of the column, such as `choice.name`. `Dangling` contains a name only
-on PostgreSQL.
+on PostgreSQL. Write a name for each `CHECK` constraint, such as
+`choice_note_length` above, to display a message for it.
+
+In a column with a `UNIQUE` constraint, `Pizza` and `pizza` are two different
+names. To treat them as the same, add an index. The failure is `Taken` with the
+name of the index. On SQLite, this only applies to the letters A to Z:
+
+```sql title="migrations/sqlite/0003-names.sql"
+CREATE UNIQUE INDEX choice_any_case ON choice (lower(name));
+```
 
 On SQLite, a trigger is required for a rule about several rows, such as bookings
 that can't overlap. With `RAISE(ABORT, 'booking_overlap')` in the trigger, the
@@ -214,10 +226,10 @@ an `EXCLUDE` constraint with this name, or for a trigger with
 `RAISE EXCEPTION 'booking_overlap'`.
 
 For each of these failures, [a message is
-displayed](live-application.md#failures) on the page of the poll. Only `Taken`
-is handled in the code of the poll, so that the message is beside the field. If
-somebody opens the page while the database is `Away` or `Busy`, the status is
-503.
+displayed](live-application.md#failures) on the page of the poll. Those for a
+name that's already on the list and for a long note are handled in the code of
+the poll, so that the message is beside the fields. If somebody opens the page
+while the database is `Away` or `Busy`, the status is 503.
 
 In your own code, use `what-to-say` for a message to people, and `explain` for
 one in the log. The latter can contain values from the statement, so don't
@@ -238,11 +250,15 @@ statements.sql:9: vote-for: no such column: vote
 
 ```sh
 perl -pi -e 's/SET vote = votes \+ 1/SET votes = votes + 1/' statements.sql
-maratus schema --check
+maratus schema
 ```
 
 In CI, run `maratus schema --check`. Nothing is written, and the command fails
-if `src/schema.cinch` is out of date.
+if `src/schema.cinch` is out of date:
+
+```sh
+maratus schema --check
+```
 
 ## Permissions for rows
 
@@ -363,7 +379,8 @@ main = do
       [person "Vera" [visit "/"]
       , person "Edda" [visit "/", click "Salad", fill "Something else" "Pizza", fill "A note" "with olives", enter]
       , person "Vera" [reads "output" ["0", "1", "0", "0"], reads "small" ["", "", "", "with olives"]]
-      , person "Vera" [fill "Something else" "Pizza", enter, sees "This is already on the list."]
+      , person "Vera" [fill "Something else" "pizza", enter, sees "This is already on the list."]
+      , person "Vera" [fill "Something else" "Pasta", fill "A note" "with tomatoes, olives, capers, garlic, basil, chilli and parmesan", enter, sees "Use at most 60 characters for the note."]
       ]
     soup <- story "only one of two people fetches the soup" (answer db)
       [person "Vera" [visit "/"]
@@ -393,8 +410,8 @@ ok      every list is up to date (all … states up to 3 steps)
 ## PostgreSQL
 
 Which database is used in a project depends on the folder with the migrations.
-To run the poll on PostgreSQL, replace the two migrations with this one. The
-types are those of PostgreSQL, and the statements stay the same:
+To run the poll on PostgreSQL, replace the migrations with this one. The types
+are those of PostgreSQL, and the statements stay the same:
 
 ```sh
 rm -r migrations/sqlite
@@ -404,10 +421,12 @@ rm -r migrations/sqlite
 CREATE TABLE choice (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name text NOT NULL UNIQUE,
-    note text NOT NULL DEFAULT '',
+    note text NOT NULL DEFAULT '' CONSTRAINT choice_note_length CHECK (length(note) <= 60),
     votes bigint NOT NULL DEFAULT 0,
     is_fetched boolean NOT NULL DEFAULT false
 );
+
+CREATE UNIQUE INDEX choice_any_case ON choice (lower(name));
 
 INSERT INTO choice (name) VALUES ('Soup'), ('Salad'), ('Sandwich');
 ```
