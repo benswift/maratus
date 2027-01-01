@@ -892,7 +892,7 @@ make setting = do
     at = time.monotonic()
     write(file, around.replace("<main ", "<main nope={gone} "))
     found = server.next("problems", at, 60)
-    check("dev: an error in the program is displayed on the page", found and "src/layout.cinch:" in str(found[0]), found)
+    check("dev: an error in the program is displayed on the page", found and "src/layout.cinch:" in str(found[0]), (found, server.process.poll(), server.said))
     check("dev: the last valid program is still running", server.get("/")[2] == last)
     said = len(server.said)
     write(file, around.replace("<main ", '<main class="old" '))

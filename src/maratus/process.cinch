@@ -16,7 +16,9 @@ import maratus/memory (
   Aside, Children, byte-at, free, int-at, kept, set-int, set-word, shared, text-at, with-text,
   word-at, zeroed
 )
-import maratus/signals (Calling, Kill, Signal, Terminate, Usual, number-of, on-ending)
+import maratus/signals (
+  Calling, Kill, Signal, Terminate, Usual, held-size, hold-back, let-through, number-of, on-ending
+)
 import maratus/words (without-end)
 
 export Child, start, start-aside, stop, ended, pause, itself, leave, output-of, output-unless,
@@ -48,12 +50,19 @@ started folder words group = if is-empty words then None else do
   children <- kept Children (wrapping-mul-i64 8 most-children)
   function <- pass-on-address 0
   on-ending (Calling function)
-  number <- with-text folder (\place -> with-words words (\list -> forked place list group))
-  if number < 0 then None else do
-      let child = Child { number, group }
-      _ <- (if group then set-group number number else 0)
-      replace-child children most-children 0 (whom child)
-      Some child
+  -- A signal to the new process can arrive before its first instruction. It would then be passed on
+  -- to all other children, because the process has started as a copy of this one.
+  held <- zeroed held-size
+  hold-back held
+  number <- with-text folder (\place -> with-words words (\list -> forked place list group held))
+  child <- (if number < 0 then None else do
+    let child = Child { number, group }
+    _ <- (if group then set-group number number else 0)
+    replace-child children most-children 0 (whom child)
+    Some child)
+  let-through held
+  free held
+  child
 
 -- | Call a C function with the addresses of these strings, followed by a 0.
 with-words: List String -> (I64 -> [IO] I32) -> [IO] I32
@@ -71,20 +80,21 @@ with-rest list place words call = case words of
     with-rest list (wrapping-add-i64 place 8) rest call)
 
 -- | Returns the process ID of the child, or a negative number if no more processes can be created.
-forked: (folder: I64) -> (words: I64) -> (group: Bool) -> [IO] I32
-forked folder words group = do
+forked: (folder: I64) -> (words: I64) -> (group: Bool) -> (held: I64) -> [IO] I32
+forked folder words group held = do
   number <- fork
   if number == 0 then do
-      in-child folder words group
+      in-child folder words group held
       number
     else number
 
 -- | The code that runs in the child before the other program is loaded. After `fork`, there is only
 -- one thread, and the lock for Cinch's memory may have been held by another. Only C functions can
 -- therefore be called here, with plain machine words.
-in-child: (folder: I64) -> (words: I64) -> (group: Bool) -> [IO] Unit
-in-child folder words group = do
+in-child: (folder: I64) -> (words: I64) -> (group: Bool) -> (held: I64) -> [IO] Unit
+in-child folder words group held = do
   on-ending Usual
+  let-through held
   _ <- (if group then set-group 0 0 else 0)
   once-parent-ends Terminate
   first <- byte-at folder 0

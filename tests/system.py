@@ -220,6 +220,8 @@ def stops(home: Path) -> None:
     file = home / "family"
     said = run("unless", file, home / "said", "sh", "-c", FAMILY, str(file))[1]
     check("a cancelled program is ended together with all its child processes", said == "gave up\n" and not is_there(number_in(file)), said)
+    said = run("beside", home / "said", "sleep", "60")[1]
+    check("a program that's cancelled directly after its start, beside another one", said == "still running\n", said)
     said = run("unless", home / "no", home / "said", "sh", "-c", "echo words; echo wrong >&2; exit 3")[1]
     check("a program that isn't cancelled, with the output", said == "3 words\nwrong\n\n", said)
 

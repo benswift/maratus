@@ -1,7 +1,7 @@
 -- Signals: what a process does when it receives one. No memory is allocated here, so everything can
 -- be called in a child process before `exec`.
 
-export Signal (..), Action (..), number-of, on-signal, on-ending
+export Signal (..), Action (..), number-of, on-signal, on-ending, held-size, hold-back, let-through
 
 -- | The signals that are used here. Their numbers are the same on Linux and macOS.
 data Signal
@@ -49,3 +49,35 @@ on-ending action = do
   if before == address-of Ignored then on-signal HangUp Ignored else ()
   on-signal Interrupt action
   on-signal Terminate action
+
+foreign import ccall "sigfillset" fill: (set: I64) -> [IO] I32
+foreign import ccall "pthread_sigmask" change-held: (how: I32) -> (new: I64) -> (old: I64) -> [IO] I32
+
+-- | SIG_SETMASK.
+#[when(target/os == Linux)]
+in-place-of-old: I32
+#[when(target/os == Linux)]
+in-place-of-old = 2
+#[when(target/os == Darwin)]
+in-place-of-old: I32
+#[when(target/os == Darwin)]
+in-place-of-old = 3
+
+-- | The number of bytes for `hold-back`: two sets of signals, each of which has up to 128 bytes.
+held-size: I64
+held-size = 256
+
+-- | Hold back all signals to this thread until `let-through` is called with the same address. A child
+-- process that's started in the meantime also holds them back.
+hold-back: (place: I64) -> [IO] Unit
+hold-back place = do
+  let all = wrapping-add-i64 place 128
+  _ <- fill all
+  _ <- change-held in-place-of-old all place
+  ()
+
+-- | Handle signals as before `hold-back`, starting with those that have arrived since then.
+let-through: (place: I64) -> [IO] Unit
+let-through place = do
+  _ <- change-held in-place-of-old place 0
+  ()
