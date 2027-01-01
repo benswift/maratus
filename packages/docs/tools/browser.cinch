@@ -1,0 +1,100 @@
+-- A module of the programs for a browser, in which a reader can change the strings and numbers of an
+-- example. The functions of the page that are called here are in `client/program.js`.
+import algebra/semigroup
+import data/char as char
+import data/int as int
+import data/machine (f64-from-decimal)
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+
+import manual-examples/values (whole)
+
+export Asked, asked, example, Given, given
+
+-- | The number of the example to run, and the values for its strings and numbers.
+data Asked = { number: String, values: List String }
+
+-- | The input of the program, with a control character between the values. The last part is a ".",
+-- because the library's function leaves out empty parts at the end.
+asked: [IO] Asked
+asked = do
+  input <- ioRead 65536
+  case scan/string-split-on "\u{1f}" (maybe "" identity (maybe None string/from-bytes input)) of
+    number : values -> Asked { number, values }
+    [] -> Asked { number = "", values = [] }
+
+-- | Run an example, and write its result after its own output and a control character.
+example: Asked -> (number: Nat) -> (Unit -> [IO] String) -> [IO] Unit
+example asked number act = if nat-to-string number /= asked.number then () else do
+  result <- act ()
+  ioWrite (string/to-bytes ("\u{1f}" <> result))
+
+-- | A value from a reader. Without this type, the compiler would also accept the instance for `I64`
+-- for a type with a condition, such as `{ r: I64 | 1 <= r && r <= 12 }`, because it only tests the
+-- condition with a few samples. The program would then be run with 13 for a month.
+data Value a
+  | Value a
+
+-- | A type whose values a reader can write. The kind is 0 for text, 1 for a natural number, 2 for
+-- any whole number, and 3 for a decimal number.
+signature Given a
+  read: String -> Option a
+  kind: a -> I64
+
+instance Given_String: Given (Value String)
+  read text = Some (Value text)
+  kind _ = 0
+
+instance Given_Nat: Given (Value Nat)
+  read text = map Value (natural text)
+  kind _ = 1
+
+instance Given_Int: Given (Value Int)
+  read text = map Value (integer text)
+  kind _ = 2
+
+instance Given_I64: Given (Value I64)
+  read text = map Value (maybe None int/checked-to-i64 (integer text))
+  kind _ = 2
+
+instance Given_F64: Given (Value F64)
+  read text = if is-decimal text then Some (Value (f64-from-decimal (string/to-bytes text))) else None
+  kind _ = 3
+
+-- | This function of the page ends the program if a value isn't valid.
+foreign import ccall "page_value" check: (at: I64) -> (kind: I64) -> (is-valid: I64) -> [IO] I64
+
+-- | The value from the reader, or the one in the example if there is none.
+given: (Given (Value a)) => (at: Nat) -> (usual: a) -> Asked -> [IO] a
+given at usual asked = case nth at asked.values of
+  None -> usual
+  Some text -> do
+    let found = read text
+    _ <- check (maybe 0 identity (nat/checked-to-i64 at)) (kind (Value usual)) (if is-some found then 1 else 0)
+    case found of
+      Some (Value one) -> one
+      None -> usual
+
+natural: String -> Option Nat
+natural text = if is-digits text then Some (whole (string/unpack text)) else None
+
+integer: String -> Option Int
+integer text = case without-minus text of
+  Some size -> map (\number -> 0 - nat/to-int number) (natural size)
+  None -> map nat/to-int (natural text)
+
+is-decimal: String -> Bool
+is-decimal text =
+  let
+    size = maybe text identity (without-minus text)
+    places = scan/string-drop-while char/is-ascii-digit size
+  in is-digits (scan/string-take-while char/is-ascii-digit size) && scan/string-starts-with "." places
+    && is-digits (string/slice-bytes places 1 (string/byte-length places))
+
+without-minus: String -> Option String
+without-minus text = if scan/string-starts-with "-" text then Some (string/slice-bytes text 1 (string/byte-length text)) else None
+
+is-digits: String -> Bool
+is-digits text = text /= "" && scan/string-drop-while char/is-ascii-digit text == ""

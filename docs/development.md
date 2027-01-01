@@ -7,7 +7,7 @@ mise run test examples        # those in the comments of the framework
 mise run test:release         # the same tests with release builds, four minutes
 mise run test:guides          # the commands and files in the guides, three minutes
 mise run test:slides          # the package for slides, one minute
-mise run test:docs            # the manuals, one minute
+mise run test:docs            # the manuals, two minutes
 mise run test:admin           # the example, on SQLite and PostgreSQL, three minutes
 mise run test:plugin          # Cinch as WebAssembly
 mise run lint

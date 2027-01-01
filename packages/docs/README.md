@@ -3,7 +3,8 @@
 Use `maratus docs` to generate the manual of a Cinch package as a static site.
 It contains the README and the guides of the package, and two pages for each
 public module: a reference with the type-checked signatures, and the highlighted
-source. People can search for names, types and words in the text. The pages can
+source. People can search for names, types and words in the text, and change the
+values in the examples to see other results. The pages can
 also be opened from a local disk, or served from any folder of a web server.
 Without JavaScript, there is an index of all names in place of the search. Every
 page is also available as Markdown, for language models and other programs.
@@ -94,6 +95,13 @@ there's a result in the comment or the guide. The height of the frame is adjuste
 to its content by the script of the manual. The HTML is also included as text, and
 in the Markdown version of the page.
 
+Except for `docs check` and `docs dev`, the examples that contain strings or
+numbers are then compiled to WebAssembly, with one program for each page. They're
+run with the original values, and one with another result than before is left
+out. Most programs have 90 to 230 kB, and each one is only loaded if a reader
+selects one of its values. The runtime and the tools are installed in
+`mise run setup`. Without them, the manual is generated without this feature.
+
 ## Markdown files
 
 The Markdown version of `modules/shapes.html` is `modules/shapes.md`, and so on
@@ -122,6 +130,14 @@ stylesheets of examples. SVG files are omitted, because they can contain scripts
 The pages also have a content security policy, so only the script of the manual
 can be run. The HTML of an example and its stylesheets are only used in a frame
 with the attribute `sandbox`, in which scripts, forms and links are disabled.
+
+The WebAssembly programs are also untrusted. They're run in a worker, and can't
+access anything except for the values that were written by the reader. Their
+output is displayed as text, or as HTML in such a frame. Images from other sites
+aren't loaded in a frame, because their addresses could contain what the reader
+has written. A program that runs for more than two seconds is stopped, and there
+are limits for the memory (32 MB), the output, and the size of the program. The
+content security policy only allows WebAssembly on pages with such an example.
 
 The second step is also possible with the output of `cinch doc extract` from the
 compiler. There is a note in such a manual that the signatures haven't been
@@ -153,7 +169,7 @@ Cinch with [tree-sitter](https://tree-sitter.github.io/tree-sitter/).
 
 The search for names and types is based on code from the [Cinch
 website](https://github.com/iand675/cinch/blob/main/website/src/lib/hoogle-search.ts),
-under the Apache License 2.0. It's combined with `client/search.js` in
+under the Apache License 2.0. It's combined with the scripts in `client` in
 `mise run setup`.
 
 ## Tests
@@ -165,4 +181,7 @@ that these contain the same text. Scripts are then injected into all data of the
 manual, to check that none of them is run. In `tests/untrusted.mjs`, the data
 contains links to other files, names of other packages, and text that takes a
 lot of time. The package in `tests/examples` contains examples of all kinds,
-including some with errors, and the one in `tests/markup` examples with HTML.
+including some with errors, and the one in `tests/markup` examples with HTML. In
+`tests/fields.mjs`, the values in the examples of `tests/fields` are changed, and
+the programs are replaced by others that never end, require too much memory or
+return scripts.

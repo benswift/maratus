@@ -3,6 +3,8 @@
 import algebra/semigroup
 import data/hash-map as table
 import data/list (concat, length-nat, nub)
+import data/string as string
+import text/base64 as base64
 import text/scan as scan
 
 import maratus/addresses (is-relative, link-to, linked-file, parts, relative)
@@ -22,7 +24,7 @@ import maratus/words (after-last, split, without-end)
 import maratus/yaml (Value)
 
 import manual/cinchdoc (
-  Doc, Field, Listing, Module, Package, Source, cinchdoc, from-json, package
+  Doc, Field, Listing, Module, Package, Source, View, cinchdoc, from-json, package
 )
 import manual/code (cinch)
 import manual/names (is-file, is-module, is-package, is-picture, is-style, is-version)
@@ -48,6 +50,8 @@ data Manual = {
   pictures: List (String, String),
   -- | The stylesheets for examples, in the same form.
   styles: List (String, String),
+  -- | The scripts with the programs for changing the values in examples.
+  programs: List (String, Bytes),
   lost: List Lost,
   remarks: List Remarkable,
 }
@@ -114,12 +118,14 @@ load folder links = do
   found-pages <- filter-map identity (each (page-in folder) about.guides)
   files-there <- files/below (under folder "guides")
   styles-there <- files/below (under folder "styles")
+  programs <- programs-in folder about.programs
   let
     styles = filter (\name -> any (\file -> file.name == name) styles-there) about.styles
     views = views-of about
     seen = \address owner scope -> Scope
       { ..scope, views = maybe table/empty identity (table/lookup-str owner views)
-      , styles = map (relative address) (append (map style-address styles) ["/frame.css"]) }
+      , styles = map (relative address) (append (map style-address styles) ["/frame.css"])
+      , programs = map (\(name, _) -> (name, relative address (program-address name))) programs }
     shown = map (\page -> (page, entries page)) modules
     places = address/places about (links about) shown
     pictures = filter (\name -> is-file name && is-picture name) (map (\file -> file.name) files-there)
@@ -131,19 +137,35 @@ load folder links = do
     { about, places, chapters, sources, guides
     , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
     , styles = map (\name -> (style-address name, under folder ("styles/" <> name))) styles
+    , programs = map (\(name, script) -> (program-address name, script)) programs
     , lost = append (concat-map (\page -> map (lost-at page.file) (lost-in (outside places (leads page.file)) page.document)) pages)
         (concat-map lost-of chapters)
     , remarks = concat-map remarks-of modules })
 
--- | The results that are displayed as in a browser, by the code of the example. They're listed by
--- the name of the declaration, module or guide with the text.
-views-of: Package -> table/HashMap String (table/HashMap String String)
+-- | The examples that aren't only displayed as text, by their code. They're listed by the name of the
+-- declaration, module or guide with the text.
+views-of: Package -> table/HashMap String (table/HashMap String View)
 views-of about = foldl (\found one -> maybe found (\view ->
   let others = maybe table/empty identity (table/lookup-str one.owner found)
-  in table/insert-str one.owner (table/insert-str view.input view.html others) found) one.view) table/empty about.examples
+  in table/insert-str one.owner (table/insert-str view.input view others) found) one.view) table/empty about.examples
 
 style-address: (name: String) -> String
 style-address name = "/styles/" <> link-to name
+
+program-address: (name: String) -> String
+program-address name = string/concat-all ["/programs/", link-to name, ".js"]
+
+-- | The programs in this list, with their names. Each one is a script, because no other files can be
+-- loaded by a page that was opened from a disk. One with more than 4 MB isn't included.
+programs-in: (folder: String) -> (names: List String) -> [IO] List (String, Bytes)
+programs-in folder names = do
+  there <- files/below (under folder "programs")
+  let listed = table/from-pairs (map (\name -> (name <> ".wasm.gz", name)) names)
+  filter-map identity (each (\file -> case table/lookup-str file.name listed of
+    Some name | file.size <= 4000000 -> do
+      found <- files/read (under folder ("programs/" <> file.name))
+      map (\packed -> (name, string/to-bytes (string/concat-all ["manualProgram(\"", base64/encode packed, "\");\n"]))) found
+    _ -> None) there)
 
 faults: String -> Package -> List Problem
 faults folder one =
@@ -154,6 +176,7 @@ faults folder one =
     , filter-map (\entry -> if is-module entry.name then None else Some (wrong ("\"" <> entry.name <> "\" isn't a valid name for a module"))) one.modules
     , filter-map (\name -> if is-file name then None else Some (wrong ("\"" <> name <> "\" isn't a valid name for a guide"))) one.guides
     , filter-map (\name -> if is-file name && is-style name then None else Some (wrong ("\"" <> name <> "\" isn't a valid name for a stylesheet"))) one.styles
+    , filter-map (\name -> if is-file name then None else Some (wrong ("\"" <> name <> "\" isn't a valid name for a program"))) one.programs
     , maybe [] (\source -> if is-web source.address then [] else [wrong ("\"" <> source.address <> "\" isn't a valid address for the source")]) one.source
     ]
 
@@ -169,7 +192,7 @@ extracted folder = do
     else Ok (Package
       { name = maybe "package" identity (last (filter (\part -> part /= "") (split "/" folder))), version = "", compiler = "", source = None
       , modules = map (\name -> Listing { name, file = name <> ".cinchdoc", exposed = True, problem = None }) names
-      , guides = [], files = [], others = [], borrowed = [], examples = [], styles = [] })
+      , guides = [], files = [], others = [], borrowed = [], examples = [], styles = [], programs = [] })
 
 module-in: String -> (whole: Bool) -> Listing -> [IO] Checked Module
 module-in folder whole one = do
@@ -210,7 +233,8 @@ lost-of one =
 file-of: Package -> (name: String) -> String
 file-of about name = maybe "" (\one -> one.file) (find (\one -> one.name == name) about.modules)
 
--- | Add the results of `views-of` to the scope of a text, which is on the page with this address.
+-- | Add the results of `views-of` and the addresses of stylesheets and programs to the scope of a
+-- text, which is on the page with this address.
 type With-views = (address: String) -> (owner: String) -> Scope -> Scope
 
 -- | `leads` returns the address for a link in a comment of a module.
@@ -219,7 +243,7 @@ chapter known leads seen (page, inside) = do
   let
     near = table/from-pairs (append (concat-map (near-parts known) inside)
       (filter-map (\entry -> map (\to -> (entry.declaration.name, to)) (place known entry.declaration.id)) (reverse inside)))
-    scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name, views = table/empty, styles = [] }
+    scope = Scope { places = known, home = page.name, near, taken = [], leads = leads page.name, views = table/empty, styles = [], programs = [] }
     here = seen (module-address page.name)
   intro <- comment (here page.name scope) page.doc
   items <- each (item leads here scope) inside
@@ -340,7 +364,7 @@ guide scope page = do
 
 -- | The scope for a guide, which doesn't belong to a module.
 outside: Places -> (leads: String -> Lead) -> Scope
-outside places leads = Scope { places, home = "", near = table/empty, taken = [], leads, views = table/empty, styles = [] }
+outside places leads = Scope { places, home = "", near = table/empty, taken = [], leads, views = table/empty, styles = [], programs = [] }
 
 plain-name: String -> String
 plain-name file = after-last "/" (maybe file identity (without-end ".md" file))

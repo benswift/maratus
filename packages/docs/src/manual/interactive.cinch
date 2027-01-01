@@ -1,0 +1,235 @@
+-- Compiling the examples of a package to WebAssembly, so that a reader can change the strings and
+-- numbers in them. There is a program for each page with such examples. A browser only loads it when
+-- it's used.
+--
+-- Files, processes and C libraries aren't available in a browser. An example is therefore only
+-- included if its result with unchanged values is the same as on this computer.
+import algebra/semigroup
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/hash-map as table
+import data/json (JBool, JStr, Json)
+import data/list (concat, indexed, length-nat, nub)
+import data/string as string
+import text/json as json
+import text/scan as scan
+import text/show (nat-to-string)
+
+import maratus/build (Order, prepared)
+import maratus/decode (Decoder, list, optional, required, text, whole)
+import maratus/each (each)
+import maratus/files (under)
+import maratus/files as files
+import maratus/problem (Checked, describe, problem)
+import maratus/process as process
+import maratus/project (Package, compiler)
+import maratus/terminal (complain)
+import maratus/words (split)
+
+import manual/cinchdoc (Changes, Example, Slot, View, array, counted, from-json, object)
+import manual/code (values-in)
+import manual/display (Instance, module-with)
+import manual/program (Group, Program, manifest, without-errors, written)
+import manual/script (Expression, Import, Literal, Part, Script, Support, main-calling)
+import manual/session (Found, Ran, Setting)
+
+export interactive
+
+-- | A page with examples.
+data Page = {
+  number: Nat,
+  -- | The module or the guide that contains the examples.
+  at: String,
+  scripts: List Script,
+}
+
+-- | The kinds of the values in an example, with the number of the example.
+type Kinds = (Nat, List String)
+
+-- | The file with the compressed program for a page, and the examples with the right results.
+data Made = { file: String, examples: List Kinds }
+
+-- | Add the values that can be changed to the examples. The second result contains the programs,
+-- each with the name of its page. `tool` is the path of `tools/interactive.mjs`.
+interactive: Setting -> (tool: String) -> Ran -> [IO] Checked (Ran, List (String, Bytes))
+interactive setting tool ran = do
+  scripts <- each with-literals ran.scripts
+  let
+    used = filter (\one -> any (\part -> part.kind == Expression) one.parts) scripts
+    pages = map (\(number, at) -> Page { number, at, scripts = filter (\one -> one.session.at == at) used })
+      (indexed (nub (map (\one -> one.session.at) used)))
+  is-possible <-? (if is-empty pages then Ok False else has-runtime)
+  if not is-possible then Ok (ran, []) else do
+    left <-? without-wrong-types setting pages
+    made <-? compiled setting tool ran.found left
+    programs <- filter-map identity (each (\(page, one) -> do
+      content <- files/read one.file
+      map (\bytes -> (page.at, bytes)) (if is-empty one.examples then None else content)) made)
+    let
+      literals = concat-map (\page -> concat-map (\one -> map (\part -> (part.number, part.literals)) one.parts) page.scripts) left
+      changes = \number -> find-map (\(page, one) -> do
+        kinds <-? lookup number one.examples
+        values <-? lookup number literals
+        Some (Changes { program = page.at, number, values = zip-with (\literal kind -> Slot { start = literal.start, stop = literal.stop, kind }) values kinds })) made
+    Ok (Ran { ..ran, examples = map (\(number, one) -> (number, with-changes ran.scripts number (changes number) one)) ran.examples }, programs)
+
+-- | Whether the compiler has a runtime for a browser.
+has-runtime: [IO] Checked Bool
+has-runtime = do
+  checkout <-? compiler
+  let file = under checkout "wasm/libcinchruntime.a"
+  is-there <- files/exists file
+  _ <- (if is-there then () else impossible "" (string/concat-all ["there's no ", file, ", which is installed by upstream/toolchain.sh"]))
+  Ok is-there
+
+with-changes: List Script -> (number: Nat) -> Option Changes -> Example -> Example
+with-changes scripts number changes one = case changes of
+  None -> one
+  _ ->
+    let input = maybe "" identity (find-map (\script -> map (\part -> part.step.input) (find (\part -> part.number == number) script.parts)) scripts)
+    in Example { ..one, view = Some (View { input, html = maybe None (\view -> view.html) one.view, changes }) }
+
+-- | The script without the expressions that don't contain any strings or numbers, or more than 100.
+with-literals: Script -> [IO] Script
+with-literals script = do
+  parts <- each (\part -> if part.kind /= Expression then Some part else do
+    found <- values-in part.step.input
+    let literals = map (\(start, stop) -> Literal { start, stop, code = string/slice-bytes part.step.input start stop }) found
+    if is-empty literals || length-nat literals > 100 then None else Some (Part { ..part, literals })) script.parts
+  Script { ..script, parts = filter-map identity parts }
+
+-- The modules
+
+folder-for: Setting -> String
+folder-for setting = under setting.work "browser"
+
+support-for: Page -> Support
+support-for page = Support
+  { folder = "manual-interactive", types = "manual-interactive/t" <> nat-to-string page.number, runner = "manual-examples/browser" }
+
+group-for: Page -> Group
+group-for page = Group { name = "manual-interactive/g" <> nat-to-string page.number, support = support-for page, scripts = page.scripts }
+
+-- | The name of the module with `main` for a page.
+main-for: Page -> String
+main-for page = "manual-interactive/p" <> nat-to-string page.number
+
+to-prepare: Setting -> (linked: Bool) -> Order
+to-prepare setting linked =
+  let project = folder-for setting
+  in Order
+    { project, program = under project "src/main.cinch", output = "", work = under project (if linked then "checking" else "building")
+    , release = False, linked, optional = False }
+
+-- | The pages without the examples in which a string or a number can't be replaced by another value.
+-- The compiler can require a proof about it, for example that it isn't 0, or that it meets the
+-- condition in its type. This is checked with the types of this computer, which is faster.
+without-wrong-types: Setting -> List Page -> [IO] Checked (List Page)
+without-wrong-types setting pages = do
+  files <- files-for setting pages
+  let
+    order = to-prepare setting setting.linked
+    program = Program { files, groups = map group-for pages, failed = [], hidden = [] }
+  _ <-? written order.project program
+  _ <-? prepared order
+  checked <-? without-errors order program program.groups
+  let
+    is-right = \part -> is-none (lookup part.number checked.failed)
+    left = map (\page -> Page
+      { ..page, scripts = filter (\one -> any (\part -> part.kind == Expression) one.parts) (map (\one -> Script { ..one, parts = filter is-right one.parts }) page.scripts) }) pages
+    kept = filter (\page -> not (is-empty page.scripts)) left
+  _ <-? written order.project (Program { ..checked, groups = map group-for kept })
+  Ok kept
+
+files-for: Setting -> List Page -> [IO] List (String, String)
+files-for setting pages = do
+  types <- each (\page -> do
+    near <- reached setting (concat-map imported page.scripts) table/empty
+    let instances = filter (\one -> is-some (table/lookup-str one.home near)) setting.instances
+    (string/concat-all ["src/", (support-for page).types, ".cinch"], scan/join "\n" (map (\(_, line) -> line) (module-with instances)) <> "\n")) pages
+  concat
+    [[("package.toml", manifest setting.packages), ("src/main.cinch", "main: Int\nmain = 0\n")]
+    , map (\(name, source) -> ("src/manual-examples/" <> name, source)) setting.tools
+    , map (\page -> (string/concat-all ["src/", main-for page, ".cinch"], main-calling (support-for page) [(group-for page).name])) pages
+    , types
+    ]
+
+-- | The modules that are imported in a script.
+imported: Script -> List String
+imported one = filter (_ /= "") (one.session.home : concat-map (\part -> if part.kind == Import then imports-in part.step.input else []) one.parts)
+
+imports-in: (source: String) -> List String
+imports-in source = filter-map (\line -> case scan/string-words line of
+  "import" : "syntax" : name : _ -> Some name
+  "import" : name : _ -> Some name
+  _ -> None) (split "\n" source)
+
+-- | These modules and all others that they import, directly or indirectly. Only the instances for
+-- their types are included in the program for a page, because every other module would have to be
+-- compiled too.
+#[diverges]
+reached: Setting -> (waiting: List String) -> table/HashMap String Unit -> [IO] table/HashMap String Unit
+reached setting waiting found = case waiting of
+  [] -> found
+  name : rest | is-some (table/lookup-str name found) -> reached setting rest found
+  name : rest -> do
+    source <- source-of setting name
+    reached setting (append (imports-in source) rest) (table/insert-str name () found)
+
+-- | The source code of a module in one of the packages or in Cinch's library.
+source-of: Setting -> (name: String) -> [IO] String
+source-of setting name = do
+  checkout <- compiler
+  let
+    in-package = find-map (\one -> map (\entry -> under one.folder entry.file) (find (\entry -> entry.name == name) one.modules)) setting.packages
+    library = string/concat-all [maybe "" identity (to-option checkout), "/packages/stdlib/", name, ".cinch"]
+  words <- files/read-text (maybe library identity in-package)
+  maybe "" identity words
+
+-- The programs
+
+-- | Compile the programs, and run their examples with unchanged values.
+compiled: Setting -> (tool: String) -> List (Nat, Found) -> List Page -> [IO] Checked (List (Page, Made))
+compiled setting tool found pages = if is-empty pages then Ok [] else do
+  let
+    order = to-prepare setting False
+    asked = under order.work "asked.json"
+    answer = under order.work "made.json"
+  _ <-? prepared order
+  checkout <-? compiler
+  wrote <- files/write asked (string/to-bytes (json/print (object
+    [("cinch", JStr checkout), ("root", JStr (under order.work "root")), ("out", JStr (under order.work "programs"))
+    , ("pages", array (asked-for found) pages)
+    ])))
+  _ <-? map-err (\what -> [problem asked 0 what]) wrote
+  (status, said) <- process/output-of ["node", tool, asked, answer]
+  _ <- (if status == 0 then () else impossible "" said)
+  if status /= 0 then Ok [] else do
+    made <-? from-json (list made-in) answer
+    _ <- each (\(page, why) -> impossible (" of " <> page.at) why) (filter-map (\(page, (_, why)) -> map (\what -> (page, what)) why) (zip pages made))
+    Ok (filter-map (\(page, (one, _)) -> map (\one -> (page, one)) one) (zip pages made))
+
+-- | Print why there are no programs. The manual is complete without them.
+impossible: (place: String) -> (why: String) -> [IO] Unit
+impossible place why = complain
+  (string/concat-all ["Readers can't change the values in the examples", place, ": ", scan/string-strip why])
+
+-- | The module for a page, and the expected result of each example.
+asked-for: List (Nat, Found) -> Page -> Json
+asked-for found page = object
+  [("module", JStr (main-for page))
+  , ("examples", array (\part ->
+      let expected = maybe (Found { text = "", is-html = False }) identity (lookup part.number found)
+      in object
+        [("number", counted part.number), ("values", array (\literal -> JStr literal.code) part.literals)
+        , ("text", JStr expected.text), ("isHtml", JBool expected.is-html)
+        ]) (concat-map (\one -> filter (\part -> part.kind == Expression) one.parts) page.scripts))
+  ]
+
+-- | There is no file if the program can't be compiled for a browser. The second result is the
+-- message if something else went wrong.
+made-in: Decoder (Option Made, Option String)
+made-in = (\file examples why -> (map (\file -> Made { file, examples }) file, why))
+  <$> optional "file" text
+  <*> required "examples" (list ((\number kinds -> (number, kinds)) <$> required "number" whole <*> required "kinds" (list text)))
+  <*> optional "why" text

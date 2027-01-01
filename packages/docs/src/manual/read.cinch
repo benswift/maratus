@@ -37,12 +37,13 @@ import manual/cinchdoc (
 )
 import manual/display (instances-for)
 import manual/examples (Test, run, tests)
+import manual/interactive (interactive)
 import manual/interface (Interface, Known, declarations, interface)
 import manual/names (is-file, is-module, is-package, is-picture, is-style, is-version)
 import manual/prose (parsed)
 import manual/scheme (Name, module-of, pieces, short)
 import manual/script (Session)
-import manual/session (Setting, results)
+import manual/session (Ran, Setting, results)
 import manual/transcript (Step, examples-in)
 
 export Reading (..), read, seen-from, style-places
@@ -58,6 +59,8 @@ data Reading = {
   tools: String,
   -- | Whether to run the examples in comments and guides.
   examples: Bool,
+  -- | Whether to compile them for a browser too, so that a reader can change the values in them.
+  interactive: Bool,
   -- | The address of the files of the package on the web, if it was passed as an option.
   source: Option String,
 }
@@ -79,9 +82,11 @@ read: Reading -> [IO] Checked Package
 read order = do
   folder <- absolute order.folder
   checkout <-? compiler
-  (one, needs) <-? packages-with True folder
-  listed <- (if is-empty one.modules then below-source folder else one.modules)
-  let wrong = \what -> Err [problem (under folder manifest-name) 0 what]
+  (found, needs) <-? packages-with True folder
+  listed <- (if is-empty found.modules then below-source folder else found.modules)
+  let
+    one = project/Package { ..found, modules = listed }
+    wrong = \what -> Err [problem (under folder manifest-name) 0 what]
   _ <-? (case () of
     _ | not (is-package one.name) -> wrong "the name of the package isn't valid. Use a name like \"somebody/something\""
     _ | not (is-version one.version) -> wrong "the version of the package isn't valid. Use a version like \"0.1.0\""
@@ -97,9 +102,9 @@ read order = do
   modules <-? each-module places comments (filter (.exposed) given)
   let folders = nub (filter-map (\(name, place) -> without-end (name <> ".cinchif") place) places)
   borrowed <- borrowed-by checkout folders (map (.name) given) modules
-  examples <- (if order.examples then examples-of order one needs folders given modules guides else [])
+  (examples, programs) <-? (if order.examples then examples-of order one needs folders given modules guides else Ok ([], []))
   linked <- linked-files folder guides given modules
-  gathered order checkout folder one needs given checks.refused borrowed modules guides linked examples styles
+  gathered order checkout folder one needs given checks.refused borrowed modules guides linked examples styles programs
 
 -- | The modules of a package without a list of modules in its manifest.
 below-source: String -> [IO] List Listed
@@ -382,8 +387,8 @@ home-in-library checkout home name = if home /= "data/core" then home
 
 -- The rest of the package
 
-gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> (guides: List (String, Bytes)) -> (linked: List String) -> List Example -> (styles: List (String, Bytes)) -> [IO] Checked Package
-gathered order checkout folder one needs given refused borrowed modules guides linked examples styles = do
+gathered: Reading -> (checkout: String) -> String -> project/Package -> List project/Package -> List Given -> (refused: List (String, String)) -> List Loan -> List Module -> (guides: List (String, Bytes)) -> (linked: List String) -> List Example -> (styles: List (String, Bytes)) -> (programs: List (String, Bytes)) -> [IO] Checked Package
+gathered order checkout folder one needs given refused borrowed modules guides linked examples styles programs = do
   known-source <- (if is-some order.source then None else source-of folder)
   here <- git-says folder ["rev-parse", "HEAD", "--show-prefix"]
   library <- packages (checkout <> "/packages/stdlib")
@@ -405,13 +410,14 @@ gathered order checkout folder one needs given refused borrowed modules guides l
       , others = map (\other -> Other
           { name = other.name, version = other.version
           , modules = filter-map (\entry -> if entry.exposed then Some entry.name else None) other.modules }) others
-      , borrowed, examples, styles = map (\(name, _) -> name) styles }
+      , borrowed, examples, styles = map (\(name, _) -> name) styles, programs = map (\(name, _) -> name) programs }
   written <- write-all order.into (concat
     [[File "/package.json" (string/to-bytes (package-json about))]
     , map (\entry -> File ("/modules/" <> entry.name <> ".cinchdoc") (string/to-bytes (cinchdoc-json entry))) modules
     , map (\entry -> File ("/sources/" <> entry.name <> ".cinch") (string/to-bytes entry.words)) given
     , map (\(name, content) -> File ("/guides/" <> link-to name) content) guides
     , map (\(name, content) -> File ("/styles/" <> link-to name) content) styles
+    , map (\(name, content) -> File (string/concat-all ["/programs/", link-to name, ".wasm.gz"]) content) programs
     ])
   map (\_ -> about) written
 
@@ -596,8 +602,9 @@ imported-in line = do
   code <-? after "> " line
   if elem (scan/string-strip (before "> " line)) ["", "--", "-- |"] then head (imports-of code) else None
 
--- | Run the examples in the comments of public modules and in the guides.
-examples-of: Reading -> (about: project/Package) -> (needs: List project/Package) -> (folders: List String) -> List Given -> List Module -> List (String, Bytes) -> [IO] List Example
+-- | Run the examples in the comments of public modules and in the guides. The second result contains
+-- the programs for a browser.
+examples-of: Reading -> (about: project/Package) -> (needs: List project/Package) -> (folders: List String) -> List Given -> List Module -> List (String, Bytes) -> [IO] Checked (List Example, List (String, Bytes))
 examples-of order about needs folders given modules guides = do
   found <- each in-passage (once (filter (\one -> any (\sign -> scan/string-contains sign one.words) ["> ", "cinch test"])
     (append (concat-map (comments-in given (map (.name) modules)) modules) (filter-map guide-in guides))) [])
@@ -605,18 +612,26 @@ examples-of order about needs folders given modules guides = do
     sessions = filter (\one -> not (is-empty one.steps)) (map (\(one, _) -> one) found)
     work = under order.work "examples"
     packages = about : needs
-  tools <- each (\name -> do
-    source <- files/read-text (under order.tools name)
-    (name, maybe "" identity source)) ["values.cinch", "runner.cinch"]
+  tools <- each (\(name, file) -> do
+    source <- files/read-text (under order.tools file)
+    (name, maybe "" identity source)) support-files
   instances <- (if is-empty sessions then [] else instances-for (\name -> opened folders packages name) (nub (concat-map imported sessions)))
   itself <- project/framework
-  shown <- results (Setting
-    { packages, work, tools, instances
-    , linked = any (\one -> Some one.folder == map (\(folder, _) -> folder) itself) packages }) sessions
+  let setting = Setting
+        { packages, work, tools, instances
+        , linked = any (\one -> Some one.folder == map (\(folder, _) -> folder) itself) packages }
+  ran <- results setting sessions
+  (shown, programs) <-? (if order.interactive then interactive setting (under order.tools "interactive.mjs") ran else Ok (ran, []))
   others <- each (\(session, test) -> do
     done <- run about.folder (under work "test") session.owner test
     Example { ..done, at = session.at, line = None }) (concat-map (\(one, found) -> map (\test -> (one, test)) found) found)
-  append shown others
+  Ok (append (map (\(_, one) -> one) shown.examples) others, programs)
+
+-- | The modules that are included in the program with the examples, with their files.
+support-files: List (String, String)
+support-files =
+  [("values.cinch", "values.cinch"), ("runner.cinch", "runner.cinch"), ("html.cinch", "html.cinch"), ("browser.cinch", "browser.cinch")
+  , ("indented.cinch", "../src/manual/indented.cinch")]
 
 -- | The interface of a module, and its source code if it's in one of these packages.
 opened: (folders: List String) -> List project/Package -> (name: String) -> [IO] Option (Interface, String)

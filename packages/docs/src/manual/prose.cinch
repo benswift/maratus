@@ -3,8 +3,10 @@
 import algebra/semigroup
 import data/hash-map as table
 import data/list (concat, length-nat)
+import data/nat as nat
 import data/string as string
 import text/scan as scan
+import text/show (nat-to-string)
 
 import maratus/addresses (is-relative)
 import maratus/html
@@ -24,6 +26,7 @@ import maratus/words (
   after, before, pieces, replace, split, whole-number, without-end, without-start
 )
 
+import manual/cinchdoc (View)
 import manual/code (named-cinch, with-cinch)
 import manual/examples (Ends, Fails, test)
 import manual/indented (indented)
@@ -31,7 +34,7 @@ import manual/places (Places, place)
 import manual/transcript (Step, examples-in)
 
 export Scope (..), Lead (..), Said (..), nothing, said, parsed, prepared, coloured, with-sources,
-  as-written, lost-in, brief-in, sentence-in, first-sentence, all-words
+  has-programs, as-written, lost-in, brief-in, sentence-in, first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
 data Scope = {
@@ -44,10 +47,13 @@ data Scope = {
   taken: List String,
   -- | The target of a link that is relative to this file.
   leads: String -> Lead,
-  -- | The results in this text that are displayed as in a browser, by the code of the example.
-  views: table/HashMap String String,
+  -- | The examples in this text that aren't only displayed as text, by their code.
+  views: table/HashMap String View,
   -- | The addresses of the stylesheets for these results, relative to the page.
   styles: List String,
+  -- | The names of the programs for changing the values in examples, with their addresses relative
+  -- to the page.
+  programs: List (String, String),
 }
 
 -- | What a link leads to.
@@ -190,7 +196,7 @@ data Below
 
 below: Scope -> Step -> Below
 below scope step = if step.result /= "" then Words step.result
-  else maybe Nothing-below Seen (table/lookup-str step.input scope.views)
+  else maybe Nothing-below Seen (maybe None (\view -> view.html) (table/lookup-str step.input scope.views))
 
 -- | Examples in the notation of `manual/transcript` are displayed without the `>`, and with the
 -- results below the code.
@@ -198,14 +204,48 @@ with-results: Scope -> Node -> List Node
 with-results scope node =
   let
     block = \inner -> Node { line = node.line, block = inner }
-    result = \inner -> [block (Wrapped (\found -> html!{<div class="result" role="group" aria-label="Result">{found}</div>}) [inner])]
-    shown = \one -> case one of
+    result = \change inner -> [block (Wrapped (result-html change) [inner])]
+    shown = \change one -> case one of
       Nothing-below -> []
-      Words words -> result (block (Code (if scan/string-starts-with "<" words then "html" else "cinch") words))
-      Seen html -> result (block (Wrapped (\source -> html!{{frame scope html}<details><summary>HTML</summary>{source}</details>}) [block (Code "html" (indented html))]))
+      Words words -> result change (block (Code (if scan/string-starts-with "<" words then "html" else "cinch") words))
+      Seen html -> result change (block (Wrapped (\source -> html!{{frame scope html}<details><summary>HTML</summary>{source}</details>}) [block (Code "html" (indented html))]))
   in case maybe [] (\found -> by-result (map (\step -> (step, below scope step)) found) []) (examples-in False node.block) of
     [] -> [node]
-    found -> [block (Wrapped example-html (concat-map (\(code, one) -> block (Code "cinch" code) : shown one) found))]
+    found -> [block (Wrapped example-html (concat-map (\(steps, one) ->
+      let code = joined steps
+      in block (Code "cinch" code) : shown (maybe None (change-in scope code) (last steps)) one) found))]
+
+-- | The information about an example that a reader can change, which is used by the script of the
+-- manual.
+data Change = {
+  -- | The address of the program.
+  program: String,
+  -- | The number of the example in the program.
+  number: Nat,
+  -- | The kinds of the values and their positions in the code, in bytes, such as `text:6-9`.
+  values: String,
+}
+
+-- | The code consists of some definitions and the input of this step.
+change-in: Scope -> (code: String) -> Step -> Option Change
+change-in scope code step = do
+  view <-? table/lookup-str step.input scope.views
+  changes <-? view.changes
+  program <-? lookup changes.program scope.programs
+  before <-? nat/checked-sub (string/byte-length code) (string/byte-length step.input)
+  Some (Change
+    { program, number = changes.number
+    , values = scan/join " " (map (\one -> string/concat-all
+        [one.kind, ":", nat-to-string (before + one.start), "-", nat-to-string (before + one.stop)]) changes.values) })
+
+result-html: Option Change -> Html -> Html
+result-html change inner = html!{
+  <div class="result" role="group" aria-label="Result" data-program={map (.program) change} data-example={map (\one -> nat-to-string one.number) change} data-values={map (.values) change}>{inner}</div>
+}
+
+-- | Whether there is an example with a `Change` in this part of a page. In a text, `<` is escaped.
+has-programs: Html -> Bool
+has-programs content = scan/string-contains "<div class=\"result\" role=\"group\" aria-label=\"Result\" data-program=" (html-string content)
 
 -- | The Markdown version contains the examples as they are. If a result is displayed as in a browser
 -- on the HTML page, its source is added here.
@@ -232,13 +272,15 @@ transcript scope step =
 
 -- | A frame with some HTML, which isn't trusted. Because of `sandbox`, there are no scripts in it,
 -- and forms can't be sent. Links can't be followed either, because all of them are for a new window.
--- The script of the manual can only adjust the height of the frame with `allow-same-origin`.
+-- Images from other sites aren't loaded, because the address of one could contain what a reader has
+-- written in a field. The script of the manual can only change the frame with `allow-same-origin`.
 frame: Scope -> (html: String) -> Html
 frame scope html =
   let
     start = scan/string-downcase-ascii (string/slice (scan/string-lstrip html) 0 9)
     is-page = start == "<!doctype" || scan/string-starts-with "<html" start
     above = html-string html!{
+      <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:">
       <meta name="color-scheme" content="light dark">
       <base target="_blank">
       @for one in {scope.styles} {<link rel="stylesheet" href={one}>}
@@ -252,12 +294,12 @@ frame scope html =
 example-html: Html -> Html
 example-html inner = html!{<div class="example">{html-raw (replace "<pre tabindex=\"0\">" "<pre>" (html-string inner))}</div>}
 
--- | The code up to each result, and the result.
-by-result: List (Step, Below) -> (held: List Step) -> List (String, Below)
+-- | The steps up to each result, and the result.
+by-result: List (Step, Below) -> (held: List Step) -> List (List Step, Below)
 by-result found held = case found of
-  [] -> if is-empty held then [] else [(joined (reverse held), Nothing-below)]
+  [] -> if is-empty held then [] else [(reverse held, Nothing-below)]
   (one, Nothing-below) : rest -> by-result rest (one : held)
-  (one, result) : rest -> (joined (reverse (one : held)), result) : by-result rest []
+  (one, result) : rest -> (reverse (one : held), result) : by-result rest []
 
 -- | The inputs, with an empty line before each one that isn't an import or the definition for the
 -- type above it.

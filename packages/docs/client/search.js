@@ -193,7 +193,7 @@ if (navigator.clipboard && matchMedia("(any-hover: hover)").matches) {
     const button = made("button", { type: "button", class: "copy" }, "Copy");
     let reset;
     button.addEventListener("click", async () => {
-      const text = parts.map((part) => part.textContent.trimEnd()).join("\n\n");
+      const text = parts.map(codeIn).join("\n\n");
       button.textContent = status.textContent = await navigator.clipboard.writeText(text).then(() => "Copied", () => "Not copied");
       clearTimeout(reset);
       reset = setTimeout(() => { button.textContent = "Copy"; status.textContent = ""; }, 2000);

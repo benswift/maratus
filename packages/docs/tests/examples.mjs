@@ -82,9 +82,9 @@ same("with an option, no examples are run", [JSON.parse(without.said).examples, 
 
 // HTML
 
-same("HTML doesn't need a result below the example", [markup.status, JSON.parse(text("markup/manual.json")).examples], [0, { passed: 9, failed: [
+same("HTML doesn't need a result below the example", [markup.status, JSON.parse(text("markup/manual.json")).examples], [0, { passed: 10, failed: [
   { at: "markup", line: 17, owner: "markup.note", name: "", why: 'the result is different\n\n> note "two"\n<p class="note">two</p>' },
-  { at: "markup", line: 26, owner: "markup.note", name: "", why: 'there\'s no result below this example\n\n> Some (note "c")\nSome (<p class="note">c</p>)' },
+  { at: "markup", line: 28, owner: "markup.note", name: "", why: 'there\'s no result below this example\n\n> Some (note "c")\nSome (<p class="note">c</p>)' },
 ] }]);
 const [parts, start] = ["markup/modules/markup.html", "markup/index.html"].map((name) => ({ name, frames: [...text(name).matchAll(/<iframe ([^>]*)><\/iframe>/g)].map(([, one]) =>
   Object.fromEntries([...one.matchAll(/([a-z]+)="([^"]*)"/g)].map(([, name, value]) => [name, plain(value.replaceAll("<", "&lt;"))]))) }));

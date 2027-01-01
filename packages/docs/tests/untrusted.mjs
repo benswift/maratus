@@ -55,11 +55,21 @@ async function otherFiles() {
   data("wrong-styles", { styles: wrong });
   const named = await pages("wrong-styles", "--out", "wrong-styles-out");
   check("a path that isn't one of a stylesheet in the package is an error", named.status === 1 && named.said.split("isn't a valid name for a stylesheet").length === wrong.length + 1 && !existsSync(join(folder, "wrong-styles-out")), named.said);
+  const example = (owner) => ({ owner, at: owner, passed: true, view: { input: "two 2", changes: { program: owner, number: 1, values: [{ kind: "natural", start: 4, stop: 5 }] } } });
+  data("programs", { programs: ["README.md", "large", "gone"], examples: ["README.md", "large", "gone"].map(example) },
+    { "guides/README.md": "# Plain\n\n```cinch\n> two 2\n4\n```\n", "programs/README.md.wasm.gz": "a program", "programs/large.wasm.gz": Buffer.alloc(4_000_001), "programs/other.wasm.gz": "another one" });
+  const run = await pages("programs", "--out", "programs-out");
+  same("programs are published as scripts, without the large ones and those that aren't in the list", [run.status, files("programs-out").filter((name) => name.startsWith("programs/")), text("programs-out/programs/README.md.js")],
+    [0, ["programs/README.md.js"], `manualProgram("${Buffer.from("a program").toString("base64")}");\n`]);
+  const others = ["../secret", "/etc/one", "a b\u0000"];
+  data("wrong-programs", { programs: others });
+  const asked = await pages("wrong-programs", "--out", "wrong-programs-out");
+  check("a program can't have a path outside of the package either", asked.status === 1 && asked.said.split("isn't a valid name for a program").length === others.length + 1 && !existsSync(join(folder, "wrong-programs-out")), asked.said);
   same("and there are no links to the others", [...text("files-out/index.html").matchAll(/href="(files[^"]*)"/g)].map(([, to]) => to), ["files/picture.png"]);
 
   put("secret.txt", "a secret of this computer");
   put("private/key.png", "a secret of this computer");
-  const links = { "guides/one.png": "../../secret.txt", "guides/folder": join(folder, "private"), "guides/two.md": join(folder, "secret.txt"), "sources/plain.cinch": "../../secret.txt", "modules/plain.cinchdoc": "../../secret.txt", "guides/round": "." };
+  const links = { "guides/one.png": "../../secret.txt", "guides/folder": join(folder, "private"), "guides/two.md": join(folder, "secret.txt"), "sources/plain.cinch": "../../secret.txt", "modules/plain.cinchdoc": "../../secret.txt", "programs/plain.wasm.gz": "../../secret.txt", "guides/round": "." };
   const results = await Promise.all(Object.entries(links).map(async ([name, target], at) => {
     data(`link-${at}`, { guides: ["README.md", "two.md"], modules: [{ name: "plain", file: "src/plain.cinch", problem: "none" }] });
     mkdirSync(dirname(join(folder, `link-${at}`, name)), { recursive: true });
@@ -154,6 +164,7 @@ async function texts() {
     "many pieces of code in a paragraph": [{ "guides/README.md": "`a` ".repeat(12_000) }, 0],
     "HTML with thousands of levels, and an open tag and comment": [withHtml(`${"<div>".repeat(20_000)}${"<p title='".repeat(10_000)}${"<!--".repeat(10_000)}`), 0],
     "HTML with thousands of `<` that don't start a tag": [withHtml("a < ".repeat(40_000)), 0],
+    "the same program many times": [{ "programs/README.md.wasm.gz": Buffer.alloc(1_000_000), "package.json": JSON.stringify({ name: "test/plain", version: "1.0.0", guides: ["README.md"], programs: Array(20_000).fill("README.md") }) }, 0],
     "many references to a long text": [{ "package.json": `{"name": "test/plain", "version": "1.0.0", "files": [&a "${"x".repeat(300_000)}"${", *a".repeat(100_000)}]}` }, 1],
   };
   await Promise.all(Object.entries(costly).map(async ([what, [others, status]], at) => {

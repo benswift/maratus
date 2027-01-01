@@ -219,8 +219,38 @@ These rules apply to HTML:
   is displayed as a part of a page
 - a dialog, a menu with `popover` and a `<details>` element can be opened, but
   scripts, forms and links have no effect
-- images and fonts of the package aren't included
+- images and fonts of the package aren't included, and images from other sites
+  aren't loaded
 - if there's a result in the comment, it's compared and displayed as text
+
+## Trying other values
+
+In the generated manual, readers can change the strings and numbers in an
+example, such as the number of guests, and the new result is displayed below it.
+You don't have to add anything to the comments for this. The examples of each
+page are also compiled to WebAssembly, and run in the browser.
+
+Only the values in the expression above a result can be changed. Those in a
+definition or a pattern can't, and these examples always stay the same:
+
+- those of a module that uses files, processes or a C library, because these
+  aren't available in a browser. This also applies to the modules that it
+  imports, and in a guide, to all modules that are imported in its examples
+- those in which a value has to meet a condition, for example that it isn't zero,
+  or that it's a month from 1 to 12
+- those with more than 100 strings and numbers
+- those with a different result in a browser, or without one after a second
+
+If a reader writes a value with which an example runs for more than two seconds,
+it's stopped. There is also a limit of 32 MB for its memory.
+
+Compiling the programs takes a few seconds for each page, so this step is left
+out with `maratus docs dev`. To try it, generate the complete manual, and open
+`build/docs/index.html` in a browser:
+
+```sh
+maratus docs
+```
 
 ## Reading the manual
 

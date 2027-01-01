@@ -19,7 +19,7 @@ import maratus/yaml (Fields, Items, Words)
 import maratus/yaml as yaml
 
 export Package (..), Listing (..), Source (..), Other (..), Loan (..), Example (..), View (..),
-  package, package-json
+  Changes (..), Slot (..), package, package-json
 export Module (..), Declaration (..), Kind (..), kinds, is-instance, Member (..), Role (..),
   Parameter (..), Fixity (..), Remark (..), cinchdoc, cinchdoc-json
 export Doc (..), Tag (..), doc, remark, known-line, object, array, counted, line-json, from-json
@@ -43,6 +43,9 @@ data Package = {
   examples: List Example,
   -- | The paths of the stylesheets for the HTML in the results of examples.
   styles: List String,
+  -- | The names of the programs for a browser with examples that a reader can change: the name of a
+  -- module, or the path of a guide.
+  programs: List String,
 }
 
 -- | A module, with the error message from the compiler if it isn't valid.
@@ -83,9 +86,26 @@ data Example = {
   view: Option View,
 }
 
--- | The code of an example without a result in the text, and the HTML that is its result. It's
--- displayed as in a browser.
-data View = { input: String, html: String }
+-- | The code of an example that isn't only displayed as text.
+data View = {
+  input: String,
+  -- | The HTML that is its result, if there's no result in the text. It's displayed as in a browser.
+  html: Option String,
+  changes: Option Changes,
+}
+
+-- | How an example is run in a browser after a reader has changed some of the values in it.
+data Changes = {
+  -- | The name of the program, which is one of `Package.programs`.
+  program: String,
+  -- | The number of the example in this program.
+  number: Nat,
+  values: List Slot,
+}
+
+-- | The position of a string or a number in the code of an example, in bytes, and its kind: `text`,
+-- `natural`, `whole` or `decimal`.
+data Slot = { start: Nat, stop: Nat, kind: String }
 
 data Module = {
   name: String,
@@ -185,8 +205,17 @@ package = Package
   <*> or-else [] "others" (list (Other <$> required "name" text <*> or-else "" "version" text <*> or-else [] "modules" (list text)))
   <*> or-else [] "borrowed" (list (Loan <$> required "id" text <*> or-else Data-type "kind" kind <*> required "module" text <*> or-else False "prelude" flag))
   <*> or-else [] "examples" (list (Example <$> required "owner" text <*> or-else "" "at" text <*> known-line <*> or-else "" "name" text <*> or-else False "passed" flag <*> or-else "" "said" text
-      <*> optional "view" (View <$> required "input" text <*> required "html" text)))
+      <*> optional "view" view))
   <*> or-else [] "styles" (list text)
+  <*> or-else [] "programs" (list text)
+
+view: Decoder View
+view = View
+  <$> required "input" text
+  <*> optional "html" text
+  <*> optional "changes" (Changes <$> required "program" text <*> required "number" whole
+      <*> required "values" (list (Slot <$> required "start" whole <*> required "stop" whole
+        <*> required "kind" (one-of (map (\one -> (one, one)) ["text", "natural", "whole", "decimal"])))))
 
 listing: Decoder Listing
 listing = Listing
@@ -334,9 +363,19 @@ package-json one = json/print (object
   , ("examples", array (\example -> object
       [("owner", JStr example.owner), ("at", JStr example.at), ("line", line-json example.line), ("name", JStr example.name)
       , ("passed", JBool example.passed), ("said", JStr example.said)
-      , ("view", maybe-json (\view -> object [("input", JStr view.input), ("html", JStr view.html)]) example.view)]) one.examples)
+      , ("view", maybe-json view-json example.view)]) one.examples)
   , ("styles", array JStr one.styles)
+  , ("programs", array JStr one.programs)
   ])
+
+view-json: View -> Json
+view-json one = object
+  [("input", JStr one.input), ("html", maybe-json JStr one.html)
+  , ("changes", maybe-json (\changes -> object
+      [("program", JStr changes.program), ("number", counted changes.number)
+      , ("values", array (\value -> object [("start", counted value.start), ("stop", counted value.stop), ("kind", JStr value.kind)]) changes.values)
+      ]) one.changes)
+  ]
 
 cinchdoc-json: Module -> String
 cinchdoc-json one = json/print (object

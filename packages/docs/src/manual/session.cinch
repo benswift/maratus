@@ -15,7 +15,7 @@ import maratus/files as files
 import maratus/problem (Checked, Problem, describe)
 import maratus/process as process
 import maratus/project (Package)
-import maratus/words (natural-number, replace, split)
+import maratus/words (natural-number, split)
 
 import manual/cinchdoc (Example, View)
 import manual/code (is-declaration)
@@ -28,7 +28,7 @@ import manual/script (
 )
 import manual/transcript (same)
 
-export Setting (..), results
+export Setting (..), Ran (..), Found (..), results
 
 data Setting = {
   -- | The package with all of its dependencies.
@@ -51,21 +51,45 @@ data Wrong = { why: String, output: String }
 -- | The result of an example as text, and whether it's HTML.
 data Found = { text: String, is-html: Bool }
 
+-- | The results of all examples.
+data Ran = {
+  -- | The examples, each with its number in the program.
+  examples: List (Nat, Example),
+  -- | The modules in the program, without the examples that fail and without everything that
+  -- contains an error.
+  scripts: List Script,
+  -- | The actual results of the examples that pass.
+  found: List (Nat, Found),
+}
+
 -- | Run all examples.
-results: Setting -> List Session -> [IO] List Example
-results setting sessions = if is-empty sessions then [] else do
+results: Setting -> List Session -> [IO] Ran
+results setting sessions = if is-empty sessions then Ran { examples = [], scripts = [], found = [] } else do
   found <- each (\(number, session) -> script number session) (indexed sessions)
   scripts <- each (\one -> do
     instances <- instances-in (map (\part -> (part.number, part.step.input)) (filter (\part -> part.kind == Definition) one.parts))
     Script { ..one, instances }) (with-numbers 1 found)
   ran <- outcomes setting scripts
   case ran of
-    Ok known -> concat-map (\one -> filter-map (example one.session known) one.parts) scripts
-    Err problems -> [Example
-      { owner = "", at = "", line = None, name = "", passed = False, view = None
-      , said = "the examples can't be compiled\n\n" <> scan/join "\n" (map describe problems) }]
+    Ok (program, known) ->
+      let
+        examples = concat-map (\one -> filter-map (example one.session known) one.parts) scripts
+        passed = filter-map (\(number, one) -> if one.passed then Some number else None) examples
+        is-right = \part -> part.kind /= Expression || elem part.number passed
+      in Ran
+        { examples
+        , scripts = map (\one -> Script
+            { ..one, parts = filter is-right (parts-left program.failed one)
+            , instances = filter (\(number, _) -> not (elem number program.hidden)) one.instances }) scripts
+        , found = filter-map (\(number, outcome) -> if elem number passed then map (\one -> (number, one)) (to-option outcome) else None) known }
+    Err problems -> Ran
+      { examples = [(0, Example
+          { owner = "", at = "", line = None, name = "", passed = False, view = None
+          , said = "the examples can't be compiled\n\n" <> scan/join "\n" (map describe problems) })]
+      , scripts = [], found = [] }
 
-outcomes: Setting -> List Script -> [IO] Checked (List Outcome)
+-- | The program without everything that contains an error, and the outcomes.
+outcomes: Setting -> List Script -> [IO] Checked (Program, List Outcome)
 outcomes setting scripts = do
   let groups = map (\(at, scripts) -> Group { name = "manual-examples/g" <> nat-to-string at, support, scripts }) (indexed (in-groups scripts))
   program <-? compiled setting setting.instances (Program { files = [], groups, failed = [], hidden = [] })
@@ -73,22 +97,22 @@ outcomes setting scripts = do
     numbers = concat-map (\one -> map (\part -> part.number) (filter (\part -> part.kind == Expression) (parts-left program.failed one))) scripts
     failed = map (\(number, why) -> (number, Err (Wrong { why, output = "" }))) program.failed
   found <- run (under setting.work "examples") (under setting.work "log") numbers []
-  Ok (append failed found)
+  Ok (program, append failed found)
 
 -- | There is no outcome for an import or a definition without an error, and for all examples below
 -- one with an error. Below the reason for a failure is the example with its actual result, which can
 -- be copied to the comment. This isn't necessary for HTML.
-example: Session -> List Outcome -> Part -> Option Example
+example: Session -> List Outcome -> Part -> Option (Nat, Example)
 example session known part =
   let
-    outcome = \passed said view -> Some (Example { owner = session.owner, at = session.at, line = Some part.line, name = "", passed, said, view })
+    outcome = \passed said view -> Some (part.number, Example { owner = session.owner, at = session.at, line = Some part.line, name = "", passed, said, view })
     wrong = \why below -> outcome False (string/concat-all
       [why, "\n\n> ", scan/join "\n> " (split "\n" part.step.input), if below == "" then "" else "\n" <> below]) None
   in case lookup part.number known of
     None -> None
     Some (Err one) -> wrong one.why one.output
     Some (Ok result) | same result.text part.step.result -> outcome True "" None
-    Some (Ok result) | part.step.result == "" && result.is-html -> outcome True "" (Some (View { input = part.step.input, html = result.text }))
+    Some (Ok result) | part.step.result == "" && result.is-html -> outcome True "" (Some (View { input = part.step.input, html = Some result.text, changes = None }))
     Some (Ok result) | part.step.result == "" -> wrong "there's no result below this example" result.text
     Some (Ok result) -> wrong "the result is different" result.text
 
@@ -98,7 +122,7 @@ script: (number: Nat) -> Session -> [IO] Script
 script number session = do
   parts <- each (\(line, step) -> do
     kind <- kind-of step.input
-    Part { number = 0, line, kind, step }) session.steps
+    Part { number = 0, line, kind, step, literals = [] }) session.steps
   Script { number, session, parts, instances = [] }
 
 kind-of: (input: String) -> [IO] Kind
@@ -217,9 +241,17 @@ printed said =
         _ -> None) pieces
     )
 
--- | The result of an example that may also have printed something. HTML has a mark at the start,
--- which is removed here. If it's part of another value, such as a list, it's only text.
+-- | The result of an example that may also have printed something. HTML is marked by
+-- `tools/html.cinch`. If it's part of another value, such as a list, it's only text.
 found-in: (output: String) -> (result: String) -> Found
-found-in output result = Found
-  { text = if result == "()" && output /= "" then output else output <> replace "\u{1d}" "" result
-  , is-html = output == "" && scan/string-starts-with "\u{1d}" result }
+found-in output result =
+  let plain = scan/join "" (without-sources (split "\u{1d}" result))
+  in Found
+    { text = if result == "()" && output /= "" then output else output <> plain
+    , is-html = output == "" && scan/string-starts-with "\u{1d}" result }
+
+-- | The text before some HTML, the HTML, its source, the text after it, and so on.
+without-sources: (parts: List String) -> List String
+without-sources parts = case parts of
+  before : html : _ : rest -> before : html : without-sources rest
+  _ -> parts

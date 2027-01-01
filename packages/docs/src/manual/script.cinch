@@ -1,5 +1,8 @@
 -- The modules that are generated from the examples of a package. There is one for each comment or
 -- guide, so that the names in one of them have no effect on the others.
+--
+-- They are generated twice: for checking the results (`manual/session`), and for a browser, in which
+-- a reader can change the strings and numbers in them (`manual/interactive`).
 import algebra/semigroup
 import data/list (concat, indexed, nub)
 import data/string as string
@@ -10,7 +13,7 @@ import maratus/words (split)
 
 import manual/transcript (Step)
 
-export Session (..), Support (..), Script (..), Part (..), Kind (..), Failure
+export Session (..), Support (..), Script (..), Part (..), Kind (..), Literal (..), Failure
 export Origin (..), module-for, parts-left, source, calling, main-calling
 
 -- | The examples in one comment or guide.
@@ -33,7 +36,8 @@ data Support = {
   folder: String,
   -- | The name of the module with the instances for displaying results.
   types: String,
-  -- | The name of the module with the function that runs an example.
+  -- | The name of the module with the function that runs an example. It's `tools/runner.cinch` or
+  -- `tools/browser.cinch`.
   runner: String,
 }
 
@@ -47,13 +51,23 @@ data Script = {
 }
 
 -- | An input with its number in the program.
-data Part = { number: Nat, line: Nat, kind: Kind, step: Step }
+data Part = {
+  number: Nat,
+  line: Nat,
+  kind: Kind,
+  step: Step,
+  -- | The strings and numbers that are replaced by names in the input.
+  literals: List Literal,
+}
 
 data Kind
   | Import
   | Definition
   | Expression
   deriving (Eq)
+
+-- | A string or a number in the code of an example, with its position in bytes.
+data Literal = { start: Nat, stop: Nat, code: String }
 
 -- | The number of an input with an error, and the message.
 type Failure = (Nat, String)
@@ -93,9 +107,13 @@ source support failed hidden one =
         filter (\other -> other /= "import " <> home && not (elem (scan/string-words other) imported)) ["import " <> from, line]
       _ -> []) one.session.syntaxes)
     call = \part -> concat
-      [[(Input part.number, string/concat-all ["  manual-runner/example manual-asked ", nat-to-string part.number, " (\\_ -> manual-values/shown ("])]
-      , code "    " part
-      , [(Input part.number, "    ))")]
+      [[(Input part.number, string/concat-all ["  manual-runner/example manual-asked ", nat-to-string part.number, " (\\_ -> do"])]
+      -- The type of each of these names is that of its position in the code.
+      , map (\(at, literal) -> (Input part.number, string/concat-all
+          ["    manual-v", nat-to-string at, " <- manual-runner/given ", nat-to-string at, " ", literal.code, " manual-asked"])) (indexed part.literals)
+      , [(Input part.number, "    manual-values/shown (")]
+      , map (\line -> (Input part.number, "      " <> line)) (split "\n" (with-names part.step.input 0 0 part.literals))
+      , [(Input part.number, "      ))")]
       ]
   in concat
     [frame ["-- The examples of " <> one.session.owner, string/concat-all ["import ", support.types, " as manual-types"]
@@ -110,6 +128,14 @@ source support failed hidden one =
     , concat-map call (of-kind Expression)
     , frame ["  ()"]
     ]
+
+-- | The code after a position, with names in place of the strings and numbers. The first one has
+-- this number.
+with-names: (code: String) -> (from: Nat) -> (number: Nat) -> List Literal -> String
+with-names code from number literals = case literals of
+  [] -> string/slice-bytes code from (string/byte-length code)
+  one : rest -> string/concat-all
+    [string/slice-bytes code from one.start, "manual-v", nat-to-string number, with-names code one.stop (number + 1) rest]
 
 frame: List String -> List (Origin, String)
 frame lines = map (\line -> (Frame, line)) lines

@@ -1,22 +1,22 @@
--- A module of the program in which the examples of a package are run: displaying values as they are
+-- A module of the programs in which the examples of a package are run: displaying values as they are
 -- written in Cinch. `manual/display` generates the instances for the types of the package.
 import algebra/semigroup
 import data/bytes as bytes
 import data/char as char
 import data/list (length-nat)
-import data/machine (f64-to-decimal)
+import data/machine (f64-to-decimal, u8-to-nat)
 import data/nat as nat
 import data/string as string
 import text/scan as scan
 import text/show (Show, show)
 
-export Shown, shown, as-html, applied, record, listed, optional, either, paired, whole
+export Shown, shown, applied, record, listed, optional, either, paired, whole
 
 signature Shown a
   shown: a -> String
 
 instance Shown String
-  shown text = "\"" <> string/concat-all (map (\one -> escaped '"' one) (string/unpack text)) <> "\""
+  shown text = "\"" <> string/concat-all (reverse (escapes text (string/byte-length text) 0 0 [])) <> "\""
 
 instance Shown Char
   shown one = "'" <> escaped '\'' one <> "'"
@@ -84,9 +84,20 @@ instance Shown_Three a b c: (s: Shown a, t: Shown b, u: Shown c) => Shown (a, b,
 instance Shown_Four a b c d: (s: Shown a, t: Shown b, u: Shown c, v: Shown d) => Shown (a, b, c, d)
   shown (one, two, three, four) = paired [shown one, shown two, shown three, shown four]
 
--- | HTML, with a mark at the start. It can be displayed as in a browser.
-as-html: (html: String) -> String
-as-html html = "\u{1d}" <> html
+-- | The parts of a text in reverse order, with an escape between them if one is needed. `from` is the
+-- start of the part that contains the byte at `at`. All calls are tail calls, because the stack is
+-- small in a browser.
+escapes: String -> (size: Nat) -> (from: Nat) -> (at: Nat) -> (before: List String) -> List String
+escapes text size from at before =
+  if at < size then
+    let one = if at <= 9223372036854775807 then u8-to-nat (string/get-u8-at text (nat/to-i64 at)) else 0
+    in if one < 32 || one == 34 || one == 92 || one == 127 then
+      escapes text size (at + 1) (at + 1) (escape (string/slice-bytes text at (at + 1)) : string/slice-bytes text from at : before)
+    else escapes text size from (at + 1) before
+  else string/slice-bytes text from size : before
+
+escape: String -> String
+escape text = string/concat-all (map (escaped '"' _) (string/unpack text))
 
 escaped: (mark: Char) -> Char -> String
 escaped mark one = case one of
@@ -128,12 +139,17 @@ whole text = foldl (\sum one -> maybe sum (\digit -> 10 * sum + digit) (char/dig
 applied: (name: String) -> (arguments: List String) -> String
 applied name arguments = scan/join " " (name : map in-brackets arguments)
 
--- | The mark in front of some HTML isn't part of its text.
+-- | HTML is between two marks, and followed by its source (`tools/html.cinch`), which isn't part of
+-- the text.
 in-brackets: String -> String
-in-brackets text = case filter (_ /= '\u{1d}') (string/unpack text) of
-  first : _ | elem first ['"', '\'', '(', '['] -> text
-  first : _ | first == '-' || scan/string-contains " " text -> "(" <> text <> ")"
-  _ -> text
+in-brackets text =
+  let words = case scan/string-split-on "\u{1d}" text of
+        "" : html : _ -> html
+        _ -> text
+  in case string/unpack words of
+    first : _ | elem first ['"', '\'', '(', '['] -> text
+    first : _ | first == '-' || scan/string-contains " " words -> "(" <> text <> ")"
+    _ -> text
 
 record: (name: String) -> (fields: List (String, String)) -> String
 record name fields = if is-empty fields then name <> " {}"

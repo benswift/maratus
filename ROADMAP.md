@@ -24,8 +24,8 @@
   database of the application.
 - **Tests without a browser**: stories about what people do, and a search
   through every order of their steps.
-- **Documentation sites** for Cinch packages, and a Vite plugin for compiling
-  Cinch to WebAssembly.
+- **Documentation sites** for Cinch packages, in which readers can change the
+  values in the examples, and a Vite plugin for compiling Cinch to WebAssembly.
 
 ## Next
 
