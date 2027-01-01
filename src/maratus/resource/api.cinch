@@ -1,0 +1,379 @@
+-- A JSON API for the resources of an application, at these addresses: the list at `/api/people`, a
+-- row at `/api/people/12`, the actions, and a description of all of it at `/api/openapi.json`.
+--
+-- Rows are read, and actions are performed, by the same functions as on the pages, with the same
+-- policies and checks. Open pages are also updated after an action.
+--
+-- In a list, a parameter that's unknown or invalid is an error. If it were ignored, there would be
+-- more rows in the response than expected.
+import algebra/semigroup
+import data/bytes as bytes
+import data/int as int
+import data/json (JNull, JNum, JObj, JObjEnd, JStr, Json)
+import data/list (length-nat, nub)
+import data/nat as nat
+import data/result (from-option, map-err)
+import data/string as string
+import effect/stm (STM)
+import text/http (WireRequest, WireResponse)
+import text/http as http
+import text/json as json
+import text/parse (Parsed)
+import text/parse as parse
+import text/scan as scan
+import text/url/query as query
+
+import maratus/data (Db, Failure, Fault, Id, explain, id-from, what-to-say)
+import maratus/failure (
+  Away, Busy, Elsewhere, Forbidden, NotFound, Rejected, is-expected
+)
+import maratus/id (number-of)
+import maratus/json (listed, object)
+import maratus/resource (
+  Action, Adds, Failed, Invalid, Missing, Refused, Removes, Resource, Section, Seen, Stale,
+  Unaccepted, may-ever
+)
+import maratus/resource/acting (Chosen, Trouble, perform)
+import maratus/resource/addresses (with-query)
+import maratus/resource/as-json (filter-text, in-rows, row, text-from, whole-in)
+import maratus/resource/declared (
+  can-narrow, can-sort, connected, gaps-in, inputs-of, prepared, shown-to, without-lists
+)
+import maratus/resource/openapi (Route, actions-in, described, needed-inputs, route-of)
+import maratus/resource/reading (
+  Parts, Search, count, everything, most-links, most-pages, one-with, page-size, page-with
+)
+import maratus/resource/visit (Caller, WithKey, WithoutKey, trouble-text)
+import maratus/serve (Answer, Reply, Telling, texts-in)
+import maratus/terminal (log)
+import maratus/words (before, split, whole-number, without-end, without-start)
+
+export api, Caller (..), only
+
+-- | The answer to a request for the API of these sections. The first part of the address is the name
+-- of the API, such as `api`.
+api: Db r -> Caller r actor -> List (Section actor) -> WireRequest -> [IO, STM] Answer
+api db caller sections request = do
+  answer <- answer-for db caller sections request
+  either Reply identity answer
+
+-- | An API for these resources only. All sections are still required, because rows can refer to the
+-- others, and because their policies apply to calculated fields. A resource can be declared
+-- differently here, for example with fewer actions: `only [section (with-actions [] books)] sections`.
+only: (chosen: List (Section actor)) -> List (Section actor) -> List (Section actor)
+only chosen sections =
+  let hidden = \one -> (case one of
+        Section about -> Section (Resource { ..about, has-pages = False }))
+  in map (\one -> maybe (hidden one) identity (find (\other -> name-of other == name-of one) chosen)) sections
+
+name-of: Section actor -> String
+name-of one = case one of
+  Section about -> about.name
+
+-- The functions below return the response for an error as `Err`.
+
+answer-for: Db r -> Caller r actor -> List (Section actor) -> WireRequest -> [IO, STM] Result WireResponse Answer
+answer-for db caller sections request = do
+  actor <-? caller-of db caller request
+  let
+    (base, place) = case split "/" (http/req-path request) of
+      _ : name : rest -> ("/" <> name, rest)
+      _ -> ("", [])
+  case place of
+    ["openapi.json"] ->
+      if http/req-method request /= "GET" then Err (wrong-method ["GET"])
+        else Ok (Reply (json-response 200 (described ("API of " <> http/req-host request) base (has-key caller) sections actor)))
+    name : rest -> case find (\one -> is-at name one) sections of
+      Some one -> (case one of
+        Section about -> in-section db sections about actor base rest request)
+      None -> Err nothing-there
+    [] -> Err nothing-there
+
+is-at: (name: String) -> Section actor -> Bool
+is-at name one = case one of
+  Section about -> about.has-pages && about.name == name
+
+has-key: Caller r actor -> Bool
+has-key caller = case caller of
+  WithKey _ -> True
+  WithoutKey _ -> False
+
+caller-of: Db r -> Caller r actor -> WireRequest -> [IO, STM] Result WireResponse actor
+caller-of db caller request = case caller of
+  WithoutKey actor -> Ok actor
+  WithKey find-actor -> do
+    found <- find-actor db request
+    known <-? read-ok found
+    let wrong = if is-some (http/req-header request "Authorization") then ("This key isn't valid, or not any more.", "Bearer error=\"invalid_token\"") else ("A key is required, in the header `Authorization: Bearer …`.", "Bearer")
+    case known of
+      Some actor -> Ok actor
+      None -> (let (words, challenge) = wrong in Err (http/resp-with-header (problem 401 words []) "WWW-Authenticate" challenge))
+
+-- | The answer for one resource. `rest` is the part of the address after its name.
+in-section: Db r -> List (Section actor) -> Resource actor t -> actor -> (base: String) -> (rest: List String) -> WireRequest -> [IO, STM] Result WireResponse Answer
+in-section db sections about actor base rest request = do
+  let
+    whole = connected sections about
+    place = case rest of
+      [] -> Some (None, None)
+      [one] -> Some (maybe (None, Some one) (\id -> (Some id, None)) (id-from one))
+      [one, name] -> map (\id -> (Some id, Some name)) (id-from one)
+      _ -> None
+  _ <-? (case gaps-in sections whole of
+    [] -> Ok ()
+    found -> read-ok (Err (Fault (string/join found "; "))))
+  case place of
+    None -> Err nothing-there
+    Some (id, under) ->
+      let
+        here = filter (\doing -> is-here (is-some id) under (route-of doing)) (actions-in whole)
+        reading = if is-none under then ["GET", "HEAD"] else []
+        method = http/req-method request
+        name = base <> "/" <> about.name
+        shown = shown-to actor (without-lists sections about)
+      in case (find (\doing -> (let route = route-of doing in route.method == method)) here, method, id) of
+        (Some doing, _, _) -> acted db whole shown doing actor name id request
+        (_, "GET", None) | is-none under -> listing db shown actor name request
+        (_, "GET", Some known) | is-none under -> do
+          found <- one-with db shown actor (parts shown) known
+          seen <-? read-ok found
+          Ok (Reply (row-response 200 shown seen))
+        _ -> case append reading (map (\doing -> (let route = route-of doing in route.method)) here) of
+          [] -> Err nothing-there
+          methods -> Err (wrong-method methods)
+
+is-here: (on-row: Bool) -> (under: Option String) -> Route -> Bool
+is-here on-row under route = route.on-row == on-row && route.under == under
+
+-- | What is read of each row.
+parts: Resource actor t -> Parts actor t
+parts about = Parts { inputs = in-rows about, actions = [], links = most-links }
+
+-- Lists
+
+listing: Db r -> Resource actor t -> actor -> (address: String) -> WireRequest -> [IO, STM] Result WireResponse Answer
+listing db about actor address request = do
+  pairs <-? query-of request
+  search <-? search-from about pairs
+  counted <- count db about actor search
+  total <-? read-ok counted
+  found <- page-with db about actor (parts about) search
+  rows <-? read-ok found
+  let
+    others = filter (\(name, _) -> name /= "page") pairs
+    next = with-query address (append others [("page", string/from-i64 (wrapping-add-i64 search.page 1))])
+    has-more = wrapping-mul-i64 search.page page-size < total
+  Ok (Reply (json-response 200 (object
+    [("rows", listed (map (\one -> row about one) rows))
+    , ("total", JNum (int/from-i64 total))
+    , ("next", if has-more then JStr next else JNull)
+    ])))
+
+-- | The parameters in the address of a request.
+query-of: WireRequest -> Result WireResponse (List (String, String))
+query-of request =
+  let
+    wrong = Err (problem 400 "The parameters in the address can't be decoded." [])
+    pairs = texts-in (http/req-query request)
+  in case http/req-query request of
+    Err _ -> wrong
+    Ok values -> if length-nat (concat-map (\(_, texts) -> texts) (query/values-pairs values)) == length-nat pairs then Ok pairs else wrong
+
+-- | The search in these parameters.
+search-from: Resource actor r -> List (String, String) -> Result WireResponse Search
+search-from about pairs =
+  let
+    names = map (\(name, _) -> name) pairs
+    twice = filter (\name -> length-nat (filter (\other -> other == name) names) > 1) ["q", "sort", "page"]
+    read = map (\(name, text) -> (name, parameter about name text)) pairs
+    wrong = append (map (\name -> (name, "This can only be there once.")) twice) (filter-map (\(name, found) -> either (\why -> Some (name, why)) (\_ -> None) found) read)
+    changes = filter-map (\(_, found) -> to-option found) read
+  in if is-empty wrong then Ok (foldl (\search change -> change search) everything changes)
+    else Err (problem 400 (string/join (map (\(name, why) -> name <> ": " <> why) wrong) " ") wrong)
+
+-- | What a parameter changes in the search.
+parameter: Resource actor r -> (name: String) -> (text: String) -> Result String (Search -> Search)
+parameter about name text =
+  let filters = filter can-narrow about.inputs
+  in case name of
+    "q" -> Ok (\search -> Search { ..search, words = text })
+    "sort" ->
+      let by = maybe text identity (without-start "-" text)
+      in if can-sort about by then Ok (\search -> Search { ..search, by, falling = by /= text })
+        else Err ("Use one of these, with a minus sign for the descending order: " <> scan/join ", " (filter (\one -> can-sort about one) (map (\one -> one.name) about.inputs)) <> ".")
+    "page" -> case whole-number text of
+      Some page | page >= 1 && page <= most-pages -> Ok (\search -> Search { ..search, page })
+      _ -> Err "Use a whole number from 1 to 1,000,000."
+    _ -> case find (\one -> one.name == name) filters of
+      Some one -> map (\stored -> \search -> Search { ..search, only = append search.only [(name, stored)] }) (filter-text one text)
+      None -> Err ("There's no such parameter. There are " <> scan/join ", " (append (map (\one -> one.name) filters) ["q", "sort"]) <> " and page.")
+
+-- Actions
+
+acted: Db r -> (whole: Resource actor t) -> (shown: Resource actor t) -> Action actor t -> actor -> (address: String) -> Option (Id t) -> WireRequest -> [IO, STM] Result WireResponse Answer
+acted db whole shown doing actor address id request = do
+  _ <-? (if may-ever doing actor then Ok () else Err (refused whole 409 (Trouble { with-row = None, why = Refused })))
+  given <-? body-of request
+  (chosen, when-stale) <-? (case id of
+    None -> Ok ([], 409)
+    Some known -> map (\(version, status) -> ([Chosen { id = known, version }], status)) (version-from request given))
+  texts <-? texts-from whole doing (if is-some id then filter (\(name, _) -> name /= "version") given else given)
+  outcome <- perform db whole doing actor chosen texts
+  done <-? map-err (\trouble -> refused whole when-stale trouble) outcome
+  response <- response-after db shown doing actor address done.ids
+  Ok (Telling done.news response)
+
+-- | The values in a request as strings for the action. For an error in several of them, there are
+-- several messages.
+texts-from: Resource actor r -> Action actor r -> List (String, Json) -> Result WireResponse (List (String, String))
+texts-from about doing given =
+  let
+    asked = inputs-of about doing
+    read = map (\(name, value) -> (name, maybe (Err "This can't be set here.") (\one -> text-from one value) (find (\one -> one.name == name) asked))) given
+    wrong = filter-map (\(name, found) -> either (\why -> Some (name, why)) (\_ -> None) found) read
+    missing = filter (\one -> is-none (lookup one.name given)) (needed-inputs about doing)
+    texts = append (filter-map (\(name, found) -> map (\text -> (name, text)) (to-option found)) read) (map (\one -> (one.name, "")) missing)
+    invalid = case prepared about doing texts of
+      Err (Invalid found) -> filter (\(name, _) -> is-none (lookup name wrong)) found
+      _ -> []
+  in case append wrong invalid of
+    [] -> Ok texts
+    all -> Err (refused about 409 (Trouble { with-row = None, why = Invalid all }))
+
+-- | The row after the action, or an empty response if it was deleted, or if this person can't see it.
+response-after: Db r -> Resource actor t -> Action actor t -> actor -> (address: String) -> List (Id t) -> [IO, STM] WireResponse
+response-after db about doing actor address ids = case ids of
+  id : _ | doing.does /= Removes -> do
+    after <- one-with db about actor (parts about) id
+    case after of
+      Ok seen | doing.does == Adds -> http/resp-with-header (row-response 201 about seen) "Location" (address <> "/" <> string/from-i64 (number-of id))
+      Ok seen -> row-response 200 about seen
+      Err why -> do
+        logged why
+        nothing-to-show
+  _ -> nothing-to-show
+
+nothing-to-show: WireResponse
+nothing-to-show = http/resp-with-header (http/response-new 204 http/header-empty (bytes/new 0)) "Cache-Control" "no-store"
+
+-- Requests
+
+-- | The maximum size of a body, in bytes.
+most-bytes: Nat
+most-bytes = 1048576
+
+-- | The values in the body of a request. An empty body is an empty object.
+body-of: WireRequest -> Result WireResponse (List (String, Json))
+body-of request =
+  let body = http/req-body request
+  in if bytes/len body == 0 then Ok []
+    else if bytes/len body > most-bytes then Err (problem 413 "The body can't be larger than 1 MB." [])
+    else if not (is-json request) then Err (problem 415 "The body has to be JSON, with the header `Content-Type: application/json`." [])
+    else case json/parse-json "the body" body of
+      parse/Failed _ -> Err (problem 400 "The body isn't valid JSON." [])
+      Parsed value _ -> from-option (problem 400 "The body has to be a JSON object." []) (members value)
+
+is-json: WireRequest -> Bool
+is-json request =
+  let kind = maybe "" identity (http/req-header request "Content-Type")
+  in elem (scan/string-downcase-ascii (scan/string-strip (before ";" kind))) ["application/json", "application/merge-patch+json"]
+
+members: Json -> Option (List (String, Json))
+members value = case value of
+  JObjEnd -> Some []
+  JObj name one rest -> map (\others -> (name, one) : others) (members rest)
+  _ -> None
+
+-- | The version of a row in the header `If-Match` or in the body, and the status of the response if
+-- it isn't the current one.
+version-from: WireRequest -> List (String, Json) -> Result WireResponse (I64, Nat)
+version-from request given = do
+  matched <-? (case http/req-header request "If-Match" of
+    None -> Ok None
+    Some text -> map Some (from-option (problem 400 "`If-Match` has to be the version in quotes, such as \"3\"." []) (unquoted text)))
+  said <-? (case lookup "version" given of
+    None -> Ok None
+    Some value -> map Some (from-option (problem 422 "version: Use a whole number." [("version", "Use a whole number.")]) (whole-in value)))
+  case (matched, said) of
+    (None, None) -> Err (problem 428 "Send the version of the row that you've seen, as `version` in the body or in the header `If-Match`." [])
+    (None, Some version) -> Ok (version, 409)
+    (Some version, None) -> Ok (version, 412)
+    (Some version, Some other) -> if version == other then Ok (version, 412) else Err (problem 400 "The version in `If-Match` isn't the one in the body." [])
+
+unquoted: String -> Option I64
+unquoted text = do
+  rest <-? without-start "\"" (scan/string-strip text)
+  inner <-? without-end "\"" rest
+  whole-number inner
+
+-- Responses
+
+json-response: (status: Nat) -> Json -> WireResponse
+json-response status value = as-type "application/json" status value
+
+as-type: (kind: String) -> (status: Nat) -> Json -> WireResponse
+as-type kind status value =
+  let plain = http/response-bytes status kind (json/ordered-bytes value)
+  in http/resp-with-header (http/resp-with-header plain "Cache-Control" "no-store") "X-Content-Type-Options" "nosniff"
+
+-- | The version is also in the header `ETag`.
+row-response: (status: Nat) -> Resource actor t -> Seen t -> WireResponse
+row-response status about seen = http/resp-with-header (json-response status (row about seen)) "ETag" ("\"" <> string/from-i64 seen.version <> "\"")
+
+-- | An error in the form of RFC 9457, with a message for each of these names.
+problem: (status: Nat) -> (detail: String) -> (errors: List (String, String)) -> WireResponse
+problem status detail errors =
+  let
+    named = filter (\(name, _) -> name /= "") errors
+    about = \name -> string/join (filter-map (\(other, why) -> if other == name then Some why else None) named) " "
+    by-name = object (map (\name -> (name, JStr (about name))) (nub (map (\(name, _) -> name) named)))
+  in as-type "application/problem+json" status (object (append
+    [("title", JStr (http/status-text status)), ("status", JNum (nat/to-int status)), ("detail", JStr detail)]
+    (if is-empty named then [] else [("errors", by-name)])))
+
+nothing-there: WireResponse
+nothing-there = problem 404 "There's nothing at this address." []
+
+wrong-method: (methods: List String) -> WireResponse
+wrong-method methods =
+  let all = scan/join ", " methods
+  in http/resp-with-header (problem 405 ("The methods for this address are " <> all <> ".") []) "Allow" all
+
+-- | Why an action wasn't performed. `when-stale` is the status if the row has changed since.
+refused: Resource actor r -> (when-stale: Nat) -> Trouble r -> WireResponse
+refused about when-stale trouble =
+  let words = trouble-text about trouble
+  in case trouble.why of
+    Missing -> problem 404 words []
+    Refused -> problem 403 words []
+    Stale _ -> problem when-stale words []
+    Invalid wrong -> problem 422 words wrong
+    Unaccepted names -> problem 422 words (map (\name -> (name, "This can't be set here.")) names)
+    Failed failure -> failed failure
+
+-- | After a failure that may pass, clients can send the same request again. That isn't so for
+-- `Unsure`, because the action may have been performed.
+failed: Failure -> WireResponse
+failed failure =
+  let
+    words = what-to-say failure
+    later = http/resp-with-header (problem 503 words []) "Retry-After" "5"
+  in case failure of
+    NotFound -> problem 404 words []
+    Forbidden -> problem 403 words []
+    Elsewhere _ -> problem 403 words []
+    Rejected _ -> problem 422 words []
+    Busy _ -> later
+    Away _ -> later
+    _ -> problem 500 words []
+
+-- | The result of reading something, with a line in the log for an unexpected failure.
+read-ok: Result Failure a -> [IO] Result WireResponse a
+read-ok outcome = do
+  case outcome of
+    Err why -> logged why
+    Ok _ -> ()
+  map-err failed outcome
+
+logged: Failure -> [IO] Unit
+logged why = if is-expected why then () else log (explain why)

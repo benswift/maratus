@@ -1,0 +1,216 @@
+-- The description of an API as an OpenAPI document, for generating clients, for tools, and for
+-- agents. It contains what one person can see and do. It's computed from the same declarations as the
+-- answers in `maratus/resource/api`, and by the same functions.
+import algebra/semigroup
+import data/int as int
+import data/json (JBool, JNum, JStr, Json)
+import data/list (nub)
+import data/string as string
+import text/scan as scan
+
+import maratus/data/table (Nothing)
+import maratus/json (listed, object)
+import maratus/resource (
+  Action, Adds, Changes, In, Input, Picture, Removes, Resource, Searched, Section, action-called,
+  may-ever
+)
+import maratus/resource/as-json (filter-schema, given-schema, row-schema, strings, whole-schema)
+import maratus/resource/declared (
+  can-narrow, can-sort, inputs-of, mistake-in, shown-to, used-as, usual-order, without-lists
+)
+import maratus/resource/reading (most-pages, page-size)
+import maratus/words (with-article)
+
+export Route (..), route-of, actions-in, needed-inputs, described
+
+-- | The request for an action, such as `PATCH /api/books/12`, or `POST /api/books/12/lend`.
+data Route = {
+  method: String,
+  -- | Whether the address contains the ID of a row.
+  on-row: Bool,
+  -- | The last part of the address, if there is one after the name of the resource and the ID.
+  under: Option String,
+}
+  deriving (Eq)
+
+-- | The default actions are at the address of the list or of the row, each with a method of its own.
+-- Any other action is a `POST` request with the name of the action in the address.
+route-of: Action actor r -> Route
+route-of doing = case (doing.name, doing.does) of
+  ("new", Adds) -> Route { method = "POST", on-row = False, under = None }
+  ("edit", Changes) -> changed-by-edit
+  ("delete", Removes) -> Route { method = "DELETE", on-row = True, under = None }
+  (name, does) -> Route { method = "POST", on-row = does /= Adds, under = Some name }
+
+changed-by-edit: Route
+changed-by-edit = Route { method = "PATCH", on-row = True, under = None }
+
+-- | The actions of the API: all except for those with a picture, which can only be uploaded on the
+-- pages.
+actions-in: Resource actor r -> List (Action actor r)
+actions-in about = filter (\doing -> not (any is-picture (inputs-of about doing))) about.actions
+
+is-picture: Input actor r -> Bool
+is-picture one = case one.source of
+  In _ Picture -> True
+  _ -> False
+
+-- | The inputs that are required in the request for an action. For `edit`, only the changed values are
+-- sent, so there are none.
+needed-inputs: Resource actor r -> Action actor r -> List (Input actor r)
+needed-inputs about doing =
+  if route-of doing == changed-by-edit then []
+    else filter (\one -> is-some (mistake-in doing one "")) (inputs-of about doing)
+
+-- The document
+
+-- | One request that is possible, with its description.
+data Operation = { path: String, method: String, content: Json }
+
+-- | The document for one person. `base` is the address of the API, such as `/api`.
+described: (title: String) -> (base: String) -> (with-key: Bool) -> List (Section actor) -> actor -> Json
+described title base with-key sections actor =
+  let
+    parts = filter-map (\one -> case one of
+      Section about ->
+        if about.has-pages then Some (let mine = shown-to actor (without-lists sections about) in ((about.name, row-schema mine), operations base mine actor))
+          else None) sections
+    schemas = map (\(schema, _) -> schema) parts
+    requests = concat-map (\(_, found) -> found) parts
+    path-item = \path -> object (filter-map (\one -> if one.path == path then Some (one.method, one.content) else None) requests)
+  in object (append
+    [("openapi", JStr "3.1.1")
+    , ("info", object [("title", JStr title), ("version", JStr "1.0.0"), ("description", JStr introduction)])
+    , ("paths", object (map (\path -> (path, path-item path)) (nub (map (\one -> one.path) requests))))
+    , ("components", object (append
+        [("schemas", object (append schemas [("problem", problem-schema)]))
+        , ("responses", object [("problem", with-content "An error" "application/problem+json" (schema-called "problem"))])
+        ]
+        (if with-key then [("securitySchemes", object [("key", object [("type", JStr "http"), ("scheme", JStr "bearer")])])] else [])))
+    ]
+    (if with-key then [("security", listed [object [("key", listed [])]])] else []))
+
+introduction: String
+introduction = "Each row has a version. Send the one that you've seen with each change. If somebody else has changed the row since, nothing happens, and the status is 409 or 412. In a new row, a missing value is the default one, or otherwise empty."
+
+operations: (base: String) -> Resource actor r -> actor -> List Operation
+operations base about actor =
+  let
+    list = base <> "/" <> about.name
+    reading = case about.seen actor of
+      Nothing -> []
+      _ -> [listing about list, showing about (list <> "/{id}")]
+  in append reading (map (\doing -> acting about list doing) (filter (\doing -> may-ever doing actor) (actions-in about)))
+
+operation: Resource actor r -> (name: String) -> (summary: String) -> List (String, Json) -> List (String, Json) -> List (String, Json)
+operation about name summary more responses = concat-map identity
+  [[("operationId", JStr (about.name <> "." <> name)), ("summary", JStr summary), ("tags", strings [about.many])]
+  , more
+  , [("responses", object (append responses [("default", object [("$ref", JStr "#/components/responses/problem")])]))]
+  ]
+
+-- | For reading, the operation has no ID if there is an action with the same name.
+reading-operation: Resource actor r -> (name: String) -> (summary: String) -> List (String, Json) -> List (String, Json) -> Json
+reading-operation about name summary more responses =
+  let all = operation about name summary more responses
+  in object (if is-some (action-called about name) then drop 1 all else all)
+
+listing: Resource actor r -> (path: String) -> Operation
+listing about path =
+  let
+    page = object
+      [("type", JStr "object")
+      , ("properties", object
+          [("rows", object [("type", JStr "array"), ("items", schema-called about.name)])
+          , ("total", described-as "The number of rows on all pages." [("type", JStr "integer"), ("format", JStr "int64")])
+          , ("next", described-as "The address of the next page, or null on the last one." [("type", strings ["string", "null"])])
+          ])
+      , ("required", strings ["rows", "total", "next"])
+      ]
+  in Operation { path, method = "get", content = reading-operation about "list" about.many
+    [("description", JStr (string/concat-all ["There are ", string/from-i64 page-size, " rows on a page."])), ("parameters", listed (list-parameters about))]
+    [("200", with-content "One page of the rows" "application/json" page)] }
+
+list-parameters: Resource actor r -> List Json
+list-parameters about =
+  let
+    sortable = map (\one -> one.name) (filter (\one -> can-sort about one.name) about.inputs)
+    (usual, is-falling) = usual-order about
+    titles = map (\one -> one.label) (filter (\one -> one.name == about.title.name || any (\other -> other.name == one.name) (used-as Searched about)) about.inputs)
+  in append (map (\one -> parameter one.name (one.label <> ": only rows with this value") (filter-schema one)) (filter can-narrow about.inputs))
+    [parameter "q" ("Only rows with all of these words in: " <> scan/join ", " titles) (object [("type", JStr "string")])
+    , parameter "sort" "The value by which the rows are sorted, with a minus sign for the descending order" (object
+        [("type", JStr "string"), ("enum", strings (concat-map (\name -> [name, "-" <> name]) sortable)), ("default", JStr (if is-falling then "-" <> usual else usual))])
+    , parameter "page" "The number of the page" (object [("type", JStr "integer"), ("minimum", JNum 1), ("maximum", JNum (int/from-i64 most-pages)), ("default", JNum 1)])
+    ]
+
+parameter: (name: String) -> (words: String) -> (schema: Json) -> Json
+parameter name words schema = object [("name", JStr name), ("in", JStr "query"), ("description", JStr words), ("schema", schema)]
+
+row-parameter: Json
+row-parameter = object [("name", JStr "id"), ("in", JStr "path"), ("required", JBool True), ("schema", whole-schema)]
+
+showing: Resource actor r -> (path: String) -> Operation
+showing about path = Operation { path, method = "get", content = reading-operation about "get" (scan/string-capitalize-ascii (with-article about.one))
+  [("parameters", listed [row-parameter])]
+  [("200", with-content "The row" "application/json" (schema-called about.name))] }
+
+acting: Resource actor r -> (list: String) -> Action actor r -> Operation
+acting about list doing =
+  let
+    route = route-of doing
+    path = string/concat-all [list, if route.on-row then "/{id}" else "", maybe "" (\name -> "/" <> name) route.under]
+    with-body = route.method /= "DELETE"
+    version = ("version", described-as "The version of the row that you've seen" [("type", JStr "integer"), ("format", JStr "int64")])
+    inputs = inputs-of about doing
+    needed = append (if route.on-row then ["version"] else []) (map (\one -> one.name) (needed-inputs about doing))
+    body = object
+      [("type", JStr "object")
+      , ("properties", object (append (if route.on-row then [version] else []) (map (\one -> (one.name, given-schema one)) inputs)))
+      , ("required", strings needed)
+      , ("additionalProperties", JBool False)
+      ]
+    is-there = route.on-row || not (is-empty inputs)
+    more = concat-map identity
+      [maybe [] (\question -> [("description", JStr question)]) doing.asks
+      , (if route.on-row then [("parameters", listed (row-parameter : (if with-body then [] else [version-header])))] else [])
+      , (if with-body && is-there then [("requestBody", object
+          [("required", JBool (not (is-empty needed))), ("content", object [("application/json", object [("schema", body)])])])] else [])
+      ]
+    row-after = \status -> (status, with-content "The row after the action" "application/json" (schema-called about.name))
+    gone = ("204", object [("description", JStr (if doing.does == Removes then "The row is deleted." else "It's done, but you can't see the row."))])
+    responses = case doing.does of
+      Adds -> [row-after "201", gone]
+      Changes -> [row-after "200", gone]
+      Removes -> [gone]
+  in Operation { path, method = scan/string-downcase-ascii route.method, content = object (operation about doing.name doing.label more responses) }
+
+version-header: Json
+version-header = object
+  [("name", JStr "If-Match"), ("in", JStr "header"), ("required", JBool True)
+  , ("description", JStr "The version of the row that you've seen, in quotes, such as \"3\"")
+  , ("schema", object [("type", JStr "string"), ("pattern", JStr "^\"[0-9]+\"$")])
+  ]
+
+described-as: (words: String) -> List (String, Json) -> Json
+described-as words schema = object (append schema [("description", JStr words)])
+
+schema-called: (name: String) -> Json
+schema-called name = object [("$ref", JStr ("#/components/schemas/" <> name))]
+
+with-content: (words: String) -> (kind: String) -> (schema: Json) -> Json
+with-content words kind schema = object
+  [("description", JStr words), ("content", object [(kind, object [("schema", schema)])])]
+
+-- | The schema of the errors, which are in the form of RFC 9457.
+problem-schema: Json
+problem-schema = object
+  [("type", JStr "object")
+  , ("properties", object
+      [("title", object [("type", JStr "string")])
+      , ("status", object [("type", JStr "integer")])
+      , ("detail", object [("type", JStr "string")])
+      , ("errors", described-as "A message for each invalid value, by name" [("type", JStr "object"), ("additionalProperties", object [("type", JStr "string")])])
+      ])
+  , ("required", strings ["title", "status", "detail"])
+  ]

@@ -1,0 +1,436 @@
+-- Test the API of the resources directly, without a server, on SQLite and PostgreSQL. The keys are
+-- tested over HTTP in `http.mjs`.
+import algebra/semigroup
+import data/json (JObj, JStr, Json)
+import data/list (length-nat, nub)
+import data/string as string
+import effect/stm (STM)
+import effect/test (assert, assert-eq)
+import text/http (WireRequest, WireResponse)
+import text/http as http
+import text/json as json
+import text/parse (Parsed)
+import text/scan as scan
+
+import maratus/data (Db, explain, id-text, transaction)
+import maratus/data/table (add-row, give)
+import maratus/each (each)
+import maratus/json (object, objects-in, text-in, texts-in, within)
+import maratus/resource (section, with-actions)
+import maratus/resource/api (WithKey, WithoutKey, api, only)
+import maratus/serve (Answer, Reply, Telling)
+import maratus/testing (Test, suite)
+import maratus/testing/postgres (on-postgres)
+import maratus/testing/sqlite (on-sqlite)
+import maratus/words (before, split)
+
+import admin/resources (people, sections, tags)
+import admin/rights (Actor, Admin, Editor, Viewer)
+import admin/schema (account, account-role, account-table, migrations)
+
+main: [IO, STM] Int
+main = do
+  here <- on-sqlite migrations (\db -> all-cases db)
+  there <- on-postgres migrations (\db -> all-cases db)
+  suite (append (named "SQLite" here) (named "PostgreSQL" there))
+
+named: (database: String) -> List Test -> List Test
+named database tests = map (\(name, checks) -> (database <> ": " <> name, checks)) tests
+
+-- | The people with accounts.
+data Cast = { vera: Actor, edda: Actor, eno: Actor, ada: Actor }
+
+all-cases: Db r -> [IO, STM] List Test
+all-cases db = do
+  added <- transaction db (\_ -> do
+    vera <-? add-row db account-table [give account.name "Vera", give account.email "vera@example.org", give account.role account-role.viewer]
+    edda <-? add-row db account-table [give account.name "Edda", give account.email "edda@example.org", give account.role account-role.editor]
+    eno <-? add-row db account-table [give account.name "Eno", give account.email "eno@example.org", give account.role account-role.editor]
+    ada <-? add-row db account-table [give account.name "Ada", give account.email "ada@example.org", give account.role account-role.admin]
+    Ok (Cast
+      { vera = Actor { id = vera, name = "Vera", role = Viewer }
+      , edda = Actor { id = edda, name = "Edda", role = Editor }
+      , eno = Actor { id = eno, name = "Eno", role = Editor }
+      , ada = Actor { id = ada, name = "Ada", role = Admin }
+      }))
+  case added of
+    Err why -> [("the accounts", [assert (explain why) False])]
+    Ok cast -> do
+      a <- adding db cast
+      b <- changing db cast
+      c <- deleting db cast
+      d <- seeing db cast
+      e <- linking db cast
+      f <- searching db cast
+      g <- bodies db cast
+      h <- routes db cast
+      i <- describing db cast
+      concat-map identity [a, b, c, d, e, f, g, h, i]
+
+-- Requests and responses
+
+data Found = { status: Nat, response: WireResponse, body: Json, news: Nat }
+
+-- | Send a request as this person. `body` is a JSON document, or an empty string.
+send: Db r -> Actor -> (method: String) -> (address: String) -> (headers: List (String, String)) -> (body: String) -> [IO, STM] Found
+send db actor method address headers body = do
+  let kind = if body == "" then [] else [("Content-Type", "application/json")]
+  answer <- api db (WithKey (\_ _ -> Ok (Some actor))) sections (request method address (append headers kind) body)
+  found-in answer
+
+request: (method: String) -> (address: String) -> (headers: List (String, String)) -> (body: String) -> WireRequest
+request method address headers body =
+  foldl (\made (name, text) -> http/req-with-header made name text) (http/new-request method address (string/to-bytes body)) headers
+
+found-in: Answer -> Found
+found-in answer =
+  let
+    (response, news) = case answer of
+      Reply one -> (one, 0)
+      Telling messages one -> (one, length-nat messages)
+      _ -> (http/response-text 500 "another kind of answer", 0)
+    body = (case json/parse-json "the response" (http/resp-body response) of
+      Parsed value _ -> value
+      _ -> object [])
+  in Found { status = http/resp-status response, response, body, news }
+
+reading: Db r -> Actor -> (address: String) -> [IO, STM] Found
+reading db actor address = send db actor "GET" address [] ""
+
+-- | The status, and the message for each value, or otherwise the reason.
+told: Found -> String
+told found =
+  let
+    errors = maybe [] members (within "errors" found.body)
+    words = if is-empty errors then [text-in "detail" found.body]
+      else map (\(name, why) -> name <> ": " <> why) errors
+  in scan/string-strip (string/from-nat found.status <> " " <> string/join words " ")
+
+members: Json -> List (String, String)
+members value = case value of
+  JObj name _ rest -> (name, text-in name value) : members rest
+  _ -> []
+
+-- | A value in the response, as JSON.
+value: (name: String) -> Found -> String
+value name found = maybe "nothing" json/print (within name found.body)
+
+header: (name: String) -> Found -> String
+header name found = maybe "nothing" identity (http/resp-header found.response name)
+
+id-of: Found -> String
+id-of found = value "id" found
+
+-- | The values with this name in the rows of a list.
+in-rows: (name: String) -> Found -> String
+in-rows name found = string/join (map (\one -> maybe "nothing" json/print (within name one)) (objects-in "rows" found.body)) ", "
+
+-- | Add a person, and return the address of the row.
+new-person: Db r -> Actor -> (name: String) -> [IO, STM] String
+new-person db actor name = do
+  found <- send db actor "POST" "/api/people" [] (json/print (object [("name", JStr name)]))
+  header "Location" found
+
+-- Cases
+
+adding: Db r -> Cast -> [IO, STM] List Test
+adding db cast = do
+  let post = send db cast.edda "POST" "/api/people" []
+  added <- post "{\"name\": \" Greta Lindqvist \", \"email\": \"greta@example.org\", \"joined_on\": \"2024-02-29\", \"biography\": \"One\\r\\nTwo\"}"
+  shown <- reading db cast.edda (header "Location" added)
+  wrong <- post "{\"name\": \"\", \"job\": 3, \"email\": \"greta\", \"joined_on\": \"2023-02-29\", \"biography\": null}"
+  unknown <- post "{\"name\": \"Eve\", \"owner_id\": 1, \"version\": 9, \"nme\": 1}"
+  empty <- post ""
+  taken <- post "{\"name\": \"Another\", \"email\": \"GRETA@example.org\"}"
+  refused <- send db cast.vera "POST" "/api/people" [] "{\"name\": "
+  event <- send db cast.edda "POST" "/api/events" [] "{\"title\": \"Timed\", \"starts_on\": \"2026-05-02\", \"closes_at\": \"2026-05-01T18:00:00+02:00\"}"
+  untimed <- send db cast.edda "POST" "/api/events" [] "{\"title\": \"Untimed\", \"starts_on\": \"\", \"closes_at\": \"2026-05-01T18:00\"}"
+  [("a new row",
+      [assert-eq "the status" "201" (told added)
+      , assert-eq "the address" ("/api/people/" <> id-of added) (header "Location" added)
+      , assert-eq "the version" "\"1\"" (header "ETag" added)
+      , assert-eq "a message for open pages" 1 added.news
+      , assert-eq "values are processed as in a form" "\"Greta Lindqvist\" \"One\\nTwo\"" (value "name" added <> " " <> value "biography" added)
+      , assert-eq "a day" "\"2024-02-29\"" (value "joined_on" added)
+      , assert-eq "values that are set by the action" ("\"draft\" " <> id-text cast.edda.id) (value "state" added <> " " <> value "owner_id" added)
+      , assert-eq "the same row at its address" (json/print added.body) (json/print shown.body)
+      ])
+  , ("errors are assigned to the values",
+      [assert-eq "all of them" "422 job: Use a string. biography: This can't be null. name: Fill this in. email: Enter an email address such as name@example.org. joined_on: Enter a date such as 2026-03-01." (told wrong)
+      , assert-eq "unknown ones" "422 owner_id: This can't be set here. version: This can't be set here. nme: This can't be set here." (told unknown)
+      , assert-eq "a missing one" "422 name: Fill this in." (told empty)
+      , assert-eq "from the database" "422 email: Somebody else has this address." (told taken)
+      ])
+  , ("a time has an offset",
+      [assert-eq "and is converted" "\"2026-05-01T16:00:00Z\"" (value "closes_at" event)
+      , assert-eq "without one, and an empty day" "422 starts_on: Use a date such as 2026-03-01. closes_at: Use a time with an offset, such as 2026-03-01T09:30:00Z." (told untimed)
+      ])
+  , ("a viewer can't add anything", [assert-eq "refused" "403 This can't be changed like this, or not by you." (told refused)])
+  ]
+
+changing: Db r -> Cast -> [IO, STM] List Test
+changing db cast = do
+  address <- new-person db cast.edda "Omar Haddad"
+  let patch = send db cast.edda "PATCH" address
+  in-body <- patch [] "{\"version\": 1, \"job\": \"Lecturer\", \"email\": \"omar@example.org\"}"
+  matched <- patch [("If-Match", "\"2\"")] "{\"email\": null}"
+  both <- patch [("If-Match", "\"3\"")] "{\"version\": 3.0, \"job\": \"Professor\"}"
+  stale <- patch [] "{\"version\": 3, \"job\": \"Late\"}"
+  unmatched <- patch [("If-Match", "\"3\"")] "{\"job\": \"Late\"}"
+  different <- patch [("If-Match", "\"4\"")] "{\"version\": 3, \"job\": \"Late\"}"
+  neither <- patch [] "{\"job\": \"Late\"}"
+  any-version <- patch [("If-Match", "*")] "{\"job\": \"Late\"}"
+  other-versions <- each (\version -> patch [] ("{\"version\": " <> version <> "}")) ["\"4\"", "4.5", "4e30", "null"]
+  published <- send db cast.edda "POST" (address <> "/publish") [("If-Match", "\"4\"")] ""
+  again <- send db cast.edda "POST" (address <> "/publish") [] "{\"version\": 5}"
+  not-theirs <- send db cast.eno "PATCH" address [] "{\"version\": 5, \"job\": \"Hacker\"}"
+  without-owner <- send db cast.ada "POST" (address <> "/hand-over") [] "{\"version\": 5}"
+  handed-over <- send db cast.ada "POST" (address <> "/hand-over") [] ("{\"version\": 5, \"owner_id\": " <> id-text cast.eno.id <> "}")
+  withdrawn <- send db cast.eno "POST" (address <> "/unpublish") [] "{\"version\": 6}"
+  end <- reading db cast.edda address
+  [("only the given values are changed",
+      [assert-eq "the new one" "\"Lecturer\"" (value "job" in-body)
+      , assert-eq "the others" "\"Omar Haddad\"" (value "name" in-body)
+      , assert-eq "the version" "2 \"2\"" (value "version" in-body <> " " <> header "ETag" in-body)
+      , assert-eq "a message for open pages" 1 in-body.news
+      , assert-eq "a value is removed" "200 null" (told matched <> " " <> value "email" matched)
+      ])
+  , ("the version has to be the current one",
+      [assert-eq "in the header and in the body" "200 4" (told both <> " " <> value "version" both)
+      , assert-eq "an old one in the body" "409 “Omar Haddad” has changed since you last saw it. Look at it again first." (told stale)
+      , assert-eq "an old one in the header" "412 “Omar Haddad” has changed since you last saw it. Look at it again first." (told unmatched)
+      , assert-eq "two different ones" "400 The version in `If-Match` isn't the one in the body." (told different)
+      , assert-eq "none" "428 Send the version of the row that you've seen, as `version` in the body or in the header `If-Match`." (told neither)
+      , assert-eq "any" "400 `If-Match` has to be the version in quotes, such as \"3\"." (told any-version)
+      , assert-eq "anything else" "422 version: Use a whole number." (string/join (nub (map told other-versions)) ", ")
+      ])
+  , ("other actions",
+      [assert-eq "without any values" "200 \"published\"" (told published <> " " <> value "state" published)
+      , assert-eq "not in this state" "403 “Omar Haddad” can't be changed like this, or not by you." (told again)
+      , assert-eq "a value is missing" "422 owner_id: Choose one." (told without-owner)
+      , assert-eq "with a value" ("200 " <> id-text cast.eno.id) (told handed-over <> " " <> value "owner_id" handed-over)
+      ])
+  , ("others can't change the row",
+      [assert-eq "a published one" "403 “Omar Haddad” can't be changed like this, or not by you." (told not-theirs)
+      , assert-eq "a draft can't be found" "200, 404 This doesn't exist any more." (told withdrawn <> ", " <> told end)
+      ])
+  ]
+
+deleting: Db r -> Cast -> [IO, STM] List Test
+deleting db cast = do
+  address <- new-person db cast.edda "Temporary"
+  without <- send db cast.edda "DELETE" address [] ""
+  by-other <- send db cast.eno "DELETE" address [("If-Match", "\"1\"")] ""
+  deleted <- send db cast.edda "DELETE" address [("If-Match", "\"1\"")] ""
+  twice <- send db cast.edda "DELETE" address [("If-Match", "\"1\"")] ""
+  [("a row is deleted",
+      [assert-eq "only with a version" 428 without.status
+      , assert-eq "not by others" 404 by-other.status
+      , assert-eq "by the owner" "204" (told deleted)
+      , assert-eq "a message for open pages" 1 deleted.news
+      , assert-eq "once" 404 twice.status
+      ])]
+
+seeing: Db r -> Cast -> [IO, STM] List Test
+seeing db cast = do
+  draft <- new-person db cast.edda "Visible Draft"
+  shown <- new-person db cast.edda "Visible Shown"
+  _ <- send db cast.edda "POST" (shown <> "/publish") [("If-Match", "\"1\"")] ""
+  seen <- each (\actor -> reading db actor "/api/people?q=visible") [cast.vera, cast.eno, cast.edda, cast.ada]
+  hidden <- reading db cast.vera draft
+  open <- reading db cast.vera shown
+  by-owner <- reading db cast.vera "/api/people?q=visible&owner_id=2"
+  accounts-for-viewer <- reading db cast.vera "/api/accounts"
+  accounts-for-editor <- reading db cast.eno "/api/accounts"
+  [("rows are visible to the same people as on the pages",
+      [assert-eq "in a list, for a viewer, another editor, the owner and an admin" "1, 1, 2, 2" (string/join (map (value "total") seen) ", ")
+      , assert-eq "a single draft" 404 hidden.status
+      , assert-eq "a published row" "\"Visible Shown\"" (value "name" open)
+      , assert-eq "without a reference to a row that can't be seen" "nothing" (value "owner_id" open)
+      , assert-eq "which isn't a filter either" "400 owner_id: There's no such parameter. There are state, q, sort and page." (told by-owner)
+      ])
+  , ("rows that somebody can never see",
+      [assert-eq "an empty list" "200 0" (told accounts-for-viewer <> " " <> value "total" accounts-for-viewer)
+      , assert-eq "for others, some of them" "\"Ada\", \"Edda\", \"Eno\"" (in-rows "name" accounts-for-editor)
+      ])
+  ]
+
+linking: Db r -> Cast -> [IO, STM] List Test
+linking db cast = do
+  first <- send db cast.edda "POST" "/api/people" [] "{\"name\": \"First Author\"}"
+  second <- send db cast.edda "POST" "/api/people" [] "{\"name\": \"Second Author\"}"
+  secret <- send db cast.eno "POST" "/api/people" [] "{\"name\": \"Secret Author\"}"
+  tag <- send db cast.edda "POST" "/api/tags" [] "{\"name\": \"lichen\"}"
+  let
+    paper = \authors -> string/concat-all ["{\"title\": \"Lichens\", \"kind\": \"book\", \"year\": 2024, \"authors\": ", authors, ", \"tags\": [", id-of tag, "]}"]
+    both = string/concat-all ["[", id-of second, ",", id-of first, "]"]
+    post = send db cast.edda "POST" "/api/publications" []
+  added <- post (paper both)
+  wrong <- post (paper ("[" <> id-of secret <> "]"))
+  texts <- post (paper "[\"1\"]")
+  option <- post "{\"title\": \"Lichens\", \"kind\": \"leaflet\", \"year\": 20.5}"
+  found <- reading db cast.edda ("/api/publications?kind=book&tags=" <> id-of tag)
+  by-admin <- send db cast.ada "PATCH" ("/api/publications/" <> id-of added) [] (string/concat-all ["{\"version\": 1, \"authors\": [", id-of first, ",", id-of secret, "]}"])
+  after <- reading db cast.edda ("/api/publications/" <> id-of added)
+  emptied <- send db cast.edda "PATCH" ("/api/publications/" <> id-of added) [] "{\"version\": 2, \"authors\": []}"
+  for-admin <- reading db cast.ada ("/api/publications/" <> id-of added)
+  tagged <- reading db cast.edda ("/api/tags/" <> id-of tag)
+  [("links are lists of IDs",
+      [assert-eq "in their order" ("201 " <> both) (told added <> " " <> value "authors" added)
+      , assert-eq "a row that can't be seen" "422 authors: Choose from the list." (told wrong)
+      , assert-eq "strings" "422 authors: Use a list of IDs, such as [12, 5]." (told texts)
+      , assert-eq "a list can be filtered by them" (id-of added) (in-rows "id" found)
+      , assert-eq "also in the other direction" ("[" <> id-of added <> "]") (value "publications" tagged)
+      ])
+  , ("IDs of rows that can't be seen",
+      [assert-eq "are displayed to an admin" (string/concat-all ["[", id-of first, ",", id-of secret, "]"]) (value "authors" by-admin)
+      , assert-eq "and not to others" ("[" <> id-of first <> "]") (value "authors" after)
+      , assert-eq "who can't remove them either" ("[" <> id-of secret <> "]") (value "authors" for-admin)
+      , assert-eq "although their own view is empty" "[]" (value "authors" emptied)
+      ])
+  , ("other types", [assert-eq "an option and a fraction" "422 year: Use a whole number. kind: Choose one of the options." (told option)])
+  ]
+
+searching: Db r -> Cast -> [IO, STM] List Test
+searching db cast = do
+  _ <- each (\number -> new-person db cast.edda ("Walker & Sons " <> string/from-nat number)) (iterate 30 (_ + 1) 10)
+  first <- reading db cast.edda "/api/people?sort=-name&q=walker%20%26"
+  second <- reading db cast.edda (text-in "next" first.body)
+  drafts <- reading db cast.edda "/api/people?state=draft&q=walker&page=3"
+  wrong <- reading db cast.edda "/api/people?stat=draft&sort=biography&page=0&state=gone&owner_id=Edda"
+  twice <- reading db cast.edda "/api/people?sort=name&sort=job"
+  both <- reading db cast.edda "/api/people?state=draft&state=published"
+  undecodable <- reading db cast.edda "/api/people?q=%FF"
+  running <- each (\text -> reading db cast.edda ("/api/projects?is_running=" <> text)) ["true", "false", "yes", ""]
+  [("a list has pages",
+      [assert-eq "the number of rows" "30" (value "total" first)
+      , assert-eq "on the first page" 25 (length-nat (objects-in "rows" first.body))
+      , assert-eq "in the chosen order" "\"Walker & Sons 39\"" (before ", " (in-rows "name" first))
+      , assert-eq "the address of the next page" "\"/api/people?q=walker%20%26&sort=-name&page=2\"" (value "next" first)
+      , assert-eq "the rows there" "\"Walker & Sons 14\", \"Walker & Sons 13\", \"Walker & Sons 12\", \"Walker & Sons 11\", \"Walker & Sons 10\"" (in-rows "name" second)
+      , assert-eq "after the last one" "30 null" (value "total" drafts <> " " <> value "next" drafts)
+      , assert-eq "and no rows" "" (in-rows "name" drafts)
+      , assert-eq "the last page has no next one" "null" (value "next" second)
+      ])
+  , ("parameters that aren't valid are errors",
+      [assert-eq "all of them" "400 owner_id: Use the ID of a row. page: Use a whole number from 1 to 1,000,000. sort: Use one of these, with a minus sign for the descending order: name, job, joined_on, last_published, state, owner_id. stat: There's no such parameter. There are state, owner_id, q, sort and page. state: Use one of these: draft, published." (told wrong)
+      , assert-eq "two orders" "400 sort: This can only be there once." (told twice)
+      , assert-eq "a filter can be there twice, and both apply" "200 0" (told both <> " " <> value "total" both)
+      , assert-eq "not UTF-8" "400 The parameters in the address can't be decoded." (told undecodable)
+      , assert-eq "a boolean" "200, 200, 400, 400" (string/join (map (\one -> string/from-nat one.status) running) ", ")
+      ])
+  ]
+
+bodies: Db r -> Cast -> [IO, STM] List Test
+bodies db cast = do
+  let
+    post = \headers body -> api db (WithoutKey cast.edda) sections (request "POST" "/api/people" headers body)
+    as-json = [("Content-Type", "application/json; charset=utf-8")]
+    long = string/concat-all ["{\"name\": \"", string/concat-all (replicate 1048576 "x"), "\"}"]
+  broken <- post as-json "{\"name\": "
+  repeated <- post as-json "{\"name\": \"One\", \"name\": \"Two\"}"
+  a-list <- post as-json "[]"
+  form <- post [("Content-Type", "application/x-www-form-urlencoded")] "name=Eve"
+  untyped <- post [] "{\"name\": \"Eve\"}"
+  too-long <- post as-json long
+  typed <- post as-json "{\"name\": \"Typed\"}"
+  [("the body of a request",
+      [assert-eq "isn't valid JSON" "400 The body isn't valid JSON." (told (found-in broken))
+      , assert-eq "with a name twice" "400 The body isn't valid JSON." (told (found-in repeated))
+      , assert-eq "isn't an object" "400 The body has to be a JSON object." (told (found-in a-list))
+      , assert-eq "a form" "415 The body has to be JSON, with the header `Content-Type: application/json`." (told (found-in form))
+      , assert-eq "without a type" 415 (found-in untyped).status
+      , assert-eq "over 1 MB" "413 The body can't be larger than 1 MB." (told (found-in too-long))
+      , assert-eq "a type with a parameter" "201" (told (found-in typed))
+      ])]
+
+routes: Db r -> Cast -> [IO, STM] List Test
+routes db cast = do
+  address <- new-person db cast.edda "Routed"
+  missing <- each (\at -> reading db cast.edda at) ["/api", "/api/", "/api/persons", "/api/people/", "/api/people/x", "/api/people/1/2/3", "/api/people/x/publish", "/api/people/99999"]
+  replaced <- send db cast.edda "PUT" address [] ""
+  on-list <- send db cast.edda "DELETE" "/api/people" [] ""
+  action <- reading db cast.edda (address <> "/publish")
+  picture <- send db cast.edda "POST" (address <> "/portrait") [] "{\"version\": 1}"
+  nobody <- api db (WithKey (\_ _ -> Ok None)) sections (request "GET" "/api/people" [] "")
+  wrong-key <- api db (WithKey (\_ _ -> Ok None)) sections (request "GET" "/api/people" [("Authorization", "Bearer x")] "")
+  let
+    fewer = only [section (with-actions ["edit", "publish"] people), section (with-actions [] tags)] sections
+    with-fewer = \method at -> api db (WithoutKey cast.ada) fewer (request method at [] "")
+  events <- with-fewer "GET" "/api/events"
+  few <- with-fewer "GET" "/api/tags"
+  read-only <- with-fewer "POST" "/api/tags"
+  on-row <- with-fewer "DELETE" address
+  not-there <- with-fewer "POST" (address <> "/hand-over")
+  [("addresses",
+      [assert-eq "without anything" "404 404 404 404 404 404 404 404" (string/join (map (\one -> string/from-nat one.status) missing) " ")
+      , assert-eq "another method for a row" "405 The methods for this address are GET, HEAD, PATCH, DELETE." (told replaced)
+      , assert-eq "the header for it" "GET, HEAD, PATCH, DELETE" (header "Allow" replaced)
+      , assert-eq "for a list" "GET, HEAD, POST" (header "Allow" on-list)
+      , assert-eq "for an action" "POST" (header "Allow" action)
+      , assert-eq "a picture can only be uploaded on the pages" 404 picture.status
+      ])
+  , ("without a valid key",
+      [assert-eq "without any" "401 A key is required, in the header `Authorization: Bearer …`. Bearer" (told (found-in nobody) <> " " <> header "WWW-Authenticate" (found-in nobody))
+      , assert-eq "with a wrong one" "401 This key isn't valid, or not any more. Bearer error=\"invalid_token\"" (told (found-in wrong-key) <> " " <> header "WWW-Authenticate" (found-in wrong-key))
+      ])
+  , ("an API for some of the resources",
+      [assert-eq "not for the others" 404 (found-in events).status
+      , assert-eq "for a chosen one" 200 (found-in few).status
+      , assert-eq "without its actions" "GET, HEAD" (header "Allow" (found-in read-only))
+      , assert-eq "with some of them" "GET, HEAD, PATCH" (header "Allow" (found-in on-row))
+      , assert-eq "and not with the others" 404 (found-in not-there).status
+      ])
+  ]
+
+-- | The description is validated against the schema of OpenAPI in `http.mjs`.
+describing: Db r -> Cast -> [IO, STM] List Test
+describing db cast = do
+  viewer <- reading db cast.vera "/api/openapi.json"
+  editor <- reading db cast.edda "/api/openapi.json"
+  admin <- reading db cast.ada "/api/openapi.json"
+  possible <- each (\(path, method) -> do
+    found <- send db cast.edda (scan/string-upcase-ascii method) (string/join (split "{id}" path) "999999") [("If-Match", "\"1\"")] ""
+    -- There's no row with this ID, but there is something at each of these addresses.
+    if found.status == 405 || text-in "detail" found.body == "There's nothing at this address." then method <> " " <> path else "") (operations editor)
+  [("the description contains what somebody can do",
+      [assert-eq "a viewer" "get /api/people, get /api/people/{id}" (about "/api/people" viewer)
+      , assert-eq "an editor" "get /api/people, post /api/people, get /api/people/{id}, patch /api/people/{id}, delete /api/people/{id}, post /api/people/{id}/publish, post /api/people/{id}/unpublish" (about "/api/people" editor)
+      , assert-eq "an admin" (about "/api/people" editor <> ", post /api/people/{id}/hand-over") (about "/api/people" admin)
+      , assert-eq "nothing else can be requested" "" (string/join (filter (_ /= "") possible) ", ")
+      ])
+  , ("the values of a request",
+      [assert-eq "that are required for a new person" "name" (string/join (required "/api/people" "post" editor) ", ")
+      , assert-eq "for a new event" "title, starts_on" (string/join (required "/api/events" "post" editor) ", ")
+      , assert-eq "for a change" "version" (string/join (required "/api/people/{id}" "patch" editor) ", ")
+      , assert-eq "for another action" "version, owner_id" (string/join (required "/api/people/{id}/hand-over" "post" admin) ", ")
+      , assert-eq "the type of one" "{\"title\":\"Name\",\"type\":\"string\",\"maxLength\":200,\"pattern\":\"\\\\S\"}" (maybe "nothing" json/print (at ["properties", "name"] (given "/api/people" "post" editor)))
+      , assert-eq "and of an optional one" "{\"title\":\"Joined\",\"type\":[\"string\",\"null\"],\"format\":\"date\"}" (maybe "nothing" json/print (at ["properties", "joined_on"] (given "/api/people" "post" editor)))
+      ])
+  ]
+
+-- | The paths and methods in a description.
+operations: Found -> List (String, String)
+operations found = concat-map (\(path, item) -> map (\(method, _) -> (path, method)) (entries item)) (maybe [] entries (within "paths" found.body))
+
+entries: Json -> List (String, Json)
+entries object = case object of
+  JObj name one rest -> (name, one) : entries rest
+  _ -> []
+
+about: (path: String) -> Found -> String
+about path found = string/join (filter-map (\(one, method) -> if one == path || scan/string-starts-with (path <> "/") one then Some (method <> " " <> one) else None) (operations found)) ", "
+
+at: (names: List String) -> Json -> Option Json
+at names found = case names of
+  [] -> Some found
+  name : rest -> case within name found of
+    Some inner -> at rest inner
+    None -> None
+
+-- | The schema for the body of a request.
+given: (path: String) -> (method: String) -> Found -> Json
+given path method found = maybe (object []) identity (at ["paths", path, method, "requestBody", "content", "application/json", "schema"] found.body)
+
+required: (path: String) -> (method: String) -> Found -> List String
+required path method found = texts-in "required" (given path method found)

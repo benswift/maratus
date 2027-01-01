@@ -1,0 +1,201 @@
+-- The rows of a resource as JSON, the inputs of an action from JSON, and the JSON Schemas of both for
+-- the description of the API. All functions are pure.
+--
+-- A reference is the ID of the other row, and a link through a table with the IDs of both is a list
+-- of IDs.
+import algebra/semigroup
+import data/int as int
+import data/json (JArr, JArrEnd, JBool, JFloat, JNull, JNum, JStr, Json)
+import data/nat as nat
+import data/string as string
+import text/time/iso as iso
+
+import maratus/data/sql (
+  Cell, Days, Empty, Flag, Flags, Moments, Texts, Whole, Wholes
+)
+import maratus/data/table (Column)
+import maratus/id (number-of)
+import maratus/json (listed, object)
+import maratus/resource (
+  Email, In, Input, Options, Picture, Refers, Resource, Seen, Shape, Through, Tick, ids-text,
+  shown-text
+)
+import maratus/resource/declared (longest)
+import maratus/resource/reading (most-links)
+import maratus/words (whole-number)
+
+export in-rows, row, text-from, filter-text, whole-in
+export row-schema, given-schema, filter-schema, whole-schema, strings
+
+-- Values
+
+-- | The inputs whose values are part of a row: all of them except for pictures, and for the rows of
+-- another table that refer to this one, because there can be any number of them.
+in-rows: Resource actor r -> List (Input actor r)
+in-rows about = filter (\one -> not (elem one.name ["id", "version"]) && (case one.source of
+  In _ Picture -> False
+  Through link -> link.through /= link.to.table
+  _ -> True)) about.inputs
+
+-- | A row as an object. A reference to a row that this person can't see is left out.
+row: Resource actor r -> Seen r -> Json
+row about seen = object (append
+  [("id", number (number-of seen.id)), ("version", number seen.version)]
+  (filter-map (\one -> map (\value -> (one.name, value)) (value-of one seen)) (in-rows about)))
+
+value-of: Input actor r -> Seen r -> Option Json
+value-of one seen = case one.source of
+  Through _ -> map (\linked -> listed (map (\(id, _) -> number id) linked.rows)) (lookup one.name seen.links)
+  In _ (Refers _) | is-hidden one seen -> None
+  In _ _ -> map from-cell (lookup one.name seen.cells)
+
+-- | Whether there is a reference, but without the title of the other row.
+is-hidden: Input actor r -> Seen r -> Bool
+is-hidden one seen = is-none (lookup one.name seen.names) && (case lookup one.name seen.cells of
+  Some (Whole _) -> True
+  _ -> False)
+
+from-cell: Cell -> Json
+from-cell cell = case cell of
+  Whole value -> number value
+  Flag yes -> JBool yes
+  Empty _ -> JNull
+  _ -> JStr (shown-text cell)
+
+number: I64 -> Json
+number value = JNum (int/from-i64 value)
+
+-- | The value of an input from a request as a string for an action, or an error message if it has the
+-- wrong type. Whether the value itself is valid is checked by the action.
+text-from: Input actor r -> Json -> Result String String
+text-from one value = case one.source of
+  Through _ -> maybe (Err "Use a list of IDs, such as [12, 5].") (\ids -> Ok (ids-text ids)) (ids-from value)
+  In column shape -> case (value, column.kind) of
+    (JNull, _) -> if column.is-optional then Ok "" else Err "This can't be null."
+    (_, Wholes) -> maybe (Err "Use a whole number.") (\whole -> Ok (string/from-i64 whole)) (whole-in value)
+    (JBool yes, Flags) -> Ok (shown-text (Flag yes))
+    (JStr text, Texts) | text /= "" || is-empty (options-of shape) -> Ok text
+    (_, Texts) -> Err (if is-empty (options-of shape) then "Use a string." else "Choose one of the options.")
+    (_, Flags) -> Err "Use true or false."
+    (JStr text, Days) | text /= "" -> Ok text
+    (_, Days) -> Err "Use a date such as 2026-03-01."
+    (JStr text, Moments) | is-some (to-option (iso/timestamp-from-string text)) -> Ok text
+    (_, Moments) -> Err "Use a time with an offset, such as 2026-03-01T09:30:00Z."
+
+-- | The value of a filter in the address of a list, as a string for the search.
+filter-text: Input actor r -> (text: String) -> Result String String
+filter-text one text = case one.source of
+  In _ Tick -> (case text of
+    "true" -> Ok "yes"
+    "false" -> Ok "no"
+    _ -> Err "Use true or false.")
+  In _ (Options options) ->
+    let all = map (\(option, _) -> option) options
+    in if elem text all then Ok text else Err ("Use one of these: " <> string/join all ", " <> ".")
+  _ -> if is-some (whole-number text) then Ok text else Err "Use the ID of a row."
+
+ids-from: Json -> Option (List I64)
+ids-from value = case value of
+  JArrEnd -> Some []
+  JArr one rest -> do
+    id <-? whole-in one
+    others <-? ids-from rest
+    Some (id : others)
+  _ -> None
+
+-- | A whole number, which can also be written as `3.0` in JSON. Fractions are only exact up to 2^53.
+whole-in: Json -> Option I64
+whole-in value = case value of
+  JNum whole -> int/checked-to-i64 whole
+  JFloat number -> do
+    whole <-? checked-f64-to-i64 number
+    if feq-f64 (i64-to-f64 whole) number && whole >= -9007199254740991 && whole <= 9007199254740991 then Some whole else None
+  _ -> None
+
+options-of: Shape actor -> List String
+options-of shape = case shape of
+  Options options -> map (\(option, _) -> option) options
+  _ -> []
+
+-- Schemas
+
+-- | The schema for a row. Only references can be missing in it.
+row-schema: Resource actor r -> Json
+row-schema about =
+  let
+    inputs = in-rows about
+    always = filter (\one -> case one.source of
+      In _ (Refers _) -> False
+      _ -> True) inputs
+  in object
+    [("title", JStr about.one)
+    , ("type", JStr "object")
+    , ("properties", object (append [("id", whole-schema), ("version", whole-schema)] (map (\one -> (one.name, shown-schema one)) inputs)))
+    , ("required", strings (append ["id", "version"] (map (\one -> one.name) always)))
+    ]
+
+-- | The schema for the value of an input in a row. The options of a column are only included if
+-- there is a constraint for them, because there may be other strings in existing rows otherwise.
+shown-schema: Input actor r -> Json
+shown-schema one = object (append (about-input one) (case one.source of
+  Through _ -> ids-type
+  In column _ -> append (type-of column column.is-optional) (enumerated column.options column.is-optional)))
+
+-- | The schema for the value of an input in a request.
+given-schema: Input actor r -> Json
+given-schema one = object (append (about-input one) (case one.source of
+  Through _ -> append ids-type (if one.is-needed then [("minItems", JNum 1)] else [])
+  In column shape ->
+    let
+      can-be-null = column.is-optional && not one.is-needed
+      options = options-of shape
+    in concat-map identity
+      [type-of column can-be-null
+      , enumerated options can-be-null
+      , (case shape of
+          Email -> [("format", JStr "email")]
+          _ -> [])
+      , (if column.kind == Texts && is-empty options then [("maxLength", JNum (nat/to-int (longest one)))] else [])
+      , (if column.kind == Texts && is-empty options && one.is-needed then [("pattern", JStr "\\S")] else [])
+      ]))
+
+-- | The schema for the value of an input as a filter of a list.
+filter-schema: Input actor r -> Json
+filter-schema one = case one.source of
+  Through _ -> whole-schema
+  In column shape -> object (append (type-of column False) (enumerated (options-of shape) False))
+
+-- | The label of an input, and the help text.
+about-input: Input actor r -> List (String, Json)
+about-input one =
+  let
+    to = case one.source of
+      In _ (Refers target) -> Some ("The ID of a row in " <> target.name <> ".")
+      Through link -> Some ("IDs of rows in " <> link.to.name <> ".")
+      _ -> None
+    words = append (maybe [] (\help -> [help]) one.help) (maybe [] (\name -> [name]) to)
+  in append [("title", JStr one.label)] (if is-empty words then [] else [("description", JStr (string/join words " "))])
+
+type-of: Column r -> (can-be-null: Bool) -> List (String, Json)
+type-of column can-be-null =
+  let
+    (kind, format) = case column.kind of
+      Wholes -> ("integer", Some "int64")
+      Flags -> ("boolean", None)
+      Days -> ("string", Some "date")
+      Moments -> ("string", Some "date-time")
+      Texts -> ("string", None)
+  in append [("type", if can-be-null then strings [kind, "null"] else JStr kind)] (maybe [] (\name -> [("format", JStr name)]) format)
+
+enumerated: (options: List String) -> (can-be-null: Bool) -> List (String, Json)
+enumerated options can-be-null =
+  if is-empty options then [] else [("enum", listed (append (map JStr options) (if can-be-null then [JNull] else [])))]
+
+whole-schema: Json
+whole-schema = object [("type", JStr "integer"), ("format", JStr "int64")]
+
+ids-type: List (String, Json)
+ids-type = [("type", JStr "array"), ("items", whole-schema), ("maxItems", JNum (nat/to-int most-links))]
+
+strings: List String -> Json
+strings all = listed (map JStr all)
