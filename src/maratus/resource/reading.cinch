@@ -46,6 +46,26 @@ few-links = 5
 most-links: Nat
 most-links = 200
 
+-- | What is read of each row: the values of these inputs, which of these actions somebody can
+-- perform on the row, and up to this number of rows for each link.
+data Parts actor r = {
+  inputs: List (Input actor r),
+  actions: List (Action actor r),
+  links: Nat,
+}
+
+-- | The parts for the page of a row.
+in-full: Resource actor r -> Parts actor r
+in-full about = Parts { inputs = about.inputs, actions = on-rows about, links = most-links }
+
+-- | The parts for a list, in which only some of the inputs are displayed.
+in-list: Resource actor r -> Parts actor r
+in-list about = Parts { inputs = used-as Listed about, actions = on-rows about, links = few-links }
+
+-- | The actions for existing rows.
+on-rows: Resource actor r -> List (Action actor r)
+on-rows about = filter (\act -> act.does /= Adds) about.actions
+
 -- | The values of a SELECT, and how they're read from a row of the result.
 data Part a = { sql: List Sql, columns: Columns a }
 
@@ -138,16 +158,21 @@ title-of actor to id = joined
   [[Say "(SELECT "], to.title actor "other row", [Say (string/concat-all [" FROM ", quoted to.table, " AS \"other row\" WHERE \"other row\".\"id\" = "])]
   , id, [Say " AND "], to.seen actor "other row", [Say ")"]]
 
--- | The actions for existing rows.
-on-rows: Resource actor r -> List (Action actor r)
-on-rows about = filter (\act -> act.does /= Adds) about.actions
-
 -- | One row with up to 200 rows of each link, or `NotFound` if this person can't see it.
 one: Db r -> Resource actor t -> actor -> Id t -> [IO, STM] Result Failure (Seen t)
-one db about actor id = do
-  found <-? meeting db about actor (seen-with about actor about.inputs (on-rows about)) (is (row-id about.table) id) []
-  whole <-? with-links db (links-in about.inputs) actor most-links found
-  maybe (Err NotFound) (\seen -> Ok seen) (head whole)
+one db about actor id = one-with db about actor (in-full about) id
+
+-- | The same with these parts of the row.
+one-with: Db r -> Resource actor t -> actor -> Parts actor t -> Id t -> [IO, STM] Result Failure (Seen t)
+one-with db about actor parts id = do
+  found <-? rows-with db about actor parts (is (row-id about.table) id) []
+  maybe (Err NotFound) (\seen -> Ok seen) (head found)
+
+-- | These parts of each row that this person can see and for which a condition is true.
+rows-with: Db r -> Resource actor t -> actor -> Parts actor t -> Condition t -> (ending: Sql) -> [IO, STM] Result Failure (List (Seen t))
+rows-with db about actor parts condition ending = do
+  found <-? meeting db about actor (seen-with about actor parts.inputs parts.actions) condition ending
+  with-links db (links-in parts.inputs) actor parts.links found
 
 -- | The value of a column in one row, if this person can see the row.
 cell-of: Db r -> Resource actor t -> actor -> Id t -> Column t -> [IO, STM] Result Failure (Option Cell)
@@ -158,10 +183,6 @@ cell-of db about actor id column = do
 -- | These values for each row that this person can see and for which a condition is true.
 meeting: Db r -> Resource actor t -> actor -> Part a -> Condition t -> (ending: Sql) -> [IO, STM] Result Failure (List a)
 meeting db about actor wanted condition ending = query db (select wanted about.table (about.seen actor) condition ending)
-
--- | A row of a list. Only the columns in the list are displayed.
-in-list: Resource actor r -> actor -> Part (Seen r)
-in-list about actor = seen-with about actor (used-as Listed about) (on-rows about)
 
 -- Links
 
@@ -250,18 +271,26 @@ page-size = 25
 -- them.
 find-rows: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (Found t)
 find-rows db about actor search = do
+  (total, tally) <-? numbers db about actor search
+  rows <-? page-with db about actor (in-list about) search
+  Ok (Found { rows, total, tally })
+
+-- | The rows on one page of the result, with these parts of each row.
+page-with: Db r -> Resource actor t -> actor -> Parts actor t -> Search -> [IO, STM] Result Failure (List (Seen t))
+page-with db about actor parts search =
   let
     skipped = wrapping-mul-i64 page-size (wrapping-sub-i64 (if search.page > 1 then search.page else 1) 1)
     ending = append (sorting about actor search) [Say " LIMIT ", Put (Whole page-size), Say " OFFSET ", Put (Whole skipped)]
-  (total, tally) <-? numbers db about actor search
-  found <-? meeting db about actor (in-list about actor) (searched about actor search) ending
-  linked <-? with-links db (links-in (used-as Listed about)) actor few-links found
-  Ok (Found { rows = linked, total, tally })
+  in rows-with db about actor parts (searched about actor search) ending
+
+-- | The number of rows that match a search and that this person can see.
+count: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure I64
+count db about actor search = count-rows db about.table (about.seen actor) (searched about actor search)
 
 -- | The number of rows that match a search, and the number for each option.
 numbers: Db r -> Resource actor t -> actor -> Search -> [IO, STM] Result Failure (I64, List (String, I64))
 numbers db about actor search = do
-  total <-? count-rows db about.table (about.seen actor) (searched about actor search)
+  total <-? count db about actor search
   tally <-? (case columns-for about actor (used-as Tallied about) of
     [] -> Ok []
     column : _ -> counted db about actor column (searched about actor ({ ..search, only = filter (\(name, _) -> name /= column.name) search.only })))
@@ -340,11 +369,7 @@ counted db about actor tallied condition = do
 again: Db r -> Resource actor t -> actor -> List (Id t) -> [IO, STM] Result Failure (List (Seen t))
 again db about actor ids = case ids of
   [] -> Ok []
-  _ -> do
-    let
-      any-one = any-of (map (\id -> is (row-id about.table) id) ids)
-    found <-? meeting db about actor (in-list about actor) any-one []
-    with-links db (links-in (used-as Listed about)) actor few-links found
+  _ -> rows-with db about actor (in-list about) (any-of (map (\id -> is (row-id about.table) id) ids)) []
 
 -- | The rows that somebody can choose for a column or a link, sorted by title. They can be filtered
 -- with a search.
