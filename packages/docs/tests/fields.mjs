@@ -84,13 +84,13 @@ async function reading() {
   const about = json("out.work/data/package.json");
   same("strings and numbers in expressions can be changed", changeable(about), {
     "limits.turned": [["natural 10"]], "limits.stacked": [["natural 3"]], "limits.doubled": [["natural 2", 'text "ab"']], "limits.waited": [["natural 0"]], "limits.marked": [['text "<b>"']],
-    "places.is-there": [null],
+    "orders.form": [['text "fig"']], "orders.fits": [["natural 1000"]], "places.is-there": [null],
     shop: [['text "fig"', "natural 3", 'text "pear"', "natural 4"]], "shop.shelf": [["natural 12"]], "shop.total": [null, ['text "plum"', "natural 1"]],
     "shop.label": [['text "a \\"b\\"\\n"', "natural 1_000"]], "shop.tag": [['text "fig & co"', "natural 3"]], "shop.half": [["decimal 5.0"]], "shop.sign": [["whole -4", "whole 0"], ["whole -7"]], "shop.next": [["whole 41"]],
     "shop.shared": [null], "shop.quarter": [null], "shop.closed": [null],
     "README.md": [["natural 3"], ['text "red"', "natural 5", "natural 0"]],
   });
-  same("there's a program for each page with such examples", [about.programs, globSync("**/*", { cwd: join(folder, "out/programs") }).sort()], [["limits", "shop", "README.md"], ["README.md.js", "limits.js", "shop.js"]]);
+  same("there's a program for each page with such examples", [about.programs, globSync("**/*", { cwd: join(folder, "out/programs") }).sort()], [["limits", "orders", "shop", "README.md"], ["README.md.js", "limits.js", "orders.js", "shop.js"]]);
   const { compiled, run } = machine(), shop = await compiled(readFileSync(join(folder, "out.work/data/programs/shop.wasm.gz")));
   const given = (owner, ...literals) => run(shop, about.examples.find((one) => one.owner === owner).view.changes.number, literals).then(({ text }) => text, ({ kind }) => kind);
   same("the program itself also tests whether a value has the right form", await Promise.all(["2.5", "-2.5", "1.5.", "1.", ".5", "-", "", "2"].map((one) => given("shop.half", one))), ["1.25", "-1.25", ...Array(6).fill("invalid")]);
@@ -98,7 +98,7 @@ async function reading() {
   const limits = await compiled(readFileSync(join(folder, "out.work/data/programs/limits.wasm.gz"))), marked = about.examples.find((one) => one.owner === "limits.marked").view.changes.number;
   same("and for the escapes in a text", await Promise.all(["\\u{e9}\\n\\'", "\\u{D800}", "\\u{110000}", "\\x", "\\u{1f}"].map((one) => run(limits, marked, [`"${one}"`]).then(({ text }) => text, ({ kind }) => kind))), ['é\n\'"é\\n\'"', ...Array(4).fill("invalid")]);
   const withRights = (name) => globSync("**/*.html", { cwd: join(folder, name) }).filter((file) => /wasm-unsafe-eval|worker-src/.test(text(`${name}/${file}`))).sort();
-  same("WebAssembly is only allowed on these pages", withRights("out"), ["index.html", "modules/limits.html", "modules/shop.html"]);
+  same("WebAssembly is only allowed on these pages", withRights("out"), ["index.html", "modules/limits.html", "modules/orders.html", "modules/shop.html"]);
   check("the Markdown version is the same as in the comment", text("out/modules/shop.md").includes('> map sign [-4, 0]\n["minus", ""]\n> sign (-7)\n"minus"\n'), text("out/modules/shop.md"));
   check("without a runtime for a browser, there's a message, and nothing can be changed", without.made.status === 0 && without.made.said.includes(`there's no ${home}/wasm/libcinchruntime.a`)
     && !withRights("without-out").length && !existsSync(join(folder, "without-out/programs")) && text("without-out/modules/two.html").replace(/<[^>]+>/g, "").includes("double 4"), without.made.said);

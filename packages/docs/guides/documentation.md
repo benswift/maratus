@@ -233,9 +233,12 @@ page are also compiled to WebAssembly, and run in the browser.
 Only the values in the expression above a result can be changed. Those in a
 definition or a pattern can't, and these examples always stay the same:
 
-- those of a module that uses files, processes or a C library, because these
-  aren't available in a browser. This also applies to the modules that it
-  imports, and in a guide, to all modules that are imported in its examples
+- those that use files, processes, the network or a C library, because these
+  aren't available in a browser
+- those of a module that can't be compiled for a browser, for example because it
+  has a definition that only exists for Linux. This also applies to the modules
+  that it imports, and in a guide, to all modules that are imported in its
+  examples
 - those in which a value has to meet a condition, for example that it isn't zero,
   or that it's a month from 1 to 12
 - those with more than 100 strings and numbers
