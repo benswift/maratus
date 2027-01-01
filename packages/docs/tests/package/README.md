@@ -2,7 +2,8 @@
 
 Areas of shapes. <script>alert("the readme")</script>
 
-[The guide](docs/guide.md#setup-1), [a note](docs/deep/note.md), [its source](src/shapes.cinch),
+[The guide](docs/guide.md#setup-1), [a note](docs/deep/note.md), [a module](src/shapes.cinch),
+[a line in it](src/shapes.cinch#L20), [a private one](src/shapes/hidden.cinch),
 [the manifest](package.toml), [something that's gone](docs/gone.md), [out of here](../../secret.md) and
 [a script](javascript:alert("a link")).
 

@@ -109,6 +109,8 @@ async function making() {
   const report = readFileSync(join(out, "report.html"), "utf8");
   for (const lost of ["docs/gone.md", "../../secret.md", "../../secret.png", "docs/drawing.svg"]) check(`the report has the link to ${lost}`, report.includes(lost));
   const start = readFileSync(join(out, "index.html"), "utf8");
+  same("a link to a module leads to its page, or to the source of a line or a private module", [...start.matchAll(/<a href="([^"]*)">(?:a module|a line in it|a private one)</g)].map(([, to]) => to),
+    ["modules/shapes.html", "source/shapes.html#L20", "source/shapes/hidden.html"]);
   const beside = (name) => [...readFileSync(join(out, name), "utf8").matchAll(/<a rel="(prev|next)" href="([^"]*)">(.*?)<\/a>/g)].map(([, ...one]) => one.join(" "));
   same("there are links between the guides in the order of the menu", ["index.html", "docs/guide.html", "docs/about.html", "docs/deep/note.html", "changelog.html"].map(beside), [
     [], ["next about.html Next: About areas"], ["prev guide.html Previous: Using shapes", "next deep/note.html Next: A note"], ["prev ../about.html Previous: About areas"], []]);
@@ -186,6 +188,7 @@ async function markdown() {
   same("there are no broken links in these files", danglingInMarkdown(out), []);
   const list = text("llms.txt");
   check("llms.txt starts with the name and a summary", list.startsWith("# test/shapes 1.2.0\n\n> Areas of shapes.\n"), list.slice(0, 200));
+  check("the documentation of the standard library is linked", list.includes("isn't part of this manual. Its documentation is on [cinch.systems](https://cinch.systems/packages/stdlib/).\n"), list);
   same("the sections contain all guides and modules", list.split(/^## /m).slice(1).map((section) => [section.split("\n")[0], [...section.matchAll(/^- \[.*?\]\((.*?)\)/gm)].map(([, address]) => address)]), [
     ["Guides", ["index.md", "docs/guide.md", "docs/about.md", "docs/deep/note.md", "changelog.md"]],
     ["Modules", ["modules/shapes.md", "modules/shapes/round.md", "modules/shapes/plain.md"]],

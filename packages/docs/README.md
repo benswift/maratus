@@ -53,7 +53,8 @@ To remove a version, delete its folder, and run `docs all` again.
   comment above a declaration is treated as one.
 - `README.md`, `CHANGELOG.md` and the Markdown files in `guides` and `docs` are
   pages of the manual. Links between them, to modules and to images are
-  converted to links to the corresponding pages.
+  converted to links to the corresponding pages. A link to a line of a module,
+  such as `src/shapes.cinch#L20`, leads to its source.
 - A link to any other file is converted to a link to the repository of the
   package, if the package is a clean checkout of a pushed revision, or if the URL
   is specified with `--source`. Without a URL, only the text of the link is
