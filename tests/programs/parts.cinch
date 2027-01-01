@@ -19,7 +19,7 @@ import maratus/html
 import maratus/html/tree (Change, changes)
 import syntax maratus/html as html
 import maratus/markup (nearer)
-import maratus/decode (only, or-else, required, text)
+import maratus/decode (date, only, or-else, required, text)
 import maratus/markdown as markdown
 import maratus/markdown/components (place, usual)
 import maratus/markdown/html as markdown-html
@@ -38,9 +38,11 @@ main: [IO, STM] Int
 main = do
   videos <- components
   values <- each in-yaml scalars
+  dates <- read-twice
   suite (append
     [ ("a component in Markdown", videos)
     , ("numbers in YAML", values)
+    , ("errors in YAML", [dates])
     , ("values made of constants", in-place (length-nat values))
     ]
     tests)
@@ -213,6 +215,23 @@ scalars =
   , ("-.5e-3", "-0.0005"), ("1e3", "1000"), ("1E+3", "1000"), ("1e999", "words"), ("1.2.3", "words"), (".", "words"), ("1e", "words")
   , ("e5", "words"), ("1e2e3", "words"), ("+", "words"), ("1-2", "words"), ("2026-12-30", "words"), (".inf", "words"), ("1.5 kg", "words")
   ]
+
+-- | Every error is reported once, in the order of the lines, even if a field is read twice.
+read-twice: [IO] Check
+read-twice = do
+  found <- yaml/read 1 "start: soon\nend: 3\nsart: 2027-01-01"
+  let
+    dates = only ((\end start same -> [end, start, same]) <$> required "end" date <*> required "start" date <*> required "start" date)
+    errors = case found of
+      Ok value -> either (map (\one -> nat-to-string one.line <> " " <> one.what)) (\_ -> []) (dates.run value)
+      Err _ -> []
+  assert-eq "the messages"
+    (string/join
+      [ "1 \"start\" should be a date such as 2024-03-12, and it's \"soon\""
+      , "2 \"end\" should be a date such as 2024-03-12, and it's 3"
+      , "3 there's no field \"sart\" here. The fields are end, start"
+      ] "\n")
+    (string/join errors "\n")
 
 in-yaml: (String, String) -> [IO] Check
 in-yaml (text, wanted) = do
