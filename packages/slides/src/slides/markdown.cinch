@@ -3,7 +3,8 @@
 -- changed. As in HTML, the content of components is included, and comments are left out.
 import algebra/semigroup
 import data/char (code, is-ascii-alpha, is-ascii-alpha-numeric, is-ascii-digit)
-import data/list (indexed, length-nat, replicate, span, transpose)
+import data/list (group-by, indexed, length-nat, replicate, span, transpose)
+import data/list as list
 import data/nat as nat
 import data/string as string
 import text/scan as scan
@@ -14,7 +15,7 @@ import maratus/markdown/tree (
   AlignCentre, AlignLeft, AlignRight, Alignment, Block, Code, CodeText, Comment, CommentText,
   Component, ComponentText, Document, Emphasis, Heading, HtmlBlock, HtmlInline, Image, Inline, Item,
   Items, LineBreak, LineEnd, Link, Made, MadeText, Node, Note, NoteMark, Paragraph, Quote, Rule,
-  Strong, Struck, Table, Target, Text, Unaligned, Wrapped, plain-text
+  Strong, Struck, Table, Target, Text, Unaligned, Wrapped, each-block, in-document, plain-text
 )
 import maratus/words (replace, split, without-start)
 
@@ -24,42 +25,38 @@ export document
 document: Document -> String
 document whole =
   let
-    text = stacked (Around { tight = False, marker = True }) None (shown whole.content)
-    notes = concat-map (\note -> "" : note-lines note) whole.notes
+    seen = in-document (each-block visible) whole
+    text = stacked (Around { tight = False, marker = True }) None seen.content
+    notes = concat-map (\note -> "" : note-lines note) seen.notes
   in scan/string-unlines (if is-empty text then drop 1 notes else append text notes)
-
--- The context of blocks: whether they're in an item of a tight list, and whether `---` as the first
--- one could be misread, after a list or footnote marker or as the start of frontmatter.
 
 -- | The context of blocks: whether they're in an item of a tight list, and whether there is a dash
 -- or a star directly before the first one, either from a list or from what could be parsed as
 -- frontmatter.
 data Around = { tight: Bool, marker: Bool }
 
--- | Visible blocks. The content of a component is included, and empty paragraphs are left out.
-#[diverges]
-shown: List Node -> List Block
-shown nodes = concat-map (\node -> case node.block of
-  Comment _ -> []
-  Wrapped _ content -> shown content
-  Component use -> append (shown-text use.label) (shown use.content)
-  Paragraph content -> shown-text content
-  HtmlBlock source | scan/string-strip source == "" -> []
-  Made html | scan/string-strip (html-string html) == "" -> []
-  block -> [block]) nodes
-
-shown-text: List Inline -> List Block
-shown-text content = case trimmed content of
-  [] -> []
-  text -> [Paragraph text]
+-- | The content of a component or an element in place of it, and nothing for a comment or an empty
+-- paragraph.
+visible: Node -> List Node
+visible node =
+  let paragraph = \content -> case trimmed content of
+        [] -> []
+        text -> [Node { line = node.line, block = Paragraph text }]
+  in case node.block of
+    Comment _ -> []
+    Wrapped _ content -> content
+    Component use -> append (paragraph use.label) use.content
+    Paragraph content -> paragraph content
+    HtmlBlock source | scan/string-strip source == "" -> []
+    Made html | scan/string-strip (html-string html) == "" -> []
+    _ -> [node]
 
 -- | Blocks with an empty line between them. `before` is the previous block, and whether it's a list
 -- with the second kind of markers.
-#[diverges]
-stacked: Around -> (before: Option (Block, Bool)) -> List Block -> List String
-stacked around before blocks = case blocks of
+stacked: Around -> (before: Option (Block, Bool)) -> List Node -> List String
+stacked around before nodes = case nodes of
   [] -> []
-  block : rest ->
+  (Node { block, .. }) : rest ->
     let
       -- Two consecutive lists with the same markers would be parsed as one.
       other = case before of
@@ -98,13 +95,12 @@ needs-room first second = case (first, second) of
   (_, Made _) -> True
   _ -> False
 
-#[diverges]
 block-lines: (other: Bool) -> Block -> List String
 block-lines other block = case block of
   Paragraph content -> split "\n" (text-of paragraph content)
   Heading level _ content -> [heading level (text-of one-line content)]
   Code info code -> fenced info code
-  Quote content -> case stacked (Around { tight = False, marker = False }) None (shown content) of
+  Quote content -> case stacked (Around { tight = False, marker = False }) None content of
     [] -> [">"]
     lines -> map (\line -> if line == "" then ">" else "> " <> line) lines
   Items first tight items ->
@@ -112,13 +108,13 @@ block-lines other block = case block of
       mark = \at -> case first of
         None -> if other then "*" else "-"
         Some number -> nat-to-string (number + at) <> (if other then ")" else ".")
-      each = map (\(at, item) -> item-lines (mark at) tight item) (indexed items)
-    in if tight then concat-map identity each else with-gaps each
+      (_, each) = list/foldl (\(at, found) item -> (at + 1, item-lines (mark at) tight item : found)) (0, []) items
+    in if tight then concat-map identity (reverse each) else with-gaps (reverse each)
   Rule -> ["---"]
   HtmlBlock source -> html-lines source
   Table aligned rows -> table-lines aligned rows
   Made html -> html-lines (html-string html)
-  -- These have already been handled in `shown`.
+  -- These have already been handled in `visible`.
   Wrapped _ _ -> []
   Component _ -> []
   Comment _ -> []
@@ -181,14 +177,13 @@ html-lines source = split "\n" (scan/string-strip source)
 -- | An item with its marker, and its blocks on the following lines. After the checkbox of a task,
 -- any kind of block is possible.
 item-lines: (mark: String) -> (tight: Bool) -> Item -> List String
-#[diverges]
-item-lines mark tight item =
+item-lines mark tight (Item { task, content }) =
   let
-    box = case item.task of
+    box = case task of
       None -> ""
       Some done -> if done then " [x]" else " [ ]"
     indent = repeated (string/byte-length mark + 1) " "
-  in case stacked (Around { tight, marker = True }) None (shown item.content) of
+  in case stacked (Around { tight, marker = True }) None content of
     -- A space is required after a checkbox, even if the item is empty.
     [] -> [if box == "" then mark else string/concat-all [mark, box, " "]]
     first : rest -> string/concat-all [mark, box, " ", first] : map (indented indent) rest
@@ -199,7 +194,7 @@ indented indent line = if line == "" then "" else indent <> line
 note-lines: Note -> List String
 note-lines note =
   let mark = string/concat-all ["[^", note.name, "]:"]
-  in case stacked (Around { tight = False, marker = True }) None (shown note.content) of
+  in case stacked (Around { tight = False, marker = True }) None note.content of
     [] -> [mark]
     [line] -> [string/concat-all [mark, " ", line]]
     lines -> mark : map (indented "    ") lines
@@ -255,7 +250,6 @@ trimmed content =
   in inside
 
 -- | Emphasis can't start or end with a space, so these spaces are moved outside.
-#[diverges]
 tidy: Inline -> List Inline
 tidy inline = case inline of
   CodeText "" -> []
@@ -269,10 +263,9 @@ tidy inline = case inline of
   Image target content -> [Image target (joined (concat-map tidy content))]
   _ -> [inline]
 
-#[diverges]
 within: (List Inline -> Inline) -> List Inline -> List Inline
 within make content =
-  let (start, inside, end) = edges (joined (concat-map tidy content))
+  let (start, inside, end) = edges (joined (concat-map (\inline -> tidy inline) content))
   in concat-map identity [start, if is-empty inside then [] else [make inside], end]
 
 -- | Adjacent strings are combined, repeated line breaks are reduced to one, and spaces around line
@@ -391,7 +384,6 @@ text-of place content =
   let written = with-each place '\n' (Written { pieces = [], before = '\n', fresh = not place.one-line, first = True }) (trimmed content)
   in source-of (reverse written.pieces)
 
-#[diverges]
 with-each: Place -> (after: Char) -> Written -> List Inline -> Written
 with-each place after written content = case content of
   [] -> written
@@ -400,22 +392,19 @@ with-each place after written content = case content of
 -- | The first character of the following text according to the rules of the parser, in which `~` is
 -- skipped. For everything other than text, it's punctuation.
 first-of: (after: Char) -> List Inline -> Char
-first-of after content = case content of
-  [] -> after
-  LineEnd : _ -> '\n'
-  Struck inside : rest -> first-of (first-of after rest) inside
-  Text text : rest -> maybe (first-of after rest) identity (head (string/unpack (scan/string-drop-while is-tilde text)))
-  _ -> '['
+first-of after content = list/foldr (\inline after -> case inline of
+  LineEnd -> '\n'
+  Struck inside -> first-of after inside
+  Text text -> maybe after identity (find (\char -> not (is-tilde char)) (string/unpack text))
+  _ -> '[') after content
 
 -- | The same for the last character.
-#[diverges]
-last-of: (before: Char) -> (turned: List Inline) -> Char
-last-of before turned = case turned of
-  [] -> before
-  LineEnd : _ -> '\n'
-  Struck inside : rest -> last-of (last-of before rest) (reverse inside)
-  Text text : rest -> maybe (last-of before rest) identity (find (\char -> not (is-tilde char)) (reverse (string/unpack text)))
-  _ -> ']'
+last-of: (before: Char) -> List Inline -> Char
+last-of before content = list/foldl (\before inline -> case inline of
+  LineEnd -> '\n'
+  Struck inside -> last-of before inside
+  Text text -> maybe before identity (find (\char -> not (is-tilde char)) (reverse (string/unpack text)))
+  _ -> ']') before content
 
 is-tilde: Char -> Bool
 is-tilde char = char == '~'
@@ -430,7 +419,6 @@ raw text written = with-piece (Raw text) (maybe written.before identity (last (s
 next-line: Written -> Written
 next-line written = Written { pieces = Raw "\n" : written.pieces, before = '\n', fresh = True, first = False }
 
-#[diverges]
 with-one: Place -> (after: Char) -> Written -> Inline -> Written
 with-one place after written inline = case inline of
   Text text -> with-words place after written text
@@ -451,14 +439,12 @@ with-one place after written inline = case inline of
   ComponentText _ -> written
   CommentText _ -> written
 
-#[diverges]
 bracketed: (start: String) -> Target -> Place -> Written -> List Inline -> Written
 bracketed start target place written content =
   raw (string/concat-all ["](", destination target, ")"])
     (with-each (Place { ..place, in-brackets = True }) ']' (raw start written) content)
 
 -- | Emphasis with the first of these delimiters that is possible here, or else with HTML tags.
-#[diverges]
 emphasised: Place -> (after: Char) -> Written -> (marks: List (Char, Nat)) -> (tag: String) -> List Inline -> Written
 emphasised place after written marks tag content =
   let
@@ -470,7 +456,7 @@ emphasised place after written marks tag content =
     works = \(char, count) ->
       let
         (opens, _) = flanks char written.before (first-of after content)
-        (_, closes) = flanks char (last-of written.before (reverse content)) after
+        (_, closes) = flanks char (last-of written.before content) after
       in free (char, count) && opens && closes
   in case find works marks of
     None -> raw (string/concat-all ["</", tag, ">"]) (with-each place '<' (raw (string/concat-all ["<", tag, ">"]) written) content)
@@ -491,28 +477,35 @@ flanks char before after =
 with-words: Place -> (after: Char) -> Written -> String -> Written
 with-words place after written text =
   let (start, rest) = if written.fresh then guarded written.first (after == '\n') text else ("", text)
-  in in-runs place after (if start == "" then written else raw start written) [] (string/unpack rest)
+  in with-runs place after (if start == "" then written else raw start written) (group-by are-alike (string/unpack rest))
 
--- | Split text into pieces, with one for each sequence of delimiters.
-#[diverges]
-in-runs: Place -> (after: Char) -> Written -> (words: List Char) -> List Char -> Written
-in-runs place after written words text =
-  let so-far = case words of
-        last : _ -> with-piece (Words place.in-brackets (string/pack (reverse words))) last written
-        [] -> written
-  in case text of
-    [] -> so-far
-    char : rest | elem char ['*', '_', '~'] ->
-      let
-        (same, others) = span (_ == char) rest
-        count = length-nat same + 1
-        -- A line break within text is written as a character reference.
-        next = maybe after (\one -> if one == '\n' then '&' else one) (find (\one -> not (is-tilde one)) others)
-        (opens, closes) = flanks char so-far.before next
-      in in-runs place after (with-piece (Run char count opens closes) char so-far) [] others
-    -- A line that ends within text can only be represented with a character reference.
-    char : rest | char == '\n' -> in-runs place after (raw "&#10;" so-far) [] rest
-    char : rest -> in-runs place after written (char : words) rest
+-- | Whether two characters belong to one piece: the same delimiter again, or neither is one.
+are-alike: Char -> Char -> Bool
+are-alike one other = one == other || not (stands-alone one || stands-alone other)
+
+stands-alone: Char -> Bool
+stands-alone char = elem char ['*', '_', '~', '\n']
+
+with-runs: Place -> (after: Char) -> Written -> (runs: List (List Char)) -> Written
+with-runs place after written runs = case runs of
+  [] -> written
+  run : rest -> with-runs place after (with-run place (next-of after rest) written run) rest
+
+with-run: Place -> (next: Char) -> Written -> (run: List Char) -> Written
+with-run place next written run = case run of
+  -- A line that ends within text can only be represented with a character reference.
+  char : _ | char == '\n' -> raw (repeated (length-nat run) "&#10;") written
+  char : _ | stands-alone char ->
+    let (opens, closes) = flanks char written.before next
+    in with-piece (Run char (length-nat run) opens closes) char written
+  _ -> with-piece (Words place.in-brackets (string/pack run)) (maybe written.before identity (last run)) written
+
+-- | The first character of the following runs, in which `~` is skipped.
+next-of: (after: Char) -> (runs: List (List Char)) -> Char
+next-of after runs = case runs of
+  (char : _) : rest | is-tilde char -> next-of after rest
+  (char : _) : _ -> if char == '\n' then '&' else char
+  _ -> after
 
 -- | The start of a line with a backslash if it would otherwise be parsed as a list, a heading or
 -- another block, and the rest of the line. `whole` is whether this is the complete line.
