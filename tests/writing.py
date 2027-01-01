@@ -2,11 +2,12 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Convert Markdown back to Markdown, as in `maratus slides text`, which has to result in the same HTML.
+"""Convert Markdown back to Markdown with `maratus/markdown/source`, which has to result in the same HTML.
 
     tests/writing.py PROGRAM
 
-PROGRAM is the compiled tests/decks.cinch. Most examples are from the test files of cmark-gfm."""
+PROGRAM is the compiled tests/programs/markdown.cinch. Most examples are from the test files of
+cmark-gfm."""
 
 from __future__ import annotations
 
@@ -14,10 +15,8 @@ import random
 import re
 import sys
 from collections.abc import Callable
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[3] / "tests"))
-from markdown import SUITES, converted, examples, plain  # noqa: E402
+from markdown import SUITES, converted, examples, plain
 
 # Text that is unchanged
 SAME = """\

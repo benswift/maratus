@@ -73,7 +73,7 @@ run() {
         # These also fail if some memory was never freed at the end of the program.
         parts | arriving | form | story) program "$1" && CINCH_LEAK_CHECK=1 "$bin/$1" ;;
         system) program system && uv run tests/system.py "$bin/system" ;;
-        markdown) program markdown && uv run tests/markdown.py "$bin/markdown" ;;
+        markdown) program markdown && uv run tests/markdown.py "$bin/markdown" && uv run tests/writing.py "$bin/markdown" ;;
         highlight) program highlight && uv run tests/highlight.py "$bin/highlight" ;;
         uploads) program uploads && rm -rf "${bin:?}/kept" && "$bin/uploads" "$bin/kept" ;;
         accounts) program accounts && node tests/accounts.mjs "$bin/accounts" ;;
@@ -93,7 +93,7 @@ run() {
         data) built command && alone env CINCH_LEAK_CHECK=1 sh tests/both.sh data ;;
         refuse) built command && alone sh -c "cd tests/refuse && maratus build" ;;
         schema) built command && alone node tests/schema.mjs bin/maratus ;;
-        decks) built command && alone sh -c "cd packages/slides && maratus test decks && uv run tests/writing.py build/tests/decks && node tests/decks.mjs build/tests/decks '$bin/talks'" ;;
+        decks) built command && alone sh -c "cd packages/slides && maratus test decks && node tests/decks.mjs build/tests/decks '$bin/talks'" ;;
         talks) built command && alone uv run packages/slides/tests/site.py bin/maratus ;;
         printing) built command && alone uv run packages/slides/tests/command.py bin/maratus ;;
         guides) built command && alone node tests/guides.mjs bin/maratus "$bin/guides" ;;
