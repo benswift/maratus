@@ -12,32 +12,46 @@
 -- `_if: long`, a slide is only included if the address ends in `?long`. `![qr](https://…)` is a QR
 -- code.
 import algebra/semigroup
+import data/list (concat, foldl-monadic, partition)
+import data/result (map-err)
 import data/string as string
-import text/html as html-text
 import text/scan as scan
 
 import maratus/content (Entry)
-import maratus/html (html-raw, html-text)
+import maratus/html
+import syntax maratus/html as html
 import maratus/markdown/tree (
-  Code, Comment, CommentText, Component, Image, Inline, Made, Node, Paragraph, Rule, Use,
-  carry-blocks, each-block, plain-text
+  Code, Comment, CommentText, Component, Image, Inline, Node, Paragraph, Rule, Use, Wrapped,
+  blocks-in, each-block, plain-text
 )
 import maratus/problem (Checked, all-of, in-file, problem)
 import maratus/words (after, before, natural-number, pieces, replace, without-end)
 import maratus/yaml (Field, Fields, Value, Words)
 
-export Slide (..), Background (..), Side (..), slides, in-sections
+export Slide (..), Motion (..), Background (..), Side (..), slides, in-sections
 
 -- | A slide, the part of a deck between two thematic breaks.
 data Slide = {
   -- | The number of the first line of its text in the file.
   line: Nat,
-  -- | The attributes of the element, as in `("class", "hero")`.
-  attributes: List (String, String),
+  class: Option String,
+  id: Option String,
+  -- | The slide is only included if the address ends in `?` and this word.
+  only-if: Option String,
+  motion: Motion,
+  -- | Attributes for the element in addition to those for the settings.
+  attributes: List HtmlAttr,
   background: Option Background,
   -- | The blocks on the slide, with the speaker notes at the end.
   content: List Node,
 }
+
+-- | Whether the elements of a slide are moved to their positions on the next one.
+data Motion
+  | Still
+  | Moving
+  -- | Only if the next slide has the same name.
+  | MovingAs String
 
 -- | A background picture for the whole slide, or for one side of it.
 data Background = {
@@ -48,7 +62,8 @@ data Background = {
   contain: Bool,
   -- | CSS filters, such as `blur(2px) brightness(0.4)`.
   filters: String,
-  attributes: List (String, String),
+  -- | Additional attributes for the element with the picture.
+  attributes: List HtmlAttr,
 }
 
 -- | The position of a picture on a slide.
@@ -73,7 +88,7 @@ between-rules nodes = foldr (\node parts -> case (node.block, parts) of
 -- | IDs have to be unique, so that a link to `#/start` refers to a single slide.
 with-own-ids: List Slide -> Checked (List Slide)
 with-own-ids found =
-  let (_, wrong) = foldl (\(ids, wrong) one -> case lookup "id" one.attributes of
+  let (_, wrong) = foldl (\(ids, wrong) one -> case one.id of
         Some id | elem id ids -> (ids, problem "" one.line ("there's another slide with the _id " <> id) : wrong)
         Some id -> (id : ids, wrong)
         None -> (ids, wrong)) ([], []) found
@@ -81,35 +96,32 @@ with-own-ids found =
 
 -- | A part of a slide in the source.
 data Part
-  | Attribute String String
+  | Setting (Slide -> Slide)
   | Behind Background
   | Shown Node
-  -- | Speaker notes
-  | Said Node
 
 slide: List Node -> Checked Slide
 slide nodes = do
   sorted <-? all-of (append (exposed nodes) (map parts (without-remarks nodes)))
   let
-    found = concat-map identity sorted
-    attributes = filter-map (\part -> case part of
-      Attribute name value -> Some (name, value)
-      _ -> None) found
-    -- In this order, and with the last value of each
-    kept = filter-map (\name -> map (\value -> (name, value)) (lookup name (reverse attributes))) ["class", "data-deck-if", "id", "data-auto-animate", "data-auto-animate-id"]
-    backgrounds = filter-map (\part -> case part of
-      Behind background -> Some background
-      _ -> None) found
-    shown = filter-map (\part -> case part of
-      Shown node -> Some node
-      _ -> None) found
-    said = filter-map (\part -> case part of
-      Said node -> Some node
-      _ -> None) found
     line = first-line nodes
-  case backgrounds of
-    _ : _ : _ -> Err [problem "" line "there are two backgrounds on this slide"]
-    _ -> Ok (Slide { line, attributes = kept, background = head backgrounds, content = append shown said })
+    empty = Slide { line, class = None, id = None, only-if = None, motion = Still, attributes = [], background = None, content = [] }
+  found <-? map-err (\what -> [problem "" line what]) (foldl-monadic with-part empty (concat sorted))
+  let (notes, shown) = partition is-note (reverse found.content)
+  Ok (Slide { ..found, content = append shown notes })
+
+-- | The blocks are in reverse order until the slide is complete.
+with-part: Slide -> Part -> Result String Slide
+with-part found part = case part of
+  Setting change -> Ok (change found)
+  Behind _ | is-some found.background -> Err "there are two backgrounds on this slide"
+  Behind background -> Ok (Slide { ..found, background = Some background })
+  Shown node -> Ok (Slide { ..found, content = node : found.content })
+
+is-note: Node -> Bool
+is-note node = case node.block of
+  Component use -> use.name == "notes"
+  _ -> False
 
 first-line: List Node -> Nat
 first-line nodes = case nodes of
@@ -119,11 +131,9 @@ first-line nodes = case nodes of
 -- | Speaker notes that are still code blocks are inside another element, such as a component. They
 -- would be displayed on the slide.
 exposed: List Node -> List (Checked (List a))
-exposed nodes =
-  let (found, _) = carry-blocks (\found node -> case node.block of
-        Code "notes" _ -> (Err [problem "" node.line "speaker notes have to be on the slide itself. Inside another element, they would be displayed to everybody"] : found, [node])
-        _ -> (found, [node])) [] nodes
-  in reverse found
+exposed nodes = filter-map (\node -> case node.block of
+  Code "notes" _ -> Some (Err [problem "" node.line "speaker notes have to be on the slide itself. Inside another element, they would be displayed to everybody"])
+  _ -> None) (blocks-in nodes)
 
 -- | A code block with the language `comment` is only for people who edit the deck.
 without-remarks: List Node -> List Node
@@ -137,12 +147,11 @@ parts node =
   let wrong = \what -> Err [problem "" node.line what]
   in case node.block of
     Comment said | scan/string-contains "\n" said -> wrong "a comment with several lines would be broken by a formatter. Use a code block that starts with ```comment"
-    Comment said -> maybe (Ok []) (\given -> either wrong Ok given) (direction said)
+    Comment said -> maybe (Ok []) (\given -> either wrong (\change -> Ok [Setting change]) given) (direction said)
     Paragraph (Image target alt : []) | plain-text alt == "qr" -> Ok [Shown (Node { line = node.line, block = Component (code node.line target.address) })]
     Paragraph (Image target alt : []) | head (pieces (plain-text alt)) == Some "bg" ->
       either wrong (\background -> Ok [Behind background]) (background target.address (drop 1 (pieces (plain-text alt))))
     Paragraph content | any is-direction content -> wrong "a directive for a slide has to be on its own, with an empty line before and after it"
-    Component use | use.name == "notes" -> Ok [Said node]
     _ -> Ok [Shown node]
 
 -- | A QR code is displayed by `slides/deck`, unless there is a component of the site for it.
@@ -153,18 +162,18 @@ code line address = Use
 
 -- | Parse a comment with a setting for the slide. Other comments are only for people who read the
 -- source.
-direction: String -> Option (Result String (List Part))
+direction: String -> Option (Result String (Slide -> Slide))
 direction comment = if not (scan/string-starts-with "_" comment) then None else
   let
     name = scan/string-strip (before ":" comment)
     value = maybe "" scan/string-strip (after ":" comment)
-    given = \attribute -> if value == "" then Err ("a value for " <> name <> " is missing, as in {/* " <> name <> ": something */}") else Ok [Attribute attribute value]
+    given = \change -> if value == "" then Err ("a value for " <> name <> " is missing, as in {/* " <> name <> ": something */}") else Ok change
   in Some (case name of
-    "_class" -> given "class"
-    "_if" -> given "data-deck-if"
+    "_class" -> given (\slide -> Slide { ..slide, class = Some value })
+    "_if" -> given (\slide -> Slide { ..slide, only-if = Some value })
     -- An ID can't contain a space.
-    "_id" -> if length (pieces value) > 1 then Err "an _id can't contain spaces" else given "id"
-    "_animate" -> Ok (Attribute "data-auto-animate" "" : (if value == "" then [] else [Attribute "data-auto-animate-id" value]))
+    "_id" -> if length (pieces value) > 1 then Err "an _id can't contain spaces" else given (\slide -> Slide { ..slide, id = Some value })
+    "_animate" -> Ok (\slide -> Slide { ..slide, motion = if value == "" then Moving else MovingAs value })
     _ -> Err ("there's no directive " <> name <> ". The directives for a slide are _animate, _class, _id and _if"))
 
 is-direction: Inline -> Bool
@@ -206,52 +215,43 @@ percent value = case value of
 -- | A single document with a `<section>` around each slide, so that there are no duplicate IDs for
 -- headings in a deck.
 in-sections: List Slide -> List Node
-in-sections all = concat-map section all
+in-sections all = map section all
 
-section: Slide -> List Node
-section slide =
+section: Slide -> Node
+section slide = Node
+  { line = slide.line
+  , block = Wrapped (\content -> html!{
+      <section class={slide.class} data-deck-if={slide.only-if} id={slide.id} {append (moving slide.motion) slide.attributes}>
+        {maybe content (in-front-of content) slide.background}
+      </section>
+    }) slide.content }
+
+moving: Motion -> List HtmlAttr
+moving motion = case motion of
+  Still -> []
+  Moving -> [html-attr "data-auto-animate" True]
+  MovingAs name -> [html-attr "data-auto-animate" True, html-attr "data-auto-animate-id" name]
+
+-- | The content of a slide and its background.
+in-front-of: (content: Html) -> Background -> Html
+in-front-of content image = case image.side of
+  Everywhere -> html!{{picture "slide-bg" ["background-size: " <> (if image.contain then "contain" else "cover"), "background-position: center"] image}{content}}
+  OnLeft share -> html!{<div class="split-layout">{beside share image}{text share content}</div>}
+  OnRight share -> html!{<div class="split-layout">{text share content}{beside share image}</div>}
+
+beside: (share: Nat) -> Background -> Html
+beside share image = picture "split-image" [string/concat-all ["width: ", string/from-nat share, "%"]] image
+
+text: (share: Nat) -> (content: Html) -> Html
+text share content = html!{<div class="split-content" style={string/concat-all ["width: calc(100% - ", string/from-nat share, "%)"]}>{content}</div>}
+
+picture: (class: String) -> (styles: List String) -> Background -> Html
+picture class styles image =
   let
-    made = \text -> Node { line = slide.line, block = Made (html-raw text) }
-    inside = case slide.background of
-      None -> slide.content
-      Some image -> map-text made (behind image slide.content)
-  in concat-map identity [[made (tag "section" slide.attributes)], inside, [made "</section>\n"]]
-
--- | HTML before and after the content of the slide.
-data Around
-  | Tags String
-  | Content (List Node)
-
-map-text: (String -> Node) -> List Around -> List Node
-map-text made around = concat-map (\one -> case one of
-  Tags text -> [made text]
-  Content nodes -> nodes) around
-
-behind: Background -> List Node -> List Around
-behind image content =
-  let
-    beside = \percent -> Tags (picture-tag "split-image" (string/concat-all [source image, "; width: ", string/from-nat percent, "%", filtered image]) image)
-    text = \percent -> [Tags (tag "div" [("class", "split-content"), ("style", string/concat-all ["width: calc(100% - ", string/from-nat percent, "%)"])]), Content content, Tags "</div>"]
-    split = \inside -> concat-map identity [[Tags (tag "div" [("class", "split-layout")])], inside, [Tags "</div>"]]
-  in case image.side of
-    Everywhere -> [Tags (picture-tag "slide-bg" (string/concat-all
-      [source image, "; background-size: ", if image.contain then "contain" else "cover", "; background-position: center", filtered image]) image), Content content]
-    OnLeft percent -> split (beside percent : text percent)
-    OnRight percent -> split (append (text percent) [beside percent])
-
-picture-tag: (class: String) -> (style: String) -> Background -> String
-picture-tag class style image = tag "div" (append [("class", class), ("style", style)] image.attributes) <> "</div>"
-
-tag: (name: String) -> List (String, String) -> String
-tag name attributes = string/concat-all (concat-map identity
-  [["<", name], concat-map (\(attribute, value) -> [" ", attribute, "=\"", html-text/escape value, "\""]) attributes, [">"]])
-
-source: Background -> String
-source image = string/concat-all ["background-image: url('", in-quotes image.picture, "')"]
+    source = string/concat-all ["background-image: url('", in-quotes image.picture, "')"]
+    filter = if image.filters == "" then [] else ["filter: " <> image.filters]
+  in html!{<div class={class} style={scan/join "; " (source : append styles filter)} {image.attributes}></div>}
 
 -- | Escape apostrophes and backslashes, because the address is part of a string in CSS.
 in-quotes: (address: String) -> String
 in-quotes address = replace "'" "%27" (replace "\\" "%5C" address)
-
-filtered: Background -> String
-filtered image = if image.filters == "" then "" else "; filter: " <> image.filters
