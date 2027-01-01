@@ -430,7 +430,8 @@ globalThis.maratusHooks = {
 before and after each update of the page, and `destroyed` when the element is
 removed. `disconnected` and `reconnected` are called when the connection
 changes. In all of them, `this.el` is the element, and an event can be sent with
-`this.pushEvent("vote", { name: "Soup" })`.
+`this.pushEvent("vote", { name: "Soup" })`. Hooks can be assigned in several
+scripts, as long as each of them has a name of its own.
 
 An attribute that was set in the browser is preserved until the same attribute
 is changed on the server. A `<details>` that somebody has opened therefore stays

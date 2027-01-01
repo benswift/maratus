@@ -537,7 +537,18 @@
 
   // Hooks
 
-  /** The scripts of the application, by element */
+  /**
+   * All hooks by name. Each script can assign an object with its own hooks to `maratusHooks`, which
+   * are added to those of the other scripts.
+   */
+  const known = { ...globalThis.maratusHooks };
+  Object.defineProperty(globalThis, "maratusHooks", {
+    configurable: true,
+    get: () => known,
+    set: (more) => { Object.assign(known, more); },
+  });
+
+  /** The hooks on the page, by element */
   const hooks = new Map();
 
   const call = (hook, what) => {
@@ -551,7 +562,7 @@
   const startHooks = () => {
     for (const el of root.querySelectorAll("[phx-hook]")) {
       if (hooks.has(el)) continue;
-      const name = el.getAttribute("phx-hook"), methods = globalThis.maratusHooks?.[name];
+      const name = el.getAttribute("phx-hook"), methods = known[name];
       if (!methods) console.warn(`There's no “${name}” in maratusHooks, for`, el);
       const pushEvent = (name, texts) => send(name, textsIn(texts?.[Symbol.iterator] ? texts : Object.entries(texts ?? {})));
       hooks.set(el, Object.assign(Object.create(methods ?? null), { el, pushEvent }));
