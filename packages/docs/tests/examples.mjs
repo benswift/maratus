@@ -109,7 +109,14 @@ const source = `<details>
 <pre>one
   two &gt; 1</pre>
 <hr>
-<p></p>`;
+<p></p>
+<x-list><x-item>One</x-item><x-group hidden>
+    <ul>
+      <li>Two</li>
+    </ul>
+  </x-group>
+</x-list>
+A <x-word>word</x-word>`;
 same("the source is below it, with indentation", plain(text(parts.name).split("<summary>HTML</summary><pre")[2].split("</pre>")[0].replace(/^[^>]*>/, "")).trim(), source);
 check("and also in the Markdown version", text("markup/modules/markup.md").includes(`\n> }\n${source}\n\`\`\`\n`), text("markup/modules/markup.md"));
 check("in a guide too", text("markup/index.md").includes('\n> html!{{note "first"}{note "second"}}\n<p class="note">first</p>\n<p class="note">second</p>\n```\n'), text("markup/index.md"));

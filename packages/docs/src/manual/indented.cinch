@@ -19,6 +19,10 @@ data Part
   | Inline String
   -- | An element on a line of its own: one without any content, or one with significant white space.
   | Whole String
+  -- | The start of a custom element, whose name contains a hyphen. By default, browsers display it
+  -- within a line. From the first block in it, its content is indented.
+  | Custom String
+  | Custom-end String
 
 data Written = {
   -- | The complete lines, in reverse order.
@@ -28,6 +32,10 @@ data Written = {
   depth: Nat,
   -- | Whether the current line ends with the next closing tag.
   is-short: Bool,
+  -- | The number of custom elements around this position without a block so far.
+  inline: Nat,
+  -- | The number of those with a block, whose content is indented.
+  blocks: Nat,
 }
 
 -- | The same HTML with other white space. An element that only contains text is on a single line.
@@ -35,28 +43,47 @@ indented: (html: String) -> String
 indented html =
   let
     (parts, _) = foldl with-end ([], False) (parts-from html (string/to-bytes html) 0 [])
-    written = ended (foldl with-part (Written { lines = [], line = [], depth = 0, is-short = False }) parts)
+    written = ended (foldl with-part (Written { lines = [], line = [], depth = 0, is-short = False, inline = 0, blocks = 0 }) parts)
   in scan/join "\n" (reverse written.lines)
 
 -- | Add whether the next tag closes an element to each part. The parts are in reverse order.
 with-end: (List (Part, Bool), Bool) -> Part -> (List (Part, Bool), Bool)
 with-end (found, is-end) part = ((part, is-end) : found, case part of
   Closing _ -> True
-  Inline _ -> is-end
-  _ -> False)
+  Opening _ -> False
+  Whole _ -> False
+  _ -> is-end)
 
 with-part: Written -> (Part, Bool) -> Written
 with-part written (part, is-end) = case part of
   Inline text -> added text written
-  Whole text -> ended (added text (ended written))
-  Opening tag | is-end -> Written { ..added tag (ended written), is-short = True }
+  Custom tag ->
+    let next = added tag written
+    in Written { ..next, inline = next.inline + 1 }
+  Custom-end tag | written.inline == 0 && written.blocks > 0 ->
+    closed tag (Written { ..written, blocks = nat/saturating-sub written.blocks 1 })
+  Custom-end tag ->
+    let next = added tag written
+    in Written { ..next, inline = nat/saturating-sub next.inline 1 }
+  Whole text -> ended (added text (inside written))
+  Opening tag | is-end -> Written { ..added tag (inside written), is-short = True }
   Opening tag ->
-    let next = ended (added tag (ended written))
+    let next = ended (added tag (inside written))
     in Written { ..next, depth = next.depth + 1 }
   Closing tag | written.is-short -> ended (added tag written)
-  Closing tag ->
-    let before = ended written
-    in ended (added tag (Written { ..before, depth = nat/saturating-sub before.depth 1 }))
+  Closing tag -> closed tag written
+
+-- | The end of an element on a line of its own.
+closed: (tag: String) -> Written -> Written
+closed tag written =
+  let before = ended written
+  in ended (added tag (Written { ..before, depth = nat/saturating-sub before.depth 1 }))
+
+-- | Start a new line for a block. In the custom elements around it, the indentation starts here.
+inside: Written -> Written
+inside written =
+  let next = ended written
+  in Written { ..next, depth = next.depth + next.inline, blocks = next.blocks + next.inline, inline = 0 }
 
 added: String -> Written -> Written
 added text written = if text == " " && is-empty written.line then written else Written { ..written, line = text : written.line }
@@ -108,6 +135,7 @@ part-at html code at =
 kind-of: (name: String) -> (is-closing: Bool) -> String -> Part
 kind-of name is-closing = case () of
   _ | is-inline name -> Inline
+  _ | scan/string-contains "-" name -> if is-closing then Custom-end else Custom
   _ | is-closing -> Closing
   _ | elem name ["pre", "script", "style", "textarea", "area", "base", "col", "embed", "hr", "link", "meta", "source", "track"] -> Whole
   _ -> Opening
@@ -139,10 +167,9 @@ squeezed text = case pieces text of
 is-space: String -> Bool
 is-space one = elem one [" ", "\n", "\t", "\r"]
 
--- | The elements that are displayed within a line. In browsers, this is also the default for custom
--- elements, whose names contain a hyphen.
+-- | The elements that are displayed within a line.
 is-inline: (name: String) -> Bool
-is-inline name = scan/string-contains "-" name || elem name
+is-inline name = elem name
   ["a", "abbr", "b", "bdi", "bdo", "br", "button", "cite", "code", "data", "del", "dfn", "em", "i", "img", "input", "ins"
   , "kbd", "label", "mark", "meter", "output", "progress", "q", "s", "samp", "small", "span", "strong", "sub", "sup"
   , "time", "u", "var", "wbr"]
