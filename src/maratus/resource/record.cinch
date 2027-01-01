@@ -6,7 +6,7 @@ import effect/stm (STM)
 
 import maratus/data (Db, Failure, Id)
 import maratus/data/sql (Whole, Words)
-import maratus/each (each)
+import maratus/each (each-ok)
 import maratus/html
 import syntax maratus/html as html
 import maratus/id (number-of)
@@ -15,7 +15,8 @@ import maratus/markdown as markdown
 import maratus/markdown/html as markdown-html
 import maratus/markdown/untrusted (untrusted)
 import maratus/resource (
-  Action, Adds, In, Input, Linked, Markdown, Removes, Resource, Seen, Through, action-called
+  Action, Adds, Differences, In, Input, Linked, Markdown, Removes, Resource, Section, Seen, Through,
+  action-called
 )
 import maratus/resource/acting (Chosen, perform, topic-of)
 import maratus/resource/addresses (action-address, everything-address, narrowed-address)
@@ -24,6 +25,7 @@ import maratus/resource/form (sent)
 import maratus/resource/look (
   Bad, Good, Notice, notice-part, pages-of, reference-list, shown-cell, titled
 )
+import maratus/resource/past (entry-part, history-part)
 import maratus/resource/reading (one)
 import maratus/resource/visit (trouble-text)
 
@@ -32,18 +34,34 @@ export Record (..), showing, rendered
 -- | The state of a page with a single row.
 data Record t = {
   seen: Seen t,
-  -- | The rendered Markdown, by column.
+  -- | The rendered Markdown, or the values before and after a recorded action, by column.
   texts: List (String, Html),
   notice: Notice,
+  -- | The recorded actions, and how many of them can be displayed.
+  history: Html,
+  entries: Nat,
 }
+
+-- | The number of recorded actions that are displayed first, and the one that's added by the button
+-- for older ones.
+first-entries: Nat
+first-entries = 5
+
+older-entries: Nat
+older-entries = 50
 
 -- | The page of a single row, which is updated when the row is changed by others. The notice is the
 -- initial message, such as after saving.
-showing: Db r -> Resource actor t -> Id t -> Notice -> actor -> View (Record t)
-showing db about id notice actor = View
-  { start = \_ -> read db about actor notice id
-  , event = \event state -> if event.name == "act" then pressed-on db about actor event.fields state else stay state
-  , news = \_ state -> read db about actor state.notice id
+showing: Db r -> List (Section actor) -> Resource actor t -> Id t -> Notice -> actor -> View (Record t)
+showing db sections about id notice actor = View
+  { start = \_ -> read db sections about actor notice first-entries id
+  , event = \event state -> (case event.name of
+      "act" -> pressed-on db sections about actor event.fields state
+      "older" -> do
+        fresh <-? read db sections about actor state.notice (state.entries + older-entries) id
+        stay fresh
+      _ -> stay state)
+  , news = \_ state -> read db sections about actor state.notice state.entries id
   , topics = \state -> topics-of about state.seen
   , title = \state -> titled state.notice (state.seen.title <> " · " <> about.many)
   , show = \state -> show-record (shown-to actor about) actor state
@@ -60,13 +78,19 @@ topics-of about seen =
     linked = concat-map (\(name, link) -> map (\(id, _) -> topic-of link.to.name id) (maybe [] (\some -> some.rows) (lookup name seen.links))) (links-in about.inputs)
   in nub (topic-of about.name (number-of seen.id) : concat-map identity [referred, linked, concat-map (\one -> one.follows) about.inputs])
 
-read: Db r -> Resource actor t -> actor -> Notice -> Id t -> [IO, STM] Result Failure (Record t)
-read db about actor notice id = do
+read: Db r -> List (Section actor) -> Resource actor t -> actor -> Notice -> (entries: Nat) -> Id t -> [IO, STM] Result Failure (Record t)
+read db sections about actor notice entries id = do
   seen <-? one db about actor id
-  texts <- each (\(name, text) -> (name, rendered text)) (filter-map (\input -> (case (input.source, lookup input.name seen.cells) of
-    (In _ Markdown, Some (Words text)) | text /= "" -> Some (input.name, text)
-    _ -> None)) about.inputs)
-  Ok (Record { seen, texts, notice })
+  texts <-? each-ok (\input -> (case (input.source, lookup input.name seen.cells) of
+    (In _ Markdown, Some (Words text)) | text /= "" -> do
+      content <- rendered text
+      Ok [(input.name, content)]
+    (In _ Differences, Some (Words text)) -> do
+      content <-? entry-part db sections actor seen.cells text
+      Ok [(input.name, content)]
+    _ -> Ok [])) about.inputs
+  history <-? history-part db sections about actor id entries
+  Ok (Record { seen, texts = concat-map identity texts, notice, history, entries })
 
 -- | Render Markdown from a person as HTML that is safe to display to others.
 rendered: String -> [IO] Html
@@ -77,8 +101,8 @@ rendered text = do
     Err _ -> html!{<pre>{text}</pre>}
 
 -- | Perform the action of a button on the page.
-pressed-on: Db r -> Resource actor t -> actor -> List (String, String) -> Record t -> [IO, STM] Result Failure (Step (Record t))
-pressed-on db about actor given state = do
+pressed-on: Db r -> List (Section actor) -> Resource actor t -> actor -> List (String, String) -> Record t -> [IO, STM] Result Failure (Step (Record t))
+pressed-on db sections about actor given state = do
   let form = sent given
   case maybe None (\name -> action-called about name) (lookup "form.action" given) of
     Some doing | is-direct about doing -> do
@@ -87,7 +111,7 @@ pressed-on db about actor given state = do
         Ok done -> Ok (Step { state = Record { ..state, notice = Good doing.done }, messages = done.news, next = Stay })
         Err trouble -> do
           -- The row may have been changed by another program, in which case there is no message.
-          fresh <-? read db about actor (Bad (trouble-text about trouble)) state.seen.id
+          fresh <-? read db sections about actor (Bad (trouble-text about trouble)) state.entries state.seen.id
           stay fresh
     _ -> stay state
 
@@ -103,6 +127,7 @@ show-record about actor state =
     seen = state.seen
     facts = filter (\input -> input.name /= about.title.name && (case input.source of
       In _ Markdown -> False
+      In _ Differences -> False
       In _ _ -> True
       Through _ -> False)) about.inputs
     links = filter (\input -> (case input.source of
@@ -124,6 +149,7 @@ show-record about actor state =
       </div>
       {about.more actor seen}
       {map (\input -> linked-part input seen) links}
+      {state.history}
     </div>
   }
 

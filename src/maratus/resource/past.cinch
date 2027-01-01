@@ -1,0 +1,120 @@
+-- Recorded actions on the pages: the newest ones for a row, and the values in a single entry. The
+-- entries are rows of the resource that was passed to `with-history`, and only those are displayed
+-- that this person can see. The titles of other rows are looked up with the same permissions.
+import algebra/semigroup
+import data/list (length-nat, nub)
+import data/string as string
+import data/time/timestamp (from-unix-micros)
+import effect/stm (STM)
+
+import maratus/data (Db, Failure, Id)
+import maratus/data/sql (Cell, Moment, Put, Say, Whole, Words)
+import maratus/data/table (Condition, Nothing)
+import maratus/each (each-ok)
+import maratus/html
+import syntax maratus/html as html
+import maratus/id (number-of)
+import maratus/resource (Difference, Input, Resource, Section, Seen, action-called, as-target)
+import maratus/resource/addresses (row-address)
+import maratus/resource/declared (connected, ids-in, target-of, without-lists)
+import maratus/resource/differences (as-text, decoded)
+import maratus/resource/look (differences)
+import maratus/resource/reading (Parts, most-links, put-limit, quoted, rows-with, titles)
+import maratus/times (shown-time)
+
+export history-part, entry-part
+
+-- | The newest entries for a row, up to this number. There is a button for more, with the event
+-- `older`. The result is empty if the actions aren't recorded, or if this person can't see any
+-- entries.
+history-part: Db r -> List (Section actor) -> Resource actor t -> actor -> Id t -> (limit: Nat) -> [IO, STM] Result Failure Html
+history-part db sections about actor id limit = case maybe None (\recorded -> map (\one -> (recorded.by, one)) (section-called recorded.entries sections)) about.history of
+  None -> Ok html!{}
+  Some (by, Section entries) -> case entries.seen actor of
+    Nothing -> Ok html!{}
+    _ -> entries-for db (without-lists sections entries) by about actor id limit
+
+section-called: (name: String) -> List (Section actor) -> Option (Section actor)
+section-called name sections = find (\one -> case one of
+  Section about -> about.name == name) sections
+
+entries-for: Db r -> (entries: Resource actor h) -> (by: String) -> Resource actor t -> actor -> Id t -> (limit: Nat) -> [IO, STM] Result Failure Html
+entries-for db entries by about actor id limit = do
+  let
+    table = quoted entries.table.name
+    parts = Parts { inputs = filter (\one -> one.name == by) entries.inputs, actions = [], links = 0 }
+    of-row = Condition (\row ->
+      [Say (string/concat-all [quoted row, ".\"resource\" = "]), Put (Words about.name)
+      , Say (string/concat-all [" AND ", quoted row, ".\"row_id\" = "]), Put (Whole (number-of id))
+      ])
+    ending = [Say (string/concat-all [" ORDER BY ", table, ".\"changed_at\" DESC, ", table, ".\"id\" DESC LIMIT "]), put-limit (limit + 1)]
+  found <-? rows-with db entries actor parts of-row ending
+  let some = map (\one -> (one, decoded (words-in "changes" one.cells))) (take limit found)
+  names <-? names-in db about.inputs actor (concat-map (\(_, all) -> all) some)
+  Ok html!{
+    <section class="linked">
+      <h2>{entries.many}</h2>
+      @if {is-empty some} {<p class="quiet">None.</p>} @else {
+        <ol class="entries" role="list">{map (\(one, all) -> entry-item entries by about names one all) some}</ol>
+        @if {length-nat found > limit} {<p><button type="button" phx-click="older">Show older entries</button></p>}
+      }
+    </section>
+  }
+
+entry-item: Resource actor h -> (by: String) -> Resource actor t -> (names: List (String, List (I64, String))) -> Seen h -> List Difference -> Html
+entry-item entries by about names one all =
+  let
+    name = words-in "action" one.cells
+    label = maybe name (\doing -> doing.label) (action-called about name)
+    time = time-in one.cells
+  in html!{
+    <li>
+      <p>{label}{map (\person -> html!{ by {person}}) (lookup by one.names)}, @if {entries.has-pages} {<a href={row-address entries.name (number-of one.id)}>{time}</a>} @else {{time}}</p>
+      @if {not (is-empty all)} {{differences False about.inputs names all}}
+    </li>
+  }
+
+-- | The values before and after the action in an entry, and a link to the row if this person can see
+-- it. `cells` are the columns of the entry, and `changes` is the text with the values.
+entry-part: Db r -> List (Section actor) -> actor -> (cells: List (String, Cell)) -> (changes: String) -> [IO, STM] Result Failure Html
+entry-part db sections actor cells changes = do
+  let all = decoded changes
+  case section-called (words-in "resource" cells) sections of
+    None -> Ok (in-full [] [] all)
+    Some (Section plain) -> do
+      let about = connected sections plain
+      names <-? names-in db about.inputs actor all
+      there <-? titles db (as-target about) actor (case lookup "row_id" cells of
+        Some (Whole id) -> [id]
+        _ -> [])
+      Ok html!{
+        {in-full about.inputs names all}
+        @for (id, _) in {if about.has-pages then there else []} {<p><a href={row-address about.name id}>Open this {about.one}</a></p>}
+      }
+
+in-full: List (Input actor t) -> (names: List (String, List (I64, String))) -> List Difference -> Html
+in-full inputs names all =
+  if is-empty all then html!{<p class="quiet">None.</p>} else differences True inputs names all
+
+-- | The titles of the rows in these values, by the name of the input. If a row has been deleted, or
+-- if this person can't see it, there's a text with its ID instead.
+names-in: Db r -> List (Input actor t) -> actor -> List Difference -> [IO, STM] Result Failure (List (String, List (I64, String)))
+names-in db inputs actor all =
+  let
+    ids-for = \name -> take most-links (nub (concat-map (\one -> if one.name /= name then [] else
+      append (maybe [] (\value -> ids-in (as-text value)) one.after) (maybe [] (\value -> ids-in (as-text value)) one.before)) all))
+    wanted = filter-map (\one -> map (\to -> (one.name, to, ids-for one.name)) (target-of one)) inputs
+  in each-ok (\(name, to, ids) -> do
+    found <-? titles db to actor ids
+    let others = filter (\id -> is-none (lookup id found)) ids
+    Ok (name, append found (map (\id -> (id, string/from-i64 id <> " (deleted or hidden)")) others))) wanted
+
+words-in: (column: String) -> List (String, Cell) -> String
+words-in column cells = case lookup column cells of
+  Some (Words text) -> text
+  _ -> ""
+
+time-in: List (String, Cell) -> Html
+time-in cells = case lookup "changed_at" cells of
+  Some (Moment micros) -> html!{{map shown-time (from-unix-micros micros)}}
+  _ -> html!{}

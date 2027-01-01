@@ -1,12 +1,17 @@
--- The values of a row before and after an action. All functions are pure.
-import data/json (JArrEnd, JNull, JStr, Json)
+-- The values of a row before and after an action, and their text in a table with recorded actions,
+-- such as `{"state":{"before":"here","after":"lent"}}`. All functions are pure.
+import data/int as int
+import data/json (JArr, JArrEnd, JBool, JNull, JNum, JObj, JStr, Json)
+import data/string as string
 import text/json as json
+import text/parse (Parsed)
 
 import maratus/data/sql (Cell)
+import maratus/json (object, within)
 import maratus/resource (Difference, In, Input, Stamped, Through)
 import maratus/resource/as-json (from-cell, from-ids)
 
-export Values (..), between
+export Values (..), between, encoded, decoded, as-text
 
 -- | The values of a row by column, and the IDs of the linked rows.
 data Values = { cells: List (String, Cell), links: List (String, List I64) }
@@ -40,3 +45,34 @@ is-same: Option Json -> Option Json -> Bool
 is-same was now = case (was, now) of
   (Some old, Some new) -> json/eq old new
   _ -> False
+
+encoded: List Difference -> String
+encoded all = json/print (object (map (\one -> (one.name, object (append (member "before" one.before) (member "after" one.after)))) all))
+
+member: (name: String) -> Option Json -> List (String, Json)
+member name value = maybe [] (\there -> [(name, there)]) value
+
+-- | The differences in such a text. If it isn't a JSON object, there are none.
+decoded: String -> List Difference
+decoded text = case json/parse-json "the changes" (string/to-bytes text) of
+  Parsed value _ -> members value
+  _ -> []
+
+-- | A value in the same format as in a form, such as `12,5` for a link.
+as-text: Json -> String
+as-text value = case value of
+  JStr text -> text
+  JBool yes -> if yes then "yes" else "no"
+  JNum number -> maybe "" string/from-i64 (int/checked-to-i64 number)
+  JArr first rest -> string/join (as-text first : items rest) ","
+  _ -> ""
+
+items: Json -> List String
+items value = case value of
+  JArr first rest -> as-text first : items rest
+  _ -> []
+
+members: Json -> List Difference
+members value = case value of
+  JObj name both rest -> Difference { name, before = within "before" both, after = within "after" both } : members rest
+  _ -> []

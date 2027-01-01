@@ -1,0 +1,49 @@
+-- Recording the actions that people perform on the rows of a resource: who did what and when, with
+-- the values before and after it. The entries are in an ordinary table of the application, for which
+-- there is an ordinary resource. Both are written by the command `maratus history`.
+--
+-- An entry is added in the transaction of the action, so there's one for each action that was
+-- performed, and none for an action that failed. Changes with other statements aren't recorded.
+import algebra/semigroup
+import data/time/timestamp (to-unix-micros)
+import effect/stm (STM)
+
+import maratus/data (Db, Failure, Fault)
+import maratus/data/sql (Moment, Whole, Words)
+import maratus/data/table (Field, Given, Table, add-row, give)
+import maratus/each (each-ok)
+import maratus/id (number-of)
+import maratus/resource (Addition, Happened, Recorded, Resource)
+import maratus/resource/differences (encoded)
+
+export with-history
+
+-- | A resource for which all actions are recorded, including those that are performed on a page of
+-- your own. `entries` is the resource for the table, `by` is the column with the person, and `who`
+-- returns its value:
+--
+--     recorded: Resource Member r -> Resource Member r
+--     recorded = with-history entries history.member-id (\me -> Some me.id)
+--
+-- The newest entries for a row are displayed on its page, to people who can see these entries.
+with-history: (entries: Resource actor h) -> (by: Field h a) -> (who: actor -> a) -> Resource actor r -> Resource actor r
+with-history entries by who about =
+  let step = Addition (\db now -> add-entry db entries.table (give by (who now.actor)) about.name now)
+  in Resource { ..about, history = Some (Recorded { entries = entries.name, by = by.column.name, step }) }
+
+-- | The columns are found by their names, because the types for the table aren't known here.
+add-entry: Db d -> Table h -> (by: Given h) -> (resource: String) -> Happened actor r -> [IO, STM] Result Failure Unit
+add-entry db table by resource now = do
+  let
+    called = \name -> find (\column -> column.name == name) table.columns
+    values =
+      [("resource", Words resource)
+      , ("row_id", Whole (number-of now.id))
+      , ("title", Words now.title)
+      , ("action", Words now.action)
+      , ("changes", Words (encoded now.differences))
+      , ("changed_at", Moment (to-unix-micros now.time))
+      ]
+  given <-? each-ok (\(name, cell) -> maybe (Err (Fault ("the table " <> table.name <> " has no column " <> name))) (\column -> Ok (Given { column, cell })) (called name)) values
+  _ <-? add-row db table (by : given)
+  Ok ()

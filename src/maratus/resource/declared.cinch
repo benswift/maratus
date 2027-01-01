@@ -11,15 +11,16 @@ import text/uri (encode)
 
 import maratus/data (Id)
 import maratus/data/sql (
-  Cell, Day, Days, Empty, Flag, Flags, Moment, Moments, Texts, Whole, Wholes, Words
+  Cell, Day, Days, Empty, Flag, Flags, Kind, Moment, Moments, Texts, Whole, Wholes, Words
 )
 import maratus/data/table (Column, Field, Given, Table, field, restricted, with-default)
 import maratus/data/table as table
 import maratus/resource (
-  Action, Adds, Calendar, Changes, Clock, Falling, Filtered, In, Input, Invalid, Lines, Link,
-  Listed, Markdown, Options, Picture, Problem, Refers, Removes, Resource, Rising, Searched, Section,
-  Seen, Shape, Stamped, Tallied, Target, Through, Tick, Unaccepted, Use, action-called, as-target,
-  ids-text, linked-by, only-shown, policies, shown-text
+  Action, Actions, Adds, Calendar, Changes, Clock, Differences, Falling, Filtered, In, Input,
+  Invalid, Lines, Link, Listed, Markdown, Options, Picture, Problem, Recorded, Refers, Removes,
+  Resource, Rising, Searched, Section, Sections, Seen, Shape, Stamped, Tallied, Target, Through,
+  Tick, Unaccepted, Use, action-called, as-target, ids-text, linked-by, only-shown, policies,
+  shown-text
 )
 import maratus/times (from-utc, utc)
 import maratus/words (all-bytes, split, whole-number)
@@ -53,9 +54,20 @@ with-target sections one = case one.source of
     { ..one, follows = maybe [] (\its -> changing sections its.tables) column.calculation
     , source = In column (case shape of
         Refers to -> Refers (target-in sections to)
+        Sections -> Options (map (\other -> case other of
+          Section about -> (about.name, about.many)) sections)
+        Actions -> Options (actions-in sections)
         _ -> shape) }
   Through link -> Input
     { ..one, source = Through (Link { ..link, to = target-in sections link.to, by = find-map (\other -> other-side link other) sections }) }
+
+-- | The names and the labels of all actions. If there are several with one name, it's the label of the
+-- first one.
+actions-in: List (Section actor) -> List (String, String)
+actions-in sections =
+  let all = concat-map (\one -> case one of
+        Section about -> map (\doing -> (doing.name, doing.label)) about.actions) sections
+  in filter-map (\name -> map (\label -> (name, label)) (lookup name all)) (nub (map (\(name, _) -> name) all))
 
 target-in: List (Section actor) -> Target actor -> Target actor
 target-in sections to = maybe to identity (find-map (\one -> case one of
@@ -127,6 +139,7 @@ label-of about name = maybe name (\one -> one.label) (input-called about name)
 inputs-of: Resource actor r -> Action actor r -> List (Input actor r)
 inputs-of about doing = filter (\one -> case (one.forms, one.source) of
   (_, In column _) | column.is-computed -> False
+  (_, In _ Differences) -> False
   (Some names, _) -> elem doing.name names
   (_, In _ Picture) -> False
   (_, Through link) -> is-usual doing && link.through /= link.to.table
@@ -342,6 +355,7 @@ gaps-in sections about =
       , (if is-some (title-input about) then [] else [string/concat-all ["there's no input for the title, ", about.title.name]])
       , concat-map (\one -> input-gaps sections about one) about.inputs
       , concat-map (\one -> action-gaps about one) about.actions
+      , maybe [] (history-gaps sections) about.history
       ]
   in map (\one -> string/concat-all [about.name, ": ", one]) found
 
@@ -349,6 +363,28 @@ repeated: List String -> List String
 repeated names = case names of
   [] -> []
   name : rest -> if elem name rest then name : repeated rest else repeated rest
+
+-- | The table for recorded actions has to have the columns in which they're stored.
+history-gaps: List (Section actor) -> Recorded actor r -> List String
+history-gaps sections recorded =
+  let
+    wanted = [("resource", Texts), ("row_id", Wholes), ("title", Texts), ("action", Texts), ("changes", Texts), ("changed_at", Moments)]
+    is-there = \columns (name, kind) -> any (\column -> column.name == name && column.kind == kind) columns
+    wrong = \table columns -> map (\(name, kind) -> string/concat-all ["its actions are recorded in the table ", table, ", which has no column ", name, " for ", in-words kind]) (filter (\one -> not (is-there columns one)) wanted)
+    others = map (\(name, _) -> name) wanted
+    missing = \table columns -> map (\column -> string/concat-all ["its actions are recorded in the table ", table, ", and there's no value for its column ", column.name])
+      (filter (\column -> not (column.has-default || column.is-optional || column.name == recorded.by || elem column.name others)) columns)
+    found = find-map (\one -> case one of
+      Section entries | entries.name == recorded.entries ->
+        Some (append (wrong entries.table.name entries.table.columns) (missing entries.table.name entries.table.columns))
+      _ -> None) sections
+  in maybe [string/concat-all ["its actions are recorded in ", recorded.entries, ", but there's no section for it"]] identity found
+
+in-words: Kind -> String
+in-words kind = case kind of
+  Wholes -> "an integer"
+  Moments -> "a time"
+  _ -> "a string"
 
 -- | Parameters in the address of a list that aren't inputs: the search, the order, the page, and
 -- the last action.
@@ -367,6 +403,9 @@ input-gaps sections about one =
     has-options = (case one.source of
       In _ (Options _) -> True
       _ -> False)
+    is-record = (case one.source of
+      In _ Differences -> True
+      _ -> False)
     rules =
       [(is-filter && elem one.name reserved-names, "can't be used as a filter, because its name has another meaning in the address of a list")
       , (is-filter && not (is-choice one), "can't be used as a filter, because there are no values to choose from")
@@ -376,6 +415,7 @@ input-gaps sections about one =
       , (is-link && is-checked, "is a link, so there's no text to check")
       , (is-computed && (one.is-needed || is-checked), "is calculated, so there's no value to check")
       , (is-computed && not (is-empty (maybe [] identity one.forms)), "is calculated, so it can't be in a form")
+      , (is-record && not (is-empty (maybe [] identity one.forms)), "contains the values before and after an action, so it can't be in a form")
       ]
     is-for = \table other -> (case other of
       Section its -> its.table.name == table)

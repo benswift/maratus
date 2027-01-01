@@ -1,6 +1,9 @@
 -- Parts of pages for displaying the values and forms of any resource. All functions are pure. Some
 -- of them are exported by `maratus/resource/pages`, for the pages of an application.
 import algebra/semigroup
+import data/json (Json)
+import data/list (length-nat)
+import data/option (cat-options)
 import data/string as string
 import data/time/date (Date)
 import data/time/timestamp (from-unix-micros)
@@ -12,11 +15,12 @@ import maratus/html
 import syntax maratus/html as html
 import maratus/id (number-of)
 import maratus/resource (
-  Calendar, Clock, Email, In, Input, Lines, Link, Linked, Markdown, Number, Options, Picture,
-  Refers, Seen, Target, Through, Tick
+  Calendar, Clock, Difference, Differences, Email, In, Input, Lines, Link, Linked, Markdown, Number,
+  Options, Picture, Refers, Seen, Target, Through, Tick
 )
 import maratus/resource/addresses (picture-address, row-address)
 import maratus/resource/declared (ids-in)
+import maratus/resource/differences (as-text, decoded)
 import maratus/resource/form (
   Add, Drop, Entry, Keep, Lower, Press, Raise, Show, Take, checksum, press-text, theirs-in
 )
@@ -24,6 +28,7 @@ import maratus/times (from-utc, shown-time, time-zone)
 
 export Notice (..), notice-part, titled
 export shown-cell, shown-references, reference-list, pages-of
+export differences
 export Offer (..), no-offer, field-part, field-id, first-button, option-list
 
 -- Notices
@@ -63,6 +68,8 @@ shown-cell name one seen = case (one.source, lookup one.name seen.cells) of
   (In _ (Refers to), Some (Whole id)) -> reference (pages-of to) id (lookup one.name seen.names)
   (In _ (Options options), Some (Words option)) -> shown-option option (maybe option identity (lookup option options))
   (In _ Email, Some (Words address)) -> html!{<a href={"mailto:" <> address}>{address}</a>}
+  -- The values are only displayed on the page of a row.
+  (In _ Differences, Some (Words text)) -> html!{{string/join (map (\it -> it.name) (decoded text)) ", "}}
   (In _ Picture, Some (Words "")) -> html!{}
   (In _ Picture, Some (Words file)) -> html!{<img class="picture" src={picture-address name (number-of seen.id) one.name file} alt={seen.title} loading="lazy">}
   (_, Some (Words text)) -> html!{{text}}
@@ -113,6 +120,73 @@ numbered: (from: Nat) -> List a -> List (Nat, a)
 numbered from all = case all of
   [] -> []
   first : rest -> (from, first) : numbered (from + 1) rest
+
+-- Recorded actions
+
+-- | What is different after an action, with the name of each input and its values, such as "from Here
+-- to Lent". Long texts are only included if `in-full` is true, because there's often only a small
+-- difference somewhere in them. `names` contains the titles of other rows, by the name of the input.
+differences: (in-full: Bool) -> List (Input actor r) -> (names: List (String, List (I64, String))) -> List Difference -> Html
+differences in-full inputs names all = html!{
+  <dl class="changes">{map (\one -> difference in-full (find (\input -> input.name == one.name) inputs) names one) all}</dl>
+}
+
+-- | If there's no input with this name any more, the name of its column is displayed.
+difference: (in-full: Bool) -> Option (Input actor r) -> (names: List (String, List (I64, String))) -> Difference -> Html
+difference in-full input names one =
+  let
+    cut = \text -> if in-full then text else shortened text
+    long = if in-full then before-after one (\value -> html!{<div class="recorded">{as-text value}</div>}) else html!{{what-happened one}}
+    content = (case map (\it -> (it, it.source)) input of
+      None -> from-to one (\value -> html!{{cut (as-text value)}})
+      Some (_, In _ Picture) -> html!{{what-happened one}}
+      Some (_, In _ Lines) -> long
+      Some (_, In _ Markdown) -> long
+      Some (it, _) -> from-to one (\value -> recorded it names (as-text value) cut))
+  in html!{<div><dt>{maybe one.name (\it -> it.label) input}</dt><dd>{content}</dd></div>}
+
+from-to: Difference -> (Json -> Html) -> Html
+from-to = values (\old new -> html!{from {old} to {new}})
+
+-- | The same for long texts.
+before-after: Difference -> (Json -> Html) -> Html
+before-after = values (\old new -> html!{<p class="quiet">Before</p>{old}<p class="quiet">After</p>{new}})
+
+-- | Both values, or only one of them if the other one is empty. For a row that was deleted, there is
+-- no value after the action.
+values: (both: Html -> Html -> Html) -> Difference -> (Json -> Html) -> Html
+values both one shown =
+  let none = html!{<span class="quiet">none</span>}
+  in case (filled one.before, filled one.after) of
+    (Some old, Some new) -> both (shown old) (shown new)
+    (None, Some new) -> shown new
+    (Some old, None) -> if is-none one.after then shown old else both (shown old) none
+    _ -> none
+
+-- | A value that isn't empty.
+filled: Option Json -> Option Json
+filled value = maybe None (\there -> if as-text there == "" then None else value) value
+
+what-happened: Difference -> String
+what-happened one = case (filled one.before, filled one.after) of
+  (None, _) -> "added"
+  (_, None) -> "removed"
+  _ -> "changed"
+
+-- | A value, where `cut` is applied to texts. For other rows, these are the titles that were looked
+-- up, and the number of all others.
+recorded: Input actor r -> (names: List (String, List (I64, String))) -> (text: String) -> (cut: String -> String) -> Html
+recorded about names text cut =
+  let
+    titles = maybe [] identity (lookup about.name names)
+    ids = map (\id -> lookup id titles) (ids-in text)
+    missing = length-nat (filter is-none ids)
+  in if is-empty titles then maybe html!{} identity (read-out about no-offer (cut text))
+    else html!{{string/join (append (cat-options ids) (if missing > 0 then [string/from-nat missing <> " more"] else [])) ", "}}
+
+-- | The beginning of a longer text.
+shortened: String -> String
+shortened text = if string/length text <= 100 then text else string/slice text 0 100 <> "…"
 
 -- Fields
 
@@ -226,6 +300,7 @@ read-out about offer text =
     In _ (Options options) -> shown (maybe text identity (lookup text options))
     In _ (Refers _) -> shown (titles-of offer text)
     In _ Tick -> shown (if text == "yes" then "Yes" else "No")
+    In _ Calendar -> map shown-day (to-option (iso/date-from-string text))
     In _ Clock -> map shown-time (from-utc text)
     In _ _ -> shown text
     Through _ -> shown (titles-of offer text)

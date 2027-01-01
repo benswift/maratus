@@ -2,23 +2,25 @@
 -- the description of the API. All functions are pure.
 --
 -- A reference is the ID of the other row, and a link through a table with the IDs of both is a list
--- of IDs.
+-- of IDs. The values before and after a recorded action are an object with the names of the inputs.
 import algebra/semigroup
 import data/int as int
-import data/json (JArr, JArrEnd, JBool, JFloat, JNull, JNum, JStr, Json)
+import data/json (JArr, JArrEnd, JBool, JFloat, JNull, JNum, JObj, JObjEnd, JStr, Json)
 import data/nat as nat
 import data/string as string
+import text/json as json
+import text/parse (Parsed)
 import text/time/iso as iso
 
 import maratus/data/sql (
-  Cell, Days, Empty, Flag, Flags, Moments, Texts, Whole, Wholes
+  Cell, Days, Empty, Flag, Flags, Moments, Texts, Whole, Wholes, Words
 )
 import maratus/data/table (Column)
 import maratus/id (number-of)
 import maratus/json (listed, object)
 import maratus/resource (
-  Email, In, Input, Options, Picture, Refers, Resource, Seen, Shape, Through, Tick, ids-text,
-  shown-text
+  Differences, Email, In, Input, Options, Picture, Refers, Resource, Seen, Shape, Through, Tick,
+  ids-text, shown-text
 )
 import maratus/resource/declared (longest)
 import maratus/resource/reading (most-links)
@@ -47,6 +49,7 @@ value-of: Input actor r -> Seen r -> Option Json
 value-of one seen = case one.source of
   Through _ -> map (\linked -> from-ids (map (\(id, _) -> id) linked.rows)) (lookup one.name seen.links)
   In _ (Refers _) | is-hidden one seen -> None
+  In _ Differences -> map recorded (lookup one.name seen.cells)
   In _ _ -> map from-cell (lookup one.name seen.cells)
 
 -- | Whether there is a reference, but without the title of the other row.
@@ -64,6 +67,14 @@ from-cell cell = case cell of
 
 from-ids: List I64 -> Json
 from-ids ids = listed (map number ids)
+
+-- | The object in a string with the values before and after an action.
+recorded: Cell -> Json
+recorded cell = case cell of
+  Words text -> (case json/parse-json "the changes" (string/to-bytes text) of
+    Parsed (JObj name value rest) _ -> JObj name value rest
+    _ -> JObjEnd)
+  _ -> JObjEnd
 
 number: I64 -> Json
 number value = JNum (int/from-i64 value)
@@ -142,6 +153,7 @@ row-schema about =
 shown-schema: Input actor r -> Json
 shown-schema one = object (append (about-input one) (case one.source of
   Through _ -> ids-type
+  In _ Differences -> differences-type
   In column _ -> append (type-of column column.is-optional) (enumerated column.options column.is-optional)))
 
 -- | The schema for the value of an input in a request.
@@ -199,6 +211,15 @@ whole-schema = object [("type", JStr "integer"), ("format", JStr "int64")]
 
 ids-type: List (String, Json)
 ids-type = [("type", JStr "array"), ("items", whole-schema), ("maxItems", JNum (nat/to-int most-links))]
+
+-- | The names of the inputs aren't included, because they're different in each resource.
+differences-type: List (String, Json)
+differences-type =
+  let value = object []
+  in [("type", JStr "object")
+    , ("additionalProperties", object
+        [("type", JStr "object"), ("properties", object [("before", value), ("after", value)]), ("additionalProperties", JBool False)])
+    ]
 
 strings: List String -> Json
 strings all = listed (map JStr all)
