@@ -1,5 +1,5 @@
--- The page about a module: the introduction, and then each declaration in the order of the source,
--- so that a comment can refer to the one before.
+-- The HTML page about a module: the introduction, and then each declaration in the order of the
+-- source, so that a comment can refer to the one before.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (length-nat, nub)
@@ -15,12 +15,13 @@ import manual/cinchdoc (
 )
 import manual/cinchdoc as cinchdoc
 import manual/manual (Chapter, Item, Manual, own-chapter)
-import manual/places (Part, Places, also-in, module-address, place, source-address)
+import manual/places (Part, Places, also-in, markdown-address, module-address, place, source-address)
 import manual/prose (Said)
 import manual/scheme (Keyword, Name, Parameter, Piece, Plain, Variable, heads, in-lines, module-of, pieces, short)
 import manual/shell (Around, Sheet, declared, sheet, spaced)
 
-export chapter-page, Instances, instances
+export chapter-page, Instances, instances, Sorted (..), sorted, unchecked, failing, hidden, tag-title,
+  fixity-line
 
 -- | The instances of each type and signature, by qualified name: the type of each instance, and the
 -- module that contains it.
@@ -35,14 +36,30 @@ instances manual = foldl (\held (name, one) -> table/insert-str name (append (ma
     in if is-instance one then map (\name -> (name, (one.scheme, chapter.page.name))) (nub (filter-map identity [first, second])) else [])
     (own-chapter manual.places chapter)) manual.chapters)
 
+-- | The names on the page of a module.
+data Sorted = {
+  -- | The ones that are documented on this page.
+  shown: List Item,
+  held: List Item,
+  -- | The ones that are re-exported, by the module that contains them. For a name that is built into
+  -- the compiler, this is an empty string.
+  passed-on: List (String, List Item),
+}
+
+sorted: Manual -> Chapter -> Sorted
+sorted manual chapter =
+  let
+    mine = own-chapter manual.places chapter
+    (held, shown) = partition (\item -> is-instance item.entry.declaration) mine
+    others = filter (\item -> not (is-instance item.entry.declaration) && not (elem item.entry.anchor (map (\one -> one.entry.anchor) mine))) chapter.items
+    homes = nub (map (\item -> module-of item.entry.declaration.id) others)
+  in Sorted { shown, held, passed-on = map (\home -> (home, filter (\item -> module-of item.entry.declaration.id == home) others)) homes }
+
 chapter-page: Manual -> Around -> Instances -> Chapter -> Output
 chapter-page manual about known chapter =
   let
     page = chapter.page
-    mine = own-chapter manual.places chapter
-    shown = filter (\item -> not (is-instance item.entry.declaration)) mine
-    held = filter (\item -> is-instance item.entry.declaration) mine
-    passed-on = filter (\item -> not (is-instance item.entry.declaration) && not (elem item.entry.anchor (map (\one -> one.entry.anchor) mine))) chapter.items
+    (Sorted { shown, held, passed-on }) = sorted manual chapter
     failed = filter (\one -> not one.passed) manual.about.examples
   in sheet about (Sheet
     { address = module-address page.name
@@ -52,11 +69,11 @@ chapter-page manual about known chapter =
     , content = html!{
         <h1>{spaced page.name}</h1>
         <section>
-          <p class="about"><a href={source-address page.name}>Source</a></p>
+          <p class="about"><a href={source-address page.name}>Source</a> <a href={markdown-address (module-address page.name)}>Markdown</a></p>
           <div class="text">
             <p><code>import {page.name}</code></p>
             @if {not page.checked} {
-              <p class="remark">These signatures are from the source code, including private ones, and weren't checked by the compiler.</p>
+              <p class="remark">{unchecked}</p>
             }
             {chapter.intro.html}
             {failures page.name failed}
@@ -65,14 +82,24 @@ chapter-page manual about known chapter =
         {summary shown}
         {map (item-html manual known page.name page.fixities failed) shown}
         {instance-list manual.places held}
-        {map (from-elsewhere manual.places passed-on) (nub (map (\item -> module-of item.entry.declaration.id) passed-on))}
+        {map (from-elsewhere manual.places) passed-on}
       }
     })
 
+unchecked: String
+unchecked = "These signatures are from the source code, including private ones, and weren't checked by the compiler."
+
 failures: String -> List Example -> Html
-failures owner failed = case filter (\one -> one.owner == owner) failed of
-  [] -> html!{}
-  found -> html!{<p class="remark">{if length-nat found == 1 then "1 example fails" else nat-to-string (length-nat found) <> " examples fail"}. <a href="/report.html#Examples">Details</a></p>}
+failures owner failed = case failing owner failed of
+  None -> html!{}
+  Some said -> html!{<p class="remark">{said} <a href="/report.html#Examples">Details</a></p>}
+
+-- | The remark for a comment, if some of its examples fail.
+failing: (owner: String) -> List Example -> Option String
+failing owner failed = case length-nat (filter (\one -> one.owner == owner) failed) of
+  0 -> None
+  1 -> Some "1 example fails."
+  count -> Some (nat-to-string count <> " examples fail.")
 
 -- | The names with their summaries, if there are more than three.
 summary: List Item -> Html
@@ -106,7 +133,7 @@ item-html manual known home fixities failed item =
         {said-html item.text}
         {map tag-html item.tags}
         {parts-html manual.places item.parts}
-        {hidden one}
+        {maybe html!{} (\said -> html!{<p class="remark">{said}</p>}) (hidden one)}
         {also-html (also-in manual.places home one)}
         {instances-of manual.places (maybe [] identity (table/lookup-str one.id known))}
       </div>
@@ -133,16 +160,21 @@ said-html: Said -> Html
 said-html text = html!{@if {html-string text.html /= ""} {<div class="said">{text.html}</div>}}
 
 fixity-html: Fixity -> Html
-fixity-html one =
+fixity-html one = html!{<p class="remark">{fixity-line one}</p>}
+
+-- | How an operator is parsed, such as `infixl 7`.
+fixity-line: Fixity -> String
+fixity-line one =
   let word = case one.side of
         "left" -> "infixl "
         "right" -> "infixr "
         _ -> "infix "
-  in html!{<p class="remark">{word}{one.strength}</p>}
+  in word <> nat-to-string one.strength
 
 tag-html: (String, String, Said) -> Html
 tag-html (kind, name, text) = html!{<div class="tag"><strong>{tag-title kind}</strong> @if {name /= ""} {<code>{name}</code>} {text.html}</div>}
 
+-- | The title for a kind of tag.
 tag-title: String -> String
 tag-title kind = case kind of
   "params" -> "Parameter"
@@ -158,12 +190,13 @@ tag-title kind = case kind of
   "experimental" -> "Experimental"
   _ -> kind
 
-hidden: Declaration -> Html
+-- | The remark for a type or a signature, if a part of it is private.
+hidden: Declaration -> Option String
 hidden one = case () of
-  _ | not one.hides -> html!{}
-  _ | one.kind == Signature -> html!{<p class="remark">Some of the methods are private.</p>}
-  _ | is-empty one.members -> html!{<p class="remark">The constructors are private, so values can only be created in the module where the type is defined.</p>}
-  _ -> html!{<p class="remark">Some of the constructors are private.</p>}
+  _ | not one.hides -> None
+  _ | one.kind == Signature -> Some "Some of the methods are private."
+  _ | is-empty one.members -> Some "The constructors are private, so values can only be created in the module where the type is defined."
+  _ -> Some "Some of the constructors are private."
 
 -- | The fields and constructors, with their types next to them.
 parts-html: Places -> List (Part, Said) -> Html
@@ -219,12 +252,10 @@ instance-html known item =
   }
 
 -- | The names that are re-exported from another module.
-from-elsewhere: Places -> List Item -> (home: String) -> Html
-from-elsewhere known items home =
-  let
-    here = filter (\item -> module-of item.entry.declaration.id == home) items
-    title = if home == "" then html!{the compiler} else html!{<code>{home}</code>}
-  in html!{<section class="entry"><h2>From {title}</h2><ul class="summary" role="list">{map (passed-html known) here}</ul></section>}
+from-elsewhere: Places -> (String, List Item) -> Html
+from-elsewhere known (home, items) =
+  let title = if home == "" then html!{the compiler} else html!{<code>{home}</code>}
+  in html!{<section class="entry"><h2>From {title}</h2><ul class="summary" role="list">{map (passed-html known) items}</ul></section>}
 
 passed-html: Places -> Item -> Html
 passed-html known item =

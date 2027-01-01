@@ -1,5 +1,5 @@
--- Comments and guides as HTML. The text isn't trusted: HTML in it is displayed as text, and only
--- links with safe addresses are included.
+-- Comments and guides as HTML, and as documents for the Markdown version of a page. The text isn't
+-- trusted: HTML in it is displayed as text, and only links with safe addresses are included.
 import algebra/semigroup
 import data/hash-map as table
 import data/list (concat, length-nat)
@@ -12,18 +12,20 @@ import maratus/markdown as markdown
 import maratus/markdown/html as markdown-html
 import maratus/markdown/links (targets)
 import maratus/markdown/tree (
-  Block, Code, CodeText, Document, Emphasis, Heading, Image, Inline, Link, Made, Node, Paragraph,
-  Strong, Struck, Table, Target, carry-blocks, each-block, each-inline, in-document, plain-text
+  Block, Code, CodeText, Document, Emphasis, Heading, Image, Inline, Link, Node, Paragraph, Strong,
+  Struck, Table, Target, Text, Wrapped, carry-blocks, each-block, each-inline, in-document,
+  plain-text
 )
 import maratus/markdown/untrusted (untrusted)
 import maratus/theme (with-wide-tables)
 import maratus/words (before, pieces, split, whole-number, without-end, without-start)
 
-import manual/code (with-cinch)
+import manual/code (named-cinch, with-cinch)
 import manual/examples (Ends, Fails, test)
 import manual/places (Places, place)
 
-export Scope (..), Said (..), nothing, said, finished, linked, lost-in, first-sentence, all-words
+export Scope (..), Said (..), nothing, said, prepared, coloured, as-written, lost-in, brief-in,
+  first-sentence, all-words
 
 -- | The meaning of names at the position of a comment.
 data Scope = {
@@ -40,6 +42,8 @@ data Scope = {
 
 data Said = {
   html: Html,
+  -- | The same text for the Markdown version. The addresses are those of the HTML pages.
+  document: Document,
   -- | The first sentence.
   brief: String,
   -- | The complete text without code, for search.
@@ -49,19 +53,32 @@ data Said = {
 }
 
 nothing: Said
-nothing = Said { html = html!{}, brief = "", words = "", lost = [] }
+nothing = Said { html = html!{}, document = Document { content = [], notes = [] }, brief = "", words = "", lost = [] }
 
 -- | Convert a comment. The headings are below those of the page, and don't have IDs.
 said: Scope -> String -> [IO] Said
 said scope words = do
-  read <- markdown/read markdown/usual (with-examples words)
-  case read of
+  let source = with-examples words
+  read <- markdown/read markdown/usual source
+  written <- markdown/read as-written source
+  case (read, written) of
+    (Ok styled, Ok plain) -> do
+      let
+        lower = in-document (each-block (\node -> [Node { line = node.line, block = in-comment node.block }]))
+        ready = \document -> named-cinch (prepared scope (lower document))
+      shown <- ready styled
+      html <- coloured shown
+      document <- ready plain
+      Said { html, document, brief = brief-in styled, words = all-words styled.content, lost = lost-in scope styled }
     -- If it can't be parsed, the original text is displayed.
-    Err _ -> Said
-      { html = html!{<pre>{words}</pre>}, brief = first-sentence words, words, lost = [] }
-    Ok document -> do
-      html <- finished True (linked scope (in-document (each-block (\node -> [Node { line = node.line, block = in-comment node.block }])) document))
-      Said { html, brief = first-sentence (first-words document.content), words = all-words document.content, lost = lost-in scope document }
+    _ -> Said
+      { html = html!{<pre>{words}</pre>}, document = Document { content = [Node { line = 0, block = Code "" words }], notes = [] }
+      , brief = first-sentence words, words, lost = [] }
+
+-- | The options for the Markdown version. Quotes and dashes aren't replaced by typographic ones, so
+-- that the text can be found with the characters on a keyboard.
+as-written: markdown/Options
+as-written = markdown/Options { ..markdown/usual, smart = False }
 
 -- | The context of a line in a comment.
 data At = {
@@ -111,11 +128,15 @@ in-comment block = case block of
   Heading level _ content -> Heading (if level < 4 then level + 2 else 6) None content
   _ -> block
 
--- | The final steps, which are the same for all texts.
-finished: (is-comment: Bool) -> Document -> [IO] Html
-finished is-comment document = do
-  coloured <- with-cinch is-comment (in-document (each-block parted) (untrusted document))
-  markdown-html/document (with-wide-tables coloured)
+-- | The steps that are the same for all texts and for both versions of a page.
+prepared: Scope -> Document -> Document
+prepared scope document = in-document (each-block parted) (untrusted (linked scope document))
+
+-- | A text for an HTML page, with highlighted code.
+coloured: Document -> [IO] Html
+coloured document = do
+  found <- with-cinch document
+  markdown-html/document (with-wide-tables found)
 
 -- | For an example that can be run, the program is displayed, followed by the other sections with a
 -- title for each.
@@ -127,7 +148,7 @@ parted node = case node.block of
       let
         block = \inner -> Node { line = node.line, block = inner }
         titled = \name words -> if words == "" then [] else
-          [block (Made html!{<p class="part">{name}</p>{"\n"}}), block (Code "text" words)]
+          [block (Wrapped (\_ -> html!{<p class="part">{name}</p>{"\n"}}) [block (Paragraph [Text (name <> ":")])]), block (Code "text" words)]
       in block (Code "cinch" one.input) : concat
         [titled "Arguments" (scan/join " " one.arguments)
         , titled "Input" one.stdin
@@ -194,6 +215,10 @@ first-words nodes = case nodes of
   [] -> ""
   Node _ (Paragraph content) : _ -> plain-text content
   _ : rest -> first-words rest
+
+-- | The first sentence of a document.
+brief-in: Document -> String
+brief-in document = first-sentence (first-words document.content)
 
 -- | The first sentence, or the start of it if it's longer than 220 characters.
 first-sentence: String -> String

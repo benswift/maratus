@@ -5,7 +5,8 @@ It contains the README and the guides of the package, and two pages for each
 public module: a reference with the type-checked signatures, and the highlighted
 source. People can search for names, types and words in the text. The pages can
 also be opened from a local disk, or served from any folder of a web server.
-Without JavaScript, there is an index of all names in place of the search.
+Without JavaScript, there is an index of all names in place of the search. Every
+page is also available as Markdown, for language models and other programs.
 
 ```sh
 . ./env.sh                                   # in a checkout of Maratus
@@ -35,8 +36,8 @@ status is 1 if there is a package without a manual.
   `--source`.
 - Doc comments in the source start with `-- |`. A name in backticks is converted
   to a link if it's in scope in the module. For a link to a name in another
-  module, write `symbol:shapes/round.Circle`. In a module without doc comments,
-  any comment above a declaration is treated as one.
+  module, write `[a circle](symbol:shapes/round.Circle)`. In a module without
+  doc comments, any comment above a declaration is treated as one.
 
 Doc comments are Markdown too. As in the standard library of Cinch, lines after
 an empty line that are indented by two spaces are code, and each part that can
@@ -51,6 +52,17 @@ examples are marked on the page, beside the name that they belong to.
 
 Modules with errors, broken links, failed examples, and names without a doc
 comment are listed in the file `report.html` of each manual.
+
+## Markdown files
+
+The Markdown version of `modules/shapes.html` is `modules/shapes.md`, and so on
+for every page except the report. It contains the same names, types, comments
+and links, and the links in it lead to other Markdown files. There's a link to
+it on each page, and also in the `head`, as `rel="alternate"`.
+
+`llms.txt` is a list of all pages with a summary of each one, in the format from
+[llmstxt.org](https://llmstxt.org). `names.md` is a list of all names with their
+types, for finding a function without reading the page of every module.
 
 ## How it works
 
@@ -85,5 +97,6 @@ under the Apache License 2.0. It's combined with `client/search.js` in
 
 In `mise run test:docs`, the manual of the package in `tests/package` is
 generated and tested in Chrome and Firefox, both from a local disk and from a
-folder on a server. Scripts are then injected into all data of the manual, to
-check that none of them is run.
+folder on a server. Pages are also generated from its Markdown files, to check
+that these contain the same text. Scripts are then injected into all data of the
+manual, to check that none of them is run.

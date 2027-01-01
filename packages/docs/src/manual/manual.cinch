@@ -11,12 +11,11 @@ import maratus/decode (or-else, text)
 import maratus/each (each)
 import maratus/files (under)
 import maratus/files as files
-import maratus/html
-import syntax maratus/html as html
+import maratus/html (Html)
 import maratus/markdown as markdown
 import maratus/markdown/headings (Section, sections, with-ids)
 import maratus/markdown/links (targets)
-import maratus/markdown/tree (Document, Heading, Node, Target, plain-text)
+import maratus/markdown/tree (Document, Heading, Node, Target, Text, plain-text)
 import maratus/problem (Checked, Problem, all-of, problem)
 import maratus/theme (with-anchors)
 import maratus/words (after-last, split, without-end)
@@ -29,18 +28,18 @@ import manual/code (cinch)
 import manual/names (is-file, is-module, is-package, is-version)
 import manual/places (Entry, Part, Places, entries, module-address, place, places, source-address)
 import manual/places as address
-import manual/prose (Said, Scope, all-words, finished, linked, lost-in, nothing, said)
+import manual/prose (Said, Scope, all-words, as-written, coloured, lost-in, nothing, prepared, said)
 import manual/scheme (module-of, pieces, variables)
 
-export Manual (..), Text (..), Chapter (..), Item (..), Guide (..), Passage (..), Remarkable (..),
-  Lost (..), load, own-chapter
+export Manual (..), Source-code (..), Chapter (..), Item (..), Guide (..), Passage (..),
+  Remarkable (..), Lost (..), load, own-chapter, brief-of
 
 data Manual = {
   about: Package,
   places: Places,
   chapters: List Chapter,
   -- | The source code of all modules, public or not.
-  sources: List Text,
+  sources: List Source-code,
   guides: List Guide,
   -- | The images in guides, with their paths on the disk.
   pictures: List (String, String),
@@ -49,7 +48,7 @@ data Manual = {
 }
 
 -- | The source code of a module.
-data Text = { name: String, lines: Nat, html: Html }
+data Source-code = { name: String, lines: Nat, words: String, html: Html }
 
 -- | A public module.
 data Chapter = { page: Module, intro: Said, items: List Item }
@@ -68,7 +67,11 @@ data Guide = {
   file: String,
   address: String,
   title: String,
+  -- | The title as a heading, and the text below it.
+  heading: Html,
   html: Html,
+  -- | Both of them for the Markdown version. The addresses are those of the HTML pages.
+  document: Document,
   contents: List Section,
   passages: List Passage,
 }
@@ -102,7 +105,7 @@ load folder links = do
     pages = in-order found-pages
     leads = target-of about (map (\page -> page.file) pages) pictures
   chapters <- each (chapter places (\name -> leads (file-of about name))) shown
-  guides <- each (\page -> guide page (finished False (with-anchors (linked (outside places (leads page.file)) page.document)))) pages
+  guides <- each (\page -> guide (outside places (leads page.file)) page) pages
   Ok (Manual
     { about, places, chapters, sources, guides
     , pictures = map (\name -> (name, under folder ("guides/" <> name))) pictures
@@ -143,14 +146,14 @@ module-in folder whole one = do
   if whole && page.name /= one.name then Err [problem place 0 ("this file is for the module " <> page.name)]
     else Ok (Module { ..page, name = one.name })
 
-source-in: String -> Listing -> [IO] Option Text
+source-in: String -> Listing -> [IO] Option Source-code
 source-in folder one = do
   words <- files/read-text (under folder ("sources/" <> one.name <> ".cinch"))
   case words of
     None -> None
     Some code -> do
       html <- cinch code
-      Some (Text { name = one.name, lines = length-nat (scan/string-lines code), html })
+      Some (Source-code { name = one.name, lines = length-nat (scan/string-lines code), words = code, html })
 
 remarks-of: Module -> List Remarkable
 remarks-of page = map (\one -> Remarkable { at = page.name, line = one.line, what = one.what }) page.remarks
@@ -202,14 +205,14 @@ item leads scope entry = do
     one = entry.declaration
     home = module-of one.id
     inside = Scope { ..scope, leads = leads (if home == "" then scope.home else home), taken = one.name : append (variables (pieces one.scheme)) (map (\member -> member.name) one.members) }
-  written <- (if one.scheme == "" && one.written /= "" then as-written one.written else None)
+  written <- (if one.scheme == "" && one.written /= "" then first-line-of one.written else None)
   text <- comment inside one.doc
   tags <- each (\tag -> (tag.kind, tag.name, said inside tag.words)) (maybe [] (\doc -> doc.tags) one.doc)
   parts <- each (\part -> (part, comment (Scope { ..inside, taken = append (variables (pieces part.member.scheme)) inside.taken }) part.member.doc)) entry.parts
   Item { entry, written, text, tags, parts }
 
-as-written: String -> [IO] Option Html
-as-written code = do
+first-line-of: (code: String) -> [IO] Option Html
+first-line-of code = do
   html <- cinch code
   Some html
 
@@ -218,10 +221,20 @@ as-written code = do
 own-chapter: Places -> Chapter -> List Item
 own-chapter known one = filter (\item -> place known item.entry.declaration.id == Some (module-address one.page.name <> "#" <> item.entry.anchor)) one.items
 
+-- | The start of the README, or otherwise of the introduction of the module with the same name as
+-- the package. The two functions return the first sentence of each.
+brief-of: (Guide -> String) -> (Said -> String) -> Manual -> String
+brief-of in-guide in-comment manual = case (find (\one -> one.address == "/index.html") manual.guides, manual.chapters) of
+  (Some guide, _) -> in-guide guide
+  (_, [only]) -> in-comment only.intro
+  (_, chapters) ->
+    let name = after-last "/" manual.about.name
+    in maybe "" (\one -> in-comment one.intro) (find (\one -> one.page.name == name) chapters)
+
 -- Guides
 
--- | A guide in its original form.
-data Page = { file: String, title: String, document: Document }
+-- | A guide in its original form, with typographic quotes for the HTML page, and without them.
+data Page = { file: String, title: String, document: Document, plain: Document }
 
 page-in: String -> (file: String) -> [IO] Option Page
 page-in folder file = do
@@ -232,12 +245,14 @@ page-in folder file = do
         Ok parts -> (named-in parts.front, parts.line, Some parts.text)
         -- Frontmatter that isn't valid YAML is treated as part of the text.
         Err _ -> ("", 1, whole)
-  read <- (case words of
-    Some given -> markdown/read (markdown/Options { ..markdown/usual, first-line }) given
-    None -> Err [])
-  case read of
-    Ok document -> Some (Page { file, title, document = with-ids document })
-    Err _ -> None
+  case words of
+    None -> None
+    Some given -> do
+      read <- markdown/read (markdown/Options { ..markdown/usual, first-line }) given
+      written <- markdown/read (markdown/Options { ..as-written, first-line }) given
+      case (read, written) of
+        (Ok document, Ok plain) -> Some (Page { file, title, document = with-ids document, plain = with-ids plain })
+        _ -> None
 
 -- | The README, then the guides to which it links in the same order, then the others, and the
 -- changelog. Only guides directly in `docs` or `guides` are reordered. The files in subfolders may
@@ -269,15 +284,19 @@ guide-address: String -> String
 guide-address file = if scan/string-downcase-ascii file == "readme.md" then "/index.html"
   else "/" <> link-to (scan/string-downcase-ascii (maybe file identity (without-end ".md" file))) <> ".html"
 
-guide: Page -> (written: Html) -> Guide
-guide page written =
+guide: Scope -> Page -> [IO] Guide
+guide scope page = do
   let
-    heading = first-title page.document.content
-    usual = maybe (plain-name page.file) identity heading
-    title = if page.title == "" then usual else page.title
-  in Guide
-    { file = page.file, address = guide-address page.file, title
-    , html = if is-some heading then written else html!{<h1>{title}</h1>{"\n"}{written}}
+    (first, rest) = without-title page.document.content
+    (plain-first, plain-rest) = without-title page.plain.content
+    title = if page.title /= "" then page.title else maybe (plain-name page.file) text-in first
+    heading = maybe (Node { line = 0, block = Heading 1 None [Text title] }) identity
+    shown = \content notes -> coloured (with-anchors (prepared scope (Document { content, notes })))
+  top <- shown [heading first] []
+  html <- shown rest page.document.notes
+  Guide
+    { file = page.file, address = guide-address page.file, title, heading = top, html
+    , document = prepared scope (Document { ..page.plain, content = heading plain-first : plain-rest })
     , contents = filter (\one -> one.level == 2 || one.level == 3) (sections page.document)
     , passages = passages page.document.content (Passage { id = "", title, words = "" }) [] }
 
@@ -288,11 +307,19 @@ outside places leads = Scope { places, home = "", near = table/empty, taken = []
 plain-name: String -> String
 plain-name file = after-last "/" (maybe file identity (without-end ".md" file))
 
-first-title: List Node -> Option String
-first-title nodes = case nodes of
-  [] -> None
-  Node _ (Heading 1 _ content) : _ -> Some (plain-text content)
-  _ : rest -> first-title rest
+-- | The first heading of level 1, and everything else.
+without-title: List Node -> (Option Node, List Node)
+without-title nodes = case nodes of
+  [] -> (None, [])
+  Node line (Heading 1 id content) : rest -> (Some (Node { line, block = Heading 1 id content }), rest)
+  one : rest ->
+    let (title, others) = without-title rest
+    in (title, one : others)
+
+text-in: Node -> String
+text-in node = case node.block of
+  Heading _ _ content -> plain-text content
+  _ -> ""
 
 -- | The target of a link in a guide: another guide, an image, the source code of a module, or
 -- otherwise the file in the repository of the package.

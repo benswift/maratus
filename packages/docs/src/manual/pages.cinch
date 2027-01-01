@@ -1,7 +1,7 @@
 -- All pages of a manual, generated from the data without any further input.
 import algebra/semigroup
 import data/json (Json, JNum, JStr)
-import data/list (concat, intersperse, length-nat, sort-by)
+import data/list (concat, intersperse, length-nat)
 import data/string as string
 import text/json as json
 import text/scan as scan
@@ -13,14 +13,14 @@ import syntax maratus/html as html
 import maratus/markdown/headings (Section)
 import maratus/site/links (broken)
 import maratus/site/output (Copy, File, Output, Page)
-import maratus/words (after-last, before)
+import maratus/words (before)
 
 import manual/chapter (chapter-page, instances)
-import manual/cinchdoc (
-  Field, Package, Source, array, counted, is-instance, line-json, object
-)
-import manual/manual (Chapter, Guide, Item, Lost, Manual, Text, own-chapter)
-import manual/places (is-elsewhere, module-address, place, source-address)
+import manual/cinchdoc (Package, Source, array, counted, is-instance, line-json, object)
+import manual/index (index)
+import manual/manual (Chapter, Guide, Item, Lost, Manual, Source-code, brief-of, own-chapter)
+import manual/markdown as markdown
+import manual/places (is-elsewhere, markdown-address, module-address, place, source-address)
 import manual/prose (first-sentence)
 import manual/search (search-index)
 import manual/shell (Around, Sheet, around, sheet, spaced)
@@ -43,21 +43,23 @@ pages files manual =
   let
     about = around manual
     known = instances manual
-    (usual, private) = partition (\text -> is-public manual text || is-some (error-in manual text)) manual.sources
+    (usual, private) = partition (\code -> is-public manual code || is-some (error-in manual code)) manual.sources
+    with-source = \code -> [source-page manual about code, markdown/source-page manual code]
+    -- Every page is followed by its Markdown version.
     known-texts = concat
-      [ [first-page about manual]
-      , map (guide-page about) (filter (\one -> one.address /= "/index.html") manual.guides)
-      , map (chapter-page manual about known) manual.chapters
-      , map (source-page manual about) usual
-      , [names-page about manual]
+      [ [first-page about manual, markdown/first-page manual]
+      , concat-map (\one -> [guide-page about one, markdown/guide-page manual one]) (filter (\one -> one.address /= "/index.html") manual.guides)
+      , concat-map (\one -> [chapter-page manual about known one, markdown/module-page manual known one]) manual.chapters
+      , concat-map with-source usual
+      , [names-page about manual, markdown/names-page manual]
       ]
     others = append (map (\(address, content) -> File address content) files)
-      (File "/search-index.js" (string/to-bytes (search-index manual)) : map (\(name, from) -> Copy ("/files/" <> link-to name) from) manual.pictures)
+      (markdown/overview manual : File "/search-index.js" (string/to-bytes (search-index manual)) : map (\(name, from) -> Copy ("/files/" <> link-to name) from) manual.pictures)
     -- The report also exists, although its content isn't known yet at this point.
     dead = \pages -> broken (concat [pages, others, [Page "/report.html" html!{<p id="Examples"></p>}, File "/manual.json" (string/to-bytes "")]])
     -- There is only a page with the source code of a private module if there is a link to it.
     wanted = map (\one -> before "#" one.address) (dead known-texts)
-    texts = append known-texts (map (source-page manual about) (filter (\text -> elem (source-address text.name) wanted) private))
+    texts = append known-texts (concat-map with-source (filter (\code -> elem (source-address code.name) wanted) private))
     lost = append manual.lost (filter-map (\one -> if is-elsewhere one.address then None else Some (Lost { at = one.page, line = None, address = one.address }))
       (dead texts))
     refused = filter (\one -> is-some one.problem) manual.about.modules
@@ -67,7 +69,7 @@ pages files manual =
     summary = object
       [ ("schema", JNum 1), ("name", JStr manual.about.name), ("version", JStr manual.about.version)
       , ("revision", JStr (maybe "" identity (do { source <-? manual.about.source; source.revision }))), ("compiler", JStr manual.about.compiler)
-      , ("brief", JStr (brief-of manual))
+      , ("brief", JStr (brief manual))
       , ("modules", array JStr (map (\one -> one.page.name) manual.chapters)), ("names", counted (length-nat shown)), ("documented", counted documented)
       , ("refused", array (\one -> object [("module", JStr one.name), ("why", JStr (maybe "" identity one.problem))]) refused)
       , ("broken", array (\one -> object [("at", JStr one.at), ("line", line-json one.line), ("address", JStr one.address)]) lost)
@@ -76,22 +78,16 @@ pages files manual =
     all-texts = append texts [report-page about manual lost shown]
   in Result
     { outputs = concat [map with-relative all-texts, others, [File "/manual.json" (string/to-bytes (json/print summary))]]
-    , brief = brief-of manual, summary, faults = length-nat refused + length-nat lost + length-nat failed }
+    , brief = brief manual, summary, faults = length-nat refused + length-nat lost + length-nat failed }
 
 with-relative: Output -> Output
 with-relative output = case output of
   Page address content -> Page address (html-raw (change (relative address) (html-string content)))
   _ -> output
 
--- | The start of the README, or otherwise of the introduction of the module with the same name as
--- the package.
-brief-of: Manual -> String
-brief-of manual = case (find (\one -> one.address == "/index.html") manual.guides, manual.chapters) of
-  (Some guide, _) -> first-words guide
-  (_, [only]) -> only.intro.brief
-  (_, chapters) ->
-    let name = after-last "/" manual.about.name
-    in maybe "" (\one -> one.intro.brief) (find (\one -> one.page.name == name) chapters)
+-- | The first sentence about the package.
+brief: Manual -> String
+brief manual = brief-of first-words (\said -> said.brief) manual
 
 first-words: Guide -> String
 first-words guide = maybe "" (\one -> first-sentence one.words) (find (\one -> one.words /= "") guide.passages)
@@ -103,11 +99,13 @@ first-page: Around -> Manual -> Output
 first-page about manual =
   let
     readme = find (\one -> one.address == "/index.html") manual.guides
-    title = maybe html!{<h1>{about.name}</h1>} (\guide -> text-html (append guide.contents [Section { id = "Modules", title = "Modules", level = 2 }]) guide.html) readme
+    start = case readme of
+      Some guide -> guide-html guide (append guide.contents [Section { id = "Modules", title = "Modules", level = 2 }])
+      None -> html!{<h1>{about.name}</h1><p class="about">{as-markdown "/index.html"}</p>}
   in sheet about (Sheet
-    { address = "/index.html", title = about.name, brief = brief-of manual, names = []
+    { address = "/index.html", title = about.name, brief = brief manual, names = []
     , content = html!{
-        {title}
+        {start}
         <h2 id="Modules">Modules</h2>
         <ul class="summary modules" role="list">
           @for one in {manual.chapters} {
@@ -119,52 +117,69 @@ first-page about manual =
 
 guide-page: Around -> Guide -> Output
 guide-page about guide = sheet about (Sheet
-  { address = guide.address, title = guide.title, brief = first-words guide, names = [], content = text-html guide.contents guide.html })
+  { address = guide.address, title = guide.title, brief = first-words guide, names = [], content = guide-html guide guide.contents })
 
-text-html: List Section -> Html -> Html
-text-html sections content = html!{{contents-of sections}<div class="text">{content}</div>}
+-- | The title, and below it the text with a table of contents beside it.
+guide-html: Guide -> List Section -> Html
+guide-html guide sections = html!{
+  {guide.heading}
+  <section>
+    <div class="beside">
+      <p class="about">{as-markdown guide.address}</p>
+      {contents-of sections}
+    </div>
+    <div class="text">{guide.html}</div>
+  </section>
+}
+
+-- | The link to the Markdown version of a page.
+as-markdown: (address: String) -> Html
+as-markdown address = html!{<a href={markdown-address address}>Markdown</a>}
 
 contents-of: List Section -> Html
 contents-of sections = html!{
   @if {length-nat sections > 3} {
     <nav class="contents" aria-label="On this page">
-      <ul role="list">
-        @for one in {sections} {<li class={"level-" <> nat-to-string one.level}><a href={"#" <> one.id}>{one.title}</a></li>}
-      </ul>
+      <details>
+        <summary>On this page</summary>
+        <ul role="list">
+          @for one in {sections} {<li class={"level-" <> nat-to-string one.level}><a href={"#" <> one.id}>{one.title}</a></li>}
+        </ul>
+      </details>
     </nav>
   }
 }
 
 -- Sources
 
-is-public: Manual -> Text -> Bool
-is-public manual text = any (\one -> one.page.name == text.name) manual.chapters
+is-public: Manual -> Source-code -> Bool
+is-public manual code = any (\one -> one.page.name == code.name) manual.chapters
 
 -- | The error message if a module isn't accepted by the compiler.
-error-in: Manual -> Text -> Option String
-error-in manual text = do
-  one <-? find (\one -> one.name == text.name) manual.about.modules
+error-in: Manual -> Source-code -> Option String
+error-in manual code = do
+  one <-? find (\one -> one.name == code.name) manual.about.modules
   one.problem
 
-source-page: Manual -> Around -> Text -> Output
-source-page manual about text =
+source-page: Manual -> Around -> Source-code -> Output
+source-page manual about code =
   let
-    name = text.name
+    name = code.name
     file = maybe "" (\one -> one.file) (find (\one -> one.name == name) manual.about.modules)
     there = case manual.about.source of
       Some source -> html!{ <a href={source.address <> "/" <> file}>In the repository</a>}
       None -> html!{}
-    manual-link = case error-in manual text of
+    manual-link = case error-in manual code of
       Some _ -> html!{ <a href="/report.html">Has an error</a>}
-      None -> if is-public manual text then html!{ <a href={module-address name}>Manual</a>} else html!{ <span>Not public</span>}
+      None -> if is-public manual code then html!{ <a href={module-address name}>Manual</a>} else html!{ <span>Not public</span>}
   in sheet about (Sheet
     { address = source-address name, title = "Source of " <> name, brief = "", names = []
     , content = html!{
         <h1>{spaced name}</h1>
-        <p class="about"><code>{file}</code>{manual-link}{there}</p>
+        <p class="about"><code>{file}</code>{manual-link}{there} {as-markdown (source-address name)}</p>
         <div class="source">
-          <pre class="lines">{intersperse (html-text "\n") (map line-number (iterate text.lines (_ + 1) 1))}</pre>
-          <pre tabindex="0"><code>{text.html}</code></pre>
+          <pre class="lines">{intersperse (html-text "\n") (map line-number (iterate code.lines (_ + 1) 1))}</pre>
+          <pre tabindex="0"><code>{code.html}</code></pre>
         </div>
       }
     })
@@ -177,30 +192,20 @@ line-number at =
 -- All names
 
 names-page: Around -> Manual -> Output
-names-page about manual =
-  let
-    found = concat-map (\chapter -> concat-map (\item ->
-      let
-        one = item.entry.declaration
-        here = module-address chapter.page.name <> "#"
-        inside = filter-map (\(part, text) -> if part.member.role == Field then None
-          else Some (part.member.name, here <> part.anchor, chapter.page.name, text.brief)) item.parts
-      in if is-instance one then [] else (one.name, here <> item.entry.anchor, chapter.page.name, item.text.brief) : inside)
-      (own-chapter manual.places chapter)) manual.chapters
-    in-order = sort-by (comparing (\(name, _, _, _) -> scan/string-downcase-ascii name)) found
-  in sheet about (Sheet
-    { address = "/names.html", title = "All names", brief = "", names = []
-    , content = html!{
-        <h1>All names</h1>
-        <div id="Found" hidden></div>
-        <noscript><p>JavaScript is required for the search field. To find a name on this page, use the search of your browser.</p></noscript>
-        <ul class="summary all" role="list">
-          @for (name, address, home, text) in {in-order} {
-            <li><a href={address}>{name}</a> <span class="home">{home}</span> <span>{text}</span></li>
-          }
-        </ul>
-      }
-    })
+names-page about manual = sheet about (Sheet
+  { address = "/names.html", title = "All names", brief = "", names = []
+  , content = html!{
+      <h1>All names</h1>
+      <p class="about">{as-markdown "/names.html"}</p>
+      <div id="Found" hidden></div>
+      <noscript><p>JavaScript is required for the search field. To find a name on this page, use the search of your browser.</p></noscript>
+      <ul class="summary all" role="list">
+        @for one in {index manual} {
+          <li><a href={one.address}>{one.name}</a> <span class="home">{one.home}</span> <span>{one.text.brief}</span></li>
+        }
+      </ul>
+    }
+  })
 
 -- About the manual
 

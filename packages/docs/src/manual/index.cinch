@@ -1,0 +1,64 @@
+-- The index of all public names in a manual, each with its type and a summary.
+import algebra/semigroup
+import data/list (sort-by)
+import text/scan as scan
+
+import manual/cinchdoc (
+  Alias, Data-type, Declaration, Effect, Field, Instance, Member, Named-instance, Record-type,
+  Refinement, Signature, Value, is-instance
+)
+import manual/manual (Item, Manual, own-chapter)
+import manual/places (module-address)
+import manual/prose (Said)
+import manual/scheme (pieces, shown)
+import manual/shell (declared)
+
+export Line (..), index, headline, member-line
+
+data Line = {
+  name: String,
+  -- | The name with its type on one line, such as `area: Shape -> F64` or `data Shape`.
+  signed: String,
+  -- | The module that contains it.
+  home: String,
+  address: String,
+  text: Said,
+}
+
+-- | All names in alphabetical order, except for the fields of records.
+index: Manual -> List Line
+index manual = sort-by (comparing (\one -> scan/string-downcase-ascii one.name)) (concat-map (\chapter ->
+  concat-map (lines-of chapter.page.name) (own-chapter manual.places chapter)) manual.chapters)
+
+lines-of: (home: String) -> Item -> List Line
+lines-of home item =
+  let
+    one = item.entry.declaration
+    start = module-address home <> "#"
+    inside = filter-map (\(part, text) -> if part.member.role == Field then None
+      else Some (Line { name = part.member.name, signed = member-line part.member, home, address = start <> part.anchor, text })) item.parts
+  in if is-instance one then []
+    else Line { name = one.name, signed = headline one, home, address = start <> item.entry.anchor, text = item.text } : inside
+
+-- | The same for a constructor, a field, a method or an operation.
+member-line: Member -> String
+member-line one = declared one.name <> (if one.scheme == "" then "" else ": " <> shown (pieces one.scheme))
+
+-- | A declaration on one line, without the names inside it.
+headline: Declaration -> String
+headline one =
+  let
+    parameters = concat-map (\parameter -> [" ", if parameter.kind == "Type" then parameter.name
+      else "(" <> parameter.name <> ": " <> shown (pieces parameter.kind) <> ")"]) one.parameters
+    head = \word -> foldl (_ <> _) (word <> " " <> one.name) parameters
+  in case one.kind of
+    _ | one.scheme == "" && one.written /= "" -> one.written
+    Value -> declared one.name <> ": " <> shown (pieces one.scheme)
+    Instance -> shown (pieces one.scheme)
+    Named-instance -> shown (pieces one.scheme)
+    Alias -> head "type" <> " = " <> shown (pieces one.scheme)
+    Refinement -> head "type" <> " = " <> shown (pieces one.scheme)
+    Effect -> head "effect"
+    Signature -> head "signature"
+    Data-type -> head "data"
+    Record-type -> head "data"

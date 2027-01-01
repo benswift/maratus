@@ -1,0 +1,320 @@
+-- The pages as Markdown, for language models and other programs. The names, the types and the texts
+-- are the same as on the HTML pages, and so are the addresses, except for `.md` at the end.
+import algebra/semigroup
+import data/hash-map as table
+import data/list (concat, intersperse, length-nat, nub, sort-by)
+import data/string as string
+import text/scan as scan
+import text/show (nat-to-string)
+
+import maratus/addresses (relative)
+import maratus/markdown/source as source
+import maratus/markdown/tree (
+  Block, Code, CodeText, Document, Heading, Image, Inline, Items, Link, Mark, Node, Note, NoteMark,
+  Paragraph, Quote, Strong, Target, Text, each-inline, in-document
+)
+import maratus/markdown/tree as tree
+import maratus/site/output (File, Output)
+import maratus/words (before)
+
+import manual/chapter (
+  Instances, Sorted, failing, fixity-line, hidden, sorted, tag-title, unchecked
+)
+import manual/cinchdoc (
+  Constructor, Declaration, Example, Field, Fixity, Method, Named-instance, Operation, Package,
+  Value
+)
+import manual/index (headline, index, member-line)
+import manual/manual (Chapter, Guide, Item, Manual, Source-code, brief-of)
+import manual/places (
+  Part, Places, also-in, markdown-address, module-address, module-at, place, source-address
+)
+import manual/prose (Said, brief-in)
+import manual/scheme (Name, in-lines, pieces, short, shown)
+import manual/search (title)
+import manual/shell (declared)
+
+export first-page, guide-page, module-page, source-page, names-page, overview, packages
+
+-- | The README, or the name of the package, with a list of the modules below it.
+first-page: Manual -> Output
+first-page whole =
+  let start = case find (\one -> one.address == "/index.html") whole.guides of
+        Some readme -> below-title [from-manual "This is the first page of the manual of " whole] readme.document
+        None -> plain [heading 1 whole.about.name, from-manual "This is the first page of the manual of " whole]
+  in file "/index.html" (together [start, modules-in whole])
+
+guide-page: Manual -> Guide -> Output
+guide-page whole guide = file guide.address (below-title [from-manual "This guide is part of the manual of " whole] guide.document)
+
+below-title: List Block -> Document -> Document
+below-title added document = case document.content of
+  [] -> document
+  first : rest -> Document { content = first : append (map node added) rest, notes = document.notes }
+
+-- | A link to the list of all pages.
+from-manual: (words: String) -> Manual -> Block
+from-manual words whole = Paragraph [Text words, link "/llms.txt" (named whole.about), Text "."]
+
+-- | The name of a package with its version.
+named: Package -> String
+named about = scan/string-strip (about.name <> " " <> about.version)
+
+-- | The list of all pages, in the format from [llmstxt.org](https://llmstxt.org).
+overview: Manual -> Output
+overview whole =
+  let brief = brief-of (\guide -> brief-in guide.document) (\said -> brief-in said.document) whole
+  in file "/llms.txt" (together
+    [plain (concat
+        [[Heading 1 None [Text (named whole.about)]]
+        , if brief == "" then [] else [Quote [node (Paragraph [Text brief])]]
+        , [Paragraph (append
+            [Text "This is the manual of a package for the programming language Cinch. The pages in this list are Markdown. Each one is also an HTML page for people, at the same address with "
+            , CodeText ".html", Text " instead of ", CodeText ".md", Text ". The source code of a module is linked from its page."]
+            (if whole.about.compiler == "" then [] else
+              [Text " All types were checked with revision ", as-code (string/slice whole.about.compiler 0 12), Text " of the Cinch compiler."]))]
+        ])
+    , listed [led [link "/names.html" "All names"] (paragraph "a line for each name, with its type, its module and a summary")]
+    , if is-empty whole.guides then plain [] else together
+        [plain [heading 2 "Guides"], listed (map (\guide -> led [link guide.address guide.title] (paragraph (brief-in guide.document))) whole.guides)]
+    , modules-in whole
+    ])
+
+modules-in: Manual -> Document
+modules-in whole = together
+  [plain [heading 2 "Modules"]
+  , listed (map (\one -> led [link (module-address one.page.name) one.page.name] (paragraph (brief-in one.intro.document))) whole.chapters)
+  ]
+
+-- | The list of the manuals of several packages. Each one has a name, the address of the list of its
+-- pages, and a summary.
+packages: List (Package, String, String) -> Output
+packages all = file "/llms.txt" (together
+  [plain
+      [heading 1 "Cinch packages"
+      , Paragraph [Text "These are the manuals of packages for the programming language Cinch. Each link leads to a list of the pages in one of them."]]
+  , listed (map (\(about, address, brief) -> led [link address (named about)] (paragraph brief)) all)
+  ])
+
+names-page: Manual -> Output
+names-page whole = file "/names.html" (together
+  [plain [heading 1 "All names", from-manual "These are all public names, except for the fields of records, from the manual of " whole]
+  , listed (map (\one -> led [as-code one.signed, Text " in ", link one.address one.home] (paragraph (brief-in one.text.document))) (index whole))
+  ])
+
+source-page: Manual -> Source-code -> Output
+source-page whole code =
+  let
+    listing = find (\one -> one.name == code.name) whole.about.modules
+    place = maybe code.name (\one -> one.file) listing
+    more = case do { one <-? listing; one.problem } of
+      Some why -> [Paragraph [Text "This module isn't in the manual, because there's an error in it:"], Code "text" why]
+      None | any (\one -> one.page.name == code.name) whole.chapters -> [Paragraph [Text "See also its ", link (module-address code.name) "page in the manual", Text "."]]
+      None -> [Paragraph [Text "This module isn't public."]]
+  in file (source-address code.name) (plain (concat
+    [[heading 1 ("Source of " <> code.name), Paragraph [Text "This is ", as-code place, Text " in ", link "/llms.txt" (named whole.about), Text "."]]
+    , more
+    , [Code "cinch" code.words]
+    ]))
+
+-- Modules
+
+module-page: Manual -> Instances -> Chapter -> Output
+module-page whole known chapter =
+  let
+    page = chapter.page
+    (Sorted { shown, held, passed-on }) = sorted whole chapter
+    failed = filter (\one -> not one.passed) whole.about.examples
+    start =
+      [heading 1 page.name
+      , Paragraph [Text "This module is part of ", link "/llms.txt" (named whole.about), Text ". Its source is ", link (source-address page.name) page.file, Text "."]
+      , Code "cinch" ("import " <> page.name)
+      ]
+  in file (module-address page.name) (together (concat
+    [[plain (append start (if page.checked then [] else [Paragraph [Text unchecked]])), chapter.intro.document, remark (failing page.name failed)]
+    , concat-map (entry whole known page.name page.fixities failed) shown
+    , if is-empty held then [] else [plain [heading 2 "Instances"], listed (map instance-held held)]
+    , concat-map (from-elsewhere whole.places) passed-on
+    , [needed whole chapter shown]
+    ]))
+
+-- | A declaration: the type, the comment, and the names inside it.
+entry: Manual -> Instances -> (home: String) -> List Fixity -> List Example -> Item -> List Document
+entry whole known home fixities failed item =
+  let
+    one = item.entry.declaration
+    signs = map (\fixity -> string/concat-all [fixity-line fixity, " ", fixity.sign, "\n"]) (filter (\fixity -> fixity.sign == one.name) fixities)
+  in concat
+    [[plain [heading 2 one.name, Code "cinch" (string/concat-all (append signs [with-type one]))]
+      , remark (failing one.id failed)
+      , item.text.document
+      , listed (map (\(kind, name, text) -> led (Strong [Text (tag-title kind)] : (if name == "" then [] else [Text " ", as-code name])) text.document) item.tags)
+      ]
+    , members item.parts
+    , [remark (hidden one), also (also-in whole.places home one), instances (maybe [] identity (table/lookup-str one.id known))]
+    ]
+
+-- | The type as on the HTML page, where a long one has a line for each parameter.
+with-type: Declaration -> String
+with-type one = case in-lines 72 one.scheme of
+  lines | one.kind == Value && length-nat lines > 1 -> scan/join "\n  " (declared one.name <> ":" : map shown lines)
+  _ -> headline one
+
+members: List (Part, Said) -> List Document
+members parts = concat-map (\role -> case filter (\(part, _) -> part.member.role == role) parts of
+  [] -> []
+  found -> [paragraph (title role <> "s:"), listed (map (\(part, text) -> led [as-code (member-line part.member)] text.document) found)])
+  [Constructor, Field, Method, Operation]
+
+remark: Option String -> Document
+remark found = maybe (plain []) paragraph found
+
+-- | The other modules from which a name can be imported.
+also: List String -> Document
+also homes = if is-empty homes then plain []
+  else plain [Paragraph (concat [[Text "Also in "], intersperse (Text ", ") (map (\one -> link (module-address one) one) homes), [Text "."]])]
+
+instances: List (String, String) -> Document
+instances found = if is-empty found then plain [] else together
+  [paragraph "Instances:"
+  , listed (map (\(scheme, home) -> plain [Paragraph [as-code (shown (pieces scheme)), Text " in ", link (module-address home) home]]) found)
+  ]
+
+instance-held: Item -> Document
+instance-held item =
+  let one = item.entry.declaration
+  in led (as-code (shown (pieces one.scheme)) : (if one.kind == Named-instance then [Text ", which has to be named explicitly as ", as-code one.name] else [])) item.text.document
+
+-- | The names that are re-exported from another module.
+from-elsewhere: Places -> (String, List Item) -> List Document
+from-elsewhere known (home, items) =
+  [plain [heading 2 (if home == "" then "From the compiler" else "From " <> home)]
+  , listed (map (\item ->
+      let
+        one = item.entry.declaration
+        name = maybe (as-code (headline one)) (\address -> Link (to address) [as-code one.name]) (place known one.id)
+      in led [name] (paragraph (brief-in item.text.document))) items)
+  ]
+
+-- | The types in the signatures of a module that have to be imported from other ones.
+needed: Manual -> Chapter -> List Item -> Document
+needed whole chapter shown =
+  let
+    here = map (\item -> item.entry.declaration.id) chapter.items
+    schemes = concat-map (\item -> concat
+      [[item.entry.declaration.scheme], map (\one -> one.kind) item.entry.declaration.parameters, map (\(part, _) -> part.member.scheme) item.parts]) shown
+    names = filter (\id -> not (elem id here)) (nub (concat-map names-in (nub schemes)))
+    found = filter-map (\id -> map (\home -> (home, id)) (home-of whole id)) names
+    homes = sort-by (comparing (\home -> home.name)) (nub (map (\(home, _) -> home) found))
+  in if is-empty homes then plain [] else together
+    [plain [heading 2 "Types from other modules"]
+    , listed (map (\home -> plain [Paragraph (concat
+        [intersperse (Text ", ") (filter-map (\(other, id) -> if other == home then Some (type-name whole home id) else None) found)
+        , [Text " from ", if home.is-ours then link (module-address home.name) home.name else as-code home.name]
+        ])]) homes)
+    ]
+
+names-in: (scheme: String) -> List String
+names-in scheme = filter-map (\piece -> case piece of
+  Name id -> Some id
+  _ -> None) (pieces scheme)
+
+-- | A module, and whether it's in this package.
+data Home = { name: String, is-ours: Bool }
+  deriving (Eq)
+
+-- | The module from which a type is imported. There is none for a type in the prelude.
+home-of: Manual -> (id: String) -> Option Home
+home-of whole id = case do { address <-? place whole.places id; module-at address } of
+  Some name -> Some (Home { name, is-ours = True })
+  None -> do
+    loan <-? find (\one -> one.id == id) whole.about.borrowed
+    if loan.in-prelude then None else Some (Home { name = loan.home, is-ours = False })
+
+-- | For a type of another package, this is a link to the manual there, if its address is known.
+type-name: Manual -> Home -> (id: String) -> Inline
+type-name whole home id = case place whole.places id of
+  Some address | not home.is-ours -> Link (to address) [as-code (short id)]
+  _ -> as-code (short id)
+
+-- Parts of a document
+
+-- | A Markdown file. The links to other pages of a manual lead to the Markdown versions of them.
+file: (address: String) -> Document -> Output
+file address whole = File (markdown-address address) (string/to-bytes (source/document (in-document (each-inline (moved address)) whole)))
+
+moved: (page: String) -> Inline -> List Inline
+moved page inline =
+  let there = \target -> Target { ..target, address = relative (markdown-address page) (markdown-address target.address) }
+  in case inline of
+    Link target content | is-here page target.address content -> content
+    Link target content -> [Link (there target) content]
+    Image target content -> [Image (there target) content]
+    _ -> [inline]
+
+-- | Whether a link isn't necessary: one to the page that contains it, or one from a name in a text to
+-- the same name on this page.
+is-here: (page: String) -> (address: String) -> List Inline -> Bool
+is-here page address content = address == page || before "#" address == page && (case content of
+  [CodeText _] -> True
+  _ -> False)
+
+plain: List Block -> Document
+plain blocks = Document { content = map node blocks, notes = [] }
+
+node: Block -> Node
+node block = Node { line = 0, block }
+
+paragraph: String -> Document
+paragraph words = plain (if words == "" then [] else [Paragraph [Text words]])
+
+heading: (level: Nat) -> (name: String) -> Block
+heading level name = Heading level None [Text name]
+
+link: (address: String) -> (words: String) -> Inline
+link address words = Link (to address) [Text words]
+
+to: (address: String) -> Target
+to address = Target { address, title = "", line = 0 }
+
+-- | Some code on one line. An empty line would be the end of the paragraph.
+as-code: String -> Inline
+as-code code = CodeText (scan/join " " (scan/string-words code))
+
+-- | A text with something before it, such as the name that it's about.
+led: (start: List Inline) -> Document -> Document
+led start text = case text.content of
+  [] -> plain [Paragraph start]
+  Node line (Paragraph first) : rest -> Document { ..text, content = Node { line, block = Paragraph (append start (Text ": " : first)) } : rest }
+  _ -> Document { ..text, content = node (Paragraph (append start [Text ":"])) : text.content }
+
+-- | A list with one of these texts in each item.
+listed: List Document -> Document
+listed texts =
+  let
+    parts = with-numbers texts
+    is-tight = all (\one -> length-nat one.content <= 1) parts
+    items = map (\one -> tree/Item { task = None, content = one.content }) parts
+  in if is-empty parts then plain [] else Document { content = [node (Items None is-tight items)], notes = concat-map (\one -> one.notes) parts }
+
+together: List Document -> Document
+together texts =
+  let parts = with-numbers texts
+  in Document { content = concat-map (\one -> one.content) parts, notes = concat-map (\one -> one.notes) parts }
+
+-- | The footnotes of several texts with a different name for each one, because the same name can be
+-- used in every text.
+with-numbers: List Document -> List Document
+with-numbers texts =
+  let (_, found) = foldl (\(count, found) text -> (count + length-nat text.notes, with-number count text : found)) (0, []) texts
+  in reverse found
+
+with-number: (before: Nat) -> Document -> Document
+with-number before text = if is-empty text.notes then text else
+  let
+    numbers = zip (map (\note -> note.name) text.notes) (iterate (length-nat text.notes) (_ + 1) (before + 1))
+    number = \name -> maybe name nat-to-string (lookup name numbers)
+    marked = in-document (each-inline (\inline -> case inline of
+      NoteMark mark -> [NoteMark (Mark { ..mark, name = number mark.name })]
+      _ -> [inline])) text
+  in Document { ..marked, notes = map (\note -> Note { ..note, name = number note.name }) marked.notes }

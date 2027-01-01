@@ -132,6 +132,84 @@ async function making() {
   check("a folder with other files isn't changed", taken.status !== 0 && existsSync(join(source, "package.toml")), taken.said);
 }
 
+/** A Markdown file without its code and the characters after a backslash, in which nothing has a meaning. */
+function withoutCode(text) {
+  let fence = null;
+  const lines = text.split(/\r\n?|\n/).filter((line) => {
+    const row = /^(?:\s|>|[-*] |\d+[.)] )*(`{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (row && row.length >= fence.length && line.trim() === row) fence = null;
+      return false;
+    }
+    fence = row ?? null;
+    return !fence;
+  });
+  return lines.join("\n").replace(/\\[!-/:-@[-`{-~]|(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g, "");
+}
+
+const headings = (text) => withoutCode(text).split("\n").filter((line) => /^#+ /.test(line)).map((line) => line.replace(/^#+ /, ""));
+
+/** The links in the Markdown files below a folder that don't lead to a file, or to a heading in it. */
+function danglingInMarkdown(root) {
+  const text = (name) => readFileSync(join(root, name), "utf8");
+  // As on GitHub, with a number after a duplicate name
+  const ids = (name) => headings(text(name)).map((one) => one.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replaceAll(" ", "-"))
+    .map((id, at, all) => { const before = all.slice(0, at).filter((one) => one === id).length; return before ? `${id}-${before}` : id; });
+  return files(root).filter((name) => /\.(md|txt)$/.test(name)).flatMap((name) => [...withoutCode(text(name)).matchAll(/\]\((?:<([^>]*)>|([^)\s]*))/g)].flatMap(([, odd, usual]) => {
+    const written = odd ?? usual, address = new URL(written, new URL(name, "http://manual/"));
+    if (address.host !== "manual") return /^(https?|mailto):$/.test(address.protocol) ? [] : [`${name}: ${written}`];
+    const there = decodeURIComponent(address.pathname.slice(1)), id = decodeURIComponent(address.hash.slice(1));
+    const isKnown = !written.startsWith("/") && !there.endsWith(".html") && existsSync(join(root, there));
+    return isKnown && (!id || !there.endsWith(".md") || /^L\d+$/.test(id) || ids(there).includes(id)) ? [] : [`${name}: ${written}`];
+  }));
+}
+
+const words = (html) => plain(html).replace(/\s+/g, " ").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").trim();
+
+/** The Markdown version of each page, for language models and other programs. */
+async function markdown() {
+  const names = files(out), text = (name) => readFileSync(join(out, name), "utf8");
+  const pages = names.filter((name) => name.endsWith(".html") && name !== "report.html");
+  const versions = pages.map((name) => name.replace(/html$/, "md"));
+  same("there's a Markdown version of every page except the report", names.filter((name) => name.endsWith(".md")), versions.toSorted());
+  same("each page has a link to it, also in the head", pages.filter((name, at) => {
+    const address = versions[at].split("/").at(-1), page = text(name);
+    return !page.includes(`<link rel="alternate" type="text/markdown" href="${address}">`) || !page.includes(`<a href="${address}">Markdown</a>`);
+  }), []);
+  same("there are no broken links in these files", danglingInMarkdown(out), []);
+  const list = text("llms.txt");
+  check("llms.txt starts with the name and a summary", list.startsWith("# test/shapes 1.2.0\n\n> Areas of shapes.\n"), list.slice(0, 200));
+  same("the sections contain all guides and modules", list.split(/^## /m).slice(1).map((section) => [section.split("\n")[0], [...section.matchAll(/^- \[.*?\]\((.*?)\)/gm)].map(([, address]) => address)]), [
+    ["Guides", ["index.md", "docs/guide.md", "docs/about.md", "docs/deep/note.md", "changelog.md"]],
+    ["Modules", ["modules/shapes.md", "modules/shapes/round.md", "modules/shapes/plain.md"]],
+  ]);
+  check("there's a line for each name with its type", text("names.md").includes("\n- `area: Shape -> F64` in [shapes](modules/shapes.md#area): The area of a shape.\n"), text("names.md"));
+  const source = readFileSync(join(data, "sources/shapes/round.cinch"), "utf8");
+  check("the source of a module is included unchanged", text("source/shapes/round.md").includes(`\n\`\`\`cinch\n${source}\`\`\`\n`), text("source/shapes/round.md"));
+  check("and the message of the compiler, if there's an error in it", text("source/shapes/broken.md").includes("\n```text\nsrc/shapes/broken.cinch:5:9: this is a String"), text("source/shapes/broken.md"));
+
+  // The files are converted to pages again, as the guides of another package. The text of a comment
+  // is then the same as on the original page.
+  const again = join(folder, "again"), result = join(folder, "again-out");
+  const modules = versions.filter((name) => name.startsWith("modules/"));
+  mkdirSync(again);
+  writeFileSync(join(again, "package.json"), JSON.stringify({ ...json(join(data, "package.json")), modules: [], examples: [], guides: modules }));
+  for (const name of modules) cpSync(join(out, name), join(again, "guides", name));
+  const made = await docs("pages", again, "--out", result);
+  check("the files can be parsed as Markdown", made.status === 0, made.said);
+  const title = (entry) => words(/<h2[^>]*>(.*?)<\/h2>/s.exec(entry)[1]);
+  for (const name of modules.map((name) => name.replace(/md$/, "html"))) {
+    const entries = [...text(name).matchAll(/<section class="entry".*?<\/section>/gs)].map(([entry]) => entry);
+    const parts = readFileSync(join(result, name), "utf8").split("<main")[1].split(/(?=<h2)/).slice(1);
+    same(`the names are the same in both versions of ${name}`, entries.map(title).filter((one) => !parts.some((part) => title(part) === one)), []);
+    same("and also the types, the comments and the examples", entries.flatMap((entry) => {
+      const copies = parts.filter((part) => title(part) === title(entry)).map(words);
+      const texts = [...entry.matchAll(/<(p|h3|pre|code)(?: class="(?:signature|type)"| tabindex="0")?>(.*?)<\/\1>/gs)].map(([, , one]) => words(one));
+      return texts.filter((one) => !copies.some((copy) => copy.includes(one))).map((one) => `${title(entry)}: ${one}`);
+    }), []);
+  }
+}
+
 const entities = { "&lt;": "<", "&gt;": ">", "&#34;": '"', "&#39;": "'", "&amp;": "&" };
 const plain = (html) => html.replace(/<[^>]*>/g, "").replace(/&[^;]*;/g, (entity) => entities[entity] ?? entity);
 /** The highlighted parts of some code, each with its kind before it. */
@@ -207,13 +285,15 @@ size <- measured (Square 2)
 
 /** Strings in the data that are displayed on a page, each with HTML in it. */
 const attack = `"><img src=x onerror="window.hurt=1"><script>window.hurt=1</script>`;
+/** The same after the end of a line and of some code, for the Markdown files. */
+const lines = "`\n\n<b>1</b>\n# No heading\r\r<b>2</b>\r# No heading\n```\n\n<b>3</b>\n";
 function poisoned(value, key = "") {
   if (Array.isArray(value)) return value.map((one) => poisoned(one, key));
   // The kind of a type parameter can be any type. That of a declaration is one of a few words, and
   // anything else is an error.
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, name === "kind" && key !== "typeParameters" ? one : poisoned(one, name)]));
   const shown = ["name", "scheme", "signature", "markdown", "summary", "what", "said", "owner", "problem", "id", "sign", "words", "kind", "compiler", "revision"];
-  return typeof value === "string" && shown.includes(key) ? value + attack : value;
+  return typeof value === "string" && shown.includes(key) ? value + attack + (key === "markdown" ? "" : lines) : value;
 }
 
 async function hostile(browser) {
@@ -251,6 +331,10 @@ async function hostile(browser) {
   writeFileSync(join(bad, "guides/README.md"), `---\ntitle: '${attack}'\n---\n\n${attack}\n\n[a](javascript:window.hurt=1) <a href="javascript:window.hurt=1">b</a> [c](data:text/html,<script>window.hurt=1</script>) ![d](x"onerror="window.hurt=1)\n\n\`\`\`${attack}\n${attack}\n\`\`\`\n`);
   const made = await docs("pages", bad, "--out", result);
   check("pages with malicious data are generated", made.status === 0, made.said);
+  const rendered = files(result).filter((name) => /\.(md|txt)$/.test(name)).map((name) => [name, withoutCode(readFileSync(join(result, name), "utf8"))]);
+  same("there is a backslash before all HTML in the Markdown files", rendered.flatMap(([name, text]) => (text.match(/(?<!\]\()<[a-z/!?].{0,40}/gi) ?? []).map((found) => `${name}: ${found}`)), []);
+  same("the lines of a name can't be Markdown", rendered.filter(([, text]) => /^#+ No heading/m.test(text)).map(([name]) => name), []);
+  same("there are no links to scripts in these files", danglingInMarkdown(result), []);
   same("the IDs of duplicate names are different", files(result).filter((name) => name.endsWith(".html")).flatMap((name) => twice(name, result)), []);
   const page = await browser.open();
   for (const name of files(result).filter((name) => name.endsWith(".html"))) {
@@ -337,20 +421,29 @@ async function serving(root) {
 }
 
 async function withoutScripts(browser) {
-  const page = await browser.open();
+  const page = await browser.open(), click = (selector) => page.click(selector, { scripts: false });
   await page.send("Emulation.setScriptExecutionDisabled", { value: true });
   await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
   // The scripts of the page are disabled, but those of this test are still run.
   await page.send("Page.navigate", { url: pathToFileURL(join(out, "modules/shapes.html")).href });
   await page.until(() => document.readyState === "complete" && !!document.querySelector("#Menu"));
   check("without scripts: the menu is hidden on a phone", await page.run(() => document.querySelector("#Menu").getClientRects().length === 0));
-  await page.click(".menu-button");
+  await click(".menu-button");
   await page.until(() => document.querySelector("#Menu").matches(":popover-open"));
   check("without scripts: it's displayed with the button", await page.run(() => document.querySelector("#Menu a").getClientRects().length > 0));
   check("without scripts: the page fits on a phone", await page.run(() => document.documentElement.scrollWidth <= innerWidth), String(await page.run(() => document.documentElement.scrollWidth)));
-  await page.click("#Menu .more a");
+  await click("#Menu .more a");
   await page.until(() => location.pathname.endsWith("/names.html"));
   check("without scripts: all names are on a page", await page.run(() => document.querySelectorAll(".summary.all a").length >= 15));
+  await page.navigate(pathToFileURL(join(out, "changelog.html")).href);
+  const shown = () => document.querySelector(".contents a").checkVisibility({ contentVisibilityAuto: true });
+  check("without scripts: the table of contents is closed on a phone", !await page.run(shown));
+  await click(".contents summary");
+  check("without scripts: it can be opened", await page.run(shown));
+  await click(".contents summary");
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1300, height: 900, deviceScaleFactor: 1, mobile: false });
+  check("without scripts: it's always open on a large screen", await page.run(shown) && !await page.run(() => document.querySelector(".contents details").open));
+  await page.navigate(pathToFileURL(join(out, "names.html")).href);
   check("without scripts: this page is linked from the search", await page.run(() => new URL(document.querySelector("#Search").form.action).pathname === location.pathname));
   await page.close();
 }
@@ -425,6 +518,8 @@ async function many() {
   const page = readFileSync(join(result, "test/plain/0.1.0/source/plain.html"), "utf8");
   check("the source links of all packages are based on the address of the tree", page.includes('href="https://example.org/blob/main/plain/src/plain.cinch"'), /href="https:[^"]*"/.exec(page)?.[0]);
   const index = readFileSync(join(result, "index.html"), "utf8");
+  check("the packages are also listed in llms.txt", readFileSync(join(result, "llms.txt"), "utf8").includes("\n- [test/plain 0.1.0](test/plain/0.1.0/llms.txt): Says one number.\n"), readFileSync(join(result, "llms.txt"), "utf8"));
+  same("there are no broken links in the Markdown files of the packages", danglingInMarkdown(result), []);
   check("all packages are on the first page", ["test/clash", "test/plain", "test/uses", "again", "torn"].every((name) => index.includes(name)));
   same("a package can depend on others", uses.refused, []);
   // A repository whose latest revision has been pushed, according to Git's remote-tracking
@@ -466,6 +561,9 @@ async function developing(browser) {
   const took = await page.until(() => document.querySelector("#v-undocumented")?.textContent.includes("Not any more."), { limit: 60_000 });
   check("dev: a new comment is displayed automatically", true);
   console.log(`     after ${took} ms`);
+  const answer = await fetch(address + "/modules/shapes.md"), list = await fetch(address + "/llms.txt");
+  same("dev: the Markdown files are updated too", [answer.headers.get("content-type"), (await answer.text()).includes("\n\nNot any more.\n"), list.headers.get("content-type")],
+    ["text/markdown; charset=utf-8", true, "text/plain; charset=utf-8"]);
   writeFileSync(file, before);
   child.kill();
   await page.close();
@@ -473,6 +571,7 @@ async function developing(browser) {
 
 await reading();
 await making();
+await markdown();
 await colours();
 await extracted();
 await many();
@@ -483,7 +582,9 @@ if (!whichChrome()) {
 const browser = await chrome(), other = whichFirefox() && await firefox();
 if (!other) console.log("Firefox wasn't found, so the pages are only tested in Chrome. Set FIREFOX to use one");
 // Firefox on Ubuntu is a snap, in which the system's folder for temporary files can't be accessed.
-const copy = mkdtempSync(join(process.env.MARATUS_CACHE || tmpdir(), "manual-"));
+const cache = process.env.MARATUS_CACHE || tmpdir();
+mkdirSync(cache, { recursive: true });
+const copy = mkdtempSync(join(cache, "manual-"));
 process.once("exit", () => rmSync(copy, { recursive: true, force: true }));
 cpSync(out, copy, { recursive: true });
 try {

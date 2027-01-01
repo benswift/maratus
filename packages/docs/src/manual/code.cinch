@@ -17,10 +17,10 @@ import maratus/highlight/span (
 )
 import maratus/html (Html)
 import maratus/markdown/code (code-in, with-code-by)
-import maratus/markdown/tree (Document)
+import maratus/markdown/tree (Code, Document, Node, each-block, in-document)
 import maratus/words (replace, split)
 
-export cinch, with-cinch
+export cinch, named-cinch, with-cinch
 
 -- | The source code of a module as HTML.
 cinch: (code: String) -> [IO] Html
@@ -28,19 +28,28 @@ cinch code = do
   found <- read-as Declarations code deepest
   marked code found.spans
 
--- | Highlight the code in a document. In a comment, the language of a code block is often missing.
--- It's then highlighted as Cinch if all of it can be parsed, and otherwise displayed as plain text,
--- such as a table or the output of a program.
-with-cinch: (is-comment: Bool) -> Document -> [IO] Document
-with-cinch is-comment document = do
-  let is-known = \language -> language == "cinch" || (language == "" && is-comment)
-  blocks <- each (\(language, code) -> do
-    spans <- example (language == "cinch") (without-gaps code)
-    (language <> "\n" <> code, marked code spans)) (filter (\(language, _) -> is-known language) (code-in document))
+-- | In a comment, the language of a code block is often missing. Add it if all of the code can be
+-- parsed as Cinch. Other blocks can be a table, or the output of a program.
+named-cinch: Document -> [IO] Document
+named-cinch document = do
+  found <- each (\(_, code) -> do
+    spans <- example False (without-gaps code)
+    (code, not (is-empty spans))) (filter (\(language, _) -> language == "") (code-in document))
+  let known = filter-map (\(code, is-cinch) -> if is-cinch then Some code else None) found
+  in-document (each-block (\node -> case node.block of
+    Code "" code | elem code known -> [Node { line = node.line, block = Code "cinch" code }]
+    _ -> [node])) document
+
+-- | Highlight the code in a document.
+with-cinch: Document -> [IO] Document
+with-cinch document = do
+  blocks <- each (\(_, code) -> do
+    spans <- example True (without-gaps code)
+    (code, marked code spans)) (filter (\(language, _) -> language == "cinch") (code-in document))
   let known = table/from-pairs blocks
-  with-code-by (\language code -> case table/lookup-str (language <> "\n" <> code) known of
-    Some shown -> Some shown
-    None -> highlight language code) document
+  with-code-by (\language code -> case table/lookup-str code known of
+    Some shown | language == "cinch" -> Some shown
+    _ -> highlight language code) document
 
 -- | An example can consist of declarations, an expression, or some lines from a `do` block. If it
 -- doesn't only consist of declarations, the parts between empty lines are parsed separately,
