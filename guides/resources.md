@@ -205,7 +205,7 @@ operator `|>`:
 
 | Function | Meaning |
 | --- | --- |
-| `needed`, `up-to`, `email`, `that` | the input is validated. A string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field. To set a lower limit, use `up-to` |
+| `needed`, `up-to`, `email`, `that` | the input is validated. A string can have up to 1,000 characters, or 100,000 in a Markdown or multi-line field. To set another limit, use `up-to` |
 | `explained` | a message for a violated constraint of the table, or for a [trigger](databases.md#database-failures) |
 | `shaped` | a field for Markdown, for several lines or for a picture |
 | `labelled`, `with-help`, `starting` | the labels of the options, a help text below the label, and the initial value in the form for a new row |
