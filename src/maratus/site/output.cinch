@@ -145,7 +145,7 @@ is-safe address = case split "/" address of
   _ -> False
 
 is-name: String -> Bool
-is-name part = part /= "" && part /= "." && part /= ".." && not (scan/string-contains "\\" part) && not (scan/string-contains "\u{0}" part)
+is-name part = part /= "" && part /= "." && part /= ".." && not (any (\char -> scan/string-contains char part) ["\\", "\n", "\u{0}"])
 
 init-of: List a -> List a
 init-of parts = maybe [] identity (init parts)
@@ -181,8 +181,8 @@ data Written = {
   removed: Nat,
 }
 
--- | A file in the folder of the site with the names of all files that were written in a build. No
--- other files are ever removed.
+-- | A file in the folder of the site with the names of all files that were written in a build, one
+-- on each line. No other files are ever removed or replaced.
 record-name: String
 record-name = ".maratus"
 
@@ -194,18 +194,26 @@ write-all folder outputs = case faults outputs of
   [] -> do
     record <- files/read-text (under folder record-name)
     there <- files/below folder
-    case (record, there) of
-      (None, _ : _) -> Err [problem folder 0 "this folder contains files that weren't written by a build. Remove the folder, or choose another one with --out"]
+    let
+      now = table/from-pairs (map (\file -> (file.name, file)) there)
+      is-there = \name -> is-some (table/lookup-str name now)
+      before = maybe [] (split "\n") record
+      known = set/from-list before
+      names = filter-map written-to outputs
+      unknown = filter (\name -> is-there name && not (set/member name known)) (filter-map (replaced folder) outputs)
+      recorded = \all -> from-disk (put (under folder record-name) (string/to-bytes (scan/join "\n" all)))
+    case (record, there, unknown) of
+      (None, _ : _, _) -> Err [problem folder 0 "this folder contains files that weren't written by a build. Remove the folder, or choose another one with --out"]
+      (_, _, first : rest) -> Err (map (\name -> problem (under folder name) 0 "this file wasn't written by a build, and would be replaced. Move it, or choose another folder with --out") (first : rest))
       _ -> do
-        let now = table/from-pairs (map (\file -> (file.name, file)) there)
+        -- The new files are recorded first, so that they're known after an error while writing.
+        _ <-? recorded (append before (filter (\name -> not (set/member name known)) names))
         wrote <-? from-disk (each-ok (write-one folder now) outputs)
         let
-          names = map file-of outputs
           wanted = set/from-list names
-          is-old = \name -> name /= "" && not (set/member name wanted) && is-some (table/lookup-str name now)
-          old = filter is-old (maybe [] scan/string-lines record)
+          old = filter (\name -> name /= "" && not (set/member name wanted) && is-there name) before
         each (remove-one folder) old
-        _ <-? from-disk (files/write (under folder record-name) (string/to-bytes (scan/join "\n" names)))
+        _ <-? recorded names
         let (pages, others) = partition is-page outputs
         Ok (Written
           { pages = length-nat pages, others = length-nat others
@@ -214,6 +222,19 @@ write-all folder outputs = case faults outputs of
 -- | The error of the system already names the file.
 from-disk: Result String a -> Checked a
 from-disk done = map-err (\what -> [problem "" 0 what]) done
+
+-- | The name of the file that is written for an output.
+written-to: Output -> Option String
+written-to output = case output of
+  From _ _ _ -> None
+  _ -> Some (file-of output)
+
+-- | The name of the file that would be replaced by an output. A file that is copied to itself, such
+-- as one of an older manual in the same folder, isn't changed.
+replaced: (folder: String) -> Output -> Option String
+replaced folder output = case output of
+  Copy _ from | from == under folder (file-of output) -> None
+  _ -> written-to output
 
 is-page: Output -> Bool
 is-page output = case output of
