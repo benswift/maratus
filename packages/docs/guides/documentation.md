@@ -106,6 +106,10 @@ an expression or a definition are indented:
 +total amounts = foldl (\sum one -> sum + one.grams) 0 amounts
 ```
 
+`map` isn't only for lists, so the type of a list in brackets can be ambiguous in
+a call such as `map (for-guests 8) […]`. In this case, define a name with a type
+first, like `dough`.
+
 These rules apply to results:
 
 - a value is written as in Cinch code, and can be on several lines. A type

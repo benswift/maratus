@@ -115,8 +115,9 @@ Like any other page, it's in the menu and the sitemap. The description, the date
 and the tags are fields of [`Article`](../src/maratus/articles.cinch), and can
 be set with a record update. You can also change the articles from the Markdown
 files in this way, such as the `text` of the front page, which has the address
-`/`. For a page without the layout of the site, put the complete HTML document
-into the field `document`. The page is still in the menu and the lists.
+`/`. Without an article for this address, the front page is a list of all pages.
+For a page without the layout of the site, put the complete HTML document into
+the field `document`. The page is still in the menu and the lists.
 
 To combine articles from several folders, use `together`. A package can also
 return articles, such as the one for [slides](../packages/slides/README.md).

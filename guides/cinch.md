@@ -109,9 +109,8 @@ are concatenated with `<>`, for which `import algebra/semigroup` is required.
 
 ## Lists, strings and dates
 
-In the examples of this section, lines that start with `>` are code, and the
-result of an expression is below it. No imports are required for these functions
-for lists:
+In the examples of this section, the result of each expression is below it. No
+imports are required for these functions for lists:
 
 ```cinch
 > names: List String
@@ -134,14 +133,20 @@ Some "Tomato"
 ["Flour"]
 ```
 
-`nub` removes duplicates. Use `sort-by` to sort by a field or another value, with
-`Down` for the largest first:
+`nub` removes duplicates. Use `sort-by` to sort by a field or another value. For
+the largest value first, add `Down`. The sum of a field is calculated with
+`foldl`:
 
 ```cinch
-> sort-by (comparing (\(_, grams) -> grams)) [("Flour", 120), ("Salt", 2)]
-[("Salt", 2), ("Flour", 120)]
-> sort-by (comparing (\(name, _) -> Down name)) [("Flour", 120), ("Salt", 2)]
-[("Salt", 2), ("Flour", 120)]
+> data Ingredient = { name: String, grams: Nat }
+> ingredients: List Ingredient
+> ingredients = [Ingredient { name = "Flour", grams = 120 }, Ingredient { name = "Salt", grams = 2 }]
+> map (.name) (sort-by (comparing (.grams)) ingredients)
+["Salt", "Flour"]
+> map (.name) (sort-by (comparing (\one -> Down one.grams)) ingredients)
+["Flour", "Salt"]
+> foldl (+) 0 (map (.grams) ingredients)
+122
 ```
 
 The functions for strings are in several modules:
@@ -260,6 +265,24 @@ line above the signature.
 | `F64` | 64-bit floating-point numbers. Compare them with `flt-f64` and `feq-f64` |
 
 The type of a literal such as `9` depends on the context.
+
+For `Nat` and `Int`, the result of `/` is a whole number without the decimals,
+and `%` is the remainder. The divisor has to be a literal, or a number for which
+there is a check that it isn't 0, as in `if count > 0 then total / count else 0`.
+In this example, a weight in grams is converted to kilograms with one decimal:
+
+```cinch
+> import algebra/semigroup
+> import text/show (nat-to-string)
+> kilograms: Nat -> String
+> kilograms grams =
+>   let tenths = (grams + 50) / 100
+>   in nat-to-string (tenths / 10) <> "." <> nat-to-string (tenths % 10)
+> kilograms 1250
+"1.3"
+> kilograms 12000
+"12.0"
+```
 
 ## Testing the module
 
